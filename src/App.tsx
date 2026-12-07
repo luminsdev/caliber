@@ -1,3 +1,5 @@
+import { WindowRouter } from "@/app/WindowRouter";
+
 export function App() {
-  return <main>Caliber</main>;
+  return <WindowRouter />;
 }

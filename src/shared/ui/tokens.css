@@ -1,0 +1,81 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+
+  &:has(> head > meta[name="color-scheme"][content="dark"]) {
+    color-scheme: dark;
+  }
+
+  &:has(> head > meta[name="color-scheme"][content="light"]) {
+    color-scheme: light;
+  }
+
+  /* Cosmos (Dark) / Frost (Light) Instrument Surface Tokens */
+  --chassis: light-dark(#eef2f8, #07080f);
+  --surface: light-dark(#ffffff, #101320);
+  --surface-hover: light-dark(#f8fafc, #171c2e);
+  --well: light-dark(#f1f5f9, #0a0c15);
+  --rule: light-dark(#cbd5e1, #1f253b);
+
+  --ink-primary: light-dark(#0f172a, #f8fafc);
+  --ink-secondary: light-dark(#334155, #cbd5e1);
+  --ink-muted: light-dark(#475569, #94a3b8);
+
+  --accent: light-dark(#4f46e5, #6366f1);
+  --accent-soft: light-dark(rgba(79, 70, 229, 0.12), rgba(99, 102, 241, 0.16));
+  --signal-ok: light-dark(#059669, #10b981);
+  --signal-info: light-dark(#0891b2, #06b6d4);
+  --signal-warn: light-dark(#b45309, #f59e0b);
+  --signal-danger: light-dark(#be123c, #f43f5e);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  font-family:
+    "Segoe UI Variable",
+    "Segoe UI",
+    system-ui,
+    -apple-system,
+    sans-serif;
+  background-color: var(--chassis);
+  color: var(--ink-primary);
+  -webkit-font-smoothing: antialiased;
+}
+
+body.window-transparent,
+html.window-transparent {
+  background-color: transparent;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+:where(a:any-link, button, input, select, [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.mini-drag-region {
+  -webkit-app-region: drag;
+}
+
+.mini-drag-region button,
+.mini-drag-region input,
+.mini-drag-region a {
+  -webkit-app-region: no-drag;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
