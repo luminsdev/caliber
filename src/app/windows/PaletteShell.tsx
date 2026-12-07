@@ -147,8 +147,12 @@ export function PaletteShell() {
   }, []);
 
   const powerEnabled = config?.modules.power ?? true;
+  const processesEnabled = config?.modules.processes ?? true;
+  const hygieneEnabled = config?.modules.hygiene ?? true;
   const filtered = buildPaletteCommands(query, {
     powerEnabled,
+    processesEnabled,
+    hygieneEnabled,
     powerSnapshot,
   });
 
@@ -217,15 +221,41 @@ export function PaletteShell() {
           return;
         }
         setFeedback(res.data.summary);
-      } else if (action.type === "enable_power") {
+      } else if (action.type === "inspect_port") {
+        const res = await commands.findPortBindings(action.port);
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+        if (res.data.length === 0) {
+          hideAfter = false;
+          setFeedback(`Port ${action.port} is not currently in use.`);
+        } else {
+          const navRes = await commands.navigateMainView(
+            "processes",
+            `port:${action.port}`,
+          );
+          if (navRes.status === "error") {
+            setError(navRes.error);
+            return;
+          }
+        }
+      } else if (action.type === "clean_preview") {
+        const queryArg = `clean:${action.targetId ?? "all"}`;
+        const navRes = await commands.navigateMainView("hygiene", queryArg);
+        if (navRes.status === "error") {
+          setError(navRes.error);
+          return;
+        }
+      } else if (action.type === "enable_module") {
         hideAfter = false;
-        const res = await commands.setModuleEnabled("power", true);
+        const res = await commands.setModuleEnabled(action.module, true);
         if (res.status === "error") {
           setError(res.error);
           return;
         }
         await reloadPaletteContext();
-        setFeedback("Power module enabled.");
+        setFeedback(`${res.data.name} module enabled.`);
       } else if (action.type === "toggle_window") {
         const res = await commands.toggleWindow(action.label);
         if (res.status === "error") {
@@ -233,7 +263,10 @@ export function PaletteShell() {
           return;
         }
       } else if (action.type === "navigate") {
-        const res = await commands.navigateMainView(action.section, null);
+        const res = await commands.navigateMainView(
+          action.section,
+          action.query ?? null,
+        );
         if (res.status === "error") {
           setError(res.error);
           return;
@@ -311,7 +344,7 @@ export function PaletteShell() {
               setSelectedIndex(0);
               setError(null);
             }}
-            placeholder="Type a command (e.g. awake 2h, power high, idle test, open settings)..."
+            placeholder="Type a command (e.g. port 3000, awake 2h, clean cargo, startup)..."
             className="w-full bg-transparent text-[0.875rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]"
           />
           <button
@@ -370,10 +403,10 @@ export function PaletteShell() {
                 No matching commands
               </p>
               <p className="text-xs text-[var(--ink-muted)]">
-                Try <code className="font-mono">awake 45m</code>,{" "}
-                <code className="font-mono">power balanced</code>,{" "}
-                <code className="font-mono">idle test</code>, or{" "}
-                <code className="font-mono">open settings</code>.
+                Try <code className="font-mono">port 3000</code>,{" "}
+                <code className="font-mono">awake 45m</code>,{" "}
+                <code className="font-mono">clean cargo</code>, or{" "}
+                <code className="font-mono">startup</code>.
               </p>
             </div>
           ) : (

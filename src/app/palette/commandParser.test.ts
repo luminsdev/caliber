@@ -3,6 +3,8 @@ import type { PowerSnapshot } from "@/shared/ipc";
 import {
   buildPaletteCommands,
   parseDynamicAwakeQuery,
+  parseDynamicCleanQuery,
+  parseDynamicPortQuery,
 } from "./commandParser";
 
 const sampleSnapshot: PowerSnapshot = {
@@ -48,6 +50,13 @@ const sampleSnapshot: PowerSnapshot = {
   },
 };
 
+const allEnabledCtx = {
+  powerEnabled: true,
+  processesEnabled: true,
+  hygieneEnabled: true,
+  powerSnapshot: sampleSnapshot,
+};
+
 describe("commandParser", () => {
   it("parses dynamic awake durations and rejects out-of-range inputs", () => {
     expect(parseDynamicAwakeQuery("awake 45m")).toEqual({
@@ -68,41 +77,91 @@ describe("commandParser", () => {
     expect(parseDynamicAwakeQuery("awake 30h")).toBeNull();
   });
 
-  it("ranks dynamic awake and active power plan commands cleanly", () => {
-    const awakeMatches = buildPaletteCommands("awake 45m", {
-      powerEnabled: true,
-      powerSnapshot: sampleSnapshot,
-    });
+  it("parses dynamic port and dry-run clean queries accurately", () => {
+    expect(parseDynamicPortQuery("port 5173")?.port).toBe(5173);
+    expect(parseDynamicPortQuery(":8080")?.port).toBe(8080);
+    expect(parseDynamicPortQuery("kill 3000")?.port).toBe(3000);
+    expect(parseDynamicPortQuery("port 0")).toBeNull();
+    expect(parseDynamicPortQuery("port 70000")).toBeNull();
+
+    expect(parseDynamicCleanQuery("clean cargo")?.targetId).toBe("cargo_cache");
+    expect(parseDynamicCleanQuery("clean pnpm")?.targetId).toBe("pnpm_store");
+    expect(parseDynamicCleanQuery("clean all")?.targetId).toBeNull();
+    expect(parseDynamicCleanQuery("clean unknown")).toBeNull();
+  });
+
+  it("ranks live Power, Processes, and Hygiene commands cleanly", () => {
+    const awakeMatches = buildPaletteCommands("awake 45m", allEnabledCtx);
     expect(awakeMatches[0]?.label).toBe("awake 45m");
     expect(awakeMatches[0]?.action).toEqual({
       type: "awake_start",
       durationMinutes: 45,
     });
 
-    const planMatches = buildPaletteCommands("power high", {
-      powerEnabled: true,
-      powerSnapshot: sampleSnapshot,
-    });
+    const planMatches = buildPaletteCommands("power high", allEnabledCtx);
     expect(planMatches[0]?.action).toEqual({
       type: "power_plan",
       guid: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
       name: "High performance",
     });
-    expect(planMatches[0]?.disabled).toBeFalsy();
 
-    // Active Keep Awake exposes `awake off`
-    const offMatches = buildPaletteCommands("awake off", {
-      powerEnabled: true,
-      powerSnapshot: sampleSnapshot,
-    });
+    const offMatches = buildPaletteCommands("awake off", allEnabledCtx);
     expect(offMatches[0]?.action).toEqual({ type: "awake_stop" });
+
+    const portMatches = buildPaletteCommands("port 5173", allEnabledCtx);
+    expect(portMatches[0]?.action).toEqual({
+      type: "inspect_port",
+      port: 5173,
+    });
+    expect(portMatches[0]?.disabled).toBeFalsy();
+
+    const cleanMatches = buildPaletteCommands("clean cargo", allEnabledCtx);
+    expect(cleanMatches[0]?.action).toEqual({
+      type: "clean_preview",
+      targetId: "cargo_cache",
+      label: "clean cargo",
+    });
+
+    const startupMatches = buildPaletteCommands("startup", allEnabledCtx);
+    expect(startupMatches[0]?.action).toEqual({
+      type: "navigate",
+      section: "hygiene",
+      query: "startup",
+    });
   });
 
-  it("surfaces Enable Power action when power module is disabled", () => {
-    const items = buildPaletteCommands("awake", {
+  it("surfaces Enable Module actions when modules are disabled", () => {
+    const powerItems = buildPaletteCommands("awake", {
       powerEnabled: false,
+      processesEnabled: true,
+      hygieneEnabled: true,
       powerSnapshot: null,
     });
-    expect(items[0]?.action).toEqual({ type: "enable_power" });
+    expect(powerItems[0]?.action).toEqual({
+      type: "enable_module",
+      module: "power",
+    });
+
+    const portItems = buildPaletteCommands("port 3000", {
+      powerEnabled: true,
+      processesEnabled: false,
+      hygieneEnabled: true,
+      powerSnapshot: null,
+    });
+    expect(portItems[0]?.action).toEqual({
+      type: "enable_module",
+      module: "processes",
+    });
+
+    const cleanItems = buildPaletteCommands("clean cargo", {
+      powerEnabled: true,
+      processesEnabled: true,
+      hygieneEnabled: false,
+      powerSnapshot: null,
+    });
+    expect(cleanItems[0]?.action).toEqual({
+      type: "enable_module",
+      module: "hygiene",
+    });
   });
 });

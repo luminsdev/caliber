@@ -1,4 +1,5 @@
 import type {
+  ModuleId,
   PowerPlan,
   PowerSnapshot,
   ThemeMode,
@@ -11,9 +12,11 @@ export type PaletteAction =
   | { type: "power_plan"; guid: string; name: string }
   | { type: "smart_idle_toggle"; enabled: boolean }
   | { type: "smart_idle_dry_run" }
-  | { type: "enable_power" }
+  | { type: "inspect_port"; port: number }
+  | { type: "clean_preview"; targetId: string | null; label: string }
+  | { type: "enable_module"; module: ModuleId }
   | { type: "toggle_window"; label: WindowLabel }
-  | { type: "navigate"; section: string }
+  | { type: "navigate"; section: string; query?: string | null }
   | { type: "set_theme"; theme: ThemeMode };
 
 export type PaletteIconKind =
@@ -31,7 +34,7 @@ export interface PaletteCommandItem {
   label: string;
   description: string;
   keywords: string;
-  group: "Power" | "Workbench" | "Upcoming";
+  group: "Power" | "Processes" | "Hygiene" | "Workbench";
   icon: PaletteIconKind;
   badge?: string;
   disabled?: boolean;
@@ -40,6 +43,8 @@ export interface PaletteCommandItem {
 
 export interface PaletteContextState {
   powerEnabled: boolean;
+  processesEnabled: boolean;
+  hygieneEnabled: boolean;
   powerSnapshot: PowerSnapshot | null;
 }
 
@@ -49,6 +54,18 @@ const PLAN_ALIASES: Record<PowerPlan["kind"], string> = {
   power_saver: "power saver",
   ultimate_performance: "power ultimate",
   custom: "power",
+};
+
+const CLEAN_TARGET_ALIASES: Record<string, { id: string | null; name: string }> = {
+  cargo: { id: "cargo_cache", name: "Cargo Registry Cache" },
+  pnpm: { id: "pnpm_store", name: "pnpm Store Cache" },
+  npm: { id: "npm_cache", name: "npm Cache" },
+  pip: { id: "pip_cache", name: "pip Cache" },
+  nuget: { id: "nuget_cache", name: "NuGet HTTP Cache" },
+  temp: { id: "windows_temp", name: "Windows User Temp" },
+  shaders: { id: "directx_shaders", name: "DirectX Shader Cache" },
+  dx: { id: "directx_shaders", name: "DirectX Shader Cache" },
+  all: { id: null, name: "all verified caches" },
 };
 
 /**
@@ -76,7 +93,9 @@ export function parseDynamicAwakeQuery(
   const unit = match[2];
   if (!Number.isFinite(amount) || amount <= 0 || !unit) return null;
 
-  const rawMinutes = unit.startsWith("h") ? Math.round(amount * 60) : Math.round(amount);
+  const rawMinutes = unit.startsWith("h")
+    ? Math.round(amount * 60)
+    : Math.round(amount);
   if (rawMinutes < 1 || rawMinutes > 1440) return null;
 
   const pretty =
@@ -91,6 +110,46 @@ export function parseDynamicAwakeQuery(
   };
 }
 
+/**
+ * Parses port lookup queries such as `port 3000`, `port :5173`, `:8080`, or `kill 3000`.
+ */
+export function parseDynamicPortQuery(
+  rawQuery: string,
+): { port: number; label: string; description: string } | null {
+  const normalized = rawQuery.trim().toLowerCase();
+  const match = normalized.match(/^(?:(?:port|kill)\s+:?|:)(\d{1,5})$/);
+  if (!match || !match[1]) return null;
+
+  const port = Number(match[1]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+
+  return {
+    port,
+    label: `port ${port}`,
+    description: `Check TCP/UDP owner of port ${port} and open in Processes`,
+  };
+}
+
+/**
+ * Parses dry-run cache clean queries such as `clean cargo`, `clean pnpm`, `clean temp`, `clean all`.
+ */
+export function parseDynamicCleanQuery(
+  rawQuery: string,
+): { targetId: string | null; label: string; description: string } | null {
+  const normalized = rawQuery.trim().toLowerCase();
+  const match = normalized.match(/^clean\s+([a-z0-9_-]+)$/);
+  if (!match || !match[1]) return null;
+
+  const alias = CLEAN_TARGET_ALIASES[match[1]];
+  if (!alias) return null;
+
+  return {
+    targetId: alias.id,
+    label: `clean ${match[1]}`,
+    description: `Run safe dry-run scan on ${alias.name} in Hygiene (no files deleted automatically)`,
+  };
+}
+
 export function buildPaletteCommands(
   query: string,
   ctx: PaletteContextState,
@@ -98,23 +157,24 @@ export function buildPaletteCommands(
   const normalized = query.trim().toLowerCase();
   const items: PaletteCommandItem[] = [];
 
+  // --- Power ---
   if (!ctx.powerEnabled) {
+    const dynAwake = parseDynamicAwakeQuery(query);
     items.push({
       id: "power-enable",
       label: "Enable Power module",
       description:
         "Power is currently disabled (Zero Cost). Enable to use Keep Awake, Power Plans, and Smart Idle.",
-      keywords: "power awake idle enable start",
+      keywords: `power awake idle enable start ${dynAwake ? normalized : ""}`,
       group: "Power",
       icon: "power",
       badge: "Disabled",
-      action: { type: "enable_power" },
+      action: { type: "enable_module", module: "power" },
     });
   } else {
     const snap = ctx.powerSnapshot;
     const awakeActive = snap?.keepAwake.active ?? false;
 
-    // Dynamic parsed `awake <duration>` command surfaces at the top when matched.
     const dynamicAwake = parseDynamicAwakeQuery(query);
     if (dynamicAwake) {
       items.push({
@@ -178,7 +238,6 @@ export function buildPaletteCommands(
       });
     }
 
-    // Installed Windows Power Plans from host snapshot
     const plans = snap?.plans ?? [];
     for (const plan of plans) {
       const alias = PLAN_ALIASES[plan.kind];
@@ -224,8 +283,156 @@ export function buildPaletteCommands(
     });
   }
 
-  // Workbench & Window Navigation
+  // --- Processes & Ports ---
+  if (!ctx.processesEnabled) {
+    const dynPort = parseDynamicPortQuery(query);
+    items.push({
+      id: "processes-enable",
+      label: "Enable Processes module",
+      description:
+        "Processes is currently disabled (Zero Cost). Enable to inspect ports and active processes.",
+      keywords: `port kill process tcp udp processes enable start ${dynPort ? normalized : ""}`,
+      group: "Processes",
+      icon: "processes",
+      badge: "Disabled",
+      action: { type: "enable_module", module: "processes" },
+    });
+  } else {
+    const dynamicPort = parseDynamicPortQuery(query);
+    if (dynamicPort) {
+      items.push({
+        id: `port-dynamic-${dynamicPort.port}`,
+        label: dynamicPort.label,
+        description: dynamicPort.description,
+        keywords: `port kill process tcp udp ${dynamicPort.port}`,
+        group: "Processes",
+        icon: "processes",
+        badge: "Inspect",
+        action: { type: "inspect_port", port: dynamicPort.port },
+      });
+    }
+
+    if (!dynamicPort || dynamicPort.port !== 3000) {
+      items.push({
+        id: "port-3000",
+        label: "port 3000",
+        description: "Check TCP/UDP owner of port 3000 and open in Processes",
+        keywords: "port kill process tcp udp 3000",
+        group: "Processes",
+        icon: "processes",
+        action: { type: "inspect_port", port: 3000 },
+      });
+    }
+  }
+
+  // --- Hygiene & Startup ---
+  if (!ctx.hygieneEnabled) {
+    const dynClean = parseDynamicCleanQuery(query);
+    items.push({
+      id: "hygiene-enable",
+      label: "Enable Hygiene module",
+      description:
+        "Hygiene is currently disabled (Zero Cost). Enable to scan caches and manage Windows Startup.",
+      keywords: `clean cache hygiene cargo pnpm temp startup enable start ${dynClean ? normalized : ""}`,
+      group: "Hygiene",
+      icon: "hygiene",
+      badge: "Disabled",
+      action: { type: "enable_module", module: "hygiene" },
+    });
+  } else {
+    const dynamicClean = parseDynamicCleanQuery(query);
+    if (dynamicClean) {
+      items.push({
+        id: `clean-dynamic-${dynamicClean.targetId ?? "all"}`,
+        label: dynamicClean.label,
+        description: dynamicClean.description,
+        keywords: `clean cache hygiene dry run ${dynamicClean.label}`,
+        group: "Hygiene",
+        icon: "hygiene",
+        badge: "Dry Run",
+        action: {
+          type: "clean_preview",
+          targetId: dynamicClean.targetId,
+          label: dynamicClean.label,
+        },
+      });
+    }
+
+    const cleanPresets: Array<{
+      id: string;
+      cmd: string;
+      targetId: string | null;
+      desc: string;
+    }> = [
+      {
+        id: "clean-cargo",
+        cmd: "clean cargo",
+        targetId: "cargo_cache",
+        desc: "Run safe dry-run scan on Cargo Registry Cache in Hygiene",
+      },
+      {
+        id: "clean-pnpm",
+        cmd: "clean pnpm",
+        targetId: "pnpm_store",
+        desc: "Run safe dry-run scan on pnpm Store Cache in Hygiene",
+      },
+      {
+        id: "clean-temp",
+        cmd: "clean temp",
+        targetId: "windows_temp",
+        desc: "Run safe dry-run scan on Windows User Temp in Hygiene",
+      },
+    ];
+
+    for (const preset of cleanPresets) {
+      if (dynamicClean && dynamicClean.label === preset.cmd) continue;
+      items.push({
+        id: preset.id,
+        label: preset.cmd,
+        description: preset.desc,
+        keywords: `clean cache hygiene dry run ${preset.cmd}`,
+        group: "Hygiene",
+        icon: "hygiene",
+        badge: "Dry Run",
+        action: {
+          type: "clean_preview",
+          targetId: preset.targetId,
+          label: preset.cmd,
+        },
+      });
+    }
+
+    items.push({
+      id: "open-startup",
+      label: "startup",
+      description: "Open reversible Windows Startup Manager in Hygiene",
+      keywords: "startup run keys boot apps hygiene",
+      group: "Hygiene",
+      icon: "hygiene",
+      action: { type: "navigate", section: "hygiene", query: "startup" },
+    });
+  }
+
+  // --- Workbench & Window Navigation ---
   items.push(
+    {
+      id: "open-processes",
+      label: "open processes",
+      description: "Focus Caliber and navigate to Processes & Ports",
+      keywords: "open view navigate processes ports pid kill",
+      group: "Workbench",
+      icon: "processes",
+      action: { type: "navigate", section: "processes" },
+    },
+    {
+      id: "open-hygiene",
+      label: "open hygiene",
+      description: "Focus Caliber and navigate to System Hygiene & Startup",
+      keywords: "open view navigate hygiene clean cache startup",
+      group: "Workbench",
+      icon: "hygiene",
+      action: { type: "navigate", section: "hygiene" },
+    },
     {
       id: "open-power",
       label: "open power",
@@ -306,30 +513,6 @@ export function buildPaletteCommands(
       group: "Workbench",
       icon: "theme",
       action: { type: "set_theme", theme: "system" },
-    },
-  );
-
-  // Upcoming Milestone 2 previews (non-executable)
-  items.push(
-    {
-      id: "port-3000",
-      label: "port 3000",
-      description: "Inspect TCP/UDP owner of port 3000 with guarded termination",
-      keywords: "port kill process tcp udp 3000",
-      group: "Upcoming",
-      icon: "processes",
-      badge: "M2",
-      disabled: true,
-    },
-    {
-      id: "clean-cargo",
-      label: "clean cargo",
-      description: "Run dry-run preview on safe local developer cache targets",
-      keywords: "clean cache hygiene cargo pnpm temp",
-      group: "Upcoming",
-      icon: "hygiene",
-      badge: "M2",
-      disabled: true,
     },
   );
 
