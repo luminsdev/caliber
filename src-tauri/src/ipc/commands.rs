@@ -1,9 +1,12 @@
 use tauri::State;
 
 use crate::core::audit::AuditEntry;
-use crate::core::config::{AppConfig, SmartIdleConfig, ThemeMode};
+use crate::core::config::{AppConfig, HygieneConfig, SmartIdleConfig, ThemeMode};
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::{ModuleId, ModuleStatus};
+use crate::modules::hygiene::types::{
+    CacheScanReport, CleanCachesResult, StartupEntry, StartupSnapshot,
+};
 use crate::modules::power::types::{PowerSnapshot, SmartIdleDryRunResult};
 use crate::modules::processes::types::{
     PortBinding, ProcessPriority, ProcessesSnapshot, TerminateResult,
@@ -270,4 +273,82 @@ pub async fn reveal_process_folder(
             AppError::internal(ErrorCode::Internal, "Reveal process folder task failed")
                 .with_detail(err.to_string())
         })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn scan_hygiene_caches(
+    target_ids: Option<Vec<String>>,
+    include_project_artifacts: bool,
+    state: State<'_, AppRuntime>,
+) -> Result<CacheScanReport, AppError> {
+    let hygiene = state.hygiene();
+    tauri::async_runtime::spawn_blocking(move || {
+        hygiene.scan_caches(target_ids, include_project_artifacts)
+    })
+    .await
+    .map_err(|err| {
+        AppError::internal(ErrorCode::Internal, "Cache scan task failed")
+            .with_detail(err.to_string())
+    })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn clean_hygiene_caches(
+    target_ids: Vec<String>,
+    artifact_paths: Vec<String>,
+    permanent: bool,
+    state: State<'_, AppRuntime>,
+) -> Result<CleanCachesResult, AppError> {
+    let hygiene = state.hygiene();
+    tauri::async_runtime::spawn_blocking(move || {
+        hygiene.clean_caches(target_ids, artifact_paths, permanent)
+    })
+    .await
+    .map_err(|err| {
+        AppError::internal(ErrorCode::Internal, "Cache cleanup task failed")
+            .with_detail(err.to_string())
+    })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_hygiene_config(
+    config: HygieneConfig,
+    state: State<'_, AppRuntime>,
+) -> Result<AppConfig, AppError> {
+    state.persist_hygiene_config(config)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_startup_entries(
+    state: State<'_, AppRuntime>,
+) -> Result<StartupSnapshot, AppError> {
+    let hygiene = state.hygiene();
+    tauri::async_runtime::spawn_blocking(move || hygiene.list_startup_entries())
+        .await
+        .map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Startup entries task failed")
+                .with_detail(err.to_string())
+        })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_startup_entry_enabled(
+    entry_id: String,
+    enabled: bool,
+    state: State<'_, AppRuntime>,
+) -> Result<StartupEntry, AppError> {
+    let hygiene = state.hygiene();
+    tauri::async_runtime::spawn_blocking(move || {
+        hygiene.set_startup_entry_enabled(&entry_id, enabled)
+    })
+    .await
+    .map_err(|err| {
+        AppError::internal(ErrorCode::Internal, "Startup toggle task failed")
+            .with_detail(err.to_string())
+    })?
 }

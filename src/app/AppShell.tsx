@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
   Activity,
@@ -149,6 +149,8 @@ function CaliberMark() {
 
 export function AppShell() {
   const [active, setActive] = useState<NavSection>("monitor");
+  const [navQuery, setNavQuery] = useState<string | null>(null);
+  const clearNavQuery = useCallback(() => setNavQuery(null), []);
   const [bootstrap, setBootstrap] = useState<AppBootstrap | null>(null);
   const [bootError, setBootError] = useState<AppError | null>(null);
   const [loadingBoot, setLoadingBoot] = useState(true);
@@ -357,6 +359,7 @@ export function AppShell() {
             const target = event.payload.section;
             if (NAV_ITEMS.some((item) => item.id === target)) {
               setActive(target as NavSection);
+              setNavQuery(event.payload.query ?? null);
             }
           },
         );
@@ -830,11 +833,16 @@ export function AppShell() {
               <ProcessesView
                 status={findModule("processes")}
                 onEnable={() => void handleToggleModule("processes", true)}
+                initialQuery={navQuery}
+                onConsumeInitialQuery={clearNavQuery}
               />
             ) : active === "hygiene" ? (
               <HygieneView
                 status={findModule("hygiene")}
+                config={bootstrap.config.hygiene}
                 onEnable={() => void handleToggleModule("hygiene", true)}
+                initialQuery={navQuery}
+                onConsumeInitialQuery={clearNavQuery}
               />
             ) : active === "audit" ? (
               <AuditLogView

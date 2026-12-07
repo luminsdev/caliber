@@ -29,6 +29,11 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::terminate_process,
             commands::set_process_priority,
             commands::reveal_process_folder,
+            commands::scan_hygiene_caches,
+            commands::clean_hygiene_caches,
+            commands::update_hygiene_config,
+            commands::list_startup_entries,
+            commands::set_startup_entry_enabled,
         ])
         .events(collect_events![
             events::ModuleHealthEvent,

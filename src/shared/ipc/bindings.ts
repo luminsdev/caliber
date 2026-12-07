@@ -25,6 +25,11 @@ export const commands = {
 	terminateProcess: (pid: number, expectedName: string, options?: InvokeOptions) => typedError<TerminateResult, AppError_Serialize>(__TAURI_INVOKE("terminate_process", { pid, expectedName }, options)),
 	setProcessPriority: (pid: number, expectedName: string, priority: ProcessPriority, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("set_process_priority", { pid, expectedName, priority }, options)),
 	revealProcessFolder: (pid: number, options?: InvokeOptions) => typedError<string, AppError_Serialize>(__TAURI_INVOKE("reveal_process_folder", { pid }, options)),
+	scanHygieneCaches: (targetIds: string[] | null, includeProjectArtifacts: boolean, options?: InvokeOptions) => typedError<CacheScanReport, AppError_Serialize>(__TAURI_INVOKE("scan_hygiene_caches", { targetIds, includeProjectArtifacts }, options)),
+	cleanHygieneCaches: (targetIds: string[], artifactPaths: string[], permanent: boolean, options?: InvokeOptions) => typedError<CleanCachesResult, AppError_Serialize>(__TAURI_INVOKE("clean_hygiene_caches", { targetIds, artifactPaths, permanent }, options)),
+	updateHygieneConfig: (config: HygieneConfig, options?: InvokeOptions) => typedError<AppConfig, AppError_Serialize>(__TAURI_INVOKE("update_hygiene_config", { config }, options)),
+	listStartupEntries: (options?: InvokeOptions) => typedError<StartupSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("list_startup_entries", undefined, options)),
+	setStartupEntryEnabled: (entryId: string, enabled: boolean, options?: InvokeOptions) => typedError<StartupEntry_Serialize, AppError_Serialize>(__TAURI_INVOKE("set_startup_entry_enabled", { entryId, enabled }, options)),
 };
 
 /** Events */
@@ -121,6 +126,44 @@ export type AuditLogUpdatedEvent_Serialize = {
 };
 
 export type AuditOutcome = "success" | "failed" | "dry_run";
+
+export type CacheCategory = "system" | "developer";
+
+export type CacheScanReport = {
+	targets: CacheTargetSummary[],
+	projectArtifacts: ProjectArtifactSummary[],
+	totalReclaimableBytes: number | null,
+	scannedAt: string,
+	warnings: string[],
+};
+
+export type CacheTargetSummary = {
+	id: string,
+	name: string,
+	description: string,
+	category: CacheCategory,
+	rootPath: string,
+	exists: boolean,
+	fileCount: number,
+	totalBytes: number | null,
+	samplePaths: string[],
+	reparseSkippedCount: number,
+};
+
+export type CleanCachesResult = {
+	permanent: boolean,
+	deletedCount: number,
+	skippedLockedCount: number,
+	failedCount: number,
+	reclaimedBytes: number | null,
+	failures: CleanItemFailure[],
+};
+
+export type CleanItemFailure = {
+	path: string,
+	reason: string,
+	locked: boolean,
+};
 
 export type ConfigNotice = ConfigNotice_Serialize | ConfigNotice_Deserialize;
 
@@ -336,6 +379,17 @@ export type ProcessesSnapshot_Serialize = {
 	capturedAt: string,
 };
 
+export type ProjectArtifactKind = "node_modules" | "cargo_target";
+
+export type ProjectArtifactSummary = {
+	path: string,
+	projectName: string,
+	kind: ProjectArtifactKind,
+	fileCount: number,
+	totalBytes: number | null,
+	daysSinceModified: number,
+};
+
 export type SmartIdleAction = "display_off" | "sleep";
 
 export type SmartIdleConfig = {
@@ -393,6 +447,46 @@ export type SmartIdleStatus_Serialize = {
 	lastCpuPercent: number | null,
 	lastNetKbps: number | null,
 };
+
+export type StartupEntry = StartupEntry_Serialize | StartupEntry_Deserialize;
+
+export type StartupEntry_Deserialize = {
+	id: string,
+	name: string,
+	command: string,
+	location: string,
+	source: StartupSource,
+	enabled: boolean,
+	canModify: boolean,
+	readOnlyReason?: string | null,
+};
+
+export type StartupEntry_Serialize = {
+	id: string,
+	name: string,
+	command: string,
+	location: string,
+	source: StartupSource,
+	enabled: boolean,
+	canModify: boolean,
+	readOnlyReason: string | null,
+};
+
+export type StartupSnapshot = StartupSnapshot_Serialize | StartupSnapshot_Deserialize;
+
+export type StartupSnapshot_Deserialize = {
+	entries: StartupEntry_Deserialize[],
+	readOnlyCount: number,
+	capturedAt: string,
+};
+
+export type StartupSnapshot_Serialize = {
+	entries: StartupEntry_Serialize[],
+	readOnlyCount: number,
+	capturedAt: string,
+};
+
+export type StartupSource = "hkcu_run" | "hklm_run" | "hklm_run_wow64" | "user_startup_folder" | "common_startup_folder";
 
 export type TerminateResult = {
 	pid: number,
