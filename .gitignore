@@ -1,0 +1,29 @@
+# Dependencies & package manager
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+src-tauri/target/
+src-tauri/gen/
+
+# Logs & runtime state
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Local environment & secrets
+.env
+.env.*
+!.env.example
+
+# Editor & OS metadata
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Test & coverage outputs
+coverage/
+.vitest/
