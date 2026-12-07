@@ -4,6 +4,7 @@
 //! `core/platform/` with explicit `// SAFETY:` invariants.
 
 pub mod power;
+pub mod processes;
 
 use std::path::PathBuf;
 

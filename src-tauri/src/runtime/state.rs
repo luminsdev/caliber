@@ -11,6 +11,7 @@ use crate::core::event_bus::{CoreEvent, EventBus};
 use crate::core::module::{ModuleContext, ModuleId, ModuleRegistry, ModuleStatus};
 use crate::modules::power::PowerModule;
 use crate::modules::power::types::PowerSnapshot;
+use crate::modules::processes::ProcessesModule;
 use crate::modules::register_default_modules;
 use crate::runtime::hotkeys::HotkeyStatus;
 
@@ -31,6 +32,7 @@ pub struct AppRuntime {
     hotkey_status: RwLock<HotkeyStatus>,
     registry: ModuleRegistry,
     power: Arc<PowerModule>,
+    processes: Arc<ProcessesModule>,
     context: ModuleContext,
 }
 
@@ -56,6 +58,7 @@ impl AppRuntime {
             hotkey_status: RwLock::new(HotkeyStatus::Disabled),
             registry,
             power: registered.power,
+            processes: registered.processes,
             context,
         })
     }
@@ -66,6 +69,10 @@ impl AppRuntime {
 
     pub fn power(&self) -> Arc<PowerModule> {
         Arc::clone(&self.power)
+    }
+
+    pub fn processes(&self) -> Arc<ProcessesModule> {
+        Arc::clone(&self.processes)
     }
 
     pub fn cached_power_snapshot(&self) -> Option<PowerSnapshot> {
