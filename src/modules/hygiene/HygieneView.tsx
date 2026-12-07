@@ -7,6 +7,7 @@ import {
   type SegmentedOption,
 } from "@/shared/ui/SegmentedControl";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
+import { ToastNotice } from "@/shared/ui/ToastNotice";
 import { CacheCleanerTab } from "./CacheCleanerTab";
 import { formatBytes } from "./formatBytes";
 import {
@@ -189,23 +190,6 @@ export function HygieneView({
         </div>
       ) : null}
 
-      {state.actionNotice ? (
-        <div
-          role="status"
-          className="flex items-center justify-between gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-ok)_32%,transparent)] bg-[var(--signal-ok-soft)] px-4 py-2.5 text-xs text-[var(--ink-primary)]"
-        >
-          <span className="min-w-0">{state.actionNotice}</span>
-          <button
-            type="button"
-            aria-label="Dismiss notice"
-            onClick={state.clearActionNotice}
-            className="cursor-pointer rounded p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
-          >
-            <X aria-hidden="true" className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      ) : null}
-
       <ModuleStateView
         state={uiState}
         title="Hygiene Module"
@@ -273,6 +257,11 @@ export function HygieneView({
         formatBytes={formatBytes}
         onCancel={() => setPendingClean(null)}
         onConfirm={(permanent) => void handleConfirmClean(permanent)}
+      />
+
+      <ToastNotice
+        message={state.actionNotice}
+        onDismiss={state.clearActionNotice}
       />
     </div>
   );

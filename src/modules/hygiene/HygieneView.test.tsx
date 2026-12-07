@@ -205,5 +205,12 @@ describe("HygieneView", () => {
         false,
       );
     });
+
+    // Entry updates in-place without triggering a redundant list refetch and surfaces toast in Notifications region.
+    expect(mockCommands.listStartupEntries).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Disabled · Restorable")).toBeInTheDocument();
+    expect(
+      screen.getByRole("region", { name: "Notifications" }),
+    ).toHaveTextContent('Disabled startup entry "DevHelper"');
   });
 });

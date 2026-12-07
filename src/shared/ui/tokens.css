@@ -326,6 +326,58 @@ dialog.caliber-dialog[open]::backdrop {
   }
 }
 
+/* Top-Layer Non-Blocking Toast Overlay (Zero Layout Shift) */
+[popover].caliber-toast {
+  position: fixed;
+  inset: auto 1.25rem 1.25rem auto;
+  border: 0;
+  opacity: 0;
+  transition:
+    opacity 180ms var(--ease-out-expo),
+    transform 180ms var(--ease-out-expo),
+    display 180ms,
+    overlay 180ms;
+  transition-behavior: allow-discrete;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(6px);
+  }
+}
+
+[popover].caliber-toast:popover-open {
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(0);
+
+    @starting-style {
+      transform: translateY(6px);
+    }
+  }
+}
+
+@supports not selector(:popover-open) {
+  [popover].caliber-toast[data-open="false"] {
+    display: none;
+  }
+}
+
+/* Containment isolation for dense live process tables */
+.caliber-table-region {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 560px;
+}
+
+@supports not (content-visibility: auto) {
+  .caliber-table-region {
+    contain: layout style paint;
+  }
+}
+
 /* Windows Forced Colors (High Contrast Mode) Support */
 @media (forced-colors: active) {
   :root {

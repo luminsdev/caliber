@@ -172,21 +172,29 @@ export function useHygieneState(active: boolean): UseHygieneStateResult {
   const toggleStartupEntry = async (entryId: string, enabled: boolean) => {
     setBusyEntryId(entryId);
     setActionError(null);
-    setActionNotice(null);
 
     const res = await commands.setStartupEntryEnabled(entryId, enabled);
-    setBusyEntryId(null);
     if (res.status === "error") {
+      setBusyEntryId(null);
       setActionError(res.error);
       return;
     }
 
+    setRawStartup((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        entries: prev.entries.map((entry) =>
+          entry.id === entryId ? res.data : entry,
+        ),
+      };
+    });
+    setBusyEntryId(null);
     setActionNotice(
       enabled
         ? `Restored startup entry "${res.data.name}".`
         : `Disabled startup entry "${res.data.name}" (backup saved for instant restore).`,
     );
-    await refreshStartup();
   };
 
   return {

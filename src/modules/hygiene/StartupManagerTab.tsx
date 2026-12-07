@@ -72,18 +72,18 @@ export function StartupManagerTab({
                 {editable.map((entry) => (
                   <div
                     key={entry.id}
-                    className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+                    className="flex items-center justify-between gap-3 px-4 py-3"
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
                           {entry.name}
                         </span>
-                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.625rem] text-[var(--ink-secondary)]">
+                        <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--ink-secondary)]">
                           {sourceLabel(entry.source)}
                         </span>
                         {!entry.enabled ? (
-                          <span className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-info)_35%,transparent)] bg-[var(--signal-info-soft)] px-2 py-0.5 text-[0.625rem] font-medium text-[var(--signal-info)]">
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-info)_35%,transparent)] bg-[var(--signal-info-soft)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--signal-info)]">
                             <RotateCcw
                               aria-hidden="true"
                               className="h-2.5 w-2.5"
@@ -100,13 +100,17 @@ export function StartupManagerTab({
                       </p>
                     </div>
 
-                    <Switch
-                      checked={entry.enabled}
-                      busy={busyEntryId === entry.id}
-                      disabled={busyEntryId !== null && busyEntryId !== entry.id}
-                      ariaLabel={`Toggle startup entry ${entry.name}`}
-                      onChange={(next) => onToggleEntry(entry.id, next)}
-                    />
+                    <div className="shrink-0">
+                      <Switch
+                        checked={entry.enabled}
+                        busy={busyEntryId === entry.id}
+                        disabled={
+                          busyEntryId !== null && busyEntryId !== entry.id
+                        }
+                        ariaLabel={`Toggle startup entry ${entry.name}`}
+                        onChange={(next) => onToggleEntry(entry.id, next)}
+                      />
+                    </div>
                   </div>
                 ))}
               </div>
@@ -134,7 +138,7 @@ export function StartupManagerTab({
                         <span className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
                           {entry.name}
                         </span>
-                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.625rem] text-[var(--ink-secondary)]">
+                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--ink-secondary)]">
                           {sourceLabel(entry.source)}
                         </span>
                       </div>
