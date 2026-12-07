@@ -233,7 +233,7 @@ export function PaletteShell() {
           return;
         }
       } else if (action.type === "navigate") {
-        const res = await commands.navigateMainView(action.section);
+        const res = await commands.navigateMainView(action.section, null);
         if (res.status === "error") {
           setError(res.error);
           return;

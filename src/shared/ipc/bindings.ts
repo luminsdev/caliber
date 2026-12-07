@@ -11,7 +11,7 @@ export const commands = {
 	updateShellSettings: (theme: ThemeMode, startMinimized: boolean, options?: InvokeOptions) => typedError<AppConfig, AppError_Serialize>(__TAURI_INVOKE("update_shell_settings", { theme, startMinimized }, options)),
 	listAuditEntries: (limit: number, options?: InvokeOptions) => typedError<AuditEntry_Serialize[], AppError_Serialize>(__TAURI_INVOKE("list_audit_entries", { limit }, options)),
 	toggleWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<boolean, AppError_Serialize>(__TAURI_INVOKE("toggle_window", { label }, options)),
-	navigateMainView: (section: string, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("navigate_main_view", { section }, options)),
+	navigateMainView: (section: string, query: string | null, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("navigate_main_view", { section, query }, options)),
 	updatePaletteShortcut: (shortcut: string, options?: InvokeOptions) => typedError<HotkeyStatus, AppError_Serialize>(__TAURI_INVOKE("update_palette_shortcut", { shortcut }, options)),
 	getPowerState: (options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("get_power_state", undefined, options)),
 	startKeepAwake: (durationMinutes: number | null, keepDisplayOn: boolean, options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("start_keep_awake", { durationMinutes, keepDisplayOn }, options)),
@@ -26,7 +26,7 @@ export const commands = {
 export const events = {
 	auditLogUpdatedEvent: makeEvent<AuditLogUpdatedEvent_Serialize, AuditLogUpdatedEvent_Deserialize>("audit-log-updated-event"),
 	configUpdatedEvent: makeEvent<ConfigUpdatedEvent, ConfigUpdatedEvent>("config-updated-event"),
-	mainNavigateEvent: makeEvent<MainNavigateEvent, MainNavigateEvent>("main-navigate-event"),
+	mainNavigateEvent: makeEvent<MainNavigateEvent_Serialize, MainNavigateEvent_Deserialize>("main-navigate-event"),
 	moduleHealthEvent: makeEvent<ModuleHealthEvent, ModuleHealthEvent>("module-health-event"),
 	paletteOpenedEvent: makeEvent<PaletteOpenedEvent, PaletteOpenedEvent>("palette-opened-event"),
 	powerStateEvent: makeEvent<PowerStateEvent_Serialize, PowerStateEvent_Deserialize>("power-state-event"),
@@ -58,6 +58,7 @@ export type AppConfig = {
 	paletteShortcut: string,
 	modules: ModulesConfig,
 	power: PowerConfig,
+	hygiene: HygieneConfig,
 };
 
 export type AppError = AppError_Serialize | AppError_Deserialize;
@@ -136,9 +137,14 @@ export type ConfigUpdatedEvent = {
 
 export type ErrorCategory = "user" | "permission" | "unavailable" | "internal";
 
-export type ErrorCode = "invalid_input" | "config_corrupt" | "config_unsupported_version" | "config_io" | "audit_io" | "module_not_found" | "module_disabled" | "module_start_failed" | "module_stop_failed" | "shortcut_invalid" | "shortcut_conflict" | "power_api_failed" | "permission_denied" | "unavailable" | "internal";
+export type ErrorCode = "invalid_input" | "config_corrupt" | "config_unsupported_version" | "config_io" | "audit_io" | "module_not_found" | "module_disabled" | "module_start_failed" | "module_stop_failed" | "shortcut_invalid" | "shortcut_conflict" | "power_api_failed" | "protected_process" | "process_not_found" | "path_not_allowed" | "cleanup_partial" | "registry_error" | "permission_denied" | "unavailable" | "internal";
 
 export type HotkeyStatus = { state: "registered"; shortcut: string } | { state: "conflict"; shortcut: string; reason: string } | { state: "disabled" };
+
+export type HygieneConfig = {
+	projectScanRoots: string[],
+	staleDays: number,
+};
 
 export type KeepAwakeMode = "off" | "indefinite" | "timed";
 
@@ -162,8 +168,16 @@ export type KeepAwakeState_Serialize = {
 	expiresAt: string | null,
 };
 
-export type MainNavigateEvent = {
+export type MainNavigateEvent = MainNavigateEvent_Serialize | MainNavigateEvent_Deserialize;
+
+export type MainNavigateEvent_Deserialize = {
 	section: string,
+	query?: string | null,
+};
+
+export type MainNavigateEvent_Serialize = {
+	section: string,
+	query: string | null,
 };
 
 export type ModuleHealth = { state: "disabled" } | { state: "running" } | { state: "degraded"; reason: string } | { state: "error"; code: ErrorCode; message: string };

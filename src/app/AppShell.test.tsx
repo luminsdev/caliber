@@ -28,7 +28,7 @@ import { AppShell } from "./AppShell";
 const baseBootstrap: AppBootstrap = {
   appVersion: "0.1.0",
   config: {
-    schemaVersion: 2,
+    schemaVersion: 3,
     theme: "dark",
     startMinimized: false,
     paletteShortcut: "Alt+Space",
@@ -47,6 +47,10 @@ const baseBootstrap: AppBootstrap = {
         maxNetKbps: 50,
         action: "display_off",
       },
+    },
+    hygiene: {
+      projectScanRoots: [],
+      staleDays: 14,
     },
   },
   configNotice: {

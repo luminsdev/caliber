@@ -10,8 +10,10 @@ use specta::Type;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::ModuleId;
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 pub const DEFAULT_PALETTE_SHORTCUT: &str = "Alt+Space";
+pub const DEFAULT_HYGIENE_STALE_DAYS: u32 = 14;
+pub const MAX_PROJECT_SCAN_ROOTS: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
 #[serde(rename_all = "snake_case")]
@@ -82,6 +84,46 @@ impl Default for PowerConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct HygieneConfig {
+    pub project_scan_roots: Vec<String>,
+    pub stale_days: u32,
+}
+
+impl Default for HygieneConfig {
+    fn default() -> Self {
+        Self {
+            project_scan_roots: Vec::new(),
+            stale_days: DEFAULT_HYGIENE_STALE_DAYS,
+        }
+    }
+}
+
+impl HygieneConfig {
+    pub fn sanitized(&self) -> Self {
+        let mut seen = std::collections::HashSet::new();
+        let mut roots = Vec::new();
+        for raw in &self.project_scan_roots {
+            let trimmed = raw.trim().trim_end_matches(['\\', '/']);
+            if trimmed.is_empty() {
+                continue;
+            }
+            let normalized_key = trimmed.to_ascii_lowercase();
+            if seen.insert(normalized_key) {
+                roots.push(trimmed.to_string());
+                if roots.len() >= MAX_PROJECT_SCAN_ROOTS {
+                    break;
+                }
+            }
+        }
+        Self {
+            project_scan_roots: roots,
+            stale_days: self.stale_days.clamp(1, 365),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct ModulesConfig {
     pub monitor: bool,
     pub power: bool,
@@ -129,6 +171,7 @@ pub struct AppConfig {
     pub palette_shortcut: String,
     pub modules: ModulesConfig,
     pub power: PowerConfig,
+    pub hygiene: HygieneConfig,
 }
 
 impl Default for AppConfig {
@@ -140,6 +183,7 @@ impl Default for AppConfig {
             palette_shortcut: DEFAULT_PALETTE_SHORTCUT.to_string(),
             modules: ModulesConfig::default(),
             power: PowerConfig::default(),
+            hygiene: HygieneConfig::default(),
         }
     }
 }
@@ -343,6 +387,23 @@ fn migrate_value(mut value: Value, from_version: u32) -> Result<Value, AppError>
                 }
                 current = 2;
             }
+            2 => {
+                if let Some(obj) = value.as_object_mut() {
+                    if !obj.contains_key("hygiene") {
+                        let default_hygiene = serde_json::to_value(HygieneConfig::default())
+                            .map_err(|err| {
+                                AppError::internal(
+                                    ErrorCode::ConfigIo,
+                                    "Failed to serialize default hygiene config during migration",
+                                )
+                                .with_detail(err.to_string())
+                            })?;
+                        obj.insert("hygiene".to_string(), default_hygiene);
+                    }
+                    obj.insert("schemaVersion".to_string(), Value::from(3_u32));
+                }
+                current = 3;
+            }
             other => {
                 return Err(AppError::user(
                     ErrorCode::ConfigUnsupportedVersion,
@@ -490,5 +551,72 @@ mod tests {
         assert_eq!(clamped.max_cpu_percent, 90);
         assert_eq!(clamped.max_net_kbps, 100_000);
         assert_eq!(clamped.action, SmartIdleAction::Sleep);
+    }
+
+    #[test]
+    fn migrates_v2_config_fixture_to_v3_preserving_user_values() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let v2_json = r#"{
+            "schemaVersion": 2,
+            "theme": "system",
+            "startMinimized": false,
+            "paletteShortcut": "Ctrl+Alt+Space",
+            "modules": {
+                "monitor": true,
+                "power": true,
+                "processes": true,
+                "hygiene": true
+            },
+            "power": {
+                "keepDisplayOn": false,
+                "smartIdle": {
+                    "enabled": true,
+                    "idleMinutes": 25,
+                    "maxCpuPercent": 15,
+                    "maxNetKbps": 80,
+                    "action": "display_off"
+                }
+            }
+        }"#;
+        fs::write(&path, v2_json).unwrap();
+
+        let store = ConfigStore::new(path);
+        let loaded = store.load_or_init().unwrap();
+
+        assert!(loaded.notice.is_none());
+        assert_eq!(loaded.config.schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(loaded.config.theme, ThemeMode::System);
+        assert_eq!(loaded.config.palette_shortcut, "Ctrl+Alt+Space");
+        assert!(!loaded.config.power.keep_display_on);
+        assert_eq!(loaded.config.power.smart_idle.idle_minutes, 25);
+        assert_eq!(loaded.config.hygiene, HygieneConfig::default());
+    }
+
+    #[test]
+    fn hygiene_config_sanitizes_bounds_and_deduplicates_roots() {
+        let cleaned = HygieneConfig {
+            project_scan_roots: vec![
+                "  C:\\Dev\\ ".to_string(),
+                "c:\\dev".to_string(),
+                "".to_string(),
+                "D:\\Work/".to_string(),
+            ],
+            stale_days: 0,
+        }
+        .sanitized();
+
+        assert_eq!(
+            cleaned.project_scan_roots,
+            vec!["C:\\Dev".to_string(), "D:\\Work".to_string()]
+        );
+        assert_eq!(cleaned.stale_days, 1);
+
+        let clamped_max = HygieneConfig {
+            project_scan_roots: vec![],
+            stale_days: 999,
+        }
+        .sanitized();
+        assert_eq!(clamped_max.stale_days, 365);
     }
 }

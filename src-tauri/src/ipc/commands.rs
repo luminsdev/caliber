@@ -56,8 +56,12 @@ pub fn toggle_window(label: WindowLabel, app: tauri::AppHandle) -> Result<bool, 
 
 #[tauri::command]
 #[specta::specta]
-pub fn navigate_main_view(section: String, app: tauri::AppHandle) -> Result<(), AppError> {
-    runtime_navigate_main_view(&app, &section)
+pub fn navigate_main_view(
+    section: String,
+    query: Option<String>,
+    app: tauri::AppHandle,
+) -> Result<(), AppError> {
+    runtime_navigate_main_view(&app, &section, query)
 }
 
 #[tauri::command]

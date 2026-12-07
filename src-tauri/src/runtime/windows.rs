@@ -41,7 +41,11 @@ pub fn show_and_focus_main(app: &AppHandle) {
     }
 }
 
-pub fn navigate_main_view(app: &AppHandle, section: &str) -> Result<(), AppError> {
+pub fn navigate_main_view(
+    app: &AppHandle,
+    section: &str,
+    query: Option<String>,
+) -> Result<(), AppError> {
     let normalized = section.trim().to_ascii_lowercase();
     if !VALID_MAIN_SECTIONS.contains(&normalized.as_str()) {
         return Err(AppError::user(
@@ -50,9 +54,14 @@ pub fn navigate_main_view(app: &AppHandle, section: &str) -> Result<(), AppError
         ));
     }
 
+    let trimmed_query = query
+        .map(|q| q.trim().to_string())
+        .filter(|q| !q.is_empty());
+
     show_and_focus_main(app);
     let _ = MainNavigateEvent {
         section: normalized,
+        query: trimmed_query,
     }
     .emit(app);
     Ok(())

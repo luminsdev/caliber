@@ -42,4 +42,5 @@ pub struct PaletteOpenedEvent {
 #[serde(rename_all = "camelCase")]
 pub struct MainNavigateEvent {
     pub section: String,
+    pub query: Option<String>,
 }
