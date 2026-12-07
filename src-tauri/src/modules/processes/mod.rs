@@ -269,6 +269,7 @@ impl Module for ProcessesModule {
 
     fn stop(&self) -> Result<(), AppError> {
         self.active.store(false, Ordering::SeqCst);
+        self.platform.reset_cache();
         if let Ok(mut guard) = self.context.write() {
             *guard = None;
         }
@@ -361,6 +362,7 @@ fn build_snapshot(
                 name: raw.name,
                 exe_path: raw.exe_path,
                 command_line: raw.command_line,
+                cpu_tenths: raw.cpu_tenths,
                 memory_kb: raw.memory_kb,
                 priority: raw.priority,
                 protected: assessment.protected,
@@ -422,6 +424,7 @@ mod tests {
                         name: "System".to_string(),
                         exe_path: None,
                         command_line: None,
+                        cpu_tenths: 5,
                         memory_kb: 4096,
                         priority: None,
                         access_limited: true,
@@ -432,6 +435,7 @@ mod tests {
                         name: "node.exe".to_string(),
                         exe_path: Some(r"C:\Program Files\nodejs\node.exe".to_string()),
                         command_line: Some("node server.js".to_string()),
+                        cpu_tenths: 142,
                         memory_kb: 98_304,
                         priority: Some(ProcessPriority::Normal),
                         access_limited: false,
@@ -442,6 +446,7 @@ mod tests {
                         name: "elevated.exe".to_string(),
                         exe_path: Some(r"C:\Tools\elevated.exe".to_string()),
                         command_line: None,
+                        cpu_tenths: 0,
                         memory_kb: 16_384,
                         priority: Some(ProcessPriority::Normal),
                         access_limited: true,

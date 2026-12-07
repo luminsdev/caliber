@@ -17,6 +17,7 @@ pub struct RawProcessInfo {
     pub name: String,
     pub exe_path: Option<String>,
     pub command_line: Option<String>,
+    pub cpu_tenths: u16,
     pub memory_kb: u32,
     pub priority: Option<ProcessPriority>,
     pub access_limited: bool,
@@ -37,6 +38,7 @@ pub trait ProcessesPlatform: Send + Sync {
     fn terminate_process(&self, pid: u32) -> Result<(), AppError>;
     fn set_process_priority(&self, pid: u32, priority: ProcessPriority) -> Result<(), AppError>;
     fn reveal_path_in_explorer(&self, path: &Path) -> Result<(), AppError>;
+    fn reset_cache(&self) {}
 }
 
 /// Decodes a Win32 MIB port value (network byte order stored in the low 16 bits).
@@ -58,15 +60,16 @@ pub fn strip_verbatim_prefix(path: &Path) -> String {
 
 #[cfg(windows)]
 mod win32_impl {
-    use std::ffi::c_void;
+    use std::ffi::{OsStr, c_void};
     use std::mem::size_of;
     use std::net::{Ipv4Addr, Ipv6Addr};
-    use std::process::Command;
+    use std::os::windows::ffi::OsStrExt;
+    use std::sync::Mutex;
 
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+    use sysinfo::{CpuRefreshKind, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
     use windows::Win32::Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
-        ERROR_NO_MORE_ITEMS, HANDLE, NO_ERROR,
+        ERROR_NO_MORE_ITEMS, HANDLE, NO_ERROR, RPC_E_CHANGED_MODE,
     };
     use windows::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID,
@@ -75,12 +78,16 @@ mod win32_impl {
         MIB_UDPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER, UDP_TABLE_OWNER_PID,
     };
     use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6};
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     use windows::Win32::System::Threading::{
         ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetPriorityClass,
         HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess,
         PROCESS_CREATION_FLAGS, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION,
         PROCESS_TERMINATE, SetPriorityClass, TerminateProcess,
     };
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
+    use windows::core::PCWSTR;
 
     use crate::core::error::ErrorCode;
 
@@ -101,11 +108,60 @@ mod win32_impl {
         }
     }
 
-    pub struct Win32ProcessesPlatform;
+    struct ComGuard(bool);
+
+    impl ComGuard {
+        fn init_apartment() -> Result<Self, AppError> {
+            // SAFETY: Standard per-thread COM apartment initialization with null reserved pointer.
+            let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+            if hr.is_ok() {
+                Ok(Self(true))
+            } else if hr == RPC_E_CHANGED_MODE {
+                // Thread already initialized COM in another apartment model; do not call CoUninitialize.
+                Ok(Self(false))
+            } else {
+                Err(AppError::internal(
+                    ErrorCode::Internal,
+                    "Failed to initialize Windows Shell services.",
+                )
+                .with_detail(hr.message()))
+            }
+        }
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: Matches the successful `CoInitializeEx` call on this thread.
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    struct PidlGuard(*mut ITEMIDLIST);
+
+    impl Drop for PidlGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was allocated by `ILCreateFromPathW` and is freed exactly once.
+                unsafe {
+                    ILFree(Some(self.0.cast_const()));
+                }
+            }
+        }
+    }
+
+    pub struct Win32ProcessesPlatform {
+        system: Mutex<Option<System>>,
+    }
 
     impl Win32ProcessesPlatform {
         pub fn new() -> Self {
-            Self
+            Self {
+                system: Mutex::new(None),
+            }
         }
     }
 
@@ -117,13 +173,24 @@ mod win32_impl {
 
     impl ProcessesPlatform for Win32ProcessesPlatform {
         fn list_processes(&self) -> Result<Vec<RawProcessInfo>, AppError> {
-            let mut system = System::new();
+            let mut guard = self
+                .system
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let system = guard.get_or_insert_with(|| {
+                let mut sys = System::new();
+                sys.refresh_cpu_list(CpuRefreshKind::nothing());
+                sys
+            });
+
             let refresh_kind = ProcessRefreshKind::nothing()
+                .with_cpu()
                 .with_memory()
-                .with_exe(UpdateKind::Always)
-                .with_cmd(UpdateKind::Always);
+                .with_exe(UpdateKind::OnlyIfNotSet)
+                .with_cmd(UpdateKind::OnlyIfNotSet);
             system.refresh_processes_specifics(ProcessesToUpdate::All, true, refresh_kind);
 
+            let logical_cpus = system.cpus().len().max(1) as f32;
             let mut results = Vec::with_capacity(system.processes().len());
             for (pid_obj, process) in system.processes() {
                 let pid = pid_obj.as_u32();
@@ -146,6 +213,8 @@ mod win32_impl {
                     Some(cmd_parts.join(" "))
                 };
 
+                let normalized_cpu = (process.cpu_usage() / logical_cpus).clamp(0.0, 100.0);
+                let cpu_tenths = (normalized_cpu * 10.0).round() as u16;
                 let memory_kb = u32::try_from(process.memory() / 1024).unwrap_or(u32::MAX);
                 let (priority, access_limited) = query_priority_and_access(pid, exe_path.is_none());
 
@@ -155,6 +224,7 @@ mod win32_impl {
                     name,
                     exe_path,
                     command_line,
+                    cpu_tenths,
                     memory_kb,
                     priority,
                     access_limited,
@@ -162,6 +232,14 @@ mod win32_impl {
             }
 
             Ok(results)
+        }
+
+        fn reset_cache(&self) {
+            let mut guard = self
+                .system
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *guard = None;
         }
 
         fn list_port_bindings(&self) -> Result<Vec<RawPortBinding>, AppError> {
@@ -205,13 +283,30 @@ mod win32_impl {
             })?;
             let clean_path = strip_verbatim_prefix(&canonical);
 
-            Command::new("explorer.exe")
-                .arg(format!("/select,{clean_path}"))
-                .spawn()
-                .map_err(|err| {
-                    AppError::internal(ErrorCode::Internal, "Failed to open File Explorer")
-                        .with_detail(err.to_string())
-                })?;
+            let _com = ComGuard::init_apartment()?;
+            let wide: Vec<u16> = OsStr::new(&clean_path)
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+
+            // SAFETY: `wide` is a valid null-terminated UTF-16 path. `ILCreateFromPathW` returns
+            // either null or an owned PIDL that `PidlGuard` frees with `ILFree`.
+            let raw_pidl = unsafe { ILCreateFromPathW(PCWSTR(wide.as_ptr())) };
+            if raw_pidl.is_null() {
+                return Err(AppError::internal(
+                    ErrorCode::Internal,
+                    "Failed to locate executable in Windows File Explorer.",
+                )
+                .with_detail(clean_path));
+            }
+            let pidl = PidlGuard(raw_pidl);
+
+            // SAFETY: `pidl.0` is a valid non-null PIDL pointing to an existing file.
+            // Passing `apidl = None` opens the parent folder and selects that exact item.
+            unsafe { SHOpenFolderAndSelectItems(pidl.0.cast_const(), None, 0) }.map_err(|err| {
+                AppError::internal(ErrorCode::Internal, "Failed to open File Explorer")
+                    .with_detail(err.to_string())
+            })?;
             Ok(())
         }
     }

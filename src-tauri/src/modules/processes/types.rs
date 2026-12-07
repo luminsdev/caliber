@@ -57,6 +57,7 @@ pub struct ProcessInfo {
     pub name: String,
     pub exe_path: Option<String>,
     pub command_line: Option<String>,
+    pub cpu_tenths: u16,
     pub memory_kb: u32,
     pub priority: Option<ProcessPriority>,
     pub protected: bool,

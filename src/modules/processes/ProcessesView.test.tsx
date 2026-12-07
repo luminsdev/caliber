@@ -37,6 +37,7 @@ const sampleSnapshot: ProcessesSnapshot = {
       name: "System",
       exePath: null,
       commandLine: null,
+      cpuTenths: 5,
       memoryKb: 4096,
       priority: null,
       protected: true,
@@ -45,11 +46,26 @@ const sampleSnapshot: ProcessesSnapshot = {
       listeningPorts: [445],
     },
     {
+      pid: 1000,
+      parentPid: null,
+      name: "Code.exe",
+      exePath: "C:\\Program Files\\Microsoft VS Code\\Code.exe",
+      commandLine: "\"C:\\Program Files\\Microsoft VS Code\\Code.exe\" --new-window",
+      cpuTenths: 12,
+      memoryKb: 204800,
+      priority: "normal",
+      protected: false,
+      protectedReason: null,
+      accessLimited: false,
+      listeningPorts: [],
+    },
+    {
       pid: 3120,
       parentPid: 1000,
       name: "node.exe",
       exePath: "C:\\Program Files\\nodejs\\node.exe",
       commandLine: "node dev-server.js",
+      cpuTenths: 145,
       memoryKb: 102400,
       priority: "normal",
       protected: false,
@@ -166,7 +182,7 @@ describe("ProcessesView", () => {
     });
   });
 
-  it("switches to Process Explorer and updates CPU priority", async () => {
+  it("defaults to collapsible Process Tree, expands children, rolls up subtree stats, and updates CPU priority", async () => {
     render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
 
     await waitFor(() => {
@@ -175,7 +191,23 @@ describe("ProcessesView", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Processes" }));
 
+    // Tree mode is default and parent groups start collapsed with rolled-up CPU (1.2% + 14.5% = 15.7%) & RAM (300 MB).
+    expect(screen.getByText("Code.exe")).toBeInTheDocument();
+    expect(screen.getByText("15.7%")).toBeInTheDocument();
+    expect(screen.getByText("300 MB")).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("CPU priority for node.exe PID 3120"),
+    ).not.toBeInTheDocument();
+
+    // Expanding Code.exe reveals child node.exe and splits metrics per process.
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Expand Code.exe (1 child processes)",
+      }),
+    );
+
     const select = screen.getByLabelText("CPU priority for node.exe PID 3120");
+    expect(screen.getByText("14.5%")).toBeInTheDocument();
     fireEvent.change(select, { target: { value: "below_normal" } });
 
     await waitFor(() => {
@@ -185,6 +217,20 @@ describe("ProcessesView", () => {
         "below_normal",
       );
     });
+
+    // Collapsing again hides node.exe cleanly.
+    fireEvent.click(screen.getByRole("button", { name: "Collapse Code.exe" }));
+    expect(
+      screen.queryByLabelText("CPU priority for node.exe PID 3120"),
+    ).not.toBeInTheDocument();
+
+    // Searching auto-expands matching child branches even while collapsed.
+    fireEvent.change(screen.getByLabelText("Filter processes and ports"), {
+      target: { value: "dev-server" },
+    });
+    expect(
+      screen.getByLabelText("CPU priority for node.exe PID 3120"),
+    ).toBeInTheDocument();
   });
 
   it("re-applies repeated identical deep-link port queries after reset", async () => {

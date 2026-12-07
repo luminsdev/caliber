@@ -8,6 +8,7 @@ export interface PortsTabProps {
   busyAction: string | null;
   onRevealFolder: (pid: number) => void;
   onRequestTerminate: (target: TerminateTarget) => void;
+  onInteractionPauseChange?: (paused: boolean) => void;
 }
 
 function matchesPortQuery(binding: PortBinding, normalized: string): boolean {
@@ -24,6 +25,7 @@ export function PortsTab({
   busyAction,
   onRevealFolder,
   onRequestTerminate,
+  onInteractionPauseChange,
 }: PortsTabProps) {
   const normalized = query.trim().toLowerCase();
   const filtered = ports.filter((binding) =>
@@ -48,7 +50,11 @@ export function PortsTab({
   }
 
   return (
-    <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+    <div
+      onMouseEnter={() => onInteractionPauseChange?.(true)}
+      onMouseLeave={() => onInteractionPauseChange?.(false)}
+      className="caliber-table-region overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
+    >
       <table className="w-full border-collapse text-left text-xs">
         <thead>
           <tr className="border-b border-[var(--border-subtle)] bg-[var(--well)]/55 text-[0.6875rem] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
@@ -98,7 +104,7 @@ export function PortsTab({
                         title={
                           binding.protectedReason ?? "Protected system process"
                         }
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--ink-muted)]"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-muted)]"
                       >
                         <Shield aria-hidden="true" className="h-2.5 w-2.5" />
                         Protected
@@ -106,7 +112,7 @@ export function PortsTab({
                     ) : binding.accessLimited ? (
                       <span
                         title="Requires administrator privileges to modify"
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.625rem] font-medium text-[var(--ink-muted)]"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-muted)]"
                       >
                         <Lock aria-hidden="true" className="h-2.5 w-2.5" />
                         Read-only
