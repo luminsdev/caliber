@@ -1,0 +1,194 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-07T20:05:00+07:00",
+  "title": "Design System: Caliber",
+  "extensions": {
+    "colorMeta": {
+      "precision-cobalt-dark": {
+        "role": "primary",
+        "displayName": "Precision Cobalt (Dark)",
+        "canonical": "oklch(0.695 0.148 250)",
+        "tonalRamp": [
+          "oklch(0.22 0.05 250)",
+          "oklch(0.32 0.09 250)",
+          "oklch(0.42 0.14 252)",
+          "oklch(0.50 0.175 255)",
+          "oklch(0.56 0.175 254)",
+          "oklch(0.695 0.148 250)",
+          "oklch(0.82 0.08 248)",
+          "oklch(0.94 0.025 248)"
+        ]
+      },
+      "mineral-basalt-surface": {
+        "role": "neutral",
+        "displayName": "Mineral Basalt",
+        "canonical": "oklch(0.172 0.005 255)",
+        "tonalRamp": [
+          "oklch(0.122 0.004 255)",
+          "oklch(0.14 0.004 255)",
+          "oklch(0.172 0.005 255)",
+          "oklch(0.206 0.006 255)",
+          "oklch(0.248 0.006 255)",
+          "oklch(0.375 0.008 255)",
+          "oklch(0.635 0.006 255)",
+          "oklch(0.955 0.003 255)"
+        ]
+      },
+      "warm-stone-surface": {
+        "role": "neutral",
+        "displayName": "Warm Stone",
+        "canonical": "oklch(0.996 0.001 95)",
+        "tonalRamp": [
+          "oklch(0.175 0.006 255)",
+          "oklch(0.395 0.006 255)",
+          "oklch(0.485 0.006 255)",
+          "oklch(0.745 0.006 95)",
+          "oklch(0.885 0.004 95)",
+          "oklch(0.928 0.004 95)",
+          "oklch(0.952 0.003 95)",
+          "oklch(0.996 0.001 95)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "metric": {
+        "displayName": "Live Metric",
+        "purpose": "Tabular hardware and power numeric readouts."
+      },
+      "title": {
+        "displayName": "View Title",
+        "purpose": "Primary H1 page heading at the top of each workspace sheet."
+      },
+      "body": {
+        "displayName": "Desktop UI Body",
+        "purpose": "Default 13px Linear/Apple workbench density."
+      },
+      "code": {
+        "displayName": "Technical Mono",
+        "purpose": "Paths, PIDs, ports, timestamps, error codes, and keycaps."
+      }
+    },
+    "shadows": [
+      {
+        "name": "specular-top",
+        "value": "inset 0 1px 0 var(--specular-top)",
+        "purpose": "Optical top-edge highlight on the inset workspace sheet."
+      },
+      {
+        "name": "shadow-control",
+        "value": "0 1px 2px rgb(0 0 0 / 0.45)",
+        "purpose": "Subtle lift for active nav pills, switch thumbs, and segmented indicators."
+      },
+      {
+        "name": "shadow-overlay",
+        "value": "0 24px 56px -12px rgb(0 0 0 / 0.72), 0 6px 18px -4px rgb(0 0 0 / 0.45)",
+        "purpose": "Ambient elevation for floating Command Palette and native modal dialogs."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-snappy",
+        "value": "cubic-bezier(0.2, 0.8, 0.2, 1)",
+        "purpose": "Default snappy easing for switches, segmented controls, and sidebar collapse (120-180ms)."
+      },
+      {
+        "name": "ease-out-expo",
+        "value": "cubic-bezier(0.19, 1, 0.22, 1)",
+        "purpose": "Smooth deceleration for View Transitions and top-layer overlay entry."
+      }
+    ],
+    "breakpoints": [
+      { "name": "compact-rail", "value": "840px" },
+      { "name": "laptop-15-6-default", "value": "1040px" },
+      { "name": "workspace-max", "value": "980px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Action Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "High-contrast cobalt action button used sparingly for primary confirmations and module enablement.",
+      "html": "<button class=\"ds-btn-primary\">Enable Power</button>",
+      "css": ".ds-btn-primary { background: var(--accent-solid); color: var(--accent-on-solid); border: none; border-radius: 8px; padding: 6px 14px; font-size: 0.8125rem; font-weight: 500; cursor: pointer; transition: background-color 120ms cubic-bezier(0.2,0.8,0.2,1), transform 120ms cubic-bezier(0.2,0.8,0.2,1); } .ds-btn-primary:hover { background: var(--accent-solid-hover); } .ds-btn-primary:active { transform: scale(0.985); } .ds-btn-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    },
+    {
+      "name": "Secondary Control Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Hairline-bordered control button for toolbar refreshes and window toggles.",
+      "html": "<button class=\"ds-btn-secondary\">Toggle Mini Mode</button>",
+      "css": ".ds-btn-secondary { background: var(--surface-raised); color: var(--ink-primary); border: 1px solid var(--border-default); border-radius: 8px; padding: 6px 12px; font-size: 0.75rem; font-weight: 500; cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease, transform 120ms ease; } .ds-btn-secondary:hover { background: var(--surface-hover); border-color: var(--border-strong); } .ds-btn-secondary:active { transform: scale(0.985); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }"
+    },
+    {
+      "name": "Tactile Switch",
+      "kind": "custom",
+      "refersTo": "button-primary",
+      "description": "Desktop toggle switch for zero-cost module toggles and startup preferences.",
+      "html": "<button class=\"ds-switch\" role=\"switch\" aria-checked=\"true\"><span class=\"ds-switch-thumb\"></span></button>",
+      "css": ".ds-switch { display: inline-flex; align-items: center; width: 40px; height: 22px; padding: 2px; border-radius: 9999px; border: 1px solid var(--accent-solid); background: var(--accent-solid); cursor: pointer; } .ds-switch-thumb { width: 16px; height: 16px; border-radius: 9999px; background: #fff; transform: translateX(18px); box-shadow: var(--shadow-control); transition: transform 150ms cubic-bezier(0.2,0.8,0.2,1); }"
+    },
+    {
+      "name": "Navigation Rail Item",
+      "kind": "nav",
+      "refersTo": "nav-item-active",
+      "description": "Active navigation row combining neutral icon contrast and a live status dot.",
+      "html": "<button class=\"ds-nav-item\" aria-current=\"page\"><span>Monitor</span><span class=\"ds-dot\"></span></button>",
+      "css": ".ds-nav-item { display: flex; width: 192px; align-items: center; justify-content: space-between; padding: 7px 10px; border-radius: 8px; border: 1px solid var(--border-subtle); background: var(--surface-raised); color: var(--ink-primary); font-size: 0.8125rem; font-weight: 500; box-shadow: var(--shadow-control); cursor: pointer; } .ds-dot { width: 8px; height: 8px; border-radius: 9999px; background: var(--signal-ok); }"
+    },
+    {
+      "name": "Inset Workspace Sheet",
+      "kind": "card",
+      "refersTo": "workspace-sheet",
+      "description": "Primary recessed container floating inside the outer chassis with a 1px specular top highlight.",
+      "html": "<div class=\"ds-sheet\">Workspace Canvas</div>",
+      "css": ".ds-sheet { background: var(--surface); color: var(--ink-primary); border: 1px solid var(--border-subtle); border-radius: 12px; padding: 20px; box-shadow: inset 0 1px 0 var(--specular-top); font-size: 0.8125rem; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Swiss Precision Foundry",
+    "overview": "Caliber is designed like a calibrated desktop instrument—quiet, tactile, and immediately legible under long daily engineering sessions. Rather than decorative SaaS cards or neon-indigo dark themes, visual hierarchy comes from mineral-tinted surface steps, one-device-pixel optical hairlines, crisp tabular typography, and disciplined spatial alignment.",
+    "keyCharacteristics": [
+      "Mineral neutral architecture: Basalt dark and Warm Stone light surfaces with zero blue-purple AI cast.",
+      "Action-only color discipline: Precision Cobalt appears exclusively on active focus rings, toggled switches, and primary actions.",
+      "Offline-first typography: Self-hosted Geist Variable and Geist Mono Variable with tabular-nums.",
+      "Hardware-calibrated states: loading skeleton, ready, empty/disabled Zero-Cost, degraded banner, and structured error."
+    ],
+    "rules": [
+      {
+        "name": "The Action-Only Accent Rule",
+        "body": "Never color inactive navigation icons, static badges, or decorative chrome with --accent.",
+        "section": "colors"
+      },
+      {
+        "name": "The Oklab Mixing Rule",
+        "body": "All dynamic tints and translucent fills use color-mix(in oklab, ...) to avoid Chromium low-chroma pink drift.",
+        "section": "colors"
+      },
+      {
+        "name": "The No-Eyebrow Rule",
+        "body": "Never place uppercase kicker/eyebrow labels above h1 or h2 headings.",
+        "section": "typography"
+      },
+      {
+        "name": "The Single-Elevation Rule",
+        "body": "Declare elevation once per surface—either a crisp 1px border or an ambient overlay shadow, never ghost cards.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do use Geist Variable and Geist Mono Variable self-hosted offline—never load external font CDNs.",
+      "Do keep every interactive transition within 120-180ms and strictly tied to state feedback.",
+      "Do pair every status color with shape, icon, or text so state survives color-vision deficiency and Windows Forced Colors Mode.",
+      "Do use grouped hairline lists (divide-y) for preferences and structured tables for logs/processes.",
+      "Do test layouts at 720px (split-screen snap), 1040x640 (15.6\" laptop default), and 1440px+."
+    ],
+    "donts": [
+      "Don't reintroduce navy-indigo (#07080f / #6366f1) or hardcode hex colors inside components.",
+      "Don't draw one-sided accent bars (border-l-2 / border-inline-start) on rounded cards or alerts.",
+      "Don't place uppercase eyebrow/kicker labels above view or section headings.",
+      "Don't render spinners in place of layout skeletons or rectangular text buttons in place of toggle switches.",
+      "Don't nest bordered cards inside bordered cards."
+    ]
+  }
+}
