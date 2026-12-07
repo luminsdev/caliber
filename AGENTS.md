@@ -2,7 +2,7 @@
 
 Execution contract and routing map for coding agents working in **Caliber**.
 
-> **Repository Stage:** `Blueprint (pre-scaffold)`. Code manifests (`package.json`, `src-tauri/Cargo.toml`) and CI workflows will be added in Milestone 0. Do not assume build or test commands exist until their manifests are present.
+> **Repository Stage:** `Milestone 0 Complete` (Tauri v2 + React 19 + `pnpm` scaffold, `core/` kernel, `tauri-specta` IPC contracts, empty Modular Shell, and CI quality gates active). Next: Milestone 1 (`power` + Command Palette).
 
 ## Sources of Truth
 
@@ -40,5 +40,21 @@ Read the authoritative document before proposing structural changes:
 
 ## Validation
 
-- **Current Blueprint stage:** Verify internal cross-references, Markdown structure, and alignment across `PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/ENGINEERING_RULES.md`, `docs/adr/`, and `AGENTS.md`.
-- **From Milestone 0 onward:** Replace this section with the exact verified commands from `package.json`, `src-tauri/Cargo.toml`, and `.github/workflows/` using narrowest-check-first validation (see [docs/ENGINEERING_RULES.md](docs/ENGINEERING_RULES.md#4-automated-quality-gates-ci--local)).
+Run the narrowest relevant checks first after every edit (always using `pnpm`, never `npm`/`npx`):
+
+- **Frontend (`src/`):**
+  - `pnpm typecheck` (`tsc --noEmit`)
+  - `pnpm lint` (`eslint . --max-warnings 0` — also enforces zero cross-module imports and forbids raw Tauri `invoke()`)
+  - `pnpm test` (`vitest run`)
+  - `pnpm build` (`tsc --noEmit && vite build`)
+- **Rust backend (`src-tauri/`):**
+  - `cargo fmt --manifest-path src-tauri/Cargo.toml --check`
+  - `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings`
+  - `cargo test --manifest-path src-tauri/Cargo.toml` *(includes `ts_bindings_are_up_to_date` IPC drift check)*
+  - `cargo build --manifest-path src-tauri/Cargo.toml`
+  - Regenerate IPC bindings when Rust command/event signatures change (PowerShell):
+    `$env:CALIBER_UPDATE_BINDINGS='1'; cargo test --manifest-path src-tauri/Cargo.toml ts_bindings_are_up_to_date; Remove-Item Env:CALIBER_UPDATE_BINDINGS`
+- **Security & safe bundle:**
+  - `pnpm verify:safe-bundle`
+  - CI (`.github/workflows/ci.yml`) additionally enforces `cargo audit` and `cargo deny check --config src-tauri/deny.toml`.
+- **Runtime smoke check:** `pnpm tauri dev` (verify single-instance focus, tray hide/restore, Mini Mode & Command Palette toggles, clean exit).

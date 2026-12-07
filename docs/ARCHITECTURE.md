@@ -161,7 +161,7 @@ Caliber manages three distinct Tauri windows, each with minimal capabilities in 
 
 ## 7. Selective Porting Strategy from Pulse
 
-Rather than rewriting proven Windows telemetry code from scratch, Milestone 1 ports vetted engines from `hardware-monitoring` (Pulse) into `modules/monitor/`:
+Rather than rewriting proven Windows telemetry code from scratch, Milestone 3 ports vetted engines from `hardware-monitoring` (Pulse) into `modules/monitor/`:
 
 | Pulse Component | Porting Disposition |
 | :--- | :--- |
