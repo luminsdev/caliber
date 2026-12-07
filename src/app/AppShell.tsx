@@ -165,8 +165,8 @@ export function AppShell() {
           },
         );
         unlisteners.push(unlistenAudit);
-      } catch {
-        // Non-Tauri test environments may not expose event listeners.
+      } catch (err) {
+        console.warn("Failed to subscribe to Caliber runtime events:", err);
       }
     };
 

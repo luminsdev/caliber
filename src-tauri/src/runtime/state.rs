@@ -101,15 +101,24 @@ impl AppRuntime {
         };
 
         let updated_config = {
+            let mut next = self
+                .config
+                .read()
+                .map_err(|_| AppError::internal(ErrorCode::Internal, "Config lock poisoned"))?
+                .clone();
+            next.modules.set_enabled(module, enabled);
+            next
+        };
+
+        self.config_store.save(&updated_config)?;
+
+        {
             let mut guard = self
                 .config
                 .write()
                 .map_err(|_| AppError::internal(ErrorCode::Internal, "Config lock poisoned"))?;
-            guard.modules.set_enabled(module, enabled);
-            guard.clone()
-        };
-
-        self.config_store.save(&updated_config)?;
+            *guard = updated_config;
+        }
         self.context.event_bus.publish(CoreEvent::ConfigUpdated);
 
         let entry = AuditEntry::new(
@@ -144,16 +153,25 @@ impl AppRuntime {
         start_minimized: bool,
     ) -> Result<AppConfig, AppError> {
         let updated_config = {
+            let mut next = self
+                .config
+                .read()
+                .map_err(|_| AppError::internal(ErrorCode::Internal, "Config lock poisoned"))?
+                .clone();
+            next.theme = theme;
+            next.start_minimized = start_minimized;
+            next
+        };
+
+        self.config_store.save(&updated_config)?;
+
+        {
             let mut guard = self
                 .config
                 .write()
                 .map_err(|_| AppError::internal(ErrorCode::Internal, "Config lock poisoned"))?;
-            guard.theme = theme;
-            guard.start_minimized = start_minimized;
-            guard.clone()
-        };
-
-        self.config_store.save(&updated_config)?;
+            *guard = updated_config.clone();
+        }
         self.context.event_bus.publish(CoreEvent::ConfigUpdated);
 
         let entry = AuditEntry::new(
