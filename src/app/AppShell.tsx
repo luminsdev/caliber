@@ -155,6 +155,7 @@ export function AppShell() {
   const [actionError, setActionError] = useState<AppError | null>(null);
   const [busyModule, setBusyModule] = useState<ModuleId | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [savingHotkey, setSavingHotkey] = useState(false);
 
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
   const [loadingAudit, setLoadingAudit] = useState(false);
@@ -339,6 +340,27 @@ export function AppShell() {
           },
         );
         unlisteners.push(unlistenAudit);
+
+        const unlistenConfig = await events.configUpdatedEvent.listen(
+          (event) => {
+            if (!activeListener) return;
+            setBootstrap((prev) =>
+              prev ? { ...prev, config: event.payload.config } : prev,
+            );
+          },
+        );
+        unlisteners.push(unlistenConfig);
+
+        const unlistenNavigate = await events.mainNavigateEvent.listen(
+          (event) => {
+            if (!activeListener) return;
+            const target = event.payload.section;
+            if (NAV_ITEMS.some((item) => item.id === target)) {
+              setActive(target as NavSection);
+            }
+          },
+        );
+        unlisteners.push(unlistenNavigate);
       } catch (err) {
         console.warn("Failed to subscribe to Caliber runtime events:", err);
       }
@@ -404,6 +426,35 @@ export function AppShell() {
     }
   };
 
+  const handleUpdatePaletteShortcut = async (shortcut: string) => {
+    setSavingHotkey(true);
+    setActionError(null);
+    const result = await commands.updatePaletteShortcut(shortcut);
+    if (result.status === "ok") {
+      setBootstrap((prev) =>
+        prev
+          ? {
+              ...prev,
+              hotkeyStatus: result.data,
+              config: {
+                ...prev.config,
+                paletteShortcut:
+                  result.data.state === "registered"
+                    ? result.data.shortcut
+                    : result.data.state === "disabled"
+                      ? ""
+                      : prev.config.paletteShortcut,
+              },
+            }
+          : prev,
+      );
+      void loadAuditEntries();
+    } else {
+      setActionError(result.error);
+    }
+    setSavingHotkey(false);
+  };
+
   const findModule = (id: ModuleId): ModuleStatus =>
     bootstrap?.modules.find((m) => m.id === id) ?? {
       id,
@@ -467,7 +518,9 @@ export function AppShell() {
             <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">Search commands, ports, power...</span>
           </span>
-          <Kbd className="shrink-0">Alt+Space</Kbd>
+          <Kbd className="shrink-0">
+            {bootstrap?.config.paletteShortcut?.trim() || "Ctrl+K"}
+          </Kbd>
         </button>
 
         {/* Right Controls: Mini Mode + Window Caption Controls */}
@@ -794,14 +847,19 @@ export function AppShell() {
               <SettingsView
                 config={bootstrap.config}
                 modules={bootstrap.modules}
+                hotkeyStatus={bootstrap.hotkeyStatus}
                 systemScheme={systemScheme}
                 busyModule={busyModule}
                 savingSettings={savingSettings}
+                savingHotkey={savingHotkey}
                 onToggleModule={(id, enabled) =>
                   void handleToggleModule(id, enabled)
                 }
                 onUpdateShellSettings={(theme, min) =>
                   void handleUpdateShellSettings(theme, min)
+                }
+                onUpdatePaletteShortcut={(shortcut) =>
+                  void handleUpdatePaletteShortcut(shortcut)
                 }
                 onToggleWindow={(label) => void handleToggleWindow(label)}
               />

@@ -1,6 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { X } from "lucide-react";
-import { commands } from "@/shared/ipc";
+import { commands, events, type ThemeMode } from "@/shared/ipc";
+import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { StatusDot } from "@/shared/ui/StatusDot";
 
 const METRIC_SLOTS = [
@@ -11,11 +12,45 @@ const METRIC_SLOTS = [
 ] as const;
 
 export function MiniShell() {
+  const [theme, setTheme] = useState<ThemeMode>("dark");
+  useThemeSync(theme);
+
   useEffect(() => {
     document.title = "Caliber Mini";
     document.documentElement.classList.add("window-transparent");
     document.body.classList.add("window-transparent");
+
+    let active = true;
+    const hydrate = async () => {
+      const boot = await commands.getAppBootstrap();
+      if (active && boot.status === "ok") {
+        setTheme(boot.data.config.theme);
+      }
+    };
+    void hydrate();
+
+    let unlisten: (() => void) | null = null;
+    const subscribe = async () => {
+      try {
+        const stop = await events.configUpdatedEvent.listen((evt) => {
+          if (active) {
+            setTheme(evt.payload.config.theme);
+          }
+        });
+        if (!active) {
+          stop();
+        } else {
+          unlisten = stop;
+        }
+      } catch (err) {
+        console.warn("Failed to subscribe to Mini theme sync:", err);
+      }
+    };
+    void subscribe();
+
     return () => {
+      active = false;
+      unlisten?.();
       document.documentElement.classList.remove("window-transparent");
       document.body.classList.remove("window-transparent");
     };

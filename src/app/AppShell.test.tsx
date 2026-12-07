@@ -6,6 +6,7 @@ const mockCommands = vi.hoisted(() => ({
   getAppBootstrap: vi.fn(),
   setModuleEnabled: vi.fn(),
   updateShellSettings: vi.fn(),
+  updatePaletteShortcut: vi.fn(),
   listAuditEntries: vi.fn(),
   toggleWindow: vi.fn(),
 }));
@@ -13,6 +14,8 @@ const mockCommands = vi.hoisted(() => ({
 const mockEvents = vi.hoisted(() => ({
   moduleHealthEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   auditLogUpdatedEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  configUpdatedEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  mainNavigateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -25,14 +28,25 @@ import { AppShell } from "./AppShell";
 const baseBootstrap: AppBootstrap = {
   appVersion: "0.1.0",
   config: {
-    schemaVersion: 1,
+    schemaVersion: 2,
     theme: "dark",
     startMinimized: false,
+    paletteShortcut: "Alt+Space",
     modules: {
       monitor: true,
       power: true,
       processes: true,
       hygiene: true,
+    },
+    power: {
+      keepDisplayOn: true,
+      smartIdle: {
+        enabled: false,
+        idleMinutes: 15,
+        maxCpuPercent: 10,
+        maxNetKbps: 50,
+        action: "display_off",
+      },
     },
   },
   configNotice: {
@@ -51,7 +65,7 @@ const baseBootstrap: AppBootstrap = {
       id: "power",
       name: "Power",
       enabled: true,
-      health: { state: "degraded", reason: "Scheduled for M1" },
+      health: { state: "running" },
     },
     {
       id: "processes",
@@ -66,6 +80,7 @@ const baseBootstrap: AppBootstrap = {
       health: { state: "disabled" },
     },
   ],
+  hotkeyStatus: { state: "registered", shortcut: "Alt+Space" },
 };
 
 describe("AppShell", () => {
@@ -194,6 +209,17 @@ describe("AppShell", () => {
       expect(mockCommands.updateShellSettings).toHaveBeenCalledWith(
         "light",
         false,
+      );
+    });
+
+    mockCommands.updatePaletteShortcut.mockResolvedValueOnce({
+      status: "ok",
+      data: { state: "registered", shortcut: "Ctrl+Alt+Space" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Ctrl+Alt+Space" }));
+    await waitFor(() => {
+      expect(mockCommands.updatePaletteShortcut).toHaveBeenCalledWith(
+        "Ctrl+Alt+Space",
       );
     });
   });

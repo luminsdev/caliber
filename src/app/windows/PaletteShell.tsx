@@ -1,109 +1,82 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  AlertCircle,
   AppWindow,
+  Coffee,
   CornerDownLeft,
   Cpu,
+  Moon,
+  Palette,
   PictureInPicture2,
   Search,
   Sparkles,
   X,
   Zap,
 } from "lucide-react";
-import { commands } from "@/shared/ipc";
+import {
+  commands,
+  events,
+  type AppConfig,
+  type AppError,
+  type PowerSnapshot,
+} from "@/shared/ipc";
+import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { cn } from "@/shared/ui/cn";
 import { Kbd } from "@/shared/ui/Kbd";
+import {
+  buildPaletteCommands,
+  type PaletteCommandItem,
+  type PaletteIconKind,
+} from "../palette/commandParser";
 
-interface PaletteItem {
-  id: string;
-  label: string;
-  description: string;
-  group: "Actions" | "Upcoming";
-  shortcut?: string;
-  badge?: string;
-  icon: typeof Zap;
-  disabled?: boolean;
-  run?: () => Promise<void>;
+function iconFor(kind: PaletteIconKind) {
+  switch (kind) {
+    case "awake":
+      return Coffee;
+    case "power":
+      return Zap;
+    case "idle":
+      return Moon;
+    case "mini":
+      return PictureInPicture2;
+    case "window":
+      return AppWindow;
+    case "theme":
+      return Palette;
+    case "processes":
+      return Cpu;
+    case "hygiene":
+      return Sparkles;
+  }
 }
-
-const PALETTE_ITEMS: readonly PaletteItem[] = [
-  {
-    id: "toggle-mini",
-    label: "Toggle Mini Mode",
-    description: "Show or hide the always-on-top compact telemetry overlay",
-    group: "Actions",
-    icon: PictureInPicture2,
-    run: async () => {
-      await commands.toggleWindow("mini");
-      await commands.toggleWindow("palette");
-    },
-  },
-  {
-    id: "focus-main",
-    label: "Toggle Main Workbench",
-    description: "Show or hide the primary Caliber desktop window",
-    group: "Actions",
-    icon: AppWindow,
-    run: async () => {
-      await commands.toggleWindow("main");
-      await commands.toggleWindow("palette");
-    },
-  },
-  {
-    id: "awake-2h",
-    label: "awake 2h",
-    description: "Keep Windows awake for 2 hours via SetThreadExecutionState",
-    group: "Upcoming",
-    badge: "M1",
-    icon: Zap,
-    disabled: true,
-  },
-  {
-    id: "power-high",
-    label: "power high",
-    description: "Switch active Windows Power Plan to High Performance",
-    group: "Upcoming",
-    badge: "M1",
-    icon: Zap,
-    disabled: true,
-  },
-  {
-    id: "port-3000",
-    label: "port 3000",
-    description: "Inspect TCP/UDP owner of port 3000 with guarded termination",
-    group: "Upcoming",
-    badge: "M2",
-    icon: Cpu,
-    disabled: true,
-  },
-  {
-    id: "clean-caches",
-    label: "clean cargo",
-    description: "Run dry-run preview on safe local developer cache targets",
-    group: "Upcoming",
-    badge: "M2",
-    icon: Sparkles,
-    disabled: true,
-  },
-];
 
 export function PaletteShell() {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
-
-  const normalized = query.trim().toLowerCase();
-  const filtered = PALETTE_ITEMS.filter(
-    (item) =>
-      !normalized ||
-      item.label.toLowerCase().includes(normalized) ||
-      item.description.toLowerCase().includes(normalized),
+  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [powerSnapshot, setPowerSnapshot] = useState<PowerSnapshot | null>(
+    null,
   );
+  const [executing, setExecuting] = useState(false);
+  const [feedback, setFeedback] = useState<string | null>(null);
+  const [error, setError] = useState<AppError | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const clampedIndex =
-    filtered.length === 0 ? 0 : Math.min(selectedIndex, filtered.length - 1);
+  useThemeSync(config?.theme ?? "dark");
 
-  const executeItem = (item: PaletteItem | undefined) => {
-    if (!item || item.disabled || !item.run) return;
-    void item.run();
+  const reloadPaletteContext = async () => {
+    const boot = await commands.getAppBootstrap();
+    if (boot.status === "ok") {
+      setConfig(boot.data.config);
+      if (boot.data.config.modules.power) {
+        const power = await commands.getPowerState();
+        if (power.status === "ok") {
+          setPowerSnapshot(power.data);
+        }
+      } else {
+        setPowerSnapshot(null);
+      }
+    }
   };
 
   useEffect(() => {
@@ -111,11 +84,179 @@ export function PaletteShell() {
     document.documentElement.classList.add("window-transparent");
     document.body.classList.add("window-transparent");
 
+    let active = true;
+    const unlisteners: Array<() => void> = [];
+
+    const hydrate = async () => {
+      const boot = await commands.getAppBootstrap();
+      if (!active || boot.status !== "ok") return;
+      setConfig(boot.data.config);
+      if (boot.data.config.modules.power) {
+        const power = await commands.getPowerState();
+        if (active && power.status === "ok") {
+          setPowerSnapshot(power.data);
+        }
+      } else {
+        setPowerSnapshot(null);
+      }
+    };
+    void hydrate();
+
+    const subscribe = async () => {
+      try {
+        const uOpened = await events.paletteOpenedEvent.listen(() => {
+          if (!active) return;
+          setQuery("");
+          setSelectedIndex(0);
+          setError(null);
+          setFeedback(null);
+          void hydrate();
+          queueMicrotask(() => {
+            inputRef.current?.focus();
+            inputRef.current?.select();
+          });
+        });
+        unlisteners.push(uOpened);
+
+        const uConfig = await events.configUpdatedEvent.listen((evt) => {
+          if (!active) return;
+          setConfig(evt.payload.config);
+        });
+        unlisteners.push(uConfig);
+
+        const uPower = await events.powerStateEvent.listen((evt) => {
+          if (!active) return;
+          setPowerSnapshot(evt.payload.snapshot);
+        });
+        unlisteners.push(uPower);
+      } catch (err) {
+        console.warn("Failed to subscribe to Palette runtime events:", err);
+      }
+    };
+
+    void subscribe();
+
     return () => {
+      active = false;
+      for (const unlisten of unlisteners) {
+        unlisten();
+      }
       document.documentElement.classList.remove("window-transparent");
       document.body.classList.remove("window-transparent");
     };
   }, []);
+
+  const powerEnabled = config?.modules.power ?? true;
+  const filtered = buildPaletteCommands(query, {
+    powerEnabled,
+    powerSnapshot,
+  });
+
+  const clampedIndex =
+    filtered.length === 0 ? 0 : Math.min(selectedIndex, filtered.length - 1);
+
+  const runItem = async (item: PaletteCommandItem | undefined) => {
+    if (!item || item.disabled || !item.action || executing) return;
+
+    setExecuting(true);
+    setError(null);
+    setFeedback(null);
+
+    try {
+      const action = item.action;
+      let hideAfter = true;
+
+      if (action.type === "awake_start") {
+        const keepDisplay = config?.power.keepDisplayOn ?? true;
+        const res = await commands.startKeepAwake(
+          action.durationMinutes,
+          keepDisplay,
+        );
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+        setPowerSnapshot(res.data);
+      } else if (action.type === "awake_stop") {
+        const res = await commands.stopKeepAwake();
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+        setPowerSnapshot(res.data);
+      } else if (action.type === "power_plan") {
+        const res = await commands.switchPowerPlan(action.guid);
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+        setPowerSnapshot(res.data);
+      } else if (action.type === "smart_idle_toggle") {
+        const base = powerSnapshot?.smartIdle.config ??
+          config?.power.smartIdle ?? {
+            enabled: false,
+            idleMinutes: 15,
+            maxCpuPercent: 10,
+            maxNetKbps: 50,
+            action: "display_off" as const,
+          };
+        const res = await commands.updateSmartIdle({
+          ...base,
+          enabled: action.enabled,
+        });
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+        setPowerSnapshot(res.data);
+      } else if (action.type === "smart_idle_dry_run") {
+        hideAfter = false;
+        const res = await commands.runSmartIdleDryRun();
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+        setFeedback(res.data.summary);
+      } else if (action.type === "enable_power") {
+        hideAfter = false;
+        const res = await commands.setModuleEnabled("power", true);
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+        await reloadPaletteContext();
+        setFeedback("Power module enabled.");
+      } else if (action.type === "toggle_window") {
+        const res = await commands.toggleWindow(action.label);
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+      } else if (action.type === "navigate") {
+        const res = await commands.navigateMainView(action.section);
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+      } else if (action.type === "set_theme") {
+        const res = await commands.updateShellSettings(
+          action.theme,
+          config?.startMinimized ?? false,
+        );
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+        setConfig(res.data);
+      }
+
+      if (hideAfter) {
+        await commands.toggleWindow("palette");
+      }
+    } finally {
+      setExecuting(false);
+    }
+  };
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "Escape") {
@@ -141,9 +282,11 @@ export function PaletteShell() {
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      executeItem(filtered[clampedIndex]);
+      void runItem(filtered[clampedIndex]);
     }
   };
+
+  const shortcutLabel = config?.paletteShortcut?.trim() || "Ctrl+K";
 
   return (
     <div className="h-full w-full p-1.5" onKeyDown={handleKeyDown}>
@@ -158,6 +301,7 @@ export function PaletteShell() {
             Command Palette query
           </label>
           <input
+            ref={inputRef}
             id="palette-input"
             type="text"
             autoFocus
@@ -165,8 +309,9 @@ export function PaletteShell() {
             onChange={(event) => {
               setQuery(event.target.value);
               setSelectedIndex(0);
+              setError(null);
             }}
-            placeholder="Type a command (e.g. awake 2h, power high, port 3000)..."
+            placeholder="Type a command (e.g. awake 2h, power high, idle test, open settings)..."
             className="w-full bg-transparent text-[0.875rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]"
           />
           <button
@@ -179,6 +324,44 @@ export function PaletteShell() {
           </button>
         </div>
 
+        {/* Inline Error or Dry-Run Feedback */}
+        {error ? (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-danger)_30%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2 text-xs text-[var(--signal-danger)]"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              <AlertCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                {error.message} <code className="font-mono">({error.code})</code>
+              </span>
+            </span>
+            <button
+              type="button"
+              aria-label="Dismiss palette error"
+              onClick={() => setError(null)}
+              className="cursor-pointer rounded p-0.5 hover:bg-[var(--surface)]/50"
+            >
+              <X aria-hidden="true" className="h-3 w-3" />
+            </button>
+          </div>
+        ) : feedback ? (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-info)_30%,transparent)] bg-[var(--signal-info-soft)] px-4 py-2 text-xs text-[var(--ink-primary)]"
+          >
+            <span className="min-w-0 truncate">{feedback}</span>
+            <button
+              type="button"
+              aria-label="Dismiss feedback"
+              onClick={() => setFeedback(null)}
+              className="cursor-pointer rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+            >
+              <X aria-hidden="true" className="h-3 w-3" />
+            </button>
+          </div>
+        ) : null}
+
         {/* Filtered Command Results */}
         <div className="caliber-scroll flex-1 p-2">
           {filtered.length === 0 ? (
@@ -187,22 +370,24 @@ export function PaletteShell() {
                 No matching commands
               </p>
               <p className="text-xs text-[var(--ink-muted)]">
-                Global hotkey (<Kbd>Alt+Space</Kbd>) and module routing expand in
-                Milestone 1.
+                Try <code className="font-mono">awake 45m</code>,{" "}
+                <code className="font-mono">power balanced</code>,{" "}
+                <code className="font-mono">idle test</code>, or{" "}
+                <code className="font-mono">open settings</code>.
               </p>
             </div>
           ) : (
             <ul role="listbox" aria-label="Commands" className="space-y-0.5">
               {filtered.map((item, index) => {
-                const Icon = item.icon;
+                const Icon = iconFor(item.icon);
                 const isSelected = index === clampedIndex;
                 return (
                   <li key={item.id} role="option" aria-selected={isSelected}>
                     <button
                       type="button"
-                      disabled={item.disabled}
+                      disabled={item.disabled || executing}
                       onMouseEnter={() => setSelectedIndex(index)}
-                      onClick={() => executeItem(item)}
+                      onClick={() => void runItem(item)}
                       className={cn(
                         "flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors duration-100",
                         item.disabled
@@ -232,7 +417,7 @@ export function PaletteShell() {
                           <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[var(--ink-muted)]">
                             {item.badge}
                           </span>
-                        ) : isSelected ? (
+                        ) : isSelected && !item.disabled ? (
                           <CornerDownLeft
                             aria-hidden="true"
                             className="h-3.5 w-3.5 text-[var(--ink-muted)]"
@@ -260,7 +445,9 @@ export function PaletteShell() {
               <Kbd>Esc</Kbd> Dismiss
             </span>
           </div>
-          <span className="font-mono text-[0.6875rem]">Caliber Palette</span>
+          <span className="inline-flex items-center gap-1.5">
+            <Kbd>{shortcutLabel}</Kbd>
+          </span>
         </footer>
       </main>
     </div>
