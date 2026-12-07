@@ -1,0 +1,24 @@
+# Architecture Decision Records
+
+This directory tracks significant architectural decisions for **Caliber**.
+
+## Index
+
+| ADR | Title | Status | Date |
+| :--- | :--- | :--- | :--- |
+| [0001](0001-modular-workbench-architecture.md) | Rebrand and Rebuild as a Modular Windows System Workbench | Accepted | 2026-12-07 |
+
+## Creating a New ADR
+
+1. Copy [template.md](template.md) to `NNNN-short-kebab-title.md`.
+2. Fill in context, drivers, balanced options, decision, consequences, and security/reversibility notes.
+3. Review before implementing irreversible structural changes.
+4. Update the index table above when the status changes.
+
+## Status Lifecycle
+
+- **Proposed**: Under review before implementation.
+- **Accepted**: Approved and active.
+- **Deprecated**: No longer applicable without a direct replacement.
+- **Superseded**: Replaced by a newer ADR (link the superseding ADR).
+- **Rejected**: Considered and declined (kept as historical context).
