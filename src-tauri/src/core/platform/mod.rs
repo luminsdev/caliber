@@ -1,8 +1,9 @@
 //! Exclusive boundary for OS-specific adapters and Win32 FFI.
 //!
-//! Milestone 0 keeps `#![forbid(unsafe_code)]` at crate root. When Win32 FFI
-//! is introduced in Milestones 1–3, all `unsafe` blocks must remain isolated
-//! inside this module with explicit `// SAFETY:` invariants.
+//! All `unsafe` blocks in Caliber must remain isolated inside submodules of
+//! `core/platform/` with explicit `// SAFETY:` invariants.
+
+pub mod power;
 
 use std::path::PathBuf;
 

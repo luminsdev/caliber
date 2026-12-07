@@ -1,8 +1,19 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, Manager, WindowEvent};
+use tauri_specta::Event;
 
 use crate::core::error::{AppError, ErrorCode};
+use crate::ipc::events::{MainNavigateEvent, PaletteOpenedEvent};
+
+const VALID_MAIN_SECTIONS: [&str; 6] = [
+    "monitor",
+    "power",
+    "processes",
+    "hygiene",
+    "audit",
+    "settings",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -30,6 +41,23 @@ pub fn show_and_focus_main(app: &AppHandle) {
     }
 }
 
+pub fn navigate_main_view(app: &AppHandle, section: &str) -> Result<(), AppError> {
+    let normalized = section.trim().to_ascii_lowercase();
+    if !VALID_MAIN_SECTIONS.contains(&normalized.as_str()) {
+        return Err(AppError::user(
+            ErrorCode::InvalidInput,
+            format!("Unknown navigation section '{section}'"),
+        ));
+    }
+
+    show_and_focus_main(app);
+    let _ = MainNavigateEvent {
+        section: normalized,
+    }
+    .emit(app);
+    Ok(())
+}
+
 pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppError> {
     let window = app.get_webview_window(label.as_str()).ok_or_else(|| {
         AppError::unavailable(format!("Window '{}' is not available", label.as_str()))
@@ -48,12 +76,25 @@ pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppErr
         })?;
         Ok(false)
     } else {
+        if label == WindowLabel::Palette {
+            let _ = window.center();
+        }
         let _ = window.unminimize();
         window.show().map_err(|err| {
             AppError::internal(ErrorCode::Internal, "Failed to show window")
                 .with_detail(err.to_string())
         })?;
         let _ = window.set_focus();
+
+        if label == WindowLabel::Palette {
+            let ms = u32::try_from(
+                chrono::Utc::now()
+                    .timestamp_millis()
+                    .rem_euclid(i64::from(u32::MAX)),
+            )
+            .unwrap_or(0);
+            let _ = PaletteOpenedEvent { opened_at_ms: ms }.emit(app);
+        }
         Ok(true)
     }
 }

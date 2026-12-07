@@ -11,8 +11,12 @@ pub enum ErrorCode {
     ConfigIo,
     AuditIo,
     ModuleNotFound,
+    ModuleDisabled,
     ModuleStartFailed,
     ModuleStopFailed,
+    ShortcutInvalid,
+    ShortcutConflict,
+    PowerApiFailed,
     PermissionDenied,
     Unavailable,
     Internal,
@@ -55,6 +59,13 @@ impl AppError {
 
     pub fn user(code: ErrorCode, message: impl Into<String>) -> Self {
         Self::new(code, ErrorCategory::User, message, true)
+    }
+
+    pub fn module_disabled(module_name: &str) -> Self {
+        Self::user(
+            ErrorCode::ModuleDisabled,
+            format!("{module_name} module is disabled. Enable it in Settings first."),
+        )
     }
 
     pub fn permission(message: impl Into<String>) -> Self {

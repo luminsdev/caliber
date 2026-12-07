@@ -1,4 +1,5 @@
 use tauri::{Manager, RunEvent};
+use tauri_plugin_global_shortcut::ShortcutState;
 use tauri_specta::Event;
 
 pub mod core;
@@ -8,11 +9,16 @@ pub mod runtime;
 
 use crate::core::event_bus::CoreEvent;
 use crate::core::platform::caliber_data_dir;
-use crate::ipc::events::{AuditLogUpdatedEvent, ModuleHealthEvent};
+use crate::ipc::events::{
+    AuditLogUpdatedEvent, ConfigUpdatedEvent, ModuleHealthEvent, PowerStateEvent,
+};
+use crate::runtime::hotkeys::register_initial_hotkey;
 use crate::runtime::logging::init_logging;
 use crate::runtime::state::AppRuntime;
 use crate::runtime::tray::setup_tray;
-use crate::runtime::windows::{WindowLabel, attach_window_handlers, show_and_focus_main};
+use crate::runtime::windows::{
+    WindowLabel, attach_window_handlers, show_and_focus_main, toggle_window,
+};
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = caliber_data_dir()?;
@@ -20,6 +26,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let app_runtime = AppRuntime::initialize(&data_dir)?;
     let event_bus = app_runtime.event_bus();
     let start_minimized = app_runtime.should_start_minimized();
+    let initial_shortcut = app_runtime.palette_shortcut();
 
     let specta_builder = ipc::build_specta_builder();
 
@@ -42,6 +49,17 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 show_and_focus_main(app_handle);
             },
         ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app_handle, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed
+                        && let Err(err) = toggle_window(app_handle, WindowLabel::Palette)
+                    {
+                        tracing::warn!(error = %err, "Failed to toggle Command Palette from global hotkey");
+                    }
+                })
+                .build(),
+        )
         .manage(app_runtime)
         .invoke_handler(specta_builder.invoke_handler())
         .setup(move |app| {
@@ -49,6 +67,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             specta_builder.mount_events(app);
             attach_window_handlers(&handle);
             setup_tray(&handle)?;
+
+            let hotkey_status = register_initial_hotkey(&handle, &initial_shortcut);
+            if let Some(runtime) = handle.try_state::<AppRuntime>() {
+                runtime.set_hotkey_status(hotkey_status);
+            }
 
             if start_minimized
                 && let Some(main_window) = handle.get_webview_window(WindowLabel::Main.as_str())
@@ -69,7 +92,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                             let evt = AuditLogUpdatedEvent { entry };
                             let _ = evt.emit(&bridge_handle);
                         }
-                        Ok(CoreEvent::ConfigUpdated) => {}
+                        Ok(CoreEvent::ConfigUpdated { config }) => {
+                            let evt = ConfigUpdatedEvent { config };
+                            let _ = evt.emit(&bridge_handle);
+                        }
+                        Ok(CoreEvent::PowerStateChanged) => {
+                            if let Some(runtime) = bridge_handle.try_state::<AppRuntime>()
+                                && let Some(snapshot) = runtime.cached_power_snapshot()
+                            {
+                                let evt = PowerStateEvent { snapshot };
+                                let _ = evt.emit(&bridge_handle);
+                            }
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                             tracing::warn!(skipped, "Frontend event bridge lagged behind EventBus");
                         }

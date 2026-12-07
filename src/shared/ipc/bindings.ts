@@ -11,12 +11,25 @@ export const commands = {
 	updateShellSettings: (theme: ThemeMode, startMinimized: boolean, options?: InvokeOptions) => typedError<AppConfig, AppError_Serialize>(__TAURI_INVOKE("update_shell_settings", { theme, startMinimized }, options)),
 	listAuditEntries: (limit: number, options?: InvokeOptions) => typedError<AuditEntry_Serialize[], AppError_Serialize>(__TAURI_INVOKE("list_audit_entries", { limit }, options)),
 	toggleWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<boolean, AppError_Serialize>(__TAURI_INVOKE("toggle_window", { label }, options)),
+	navigateMainView: (section: string, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("navigate_main_view", { section }, options)),
+	updatePaletteShortcut: (shortcut: string, options?: InvokeOptions) => typedError<HotkeyStatus, AppError_Serialize>(__TAURI_INVOKE("update_palette_shortcut", { shortcut }, options)),
+	getPowerState: (options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("get_power_state", undefined, options)),
+	startKeepAwake: (durationMinutes: number | null, keepDisplayOn: boolean, options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("start_keep_awake", { durationMinutes, keepDisplayOn }, options)),
+	stopKeepAwake: (options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("stop_keep_awake", undefined, options)),
+	switchPowerPlan: (planGuid: string, options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("switch_power_plan", { planGuid }, options)),
+	updateSmartIdle: (config: SmartIdleConfig, options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("update_smart_idle", { config }, options)),
+	cancelSmartIdleCountdown: (options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("cancel_smart_idle_countdown", undefined, options)),
+	runSmartIdleDryRun: (options?: InvokeOptions) => typedError<SmartIdleDryRunResult_Serialize, AppError_Serialize>(__TAURI_INVOKE("run_smart_idle_dry_run", undefined, options)),
 };
 
 /** Events */
 export const events = {
 	auditLogUpdatedEvent: makeEvent<AuditLogUpdatedEvent_Serialize, AuditLogUpdatedEvent_Deserialize>("audit-log-updated-event"),
+	configUpdatedEvent: makeEvent<ConfigUpdatedEvent, ConfigUpdatedEvent>("config-updated-event"),
+	mainNavigateEvent: makeEvent<MainNavigateEvent, MainNavigateEvent>("main-navigate-event"),
 	moduleHealthEvent: makeEvent<ModuleHealthEvent, ModuleHealthEvent>("module-health-event"),
+	paletteOpenedEvent: makeEvent<PaletteOpenedEvent, PaletteOpenedEvent>("palette-opened-event"),
+	powerStateEvent: makeEvent<PowerStateEvent_Serialize, PowerStateEvent_Deserialize>("power-state-event"),
 };
 
 /* Types */
@@ -27,6 +40,7 @@ export type AppBootstrap_Deserialize = {
 	config: AppConfig,
 	configNotice?: ConfigNotice_Deserialize | null,
 	modules: ModuleStatus[],
+	hotkeyStatus: HotkeyStatus,
 };
 
 export type AppBootstrap_Serialize = {
@@ -34,13 +48,16 @@ export type AppBootstrap_Serialize = {
 	config: AppConfig,
 	configNotice: ConfigNotice_Serialize | null,
 	modules: ModuleStatus[],
+	hotkeyStatus: HotkeyStatus,
 };
 
 export type AppConfig = {
 	schemaVersion: number,
 	theme: ThemeMode,
 	startMinimized: boolean,
+	paletteShortcut: string,
 	modules: ModulesConfig,
+	power: PowerConfig,
 };
 
 export type AppError = AppError_Serialize | AppError_Deserialize;
@@ -113,9 +130,41 @@ export type ConfigNotice_Serialize = {
 	backupPath: string | null,
 };
 
+export type ConfigUpdatedEvent = {
+	config: AppConfig,
+};
+
 export type ErrorCategory = "user" | "permission" | "unavailable" | "internal";
 
-export type ErrorCode = "invalid_input" | "config_corrupt" | "config_unsupported_version" | "config_io" | "audit_io" | "module_not_found" | "module_start_failed" | "module_stop_failed" | "permission_denied" | "unavailable" | "internal";
+export type ErrorCode = "invalid_input" | "config_corrupt" | "config_unsupported_version" | "config_io" | "audit_io" | "module_not_found" | "module_disabled" | "module_start_failed" | "module_stop_failed" | "shortcut_invalid" | "shortcut_conflict" | "power_api_failed" | "permission_denied" | "unavailable" | "internal";
+
+export type HotkeyStatus = { state: "registered"; shortcut: string } | { state: "conflict"; shortcut: string; reason: string } | { state: "disabled" };
+
+export type KeepAwakeMode = "off" | "indefinite" | "timed";
+
+export type KeepAwakeState = KeepAwakeState_Serialize | KeepAwakeState_Deserialize;
+
+export type KeepAwakeState_Deserialize = {
+	active: boolean,
+	mode: KeepAwakeMode,
+	keepDisplayOn: boolean,
+	durationMinutes?: number | null,
+	startedAt?: string | null,
+	expiresAt?: string | null,
+};
+
+export type KeepAwakeState_Serialize = {
+	active: boolean,
+	mode: KeepAwakeMode,
+	keepDisplayOn: boolean,
+	durationMinutes: number | null,
+	startedAt: string | null,
+	expiresAt: string | null,
+};
+
+export type MainNavigateEvent = {
+	section: string,
+};
 
 export type ModuleHealth = { state: "disabled" } | { state: "running" } | { state: "degraded"; reason: string } | { state: "error"; code: ErrorCode; message: string };
 
@@ -138,6 +187,116 @@ export type ModulesConfig = {
 	power: boolean,
 	processes: boolean,
 	hygiene: boolean,
+};
+
+export type PaletteOpenedEvent = {
+	openedAtMs: number,
+};
+
+export type PowerConfig = {
+	keepDisplayOn: boolean,
+	smartIdle: SmartIdleConfig,
+};
+
+export type PowerPlan = {
+	guid: string,
+	name: string,
+	kind: PowerPlanKind,
+	isActive: boolean,
+};
+
+export type PowerPlanKind = "balanced" | "high_performance" | "power_saver" | "ultimate_performance" | "custom";
+
+export type PowerSnapshot = PowerSnapshot_Serialize | PowerSnapshot_Deserialize;
+
+export type PowerSnapshot_Deserialize = {
+	keepAwake: KeepAwakeState_Deserialize,
+	plans: PowerPlan[],
+	activePlanGuid?: string | null,
+	previousPlanGuid?: string | null,
+	previousPlanName?: string | null,
+	modernStandbyLimited: boolean,
+	plansError?: string | null,
+	smartIdle: SmartIdleStatus_Deserialize,
+};
+
+export type PowerSnapshot_Serialize = {
+	keepAwake: KeepAwakeState_Serialize,
+	plans: PowerPlan[],
+	activePlanGuid: string | null,
+	previousPlanGuid: string | null,
+	previousPlanName: string | null,
+	modernStandbyLimited: boolean,
+	plansError: string | null,
+	smartIdle: SmartIdleStatus_Serialize,
+};
+
+export type PowerStateEvent = PowerStateEvent_Serialize | PowerStateEvent_Deserialize;
+
+export type PowerStateEvent_Deserialize = {
+	snapshot: PowerSnapshot_Deserialize,
+};
+
+export type PowerStateEvent_Serialize = {
+	snapshot: PowerSnapshot_Serialize,
+};
+
+export type SmartIdleAction = "display_off" | "sleep";
+
+export type SmartIdleConfig = {
+	enabled: boolean,
+	idleMinutes: number,
+	maxCpuPercent: number,
+	maxNetKbps: number,
+	action: SmartIdleAction,
+};
+
+export type SmartIdleDryRunResult = SmartIdleDryRunResult_Serialize | SmartIdleDryRunResult_Deserialize;
+
+export type SmartIdleDryRunResult_Deserialize = {
+	wouldTrigger: boolean,
+	keepAwakeInhibiting: boolean,
+	userIdleSeconds: number,
+	requiredIdleSeconds: number,
+	cpuPercent?: number | null,
+	maxCpuPercent: number,
+	netKbps?: number | null,
+	maxNetKbps: number,
+	action: SmartIdleAction,
+	summary: string,
+};
+
+export type SmartIdleDryRunResult_Serialize = {
+	wouldTrigger: boolean,
+	keepAwakeInhibiting: boolean,
+	userIdleSeconds: number,
+	requiredIdleSeconds: number,
+	cpuPercent: number | null,
+	maxCpuPercent: number,
+	netKbps: number | null,
+	maxNetKbps: number,
+	action: SmartIdleAction,
+	summary: string,
+};
+
+export type SmartIdlePhase = { state: "disabled" } | { state: "monitoring" } | { state: "paused_by_keep_awake" } | { state: "counting_down"; secondsRemaining: number } | { state: "triggered" };
+
+export type SmartIdleStatus = SmartIdleStatus_Serialize | SmartIdleStatus_Deserialize;
+
+export type SmartIdleStatus_Deserialize = {
+	config: SmartIdleConfig,
+	phase: SmartIdlePhase,
+	lastIdleSeconds?: number | null,
+	lastCpuPercent?: number | null,
+	lastNetKbps?: number | null,
+};
+
+export type SmartIdleStatus_Serialize = {
+	config: SmartIdleConfig,
+	phase: SmartIdlePhase,
+	lastIdleSeconds: number | null,
+	lastCpuPercent: number | null,
+	lastNetKbps: number | null,
 };
 
 export type ThemeMode = "dark" | "light" | "system";

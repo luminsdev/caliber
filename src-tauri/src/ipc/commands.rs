@@ -1,11 +1,16 @@
 use tauri::State;
 
 use crate::core::audit::AuditEntry;
-use crate::core::config::{AppConfig, ThemeMode};
-use crate::core::error::AppError;
+use crate::core::config::{AppConfig, SmartIdleConfig, ThemeMode};
+use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::{ModuleId, ModuleStatus};
+use crate::modules::power::types::{PowerSnapshot, SmartIdleDryRunResult};
+use crate::runtime::hotkeys::{HotkeyStatus, update_registered_hotkey};
 use crate::runtime::state::{AppBootstrap, AppRuntime};
-use crate::runtime::windows::{WindowLabel, toggle_window as runtime_toggle_window};
+use crate::runtime::windows::{
+    WindowLabel, navigate_main_view as runtime_navigate_main_view,
+    toggle_window as runtime_toggle_window,
+};
 
 #[tauri::command]
 #[specta::specta]
@@ -47,4 +52,136 @@ pub fn list_audit_entries(
 #[specta::specta]
 pub fn toggle_window(label: WindowLabel, app: tauri::AppHandle) -> Result<bool, AppError> {
     runtime_toggle_window(&app, label)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn navigate_main_view(section: String, app: tauri::AppHandle) -> Result<(), AppError> {
+    runtime_navigate_main_view(&app, &section)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn update_palette_shortcut(
+    shortcut: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppRuntime>,
+) -> Result<HotkeyStatus, AppError> {
+    let previous = state.palette_shortcut();
+    match update_registered_hotkey(&app, &previous, &shortcut) {
+        Ok((canonical, status)) => state.persist_palette_shortcut(&previous, canonical, status),
+        Err(err) => {
+            state.record_hotkey_failure(&shortcut, err.code);
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_power_state(state: State<'_, AppRuntime>) -> Result<PowerSnapshot, AppError> {
+    let power = state.power();
+    tauri::async_runtime::spawn_blocking(move || power.snapshot())
+        .await
+        .map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Power snapshot task failed")
+                .with_detail(err.to_string())
+        })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_keep_awake(
+    duration_minutes: Option<u32>,
+    keep_display_on: bool,
+    state: State<'_, AppRuntime>,
+) -> Result<PowerSnapshot, AppError> {
+    let power = state.power();
+    let snapshot = tauri::async_runtime::spawn_blocking(move || {
+        power.start_keep_awake(duration_minutes, keep_display_on)
+    })
+    .await
+    .map_err(|err| {
+        AppError::internal(ErrorCode::Internal, "Keep Awake start task failed")
+            .with_detail(err.to_string())
+    })??;
+
+    state.persist_keep_display_preference(keep_display_on)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_keep_awake(state: State<'_, AppRuntime>) -> Result<PowerSnapshot, AppError> {
+    let power = state.power();
+    tauri::async_runtime::spawn_blocking(move || power.stop_keep_awake())
+        .await
+        .map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Keep Awake stop task failed")
+                .with_detail(err.to_string())
+        })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn switch_power_plan(
+    plan_guid: String,
+    state: State<'_, AppRuntime>,
+) -> Result<PowerSnapshot, AppError> {
+    let power = state.power();
+    tauri::async_runtime::spawn_blocking(move || power.switch_power_plan(&plan_guid))
+        .await
+        .map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Power Plan switch task failed")
+                .with_detail(err.to_string())
+        })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_smart_idle(
+    config: SmartIdleConfig,
+    state: State<'_, AppRuntime>,
+) -> Result<PowerSnapshot, AppError> {
+    let sanitized = config.sanitized();
+    let power = state.power();
+    let cfg_for_module = sanitized.clone();
+    let snapshot =
+        tauri::async_runtime::spawn_blocking(move || power.update_smart_idle(cfg_for_module))
+            .await
+            .map_err(|err| {
+                AppError::internal(ErrorCode::Internal, "Smart Idle update task failed")
+                    .with_detail(err.to_string())
+            })??;
+
+    let _ = state.persist_smart_idle_config(sanitized)?;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_smart_idle_countdown(
+    state: State<'_, AppRuntime>,
+) -> Result<PowerSnapshot, AppError> {
+    let power = state.power();
+    tauri::async_runtime::spawn_blocking(move || power.cancel_smart_idle_countdown())
+        .await
+        .map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Smart Idle cancel task failed")
+                .with_detail(err.to_string())
+        })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn run_smart_idle_dry_run(
+    state: State<'_, AppRuntime>,
+) -> Result<SmartIdleDryRunResult, AppError> {
+    let power = state.power();
+    tauri::async_runtime::spawn_blocking(move || power.run_smart_idle_dry_run())
+        .await
+        .map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Smart Idle dry-run task failed")
+                .with_detail(err.to_string())
+        })?
 }

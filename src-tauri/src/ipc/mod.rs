@@ -15,10 +15,23 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::update_shell_settings,
             commands::list_audit_entries,
             commands::toggle_window,
+            commands::navigate_main_view,
+            commands::update_palette_shortcut,
+            commands::get_power_state,
+            commands::start_keep_awake,
+            commands::stop_keep_awake,
+            commands::switch_power_plan,
+            commands::update_smart_idle,
+            commands::cancel_smart_idle_countdown,
+            commands::run_smart_idle_dry_run,
         ])
         .events(collect_events![
             events::ModuleHealthEvent,
             events::AuditLogUpdatedEvent,
+            events::ConfigUpdatedEvent,
+            events::PowerStateEvent,
+            events::PaletteOpenedEvent,
+            events::MainNavigateEvent,
         ])
 }
 

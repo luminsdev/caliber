@@ -10,7 +10,8 @@ use specta::Type;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::ModuleId;
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 1;
+pub const CONFIG_SCHEMA_VERSION: u32 = 2;
+pub const DEFAULT_PALETTE_SHORTCUT: &str = "Alt+Space";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
 #[serde(rename_all = "snake_case")]
@@ -19,6 +20,64 @@ pub enum ThemeMode {
     Dark,
     Light,
     System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartIdleAction {
+    #[default]
+    DisplayOff,
+    Sleep,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SmartIdleConfig {
+    pub enabled: bool,
+    pub idle_minutes: u32,
+    pub max_cpu_percent: u8,
+    pub max_net_kbps: u32,
+    pub action: SmartIdleAction,
+}
+
+impl Default for SmartIdleConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            idle_minutes: 15,
+            max_cpu_percent: 10,
+            max_net_kbps: 50,
+            action: SmartIdleAction::DisplayOff,
+        }
+    }
+}
+
+impl SmartIdleConfig {
+    pub fn sanitized(&self) -> Self {
+        Self {
+            enabled: self.enabled,
+            idle_minutes: self.idle_minutes.clamp(1, 240),
+            max_cpu_percent: self.max_cpu_percent.clamp(1, 90),
+            max_net_kbps: self.max_net_kbps.min(100_000),
+            action: self.action,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerConfig {
+    pub keep_display_on: bool,
+    pub smart_idle: SmartIdleConfig,
+}
+
+impl Default for PowerConfig {
+    fn default() -> Self {
+        Self {
+            keep_display_on: true,
+            smart_idle: SmartIdleConfig::default(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -67,7 +126,9 @@ pub struct AppConfig {
     pub schema_version: u32,
     pub theme: ThemeMode,
     pub start_minimized: bool,
+    pub palette_shortcut: String,
     pub modules: ModulesConfig,
+    pub power: PowerConfig,
 }
 
 impl Default for AppConfig {
@@ -76,7 +137,9 @@ impl Default for AppConfig {
             schema_version: CONFIG_SCHEMA_VERSION,
             theme: ThemeMode::Dark,
             start_minimized: false,
+            palette_shortcut: DEFAULT_PALETTE_SHORTCUT.to_string(),
             modules: ModulesConfig::default(),
+            power: PowerConfig::default(),
         }
     }
 }
@@ -256,13 +319,46 @@ fn temp_config_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{name}.tmp"))
 }
 
-fn migrate_value(value: Value, from_version: u32) -> Result<Value, AppError> {
-    match from_version {
-        CONFIG_SCHEMA_VERSION => Ok(value),
-        other => Err(AppError::user(
+fn migrate_value(mut value: Value, from_version: u32) -> Result<Value, AppError> {
+    let mut current = from_version;
+
+    while current < CONFIG_SCHEMA_VERSION {
+        match current {
+            1 => {
+                if let Some(obj) = value.as_object_mut() {
+                    obj.entry("paletteShortcut".to_string())
+                        .or_insert_with(|| Value::String(DEFAULT_PALETTE_SHORTCUT.to_string()));
+                    if !obj.contains_key("power") {
+                        let default_power =
+                            serde_json::to_value(PowerConfig::default()).map_err(|err| {
+                                AppError::internal(
+                                    ErrorCode::ConfigIo,
+                                    "Failed to serialize default power config during migration",
+                                )
+                                .with_detail(err.to_string())
+                            })?;
+                        obj.insert("power".to_string(), default_power);
+                    }
+                    obj.insert("schemaVersion".to_string(), Value::from(2_u32));
+                }
+                current = 2;
+            }
+            other => {
+                return Err(AppError::user(
+                    ErrorCode::ConfigUnsupportedVersion,
+                    format!("Unsupported configuration schema version {other}"),
+                ));
+            }
+        }
+    }
+
+    if current == CONFIG_SCHEMA_VERSION {
+        Ok(value)
+    } else {
+        Err(AppError::user(
             ErrorCode::ConfigUnsupportedVersion,
-            format!("Unsupported configuration schema version {other}"),
-        )),
+            format!("Unsupported configuration schema version {from_version}"),
+        ))
     }
 }
 
@@ -342,5 +438,57 @@ mod tests {
 
         assert_eq!(err.code, ErrorCode::ConfigUnsupportedVersion);
         assert_eq!(fs::read_to_string(&path).unwrap(), future_json);
+    }
+
+    #[test]
+    fn migrates_v1_config_fixture_to_v2_preserving_user_values() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let v1_json = r#"{
+            "schemaVersion": 1,
+            "theme": "light",
+            "startMinimized": true,
+            "modules": {
+                "monitor": false,
+                "power": true,
+                "processes": true,
+                "hygiene": false
+            }
+        }"#;
+        fs::write(&path, v1_json).unwrap();
+
+        let store = ConfigStore::new(path.clone());
+        let loaded = store.load_or_init().unwrap();
+
+        assert!(loaded.notice.is_none());
+        assert_eq!(loaded.config.schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(loaded.config.theme, ThemeMode::Light);
+        assert!(loaded.config.start_minimized);
+        assert_eq!(loaded.config.palette_shortcut, DEFAULT_PALETTE_SHORTCUT);
+        assert!(!loaded.config.modules.monitor);
+        assert!(loaded.config.modules.power);
+        assert!(!loaded.config.modules.hygiene);
+        assert_eq!(loaded.config.power, PowerConfig::default());
+
+        // Persisted file is now schemaVersion 2
+        let reloaded = store.load_or_init().unwrap();
+        assert_eq!(reloaded.config, loaded.config);
+    }
+
+    #[test]
+    fn smart_idle_config_sanitizes_out_of_range_bounds() {
+        let clamped = SmartIdleConfig {
+            enabled: true,
+            idle_minutes: 0,
+            max_cpu_percent: 120,
+            max_net_kbps: 999_999,
+            action: SmartIdleAction::Sleep,
+        }
+        .sanitized();
+
+        assert_eq!(clamped.idle_minutes, 1);
+        assert_eq!(clamped.max_cpu_percent, 90);
+        assert_eq!(clamped.max_net_kbps, 100_000);
+        assert_eq!(clamped.action, SmartIdleAction::Sleep);
     }
 }

@@ -3,6 +3,7 @@ use specta::Type;
 use tokio::sync::broadcast;
 
 use crate::core::audit::AuditEntry;
+use crate::core::config::AppConfig;
 use crate::core::module::{ModuleHealth, ModuleId};
 
 pub const DEFAULT_EVENT_BUS_CAPACITY: usize = 64;
@@ -14,10 +15,13 @@ pub enum CoreEvent {
         module: ModuleId,
         health: ModuleHealth,
     },
-    ConfigUpdated,
+    ConfigUpdated {
+        config: AppConfig,
+    },
     AuditEntryRecorded {
         entry: AuditEntry,
     },
+    PowerStateChanged,
 }
 
 #[derive(Clone)]
@@ -57,8 +61,14 @@ mod tests {
         let bus = EventBus::new(4);
         let mut rx = bus.subscribe();
 
-        bus.publish(CoreEvent::ConfigUpdated);
-        assert_eq!(rx.try_recv().unwrap(), CoreEvent::ConfigUpdated);
+        let cfg = AppConfig::default();
+        bus.publish(CoreEvent::ConfigUpdated {
+            config: cfg.clone(),
+        });
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            CoreEvent::ConfigUpdated { config: cfg }
+        );
     }
 
     #[test]
@@ -66,7 +76,9 @@ mod tests {
         let bus = EventBus::new(2);
         let mut rx = bus.subscribe();
 
-        bus.publish(CoreEvent::ConfigUpdated);
+        bus.publish(CoreEvent::ConfigUpdated {
+            config: AppConfig::default(),
+        });
         bus.publish(CoreEvent::ModuleHealthChanged {
             module: ModuleId::Power,
             health: ModuleHealth::Running,
