@@ -1,3 +1,11 @@
+import {
+  Activity,
+  Command,
+  Cpu,
+  PictureInPicture2,
+  Sparkles,
+  Zap,
+} from "lucide-react";
 import type {
   AppConfig,
   ModuleId,
@@ -5,6 +13,13 @@ import type {
   ThemeMode,
   WindowLabel,
 } from "@/shared/ipc";
+import { Kbd } from "@/shared/ui/Kbd";
+import {
+  SegmentedControl,
+  type SegmentedOption,
+} from "@/shared/ui/SegmentedControl";
+import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
+import { Switch } from "@/shared/ui/Switch";
 
 export interface SettingsViewProps {
   config: AppConfig;
@@ -17,11 +32,41 @@ export interface SettingsViewProps {
   onToggleWindow: (label: WindowLabel) => void;
 }
 
-const THEME_OPTIONS: { value: ThemeMode; label: string }[] = [
-  { value: "dark", label: "Dark (Cosmos)" },
-  { value: "light", label: "Light (Frost)" },
-  { value: "system", label: "System" },
-];
+const MODULE_META: Record<
+  ModuleId,
+  { description: string; icon: typeof Activity }
+> = {
+  monitor: {
+    description:
+      "Hardware telemetry, HWiNFO64 sensors, FPS sidecar, and Mini Mode",
+    icon: Activity,
+  },
+  power: {
+    description: "Keep Awake locks, Windows Power Plans, and Smart Idle",
+    icon: Zap,
+  },
+  processes: {
+    description: "Process explorer and TCP/UDP Port Finder & Killer",
+    icon: Cpu,
+  },
+  hygiene: {
+    description: "Dry-run cache cleanup (Recycle Bin) and Startup Manager",
+    icon: Sparkles,
+  },
+};
+
+function resolveHealth(mod: ModuleStatus): { tone: HealthTone; label: string } {
+  if (!mod.enabled || mod.health.state === "disabled") {
+    return { tone: "disabled", label: "Disabled · Zero Cost" };
+  }
+  if (mod.health.state === "running") {
+    return { tone: "running", label: "Running" };
+  }
+  if (mod.health.state === "degraded") {
+    return { tone: "degraded", label: "Degraded" };
+  }
+  return { tone: "error", label: `Error (${mod.health.code})` };
+}
 
 export function SettingsView({
   config,
@@ -33,151 +78,198 @@ export function SettingsView({
   onUpdateShellSettings,
   onToggleWindow,
 }: SettingsViewProps) {
+  const themeOptions: readonly SegmentedOption<ThemeMode>[] = [
+    { value: "dark", label: "Dark" },
+    { value: "light", label: "Light" },
+    { value: "system", label: "System", hint: systemScheme },
+  ];
+
   return (
-    <div className="space-y-6">
-      <header className="border-b border-[var(--rule)] pb-3">
-        <h1 className="text-lg font-semibold text-[var(--ink-primary)]">
-          Settings
-        </h1>
-        <p className="text-sm text-[var(--ink-secondary)]">
-          Versioned local configuration stored in{" "}
-          <code className="rounded bg-[var(--well)] px-1.5 py-0.5 text-xs">
+    <div className="space-y-7">
+      <header className="space-y-1.5 border-b border-[var(--border-subtle)] pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1
+            tabIndex={-1}
+            className="text-[1.125rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
+          >
+            Settings
+          </h1>
+          <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 font-mono text-[0.6875rem] tabular-nums text-[var(--ink-muted)]">
+            schema v{config.schemaVersion}
+          </span>
+        </div>
+        <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+          Local-first configuration persisted atomically in{" "}
+          <code className="rounded bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
             %APPDATA%\Caliber\config.json
-          </code>{" "}
-          (schema v{config.schemaVersion}).
+          </code>
+          .
         </p>
       </header>
 
-      <section className="space-y-3 rounded-lg border border-[var(--rule)] bg-[var(--surface)] p-4">
-        <div>
-          <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
-            Modules (Zero-Cost When Disabled)
+      {/* Modules Group */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+            Modules
           </h2>
           <p className="text-xs text-[var(--ink-muted)]">
-            Disabling a module stops its workers immediately with zero active
-            threads, timers, or OS handles.
+            Disabled modules hold zero threads, timers, or OS handles.
           </p>
         </div>
 
-        <ul className="divide-y divide-[var(--rule)]">
+        <ul className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
           {modules.map((mod) => {
             const isBusy = busyModule === mod.id;
-            const healthLabel =
-              mod.health.state === "running"
-                ? "Running"
-                : mod.health.state === "degraded"
-                  ? "Degraded"
-                  : mod.health.state === "error"
-                    ? `Error (${mod.health.code})`
-                    : "Disabled";
+            const meta = MODULE_META[mod.id];
+            const Icon = meta.icon;
+            const health = resolveHealth(mod);
 
             return (
               <li
                 key={mod.id}
-                className="flex items-center justify-between gap-4 py-3 first:pt-1 last:pb-1"
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors duration-100 hover:bg-[var(--surface-hover)]/50"
               >
-                <div>
-                  <p className="text-sm font-medium text-[var(--ink-primary)]">
-                    {mod.name}
-                  </p>
-                  <p className="text-xs text-[var(--ink-muted)]">
-                    Status: {healthLabel}
-                  </p>
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                    <Icon aria-hidden="true" className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                        {mod.name}
+                      </p>
+                      <span className="inline-flex items-center gap-1.5 text-[0.6875rem] text-[var(--ink-muted)]">
+                        <StatusDot tone={health.tone} />
+                        {health.label}
+                      </span>
+                    </div>
+                    <p className="text-xs text-[var(--ink-muted)]">
+                      {meta.description}
+                    </p>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={mod.enabled}
-                  aria-label={`Toggle ${mod.name} module`}
-                  disabled={isBusy}
-                  onClick={() => onToggleModule(mod.id, !mod.enabled)}
-                  className="min-w-20 rounded-md border border-[var(--rule)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
-                >
-                  {isBusy ? "Updating..." : mod.enabled ? "Enabled" : "Disabled"}
-                </button>
+
+                <Switch
+                  checked={mod.enabled}
+                  busy={isBusy}
+                  ariaLabel={`Toggle ${mod.name} module`}
+                  onChange={(enabled) => onToggleModule(mod.id, enabled)}
+                />
               </li>
             );
           })}
         </ul>
       </section>
 
-      <section className="space-y-4 rounded-lg border border-[var(--rule)] bg-[var(--surface)] p-4">
-        <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
+      {/* Appearance & Startup Group */}
+      <section className="space-y-2.5">
+        <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
           Appearance &amp; Startup
         </h2>
 
-        <fieldset className="space-y-2">
-          <legend className="text-xs font-medium text-[var(--ink-secondary)]">
-            Color Scheme
-          </legend>
-          <div className="flex flex-wrap gap-2">
-            {THEME_OPTIONS.map((option) => {
-              const selected = config.theme === option.value;
-              const label =
-                option.value === "system"
-                  ? `${option.label} (Currently ${systemScheme})`
-                  : option.label;
-              return (
-                <button
-                  key={option.value}
-                  type="button"
-                  aria-pressed={selected}
-                  disabled={savingSettings}
-                  onClick={() =>
-                    onUpdateShellSettings(option.value, config.startMinimized)
-                  }
-                  className={
-                    selected
-                      ? "rounded-md border border-[var(--accent)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)]"
-                      : "rounded-md border border-[var(--rule)] bg-[var(--well)] px-3 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]"
-                  }
-                >
-                  {label}
-                </button>
-              );
-            })}
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                Color Scheme
+              </p>
+              <p className="text-xs text-[var(--ink-muted)]">
+                Switch between Mineral Basalt dark and Warm Stone light surfaces.
+              </p>
+            </div>
+            <SegmentedControl
+              options={themeOptions}
+              value={config.theme}
+              disabled={savingSettings}
+              ariaLabel="Color Scheme"
+              onChange={(theme) =>
+                onUpdateShellSettings(theme, config.startMinimized)
+              }
+            />
           </div>
-        </fieldset>
 
-        <div className="flex items-center gap-2.5 pt-1">
-          <input
-            id="start-minimized-toggle"
-            type="checkbox"
-            checked={config.startMinimized}
-            disabled={savingSettings}
-            onChange={(event) =>
-              onUpdateShellSettings(config.theme, event.target.checked)
-            }
-            className="h-4 w-4 accent-[var(--accent)]"
-          />
-          <label
-            htmlFor="start-minimized-toggle"
-            className="text-sm text-[var(--ink-secondary)]"
-          >
-            Start minimized to system tray
-          </label>
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <label
+                htmlFor="start-minimized-toggle"
+                className="block cursor-pointer text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+              >
+                Start minimized to system tray
+              </label>
+              <p className="text-xs text-[var(--ink-muted)]">
+                Launch quietly into the Windows notification area without opening
+                the workbench window.
+              </p>
+            </div>
+            <Switch
+              id="start-minimized-toggle"
+              checked={config.startMinimized}
+              disabled={savingSettings}
+              ariaLabel="Start minimized to system tray"
+              onChange={(checked) =>
+                onUpdateShellSettings(config.theme, checked)
+              }
+            />
+          </div>
         </div>
       </section>
 
-      <section className="space-y-3 rounded-lg border border-[var(--rule)] bg-[var(--surface)] p-4">
-        <h2 className="text-sm font-semibold text-[var(--ink-primary)]">
+      {/* Auxiliary Windows Group */}
+      <section className="space-y-2.5">
+        <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
           Auxiliary Windows
         </h2>
-        <div className="flex flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={() => onToggleWindow("mini")}
-            className="rounded-md border border-[var(--rule)] bg-[var(--well)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
-          >
-            Toggle Mini Mode
-          </button>
-          <button
-            type="button"
-            onClick={() => onToggleWindow("palette")}
-            className="rounded-md border border-[var(--rule)] bg-[var(--well)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
-          >
-            Toggle Command Palette
-          </button>
+
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                <PictureInPicture2 aria-hidden="true" className="h-4 w-4" />
+              </div>
+              <div className="space-y-0.5">
+                <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                  Mini Mode Overlay
+                </p>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  Always-on-top compact telemetry pill docked to your desktop.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onToggleWindow("mini")}
+              className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+            >
+              Toggle Mini Mode
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+            <div className="flex items-center gap-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                <Command aria-hidden="true" className="h-4 w-4" />
+              </div>
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                    Command Palette
+                  </p>
+                  <Kbd>Alt+Space</Kbd>
+                </div>
+                <p className="text-xs text-[var(--ink-muted)]">
+                  Keyboard-first launcher for power actions, ports, and cleanup.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onToggleWindow("palette")}
+              className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+            >
+              Toggle Command Palette
+            </button>
+          </div>
         </div>
       </section>
     </div>

@@ -1,5 +1,13 @@
 @import "tailwindcss";
 
+@theme inline {
+  --font-sans:
+    "Geist Variable", "Segoe UI Variable", "Segoe UI", system-ui, -apple-system,
+    sans-serif;
+  --font-mono:
+    "Geist Mono Variable", "Cascadia Mono", "Consolas", ui-monospace, monospace;
+}
+
 :root {
   color-scheme: light dark;
 
@@ -11,39 +19,91 @@
     color-scheme: light;
   }
 
-  /* Cosmos (Dark) / Frost (Light) Instrument Surface Tokens */
-  --chassis: light-dark(#eef2f8, #07080f);
-  --surface: light-dark(#ffffff, #101320);
-  --surface-hover: light-dark(#f8fafc, #171c2e);
-  --well: light-dark(#f1f5f9, #0a0c15);
-  --rule: light-dark(#cbd5e1, #1f253b);
+  /* Swiss Precision Foundry — Mineral Basalt (Dark) & Warm Stone (Light) */
+  --chassis: light-dark(oklch(0.952 0.003 95), oklch(0.14 0.004 255));
+  --surface: light-dark(oklch(0.996 0.001 95), oklch(0.172 0.005 255));
+  --surface-raised: light-dark(oklch(1 0 0), oklch(0.206 0.006 255));
+  --surface-hover: light-dark(oklch(0.962 0.003 95), oklch(0.236 0.006 255));
+  --surface-active: light-dark(oklch(0.942 0.004 95), oklch(0.262 0.007 255));
+  --well: light-dark(oklch(0.928 0.004 95), oklch(0.122 0.004 255));
 
-  --ink-primary: light-dark(#0f172a, #f8fafc);
-  --ink-secondary: light-dark(#334155, #cbd5e1);
-  --ink-muted: light-dark(#475569, #94a3b8);
+  /* Optical Hairlines & Specular Top Highlight */
+  --border-subtle: light-dark(oklch(0.885 0.004 95), oklch(0.248 0.006 255));
+  --border-default: light-dark(oklch(0.825 0.005 95), oklch(0.3 0.007 255));
+  --border-strong: light-dark(oklch(0.745 0.006 95), oklch(0.375 0.008 255));
+  --rule: var(--border-subtle);
+  --specular-top: light-dark(rgb(255 255 255 / 0.85), rgb(255 255 255 / 0.06));
 
-  --accent: light-dark(#4f46e5, #6366f1);
-  --accent-soft: light-dark(rgba(79, 70, 229, 0.12), rgba(99, 102, 241, 0.16));
-  --signal-ok: light-dark(#059669, #10b981);
-  --signal-info: light-dark(#0891b2, #06b6d4);
-  --signal-warn: light-dark(#b45309, #f59e0b);
-  --signal-danger: light-dark(#be123c, #f43f5e);
+  /* Ink Hierarchy (WCAG AA verified >= 4.5:1) */
+  --ink-primary: light-dark(oklch(0.175 0.006 255), oklch(0.955 0.003 255));
+  --ink-secondary: light-dark(oklch(0.395 0.006 255), oklch(0.765 0.006 255));
+  --ink-muted: light-dark(oklch(0.485 0.006 255), oklch(0.635 0.006 255));
+
+  /* Action-Only Precision Cobalt Accent */
+  --accent: light-dark(oklch(0.495 0.175 255), oklch(0.695 0.148 250));
+  --accent-solid: light-dark(oklch(0.485 0.18 255), oklch(0.555 0.175 254));
+  --accent-solid-hover: light-dark(
+    oklch(0.44 0.185 255),
+    oklch(0.6 0.175 254)
+  );
+  --accent-on-solid: oklch(0.99 0.002 255);
+  --accent-soft: color-mix(in oklab, var(--accent) 13%, transparent);
+  --accent-border: color-mix(in oklab, var(--accent) 36%, transparent);
+
+  /* Calibrated Semantic Signals (mixed strictly in oklab) */
+  --signal-ok: light-dark(oklch(0.47 0.14 155), oklch(0.735 0.145 155));
+  --signal-ok-soft: color-mix(in oklab, var(--signal-ok) 13%, transparent);
+  --signal-info: light-dark(oklch(0.48 0.13 230), oklch(0.73 0.13 225));
+  --signal-info-soft: color-mix(in oklab, var(--signal-info) 13%, transparent);
+  --signal-warn: light-dark(oklch(0.52 0.145 72), oklch(0.79 0.145 78));
+  --signal-warn-soft: color-mix(in oklab, var(--signal-warn) 13%, transparent);
+  --signal-danger: light-dark(oklch(0.51 0.19 22), oklch(0.705 0.18 22));
+  --signal-danger-soft: color-mix(
+    in oklab,
+    var(--signal-danger) 13%,
+    transparent
+  );
+
+  /* Floating Overlay Shadows (declared on overlays only, never ghost-bordered) */
+  --shadow-overlay: light-dark(
+    0 18px 42px -12px rgb(15 23 42 / 0.18), 0 4px 12px -2px rgb(15 23 42 / 0.08),
+    0 24px 56px -12px rgb(0 0 0 / 0.72), 0 6px 18px -4px rgb(0 0 0 / 0.45)
+  );
+  --shadow-control: light-dark(
+    0 1px 2px rgb(15 23 42 / 0.08),
+    0 1px 2px rgb(0 0 0 / 0.45)
+  );
+
+  /* Browser Surface Theming */
+  --scrollbar-thumb: light-dark(oklch(0.74 0.005 95), oklch(0.36 0.007 255));
+  --scrollbar-thumb-hover: light-dark(
+    oklch(0.62 0.006 95),
+    oklch(0.46 0.008 255)
+  );
+  accent-color: var(--accent-solid);
+  caret-color: var(--accent);
+
+  /* Motion Grammar */
+  --ease-out-expo: cubic-bezier(0.19, 1, 0.22, 1);
+  --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 260ms;
 }
 
 html,
 body,
 #root {
-  height: 100%;
+  block-size: 100%;
   margin: 0;
-  font-family:
-    "Segoe UI Variable",
-    "Segoe UI",
-    system-ui,
-    -apple-system,
-    sans-serif;
+  font-family: var(--font-sans);
+  line-height: 1.45;
   background-color: var(--chassis);
   color: var(--ink-primary);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
+  overflow: clip;
 }
 
 body.window-transparent,
@@ -51,25 +111,247 @@ html.window-transparent {
   background-color: transparent;
 }
 
+::selection {
+  background-color: color-mix(in oklab, var(--accent) 26%, transparent);
+  color: var(--ink-primary);
+}
+
+a {
+  text-underline-offset: 0.2em;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-:where(a:any-link, button, input, select, [tabindex="0"]):focus-visible {
+/* Crisp Focus Ring (WCAG 1.4.11 >= 3:1 contrast) */
+:where(
+  a:any-link,
+  button,
+  input,
+  select,
+  textarea,
+  summary,
+  [tabindex="0"]
+):focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
 
-.mini-drag-region {
-  -webkit-app-region: drag;
+/* Scrollbar Theming & Stability */
+.caliber-scroll {
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
-.mini-drag-region button,
-.mini-drag-region input,
-.mini-drag-region a {
+@supports not (scrollbar-color: auto) {
+  .caliber-scroll::-webkit-scrollbar {
+    width: 10px;
+    height: 10px;
+  }
+
+  .caliber-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .caliber-scroll::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar-thumb);
+    border: 2px solid transparent;
+    background-clip: content-box;
+    border-radius: 9999px;
+  }
+
+  .caliber-scroll::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scrollbar-thumb-hover);
+  }
+}
+
+/* Inset Workspace Sheet & Specular Rim */
+.caliber-sheet {
+  background-color: var(--surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+  box-shadow: inset 0 1px 0 var(--specular-top);
+}
+
+@supports (corner-shape: squircle) {
+  .caliber-sheet,
+  .caliber-squircle {
+    corner-shape: squircle;
+  }
+}
+
+/* Workspace Container Query Context */
+.caliber-workspace {
+  container: workspace / inline-size;
+}
+
+/* Desktop Window Drag Regions */
+.caliber-drag-region,
+.mini-drag-region {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+.caliber-drag-region :where(button, input, a, select, [role="button"]),
+.mini-drag-region :where(button, input, a, select, [role="button"]),
+.caliber-no-drag {
   -webkit-app-region: no-drag;
 }
 
+/* Tactile Press Feedback */
+.caliber-pressable {
+  transition:
+    background-color var(--duration-fast) var(--ease-snappy),
+    border-color var(--duration-fast) var(--ease-snappy),
+    color var(--duration-fast) var(--ease-snappy),
+    transform var(--duration-fast) var(--ease-snappy);
+}
+
+.caliber-pressable:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+/* Shimmer Skeleton (Compositor-Only Transform) */
+.caliber-skeleton {
+  position: relative;
+  overflow: clip;
+  background-color: color-mix(in oklab, var(--ink-muted) 12%, transparent);
+}
+
+.caliber-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklab, var(--ink-primary) 7%, transparent) 50%,
+    transparent 100%
+  );
+  animation: caliber-shimmer 1.5s var(--ease-snappy) infinite;
+}
+
+@keyframes caliber-shimmer {
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+/* View Transitions API — Workspace Pane Cross-Fade & Subtle Optical Settle */
+.caliber-view-pane {
+  view-transition-name: workspace-pane;
+}
+
+::view-transition-old(workspace-pane) {
+  animation: caliber-pane-out 130ms var(--ease-snappy) both;
+}
+
+::view-transition-new(workspace-pane) {
+  animation: caliber-pane-in 180ms var(--ease-out-expo) both;
+}
+
+@keyframes caliber-pane-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+@keyframes caliber-pane-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Native Top-Layer Dialog & Popover Entry/Exit (@starting-style) */
+dialog.caliber-dialog,
+[popover].caliber-popover {
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 180ms;
+  transition-timing-function: var(--ease-out-expo);
+  transition-behavior: allow-discrete;
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(4px) scale(0.98);
+  }
+}
+
+dialog.caliber-dialog[open],
+[popover].caliber-popover:popover-open {
+  opacity: 1;
+
+  @starting-style {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(0) scale(1);
+
+    @starting-style {
+      transform: translateY(4px) scale(0.98);
+    }
+  }
+}
+
+dialog.caliber-dialog::backdrop {
+  background-color: transparent;
+  backdrop-filter: blur(0px);
+  transition-property: background-color, backdrop-filter, display, overlay;
+  transition-duration: 180ms;
+  transition-timing-function: var(--ease-out-expo);
+  transition-behavior: allow-discrete;
+}
+
+dialog.caliber-dialog[open]::backdrop {
+  background-color: color-mix(in oklab, var(--well) 72%, transparent);
+  backdrop-filter: blur(4px);
+
+  @starting-style {
+    background-color: transparent;
+    backdrop-filter: blur(0px);
+  }
+}
+
+/* Windows Forced Colors (High Contrast Mode) Support */
+@media (forced-colors: active) {
+  :root {
+    --chassis: Canvas;
+    --surface: Canvas;
+    --surface-raised: Canvas;
+    --surface-hover: Canvas;
+    --well: Canvas;
+    --border-subtle: ButtonBorder;
+    --border-default: ButtonBorder;
+    --border-strong: CanvasText;
+    --ink-primary: CanvasText;
+    --ink-secondary: CanvasText;
+    --ink-muted: GrayText;
+    --accent: Highlight;
+    --accent-solid: Highlight;
+    --accent-on-solid: HighlightText;
+  }
+
+  .caliber-sheet {
+    box-shadow: none;
+    border-color: ButtonBorder;
+  }
+}
+
+/* Reduced Motion Respect */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -77,5 +359,16 @@ html.window-transparent {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+  }
+
+  .caliber-skeleton::after {
+    animation: none;
+    display: none;
+  }
+
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
   }
 }

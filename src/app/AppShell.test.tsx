@@ -153,5 +153,48 @@ describe("AppShell", () => {
     await waitFor(() => {
       expect(screen.getByText("module.disable")).toBeInTheDocument();
     });
+
+    fireEvent.change(screen.getByLabelText("Filter audit entries"), {
+      target: { value: "nonexistent" },
+    });
+    expect(screen.getByText("No matching audit entries")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByText("module.disable")).toBeInTheDocument();
+  });
+
+  it("supports titlebar command palette trigger, sidebar collapse, and theme segmented control", async () => {
+    mockCommands.toggleWindow.mockResolvedValue({ status: "ok", data: true });
+    mockCommands.updateShellSettings.mockResolvedValue({
+      status: "ok",
+      data: { ...baseBootstrap.config, theme: "light" },
+    });
+
+    render(<AppShell />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open Command Palette" }),
+    );
+    expect(mockCommands.toggleWindow).toHaveBeenCalledWith("palette");
+
+    const collapseBtn = screen.getByRole("button", { name: "Collapse sidebar" });
+    fireEvent.click(collapseBtn);
+    expect(
+      screen.getByRole("button", { name: "Expand sidebar" }),
+    ).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "6", ctrlKey: true });
+    fireEvent.click(screen.getByRole("button", { name: "Light" }));
+    await waitFor(() => {
+      expect(mockCommands.updateShellSettings).toHaveBeenCalledWith(
+        "light",
+        false,
+      );
+    });
   });
 });
