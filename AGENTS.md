@@ -2,7 +2,7 @@
 
 Execution contract and routing map for coding agents working in **Caliber**.
 
-> **Repository Stage:** `Milestone 1 Complete` (Tauri v2 + React 19 + `pnpm` scaffold, `core/` kernel with `AppConfig` v2 migration, Swiss Precision Foundry UI, `power` module with Win32 Keep Awake / Power Plans / Smart Idle, and live Command Palette with global hotkey). Next: Milestone 2 (`processes` + `hygiene`).
+> **Repository Stage:** `Milestone 2 Complete` (Tauri v2 + React 19 + `pnpm` scaffold, `core/` kernel with `AppConfig` v3 migration, Swiss Precision Foundry UI, `power` module, `processes` module with Process Explorer + TCP/UDP Port Finder & Killer, `hygiene` module with dry-run Recycle-Bin Cache Cleaner + Reversible Startup Manager, and live Command Palette). Next: Milestone 3 (`monitor` selective port from `../hardware-monitoring` + Win32 Job Object sidecar containment).
 
 ## Sources of Truth
 
