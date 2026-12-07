@@ -2,7 +2,7 @@
 
 Execution contract and routing map for coding agents working in **Caliber**.
 
-> **Repository Stage:** `Milestone 0 Complete` (Tauri v2 + React 19 + `pnpm` scaffold, `core/` kernel, `tauri-specta` IPC contracts, empty Modular Shell, and CI quality gates active). Next: Milestone 1 (`power` + Command Palette).
+> **Repository Stage:** `Milestone 1 Complete` (Tauri v2 + React 19 + `pnpm` scaffold, `core/` kernel with `AppConfig` v2 migration, Swiss Precision Foundry UI, `power` module with Win32 Keep Awake / Power Plans / Smart Idle, and live Command Palette with global hotkey). Next: Milestone 2 (`processes` + `hygiene`).
 
 ## Sources of Truth
 
