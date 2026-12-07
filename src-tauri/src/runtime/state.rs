@@ -5,10 +5,13 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 
 use crate::core::audit::{AuditEntry, AuditLog, AuditOutcome};
-use crate::core::config::{AppConfig, ConfigNotice, ConfigStore, SmartIdleConfig, ThemeMode};
+use crate::core::config::{
+    AppConfig, ConfigNotice, ConfigStore, HygieneConfig, SmartIdleConfig, ThemeMode,
+};
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::event_bus::{CoreEvent, EventBus};
 use crate::core::module::{ModuleContext, ModuleId, ModuleRegistry, ModuleStatus};
+use crate::modules::hygiene::HygieneModule;
 use crate::modules::power::PowerModule;
 use crate::modules::power::types::PowerSnapshot;
 use crate::modules::processes::ProcessesModule;
@@ -33,6 +36,7 @@ pub struct AppRuntime {
     registry: ModuleRegistry,
     power: Arc<PowerModule>,
     processes: Arc<ProcessesModule>,
+    hygiene: Arc<HygieneModule>,
     context: ModuleContext,
 }
 
@@ -48,7 +52,12 @@ impl AppRuntime {
         };
 
         let mut registry = ModuleRegistry::new();
-        let registered = register_default_modules(&mut registry, loaded.config.power.clone());
+        let registered = register_default_modules(
+            &mut registry,
+            loaded.config.power.clone(),
+            loaded.config.hygiene.clone(),
+            data_dir.to_path_buf(),
+        );
         let _ = registry.sync_with_config(&loaded.config.modules, &context);
 
         Ok(Self {
@@ -59,6 +68,7 @@ impl AppRuntime {
             registry,
             power: registered.power,
             processes: registered.processes,
+            hygiene: registered.hygiene,
             context,
         })
     }
@@ -73,6 +83,10 @@ impl AppRuntime {
 
     pub fn processes(&self) -> Arc<ProcessesModule> {
         Arc::clone(&self.processes)
+    }
+
+    pub fn hygiene(&self) -> Arc<HygieneModule> {
+        Arc::clone(&self.hygiene)
     }
 
     pub fn cached_power_snapshot(&self) -> Option<PowerSnapshot> {
@@ -225,6 +239,32 @@ impl AppRuntime {
         self.context.event_bus.publish(CoreEvent::ConfigUpdated {
             config: updated_config.clone(),
         });
+        Ok(updated_config)
+    }
+
+    pub fn persist_hygiene_config(
+        &self,
+        hygiene_config: HygieneConfig,
+    ) -> Result<AppConfig, AppError> {
+        let sanitized = self.hygiene.update_config(hygiene_config);
+        let updated_config = self.mutate_config(|cfg| {
+            cfg.hygiene = sanitized.clone();
+        })?;
+
+        self.context.event_bus.publish(CoreEvent::ConfigUpdated {
+            config: updated_config.clone(),
+        });
+        self.record_audit(AuditEntry::new(
+            "hygiene",
+            "settings.update",
+            format!(
+                "roots={}, stale_days={}",
+                sanitized.project_scan_roots.len(),
+                sanitized.stale_days
+            ),
+            false,
+            AuditOutcome::Success,
+        ));
         Ok(updated_config)
     }
 

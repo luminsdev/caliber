@@ -1,23 +1,217 @@
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
 
-use crate::core::error::AppError;
+use crate::core::audit::{AuditEntry, AuditOutcome};
+use crate::core::config::HygieneConfig;
+use crate::core::error::{AppError, ErrorCode};
+use crate::core::event_bus::CoreEvent;
 use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId};
+use crate::core::platform::hygiene::{HygienePlatform, Win32HygienePlatform};
+
+pub mod cache;
+pub mod path_guard;
+pub mod startup;
+pub mod types;
+
+use crate::modules::hygiene::types::{
+    CacheScanReport, CleanCachesResult, StartupEntry, StartupSnapshot,
+};
 
 pub struct HygieneModule {
     active: AtomicBool,
+    platform: Arc<dyn HygienePlatform>,
+    config: RwLock<HygieneConfig>,
+    data_dir: PathBuf,
+    context: RwLock<Option<ModuleContext>>,
 }
 
 impl HygieneModule {
-    pub fn new() -> Self {
+    pub fn with_config(config: HygieneConfig, data_dir: PathBuf) -> Self {
+        Self::with_platform(Arc::new(Win32HygienePlatform::new()), config, data_dir)
+    }
+
+    pub fn with_platform(
+        platform: Arc<dyn HygienePlatform>,
+        config: HygieneConfig,
+        data_dir: PathBuf,
+    ) -> Self {
         Self {
             active: AtomicBool::new(false),
+            platform,
+            config: RwLock::new(config.sanitized()),
+            data_dir,
+            context: RwLock::new(None),
         }
     }
-}
 
-impl Default for HygieneModule {
-    fn default() -> Self {
-        Self::new()
+    pub fn update_config(&self, next: HygieneConfig) -> HygieneConfig {
+        let sanitized = next.sanitized();
+        if let Ok(mut guard) = self.config.write() {
+            *guard = sanitized.clone();
+        }
+        sanitized
+    }
+
+    pub fn scan_caches(
+        &self,
+        target_ids: Option<Vec<String>>,
+        include_project_artifacts: bool,
+    ) -> Result<CacheScanReport, AppError> {
+        self.ensure_active()?;
+        let cfg = self
+            .config
+            .read()
+            .map_err(|_| AppError::internal(ErrorCode::Internal, "Hygiene config lock poisoned"))?
+            .clone();
+
+        Ok(cache::scan_caches(
+            self.platform.as_ref(),
+            &cfg,
+            target_ids.as_deref(),
+            include_project_artifacts,
+        ))
+    }
+
+    pub fn clean_caches(
+        &self,
+        target_ids: Vec<String>,
+        artifact_paths: Vec<String>,
+        permanent: bool,
+    ) -> Result<CleanCachesResult, AppError> {
+        self.ensure_active()?;
+        let cfg = self
+            .config
+            .read()
+            .map_err(|_| AppError::internal(ErrorCode::Internal, "Hygiene config lock poisoned"))?
+            .clone();
+
+        let target_summary = format!(
+            "{} cache(s), {} project folder(s)",
+            target_ids.len(),
+            artifact_paths.len()
+        );
+
+        match cache::clean_caches(
+            self.platform.as_ref(),
+            &cfg,
+            &target_ids,
+            &artifact_paths,
+            permanent,
+        ) {
+            Ok(result) => {
+                let outcome = if result.failed_count > 0 && result.deleted_count == 0 {
+                    AuditOutcome::Failed
+                } else {
+                    AuditOutcome::Success
+                };
+                let mut entry = AuditEntry::new(
+                    "hygiene",
+                    if permanent {
+                        "cache.clean_permanent"
+                    } else {
+                        "cache.clean_recycle_bin"
+                    },
+                    format!(
+                        "{target_summary} ({} removed, {} locked skipped)",
+                        result.deleted_count, result.skipped_locked_count
+                    ),
+                    false,
+                    outcome,
+                );
+                if !permanent && result.deleted_count > 0 {
+                    entry = entry.with_undo_hint("Restore deleted items from Windows Recycle Bin");
+                }
+                if result.skipped_locked_count > 0 || result.failed_count > 0 {
+                    entry = entry.with_error_code(ErrorCode::CleanupPartial);
+                }
+                self.record_audit(entry);
+                Ok(result)
+            }
+            Err(err) => {
+                self.record_audit(
+                    AuditEntry::new(
+                        "hygiene",
+                        "cache.clean",
+                        target_summary,
+                        false,
+                        AuditOutcome::Failed,
+                    )
+                    .with_error_code(err.code),
+                );
+                Err(err)
+            }
+        }
+    }
+
+    pub fn list_startup_entries(&self) -> Result<StartupSnapshot, AppError> {
+        self.ensure_active()?;
+        startup::list_startup_entries(self.platform.as_ref(), &self.data_dir)
+    }
+
+    pub fn set_startup_entry_enabled(
+        &self,
+        entry_id: &str,
+        enabled: bool,
+    ) -> Result<StartupEntry, AppError> {
+        self.ensure_active()?;
+        let action = if enabled {
+            "startup.restore"
+        } else {
+            "startup.disable"
+        };
+
+        match startup::set_startup_entry_enabled(
+            self.platform.as_ref(),
+            &self.data_dir,
+            entry_id,
+            enabled,
+        ) {
+            Ok(updated) => {
+                let hint = if enabled {
+                    format!("Disable '{}' in Hygiene -> Startup Manager", updated.name)
+                } else {
+                    format!("Restore '{}' in Hygiene -> Startup Manager", updated.name)
+                };
+                self.record_audit(
+                    AuditEntry::new(
+                        "hygiene",
+                        action,
+                        updated.name.clone(),
+                        false,
+                        AuditOutcome::Success,
+                    )
+                    .with_undo_hint(hint),
+                );
+                Ok(updated)
+            }
+            Err(err) => {
+                self.record_audit(
+                    AuditEntry::new("hygiene", action, entry_id, false, AuditOutcome::Failed)
+                        .with_error_code(err.code),
+                );
+                Err(err)
+            }
+        }
+    }
+
+    fn ensure_active(&self) -> Result<(), AppError> {
+        if self.active.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(AppError::module_disabled("Hygiene"))
+        }
+    }
+
+    fn record_audit(&self, entry: AuditEntry) {
+        let ctx = self.context.read().ok().and_then(|guard| guard.clone());
+        if let Some(context) = ctx
+            && let Ok(saved) = context.audit_log.record(entry)
+        {
+            context
+                .event_bus
+                .publish(CoreEvent::AuditEntryRecorded { entry: saved });
+        }
     }
 }
 
@@ -26,23 +220,352 @@ impl Module for HygieneModule {
         ModuleId::Hygiene
     }
 
-    fn start(&self, _ctx: &ModuleContext) -> Result<(), AppError> {
+    fn start(&self, ctx: &ModuleContext) -> Result<(), AppError> {
+        if let Ok(mut guard) = self.context.write() {
+            *guard = Some(ctx.clone());
+        }
         self.active.store(true, Ordering::SeqCst);
         Ok(())
     }
 
     fn stop(&self) -> Result<(), AppError> {
         self.active.store(false, Ordering::SeqCst);
+        if let Ok(mut guard) = self.context.write() {
+            *guard = None;
+        }
         Ok(())
     }
 
     fn health(&self) -> ModuleHealth {
         if self.active.load(Ordering::SeqCst) {
-            ModuleHealth::Degraded {
-                reason: "Dry-run Cache Cleaner & Startup Manager scheduled for Milestone 2".into(),
-            }
+            ModuleHealth::Running
         } else {
             ModuleHealth::Disabled
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+    use std::sync::Mutex;
+
+    use tempfile::TempDir;
+
+    use crate::core::audit::AuditLog;
+    use crate::core::event_bus::EventBus;
+    use crate::core::platform::hygiene::{
+        DeleteStatus, KnownCacheSpec, RawRegistryStartupEntry, StartupFolders,
+    };
+    use crate::modules::hygiene::types::{CacheCategory, StartupSource};
+
+    use super::*;
+
+    struct MockHygienePlatform {
+        caches: Vec<KnownCacheSpec>,
+        locked_name: Option<String>,
+        recycle_calls: Mutex<Vec<PathBuf>>,
+        permanent_calls: Mutex<Vec<PathBuf>>,
+        hkcu_entries: Mutex<Vec<(String, String)>>,
+        hklm_entries: Vec<(String, String)>,
+        user_startup_dir: Option<PathBuf>,
+        common_startup_dir: Option<PathBuf>,
+    }
+
+    impl HygienePlatform for MockHygienePlatform {
+        fn resolve_known_cache_targets(&self) -> Vec<KnownCacheSpec> {
+            self.caches.clone()
+        }
+
+        fn delete_to_recycle_bin(&self, path: &Path) -> DeleteStatus {
+            self.recycle_calls.lock().unwrap().push(path.to_path_buf());
+            if let Some(ref locked) = self.locked_name
+                && path.file_name().and_then(|n| n.to_str()) == Some(locked.as_str())
+            {
+                return DeleteStatus::Locked("Simulated sharing violation".to_string());
+            }
+            let res = if path.is_dir() {
+                fs::remove_dir_all(path)
+            } else {
+                fs::remove_file(path)
+            };
+            match res {
+                Ok(()) => DeleteStatus::Deleted,
+                Err(e) => DeleteStatus::Failed(e.to_string()),
+            }
+        }
+
+        fn delete_permanently(&self, path: &Path) -> DeleteStatus {
+            self.permanent_calls
+                .lock()
+                .unwrap()
+                .push(path.to_path_buf());
+            let res = if path.is_dir() {
+                fs::remove_dir_all(path)
+            } else {
+                fs::remove_file(path)
+            };
+            match res {
+                Ok(()) => DeleteStatus::Deleted,
+                Err(e) => DeleteStatus::Failed(e.to_string()),
+            }
+        }
+
+        fn list_registry_run_entries(&self) -> Result<Vec<RawRegistryStartupEntry>, AppError> {
+            let mut out = Vec::new();
+            for (name, cmd) in self.hkcu_entries.lock().unwrap().iter() {
+                out.push(RawRegistryStartupEntry {
+                    source: StartupSource::HkcuRun,
+                    name: name.clone(),
+                    command: cmd.clone(),
+                    location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
+                });
+            }
+            for (name, cmd) in &self.hklm_entries {
+                out.push(RawRegistryStartupEntry {
+                    source: StartupSource::HklmRun,
+                    name: name.clone(),
+                    command: cmd.clone(),
+                    location: r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
+                });
+            }
+            Ok(out)
+        }
+
+        fn set_hkcu_run_value(&self, name: &str, command: &str) -> Result<(), AppError> {
+            let mut list = self.hkcu_entries.lock().unwrap();
+            list.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            list.push((name.to_string(), command.to_string()));
+            Ok(())
+        }
+
+        fn delete_hkcu_run_value(&self, name: &str) -> Result<(), AppError> {
+            let mut list = self.hkcu_entries.lock().unwrap();
+            list.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            Ok(())
+        }
+
+        fn startup_folders(&self) -> StartupFolders {
+            StartupFolders {
+                user_folder: self.user_startup_dir.clone(),
+                common_folder: self.common_startup_dir.clone(),
+            }
+        }
+    }
+
+    fn start_hygiene(
+        platform: Arc<MockHygienePlatform>,
+        cfg: HygieneConfig,
+        data_dir: &Path,
+    ) -> (HygieneModule, Arc<AuditLog>) {
+        let audit_log = Arc::new(AuditLog::new(data_dir.join("audit.jsonl")));
+        let ctx = ModuleContext {
+            event_bus: EventBus::default(),
+            audit_log: Arc::clone(&audit_log),
+        };
+        let module = HygieneModule::with_platform(platform, cfg, data_dir.to_path_buf());
+        module.start(&ctx).unwrap();
+        (module, audit_log)
+    }
+
+    #[test]
+    fn disabled_module_rejects_scan_clean_and_startup_operations() {
+        let dir = TempDir::new().unwrap();
+        let platform = Arc::new(MockHygienePlatform {
+            caches: Vec::new(),
+            locked_name: None,
+            recycle_calls: Mutex::new(Vec::new()),
+            permanent_calls: Mutex::new(Vec::new()),
+            hkcu_entries: Mutex::new(Vec::new()),
+            hklm_entries: Vec::new(),
+            user_startup_dir: None,
+            common_startup_dir: None,
+        });
+        let module = HygieneModule::with_platform(
+            platform,
+            HygieneConfig::default(),
+            dir.path().to_path_buf(),
+        );
+        assert_eq!(module.health(), ModuleHealth::Disabled);
+        assert_eq!(
+            module.scan_caches(None, false).unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+        assert_eq!(
+            module.list_startup_entries().unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+    }
+
+    #[test]
+    fn dry_run_scans_without_deleting_and_clean_uses_recycle_bin_tolerating_locked_files() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let cache_dir = dir.path().join("sandbox-temp");
+        fs::create_dir_all(&cache_dir).unwrap();
+        fs::write(cache_dir.join("ok.tmp"), vec![1_u8; 512]).unwrap();
+        fs::write(cache_dir.join("in-use.lock"), vec![2_u8; 256]).unwrap();
+
+        let platform = Arc::new(MockHygienePlatform {
+            caches: vec![KnownCacheSpec {
+                id: "windows_temp".to_string(),
+                name: "Sandbox Temp".to_string(),
+                description: "Test cache".to_string(),
+                category: CacheCategory::System,
+                root_path: cache_dir.clone(),
+            }],
+            locked_name: Some("in-use.lock".to_string()),
+            recycle_calls: Mutex::new(Vec::new()),
+            permanent_calls: Mutex::new(Vec::new()),
+            hkcu_entries: Mutex::new(Vec::new()),
+            hklm_entries: Vec::new(),
+            user_startup_dir: None,
+            common_startup_dir: None,
+        });
+
+        let (module, audit_log) =
+            start_hygiene(Arc::clone(&platform), HygieneConfig::default(), &data_dir);
+
+        // Dry run measures exact bytes and touches nothing
+        let scan = module.scan_caches(None, false).unwrap();
+        assert_eq!(scan.targets.len(), 1);
+        assert_eq!(scan.targets[0].file_count, 2);
+        assert_eq!(scan.targets[0].total_bytes, 768.0);
+        assert!(cache_dir.join("ok.tmp").exists());
+
+        // Clean defaults to Recycle Bin, deletes ok.tmp, skips locked file gracefully
+        let result = module
+            .clean_caches(vec!["windows_temp".to_string()], vec![], false)
+            .unwrap();
+        assert!(!result.permanent);
+        assert_eq!(result.deleted_count, 1);
+        assert_eq!(result.skipped_locked_count, 1);
+        assert_eq!(result.failed_count, 0);
+        assert_eq!(result.reclaimed_bytes, 512.0);
+        assert_eq!(platform.recycle_calls.lock().unwrap().len(), 2);
+        assert!(platform.permanent_calls.lock().unwrap().is_empty());
+        assert!(!cache_dir.join("ok.tmp").exists());
+        assert!(cache_dir.join("in-use.lock").exists());
+
+        let entries = audit_log.recent(5).unwrap();
+        assert_eq!(entries[0].action, "cache.clean_recycle_bin");
+        assert_eq!(entries[0].error_code, Some(ErrorCode::CleanupPartial));
+        assert!(
+            entries[0]
+                .undo_hint
+                .as_deref()
+                .unwrap()
+                .contains("Recycle Bin")
+        );
+    }
+
+    #[test]
+    fn clean_refuses_unlisted_target_and_non_artifact_directory_names() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let project_root = dir.path().join("projects");
+        let app_src = project_root.join("my-app").join("src");
+        fs::create_dir_all(&app_src).unwrap();
+
+        let platform = Arc::new(MockHygienePlatform {
+            caches: Vec::new(),
+            locked_name: None,
+            recycle_calls: Mutex::new(Vec::new()),
+            permanent_calls: Mutex::new(Vec::new()),
+            hkcu_entries: Mutex::new(Vec::new()),
+            hklm_entries: Vec::new(),
+            user_startup_dir: None,
+            common_startup_dir: None,
+        });
+        let cfg = HygieneConfig {
+            project_scan_roots: vec![project_root.to_string_lossy().into_owned()],
+            stale_days: 1,
+        };
+        let (module, _audit) = start_hygiene(platform, cfg, &data_dir);
+
+        let err_id = module
+            .clean_caches(vec!["unknown_target".to_string()], vec![], false)
+            .unwrap_err();
+        assert_eq!(err_id.code, ErrorCode::PathNotAllowed);
+
+        let err_src = module
+            .clean_caches(vec![], vec![app_src.to_string_lossy().into_owned()], false)
+            .unwrap_err();
+        assert_eq!(err_src.code, ErrorCode::PathNotAllowed);
+    }
+
+    #[test]
+    fn startup_manager_reversibly_disables_and_restores_hkcu_and_folder_while_blocking_hklm() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let user_startup = dir.path().join("user-startup");
+        fs::create_dir_all(&user_startup).unwrap();
+        let shortcut = user_startup.join("MyTool.lnk");
+        fs::write(&shortcut, b"shortcut-bytes").unwrap();
+
+        let platform = Arc::new(MockHygienePlatform {
+            caches: Vec::new(),
+            locked_name: None,
+            recycle_calls: Mutex::new(Vec::new()),
+            permanent_calls: Mutex::new(Vec::new()),
+            hkcu_entries: Mutex::new(vec![(
+                "DevHelper".to_string(),
+                r#""C:\Tools\DevHelper.exe" --tray"#.to_string(),
+            )]),
+            hklm_entries: vec![(
+                "SecurityHealth".to_string(),
+                r"C:\Windows\System32\SecurityHealthSystray.exe".to_string(),
+            )],
+            user_startup_dir: Some(user_startup.clone()),
+            common_startup_dir: None,
+        });
+
+        let (module, audit_log) =
+            start_hygiene(Arc::clone(&platform), HygieneConfig::default(), &data_dir);
+
+        let initial = module.list_startup_entries().unwrap();
+        assert_eq!(initial.entries.len(), 3);
+        assert_eq!(initial.read_only_count, 1);
+
+        // HKLM entry is read-only and returns PermissionDenied
+        let hklm_id = startup::make_entry_id(StartupSource::HklmRun, "SecurityHealth");
+        let perm_err = module
+            .set_startup_entry_enabled(&hklm_id, false)
+            .unwrap_err();
+        assert_eq!(perm_err.code, ErrorCode::PermissionDenied);
+
+        // Disable then restore HKCU entry
+        let hkcu_id = startup::make_entry_id(StartupSource::HkcuRun, "DevHelper");
+        let disabled = module.set_startup_entry_enabled(&hkcu_id, false).unwrap();
+        assert!(!disabled.enabled);
+        assert!(platform.hkcu_entries.lock().unwrap().is_empty());
+
+        // Still appears in snapshot as disabled!
+        let mid = module.list_startup_entries().unwrap();
+        let mid_hkcu = mid.entries.iter().find(|e| e.id == hkcu_id).unwrap();
+        assert!(!mid_hkcu.enabled);
+
+        let restored = module.set_startup_entry_enabled(&hkcu_id, true).unwrap();
+        assert!(restored.enabled);
+        assert_eq!(
+            platform.hkcu_entries.lock().unwrap()[0].1,
+            r#""C:\Tools\DevHelper.exe" --tray"#
+        );
+
+        // Disable then restore User Startup folder shortcut
+        let folder_id = startup::make_entry_id(StartupSource::UserStartupFolder, "MyTool.lnk");
+        let disabled_shortcut = module.set_startup_entry_enabled(&folder_id, false).unwrap();
+        assert!(!disabled_shortcut.enabled);
+        assert!(!shortcut.exists());
+
+        let restored_shortcut = module.set_startup_entry_enabled(&folder_id, true).unwrap();
+        assert!(restored_shortcut.enabled);
+        assert!(shortcut.exists());
+        assert_eq!(fs::read(&shortcut).unwrap(), b"shortcut-bytes");
+
+        let entries = audit_log.recent(10).unwrap();
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[0].action, "startup.restore");
     }
 }

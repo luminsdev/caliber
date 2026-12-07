@@ -3,6 +3,7 @@
 //! All `unsafe` blocks in Caliber must remain isolated inside submodules of
 //! `core/platform/` with explicit `// SAFETY:` invariants.
 
+pub mod hygiene;
 pub mod power;
 pub mod processes;
 
