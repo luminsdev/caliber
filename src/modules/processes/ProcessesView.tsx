@@ -1,17 +1,30 @@
+import { useEffect, useState } from "react";
+import { RefreshCw, Search, X } from "lucide-react";
 import type { ModuleStatus } from "@/shared/ipc";
 import { ModuleStateView, type UiState } from "@/shared/ui/ModuleStateView";
+import {
+  SegmentedControl,
+  type SegmentedOption,
+} from "@/shared/ui/SegmentedControl";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
+import { Switch } from "@/shared/ui/Switch";
+import { PortsTab } from "./PortsTab";
+import { ProcessExplorerTab } from "./ProcessExplorerTab";
+import { TerminateDialog, type TerminateTarget } from "./TerminateDialog";
+import { useProcessesState } from "./useProcessesState";
+
+type ProcessesTab = "ports" | "processes";
+
+const TAB_OPTIONS: readonly SegmentedOption<ProcessesTab>[] = [
+  { value: "ports", label: "Port Finder" },
+  { value: "processes", label: "Processes" },
+];
 
 export interface ProcessesViewProps {
   status: ModuleStatus;
   onEnable: () => void;
-}
-
-function resolveState(status: ModuleStatus): UiState {
-  if (!status.enabled || status.health.state === "disabled") return "empty";
-  if (status.health.state === "error") return "error";
-  if (status.health.state === "degraded") return "degraded";
-  return "ready";
+  initialQuery?: string | null;
+  onConsumeInitialQuery?: () => void;
 }
 
 function resolveTone(status: ModuleStatus): { tone: HealthTone; label: string } {
@@ -27,9 +40,80 @@ function resolveTone(status: ModuleStatus): { tone: HealthTone; label: string } 
   return { tone: "error", label: "Error" };
 }
 
-export function ProcessesView({ status, onEnable }: ProcessesViewProps) {
-  const uiState = resolveState(status);
+export function ProcessesView({
+  status,
+  onEnable,
+  initialQuery,
+  onConsumeInitialQuery,
+}: ProcessesViewProps) {
+  const isModuleActive =
+    status.enabled &&
+    status.health.state !== "disabled" &&
+    status.health.state !== "error";
+
+  const state = useProcessesState(isModuleActive);
+  const [tab, setTab] = useState<ProcessesTab>("ports");
+  const [query, setQuery] = useState("");
+  const [prevInitialQuery, setPrevInitialQuery] = useState<
+    string | null | undefined
+  >(null);
+  const [pendingTerminate, setPendingTerminate] =
+    useState<TerminateTarget | null>(null);
+
+  if (initialQuery && initialQuery !== prevInitialQuery) {
+    setPrevInitialQuery(initialQuery);
+    if (initialQuery.startsWith("port:")) {
+      setTab("ports");
+      setQuery(initialQuery.slice("port:".length));
+    } else {
+      setQuery(initialQuery);
+    }
+  }
+
+  useEffect(() => {
+    if (initialQuery) {
+      onConsumeInitialQuery?.();
+    }
+  }, [initialQuery, onConsumeInitialQuery]);
+
   const badge = resolveTone(status);
+
+  const uiState: UiState = (() => {
+    if (!status.enabled || status.health.state === "disabled") return "empty";
+    if (status.health.state === "error") return "error";
+    if (state.loading && !state.snapshot) return "loading";
+    if (state.loadError && !state.snapshot) return "error";
+    if (status.health.state === "degraded") return "degraded";
+    if (state.snapshot && state.snapshot.accessLimitedCount > 0) {
+      return "degraded";
+    }
+    return "ready";
+  })();
+
+  const degradedReason =
+    status.health.state === "degraded"
+      ? status.health.reason
+      : state.snapshot && state.snapshot.accessLimitedCount > 0
+        ? `${state.snapshot.accessLimitedCount} system or elevated processes are read-only under Standard User privileges.`
+        : undefined;
+
+  const moduleError =
+    status.health.state === "error"
+      ? {
+          code: status.health.code,
+          category: "internal" as const,
+          message: status.health.message,
+          detail: null,
+          recoverable: true,
+        }
+      : state.loadError;
+
+  const handleConfirmTerminate = async (target: TerminateTarget) => {
+    const ok = await state.terminateProcess(target.pid, target.name);
+    if (ok) {
+      setPendingTerminate(null);
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -47,32 +131,174 @@ export function ProcessesView({ status, onEnable }: ProcessesViewProps) {
           </span>
         </div>
         <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
-          Inspect active processes and TCP/UDP listening ports with guarded
-          termination and AuditLog recording.
+          Inspect active processes and listening TCP/UDP ports, adjust CPU
+          priority, and terminate stuck tasks with protected-process safeguards.
         </p>
       </header>
+
+      {state.actionError ? (
+        <div
+          role="alert"
+          className="flex items-center justify-between gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-danger)_32%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2.5 text-xs text-[var(--signal-danger)]"
+        >
+          <span className="min-w-0">
+            {state.actionError.message}{" "}
+            <code className="font-mono">({state.actionError.code})</code>
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss process error"
+            onClick={state.clearActionError}
+            className="cursor-pointer rounded p-1 text-[var(--signal-danger)] hover:bg-[var(--surface)]/50"
+          >
+            <X aria-hidden="true" className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
+      {state.actionNotice ? (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-ok)_32%,transparent)] bg-[var(--signal-ok-soft)] px-4 py-2.5 text-xs text-[var(--ink-primary)]"
+        >
+          <span className="min-w-0">{state.actionNotice}</span>
+          <button
+            type="button"
+            aria-label="Dismiss notice"
+            onClick={state.clearActionNotice}
+            className="cursor-pointer rounded p-1 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+          >
+            <X aria-hidden="true" className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : null}
+
       <ModuleStateView
         state={uiState}
         title="Processes Module"
         disabled={!status.enabled}
+        loadingLabel="Scanning active processes and TCP/UDP ports..."
         emptyTitle="Processes module is disabled"
-        emptyDescription="No process or port polling is running. Enable Processes when you need live inspection."
-        degradedReason={
-          status.health.state === "degraded" ? status.health.reason : undefined
+        emptyDescription="No process or port scanning is active. Enable Processes when you need live inspection."
+        degradedReason={degradedReason}
+        error={moduleError}
+        actionLabel={
+          !status.enabled
+            ? "Enable Processes"
+            : uiState === "error"
+              ? "Retry"
+              : undefined
         }
-        error={
-          status.health.state === "error"
-            ? {
-                code: status.health.code,
-                category: "internal",
-                message: status.health.message,
-                detail: null,
-                recoverable: true,
-              }
-            : null
+        onAction={
+          !status.enabled
+            ? onEnable
+            : uiState === "error"
+              ? () => void state.refresh()
+              : undefined
         }
-        actionLabel={!status.enabled ? "Enable Processes" : undefined}
-        onAction={!status.enabled ? onEnable : undefined}
+      >
+        {state.snapshot ? (
+          <div className="space-y-4">
+            {/* Filter & View Controls */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <SegmentedControl
+                options={TAB_OPTIONS}
+                value={tab}
+                ariaLabel="Processes view mode"
+                onChange={setTab}
+              />
+
+              <div className="flex flex-1 flex-wrap items-center justify-end gap-2.5">
+                <div className="relative min-w-[200px] flex-1 max-w-xs">
+                  <Search
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]"
+                  />
+                  <input
+                    type="search"
+                    aria-label="Filter processes and ports"
+                    value={query}
+                    onChange={(event) => setQuery(event.target.value)}
+                    placeholder={
+                      tab === "ports"
+                        ? "Filter by port, protocol, or process..."
+                        : "Filter by name, PID, or command..."
+                    }
+                    className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] py-1.5 pr-3 pl-8 text-xs text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
+                  />
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs text-[var(--ink-secondary)]">
+                  <span>Live (3s)</span>
+                  <Switch
+                    checked={state.autoRefresh}
+                    ariaLabel="Toggle 3-second live refresh"
+                    onChange={state.setAutoRefresh}
+                  />
+                </label>
+
+                <button
+                  type="button"
+                  disabled={state.refreshing}
+                  onClick={() => void state.refresh()}
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                >
+                  <RefreshCw
+                    aria-hidden="true"
+                    className={
+                      state.refreshing ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"
+                    }
+                  />
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            {/* Summary Strip */}
+            <div className="flex flex-wrap items-center gap-4 text-xs text-[var(--ink-muted)] tabular-nums">
+              <span>
+                <strong className="font-mono text-[var(--ink-primary)]">
+                  {state.snapshot.ports.length}
+                </strong>{" "}
+                listening ports
+              </span>
+              <span>
+                <strong className="font-mono text-[var(--ink-primary)]">
+                  {state.snapshot.processes.length}
+                </strong>{" "}
+                processes
+              </span>
+            </div>
+
+            {tab === "ports" ? (
+              <PortsTab
+                ports={state.snapshot.ports}
+                query={query}
+                busyAction={state.busyAction}
+                onRevealFolder={(pid) => void state.revealProcessFolder(pid)}
+                onRequestTerminate={setPendingTerminate}
+              />
+            ) : (
+              <ProcessExplorerTab
+                processes={state.snapshot.processes}
+                query={query}
+                busyAction={state.busyAction}
+                onChangePriority={(pid, name, prio) =>
+                  void state.setProcessPriority(pid, name, prio)
+                }
+                onRevealFolder={(pid) => void state.revealProcessFolder(pid)}
+                onRequestTerminate={setPendingTerminate}
+              />
+            )}
+          </div>
+        ) : null}
+      </ModuleStateView>
+
+      <TerminateDialog
+        target={pendingTerminate}
+        busy={state.busyAction?.startsWith("terminate:") ?? false}
+        onCancel={() => setPendingTerminate(null)}
+        onConfirm={(target) => void handleConfirmTerminate(target)}
       />
     </div>
   );

@@ -5,6 +5,9 @@ use crate::core::config::{AppConfig, SmartIdleConfig, ThemeMode};
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::{ModuleId, ModuleStatus};
 use crate::modules::power::types::{PowerSnapshot, SmartIdleDryRunResult};
+use crate::modules::processes::types::{
+    PortBinding, ProcessPriority, ProcessesSnapshot, TerminateResult,
+};
 use crate::runtime::hotkeys::{HotkeyStatus, update_registered_hotkey};
 use crate::runtime::state::{AppBootstrap, AppRuntime};
 use crate::runtime::windows::{
@@ -186,6 +189,85 @@ pub async fn run_smart_idle_dry_run(
         .await
         .map_err(|err| {
             AppError::internal(ErrorCode::Internal, "Smart Idle dry-run task failed")
+                .with_detail(err.to_string())
+        })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_processes_snapshot(
+    state: State<'_, AppRuntime>,
+) -> Result<ProcessesSnapshot, AppError> {
+    let processes = state.processes();
+    tauri::async_runtime::spawn_blocking(move || processes.snapshot())
+        .await
+        .map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Processes snapshot task failed")
+                .with_detail(err.to_string())
+        })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn find_port_bindings(
+    port: u16,
+    state: State<'_, AppRuntime>,
+) -> Result<Vec<PortBinding>, AppError> {
+    let processes = state.processes();
+    tauri::async_runtime::spawn_blocking(move || processes.find_port_bindings(port))
+        .await
+        .map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Port lookup task failed")
+                .with_detail(err.to_string())
+        })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn terminate_process(
+    pid: u32,
+    expected_name: String,
+    state: State<'_, AppRuntime>,
+) -> Result<TerminateResult, AppError> {
+    let processes = state.processes();
+    tauri::async_runtime::spawn_blocking(move || processes.terminate_process(pid, &expected_name))
+        .await
+        .map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Process termination task failed")
+                .with_detail(err.to_string())
+        })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_process_priority(
+    pid: u32,
+    expected_name: String,
+    priority: ProcessPriority,
+    state: State<'_, AppRuntime>,
+) -> Result<(), AppError> {
+    let processes = state.processes();
+    tauri::async_runtime::spawn_blocking(move || {
+        processes.set_process_priority(pid, &expected_name, priority)
+    })
+    .await
+    .map_err(|err| {
+        AppError::internal(ErrorCode::Internal, "Process priority update task failed")
+            .with_detail(err.to_string())
+    })?
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reveal_process_folder(
+    pid: u32,
+    state: State<'_, AppRuntime>,
+) -> Result<String, AppError> {
+    let processes = state.processes();
+    tauri::async_runtime::spawn_blocking(move || processes.reveal_process_folder(pid))
+        .await
+        .map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Reveal process folder task failed")
                 .with_detail(err.to_string())
         })?
 }

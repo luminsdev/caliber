@@ -1,0 +1,208 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { ModuleStatus, ProcessesSnapshot } from "@/shared/ipc";
+
+const mockCommands = vi.hoisted(() => ({
+  getProcessesSnapshot: vi.fn(),
+  terminateProcess: vi.fn(),
+  setProcessPriority: vi.fn(),
+  revealProcessFolder: vi.fn(),
+}));
+
+vi.mock("@/shared/ipc", () => ({
+  commands: mockCommands,
+}));
+
+import { ProcessesView } from "./ProcessesView";
+
+const runningStatus: ModuleStatus = {
+  id: "processes",
+  name: "Processes",
+  enabled: true,
+  health: { state: "running" },
+};
+
+const disabledStatus: ModuleStatus = {
+  id: "processes",
+  name: "Processes",
+  enabled: false,
+  health: { state: "disabled" },
+};
+
+const sampleSnapshot: ProcessesSnapshot = {
+  processes: [
+    {
+      pid: 4,
+      parentPid: null,
+      name: "System",
+      exePath: null,
+      commandLine: null,
+      memoryKb: 4096,
+      priority: null,
+      protected: true,
+      protectedReason: "Core Windows kernel process",
+      accessLimited: true,
+      listeningPorts: [445],
+    },
+    {
+      pid: 3120,
+      parentPid: 1000,
+      name: "node.exe",
+      exePath: "C:\\Program Files\\nodejs\\node.exe",
+      commandLine: "node dev-server.js",
+      memoryKb: 102400,
+      priority: "normal",
+      protected: false,
+      protectedReason: null,
+      accessLimited: false,
+      listeningPorts: [3000],
+    },
+  ],
+  ports: [
+    {
+      protocol: "tcp",
+      localAddr: "127.0.0.1",
+      localPort: 3000,
+      state: "LISTEN",
+      pid: 3120,
+      processName: "node.exe",
+      exePath: "C:\\Program Files\\nodejs\\node.exe",
+      protected: false,
+      protectedReason: null,
+      accessLimited: false,
+    },
+    {
+      protocol: "tcp",
+      localAddr: "0.0.0.0",
+      localPort: 445,
+      state: "LISTEN",
+      pid: 4,
+      processName: "System",
+      exePath: null,
+      protected: true,
+      protectedReason: "Core Windows kernel process",
+      accessLimited: true,
+    },
+  ],
+  accessLimitedCount: 1,
+  capturedAt: "2026-12-07T14:00:00Z",
+};
+
+describe("ProcessesView", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCommands.getProcessesSnapshot.mockResolvedValue({
+      status: "ok",
+      data: sampleSnapshot,
+    });
+    mockCommands.terminateProcess.mockResolvedValue({
+      status: "ok",
+      data: { pid: 3120, processName: "node.exe" },
+    });
+    mockCommands.setProcessPriority.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
+    mockCommands.revealProcessFolder.mockResolvedValue({
+      status: "ok",
+      data: "C:\\Program Files\\nodejs\\node.exe",
+    });
+  });
+
+  it("renders disabled zero-cost state and never queries IPC", () => {
+    const onEnable = vi.fn();
+    render(<ProcessesView status={disabledStatus} onEnable={onEnable} />);
+
+    expect(
+      screen.getByText("Processes module is disabled"),
+    ).toBeInTheDocument();
+    expect(mockCommands.getProcessesSnapshot).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Enable Processes" }));
+    expect(onEnable).toHaveBeenCalledTimes(1);
+  });
+
+  it("filters ports via deep-link query, blocks protected processes, and confirms termination via dialog", async () => {
+    const onConsume = vi.fn();
+    render(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="port:3000"
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+    expect(onConsume).toHaveBeenCalled();
+    expect(screen.queryByText(":445")).not.toBeInTheDocument();
+
+    // Clearing filter reveals protected PID 4 whose Kill button is disabled.
+    fireEvent.change(screen.getByLabelText("Filter processes and ports"), {
+      target: { value: "" },
+    });
+    const killSystemBtn = screen.getByRole("button", {
+      name: "Terminate System PID 4",
+    });
+    expect(killSystemBtn).toBeDisabled();
+
+    // Clicking Kill on node.exe opens confirmation dialog before invoking IPC.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Terminate node.exe PID 3120" }),
+    );
+    expect(mockCommands.terminateProcess).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("heading", { name: "Terminate node.exe?" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Terminate Process" }));
+    await waitFor(() => {
+      expect(mockCommands.terminateProcess).toHaveBeenCalledWith(
+        3120,
+        "node.exe",
+      );
+    });
+  });
+
+  it("switches to Process Explorer and updates CPU priority", async () => {
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+
+    const select = screen.getByLabelText("CPU priority for node.exe PID 3120");
+    fireEvent.change(select, { target: { value: "below_normal" } });
+
+    await waitFor(() => {
+      expect(mockCommands.setProcessPriority).toHaveBeenCalledWith(
+        3120,
+        "node.exe",
+        "below_normal",
+      );
+    });
+  });
+
+  it("surfaces structured IPC load error with retry action", async () => {
+    mockCommands.getProcessesSnapshot.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "unavailable",
+        message: "IP Helper table unavailable",
+        detail: null,
+        recoverable: true,
+      },
+    });
+
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("IP Helper table unavailable")).toBeInTheDocument();
+    });
+  });
+});

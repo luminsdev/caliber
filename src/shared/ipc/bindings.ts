@@ -20,6 +20,11 @@ export const commands = {
 	updateSmartIdle: (config: SmartIdleConfig, options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("update_smart_idle", { config }, options)),
 	cancelSmartIdleCountdown: (options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("cancel_smart_idle_countdown", undefined, options)),
 	runSmartIdleDryRun: (options?: InvokeOptions) => typedError<SmartIdleDryRunResult_Serialize, AppError_Serialize>(__TAURI_INVOKE("run_smart_idle_dry_run", undefined, options)),
+	getProcessesSnapshot: (options?: InvokeOptions) => typedError<ProcessesSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("get_processes_snapshot", undefined, options)),
+	findPortBindings: (port: number, options?: InvokeOptions) => typedError<PortBinding_Serialize[], AppError_Serialize>(__TAURI_INVOKE("find_port_bindings", { port }, options)),
+	terminateProcess: (pid: number, expectedName: string, options?: InvokeOptions) => typedError<TerminateResult, AppError_Serialize>(__TAURI_INVOKE("terminate_process", { pid, expectedName }, options)),
+	setProcessPriority: (pid: number, expectedName: string, priority: ProcessPriority, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("set_process_priority", { pid, expectedName, priority }, options)),
+	revealProcessFolder: (pid: number, options?: InvokeOptions) => typedError<string, AppError_Serialize>(__TAURI_INVOKE("reveal_process_folder", { pid }, options)),
 };
 
 /** Events */
@@ -207,6 +212,34 @@ export type PaletteOpenedEvent = {
 	openedAtMs: number,
 };
 
+export type PortBinding = PortBinding_Serialize | PortBinding_Deserialize;
+
+export type PortBinding_Deserialize = {
+	protocol: TransportProtocol,
+	localAddr: string,
+	localPort: number,
+	state: string,
+	pid: number,
+	processName: string,
+	exePath?: string | null,
+	protected: boolean,
+	protectedReason?: string | null,
+	accessLimited: boolean,
+};
+
+export type PortBinding_Serialize = {
+	protocol: TransportProtocol,
+	localAddr: string,
+	localPort: number,
+	state: string,
+	pid: number,
+	processName: string,
+	exePath: string | null,
+	protected: boolean,
+	protectedReason: string | null,
+	accessLimited: boolean,
+};
+
 export type PowerConfig = {
 	keepDisplayOn: boolean,
 	smartIdle: SmartIdleConfig,
@@ -253,6 +286,54 @@ export type PowerStateEvent_Deserialize = {
 
 export type PowerStateEvent_Serialize = {
 	snapshot: PowerSnapshot_Serialize,
+};
+
+export type ProcessInfo = ProcessInfo_Serialize | ProcessInfo_Deserialize;
+
+export type ProcessInfo_Deserialize = {
+	pid: number,
+	parentPid?: number | null,
+	name: string,
+	exePath?: string | null,
+	commandLine?: string | null,
+	memoryKb: number,
+	priority?: ProcessPriority | null,
+	protected: boolean,
+	protectedReason?: string | null,
+	accessLimited: boolean,
+	listeningPorts: number[],
+};
+
+export type ProcessInfo_Serialize = {
+	pid: number,
+	parentPid: number | null,
+	name: string,
+	exePath: string | null,
+	commandLine: string | null,
+	memoryKb: number,
+	priority: ProcessPriority | null,
+	protected: boolean,
+	protectedReason: string | null,
+	accessLimited: boolean,
+	listeningPorts: number[],
+};
+
+export type ProcessPriority = "idle" | "below_normal" | "normal" | "above_normal" | "high";
+
+export type ProcessesSnapshot = ProcessesSnapshot_Serialize | ProcessesSnapshot_Deserialize;
+
+export type ProcessesSnapshot_Deserialize = {
+	processes: ProcessInfo_Deserialize[],
+	ports: PortBinding_Deserialize[],
+	accessLimitedCount: number,
+	capturedAt: string,
+};
+
+export type ProcessesSnapshot_Serialize = {
+	processes: ProcessInfo_Serialize[],
+	ports: PortBinding_Serialize[],
+	accessLimitedCount: number,
+	capturedAt: string,
 };
 
 export type SmartIdleAction = "display_off" | "sleep";
@@ -313,7 +394,14 @@ export type SmartIdleStatus_Serialize = {
 	lastNetKbps: number | null,
 };
 
+export type TerminateResult = {
+	pid: number,
+	processName: string,
+};
+
 export type ThemeMode = "dark" | "light" | "system";
+
+export type TransportProtocol = "tcp" | "udp";
 
 export type WindowLabel = "main" | "mini" | "palette";
 

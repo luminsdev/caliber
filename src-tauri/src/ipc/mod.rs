@@ -24,6 +24,11 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::update_smart_idle,
             commands::cancel_smart_idle_countdown,
             commands::run_smart_idle_dry_run,
+            commands::get_processes_snapshot,
+            commands::find_port_bindings,
+            commands::terminate_process,
+            commands::set_process_priority,
+            commands::reveal_process_folder,
         ])
         .events(collect_events![
             events::ModuleHealthEvent,
