@@ -96,8 +96,14 @@ pub fn validate_mutation_target(
     }
 
     let expected_norm = expected_name.trim().to_ascii_lowercase();
+    if expected_norm.is_empty() {
+        return Err(AppError::user(
+            ErrorCode::InvalidInput,
+            "Expected process name is required to verify PID identity before modification.",
+        ));
+    }
     let actual_norm = actual_name.trim().to_ascii_lowercase();
-    if !expected_norm.is_empty() && expected_norm != actual_norm {
+    if expected_norm != actual_norm {
         return Err(AppError::user(
             ErrorCode::ProcessNotFound,
             format!(
@@ -156,6 +162,19 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.code, ErrorCode::ProcessNotFound);
+    }
+
+    #[test]
+    fn rejects_empty_expected_name_to_enforce_pid_reuse_guard() {
+        let err = validate_mutation_target(
+            4242,
+            "node.exe",
+            Some("C:\\Program Files\\nodejs\\node.exe"),
+            "   ",
+            9000,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
     }
 
     #[test]

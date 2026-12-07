@@ -267,7 +267,7 @@ mod tests {
         locked_name: Option<String>,
         recycle_calls: Mutex<Vec<PathBuf>>,
         permanent_calls: Mutex<Vec<PathBuf>>,
-        hkcu_entries: Mutex<Vec<(String, String)>>,
+        hkcu_entries: Mutex<Vec<(String, String, bool)>>,
         hklm_entries: Vec<(String, String)>,
         user_startup_dir: Option<PathBuf>,
         common_startup_dir: Option<PathBuf>,
@@ -314,12 +314,13 @@ mod tests {
 
         fn list_registry_run_entries(&self) -> Result<Vec<RawRegistryStartupEntry>, AppError> {
             let mut out = Vec::new();
-            for (name, cmd) in self.hkcu_entries.lock().unwrap().iter() {
+            for (name, cmd, expand_env) in self.hkcu_entries.lock().unwrap().iter() {
                 out.push(RawRegistryStartupEntry {
                     source: StartupSource::HkcuRun,
                     name: name.clone(),
                     command: cmd.clone(),
                     location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
+                    expand_env: *expand_env,
                 });
             }
             for (name, cmd) in &self.hklm_entries {
@@ -328,21 +329,27 @@ mod tests {
                     name: name.clone(),
                     command: cmd.clone(),
                     location: r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
+                    expand_env: false,
                 });
             }
             Ok(out)
         }
 
-        fn set_hkcu_run_value(&self, name: &str, command: &str) -> Result<(), AppError> {
+        fn set_hkcu_run_value(
+            &self,
+            name: &str,
+            command: &str,
+            expand_env: bool,
+        ) -> Result<(), AppError> {
             let mut list = self.hkcu_entries.lock().unwrap();
-            list.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
-            list.push((name.to_string(), command.to_string()));
+            list.retain(|(n, _, _)| !n.eq_ignore_ascii_case(name));
+            list.push((name.to_string(), command.to_string(), expand_env));
             Ok(())
         }
 
         fn delete_hkcu_run_value(&self, name: &str) -> Result<(), AppError> {
             let mut list = self.hkcu_entries.lock().unwrap();
-            list.retain(|(n, _)| !n.eq_ignore_ascii_case(name));
+            list.retain(|(n, _, _)| !n.eq_ignore_ascii_case(name));
             Ok(())
         }
 
@@ -511,7 +518,8 @@ mod tests {
             permanent_calls: Mutex::new(Vec::new()),
             hkcu_entries: Mutex::new(vec![(
                 "DevHelper".to_string(),
-                r#""C:\Tools\DevHelper.exe" --tray"#.to_string(),
+                r#""%LOCALAPPDATA%\Tools\DevHelper.exe" --tray"#.to_string(),
+                true,
             )]),
             hklm_entries: vec![(
                 "SecurityHealth".to_string(),
@@ -548,9 +556,14 @@ mod tests {
 
         let restored = module.set_startup_entry_enabled(&hkcu_id, true).unwrap();
         assert!(restored.enabled);
+        let restored_reg = platform.hkcu_entries.lock().unwrap()[0].clone();
         assert_eq!(
-            platform.hkcu_entries.lock().unwrap()[0].1,
-            r#""C:\Tools\DevHelper.exe" --tray"#
+            restored_reg.1,
+            r#""%LOCALAPPDATA%\Tools\DevHelper.exe" --tray"#
+        );
+        assert!(
+            restored_reg.2,
+            "REG_EXPAND_SZ expand_env flag must be preserved across disable/restore"
         );
 
         // Disable then restore User Startup folder shortcut

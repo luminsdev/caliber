@@ -393,6 +393,34 @@ pub fn clean_caches(
             )
         })?;
 
+        if !canon_artifact.is_dir() {
+            return Err(AppError::user(
+                ErrorCode::PathNotAllowed,
+                format!(
+                    "Refused artifact '{}': target must be a directory.",
+                    artifact.display()
+                ),
+            ));
+        }
+
+        let marker_name = if file_name.as_deref() == Some("node_modules") {
+            "package.json"
+        } else {
+            "Cargo.toml"
+        };
+        let has_marker = canon_artifact
+            .parent()
+            .is_some_and(|parent| parent.join(marker_name).exists());
+        if !has_marker {
+            return Err(AppError::user(
+                ErrorCode::PathNotAllowed,
+                format!(
+                    "Refused artifact '{}': parent directory is missing '{marker_name}'.",
+                    artifact.display()
+                ),
+            ));
+        }
+
         let item_bytes = measure_item_bytes(&canon_artifact);
         let status = if permanent {
             platform.delete_permanently(&canon_artifact)

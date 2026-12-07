@@ -72,6 +72,8 @@ export function HygieneView({
     } else if (initialQuery.startsWith("clean:")) {
       setTab("caches");
     }
+  } else if (!initialQuery && prevInitialQuery !== null) {
+    setPrevInitialQuery(null);
   }
 
   const { runDryRunScan } = state;

@@ -24,6 +24,8 @@ struct DisabledStartupBackup {
     location: String,
     source: StartupSource,
     disabled_at: String,
+    #[serde(default)]
+    expand_env: bool,
     /// For `UserStartupFolder` entries, the original shortcut path in the Startup folder.
     original_file_path: Option<String>,
     /// For `UserStartupFolder` entries, where Caliber safely moved the shortcut while disabled.
@@ -257,7 +259,17 @@ pub fn set_startup_entry_enabled(
     }
 
     match (target.source, enabled) {
-        (StartupSource::HkcuRun, false) => disable_hkcu_entry(platform, data_dir, target),
+        (StartupSource::HkcuRun, false) => {
+            let expand_env = platform
+                .list_registry_run_entries()?
+                .into_iter()
+                .find(|r| {
+                    r.source == StartupSource::HkcuRun
+                        && make_entry_id(r.source, &r.name) == target.id
+                })
+                .is_some_and(|r| r.expand_env);
+            disable_hkcu_entry(platform, data_dir, target, expand_env)
+        }
         (StartupSource::HkcuRun, true) => restore_hkcu_entry(platform, data_dir, target),
         (StartupSource::UserStartupFolder, false) => disable_folder_entry(data_dir, target),
         (StartupSource::UserStartupFolder, true) => restore_folder_entry(data_dir, target),
@@ -271,6 +283,7 @@ fn disable_hkcu_entry(
     platform: &dyn HygienePlatform,
     data_dir: &Path,
     mut entry: StartupEntry,
+    expand_env: bool,
 ) -> Result<StartupEntry, AppError> {
     let mut store = load_backup_store(data_dir);
     let previous = store.clone();
@@ -283,6 +296,7 @@ fn disable_hkcu_entry(
         location: entry.location.clone(),
         source: StartupSource::HkcuRun,
         disabled_at: Utc::now().to_rfc3339(),
+        expand_env,
         original_file_path: None,
         backup_file_path: None,
     });
@@ -319,7 +333,7 @@ fn restore_hkcu_entry(
             )
         })?;
 
-    platform.set_hkcu_run_value(&backup.name, &backup.command)?;
+    platform.set_hkcu_run_value(&backup.name, &backup.command, backup.expand_env)?;
 
     store.entries.retain(|b| b.id != entry.id);
     save_backup_store(data_dir, &store)?;
@@ -380,6 +394,7 @@ fn disable_folder_entry(
         location: entry.location.clone(),
         source: StartupSource::UserStartupFolder,
         disabled_at: Utc::now().to_rfc3339(),
+        expand_env: false,
         original_file_path: Some(original_path.to_string_lossy().into_owned()),
         backup_file_path: Some(backup_file.to_string_lossy().into_owned()),
     });

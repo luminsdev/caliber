@@ -187,6 +187,48 @@ describe("ProcessesView", () => {
     });
   });
 
+  it("re-applies repeated identical deep-link port queries after reset", async () => {
+    const onConsume = vi.fn();
+    const { rerender } = render(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="port:3000"
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    // Parent clears initialQuery and user clears filter
+    rerender(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery={null}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("Filter processes and ports"), {
+      target: { value: "" },
+    });
+    expect(screen.getByText(":445")).toBeInTheDocument();
+
+    // User triggers `port 3000` from Command Palette a second time
+    rerender(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="port:3000"
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+    expect(screen.queryByText(":445")).not.toBeInTheDocument();
+    expect(screen.getByText(":3000")).toBeInTheDocument();
+  });
+
   it("surfaces structured IPC load error with retry action", async () => {
     mockCommands.getProcessesSnapshot.mockResolvedValueOnce({
       status: "error",

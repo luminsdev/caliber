@@ -68,6 +68,8 @@ export function ProcessesView({
     } else {
       setQuery(initialQuery);
     }
+  } else if (!initialQuery && prevInitialQuery !== null) {
+    setPrevInitialQuery(null);
   }
 
   useEffect(() => {

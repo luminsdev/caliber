@@ -32,6 +32,7 @@ pub struct RawRegistryStartupEntry {
     pub name: String,
     pub command: String,
     pub location: String,
+    pub expand_env: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +46,12 @@ pub trait HygienePlatform: Send + Sync {
     fn delete_to_recycle_bin(&self, path: &Path) -> DeleteStatus;
     fn delete_permanently(&self, path: &Path) -> DeleteStatus;
     fn list_registry_run_entries(&self) -> Result<Vec<RawRegistryStartupEntry>, AppError>;
-    fn set_hkcu_run_value(&self, name: &str, command: &str) -> Result<(), AppError>;
+    fn set_hkcu_run_value(
+        &self,
+        name: &str,
+        command: &str,
+        expand_env: bool,
+    ) -> Result<(), AppError>;
     fn delete_hkcu_run_value(&self, name: &str) -> Result<(), AppError>;
     fn startup_folders(&self) -> StartupFolders;
 }
@@ -347,6 +353,7 @@ mod win32_impl {
                 name,
                 command,
                 location: location_label.to_string(),
+                expand_env: reg_type == REG_EXPAND_SZ,
             });
         }
 
@@ -418,7 +425,12 @@ mod win32_impl {
             Ok(entries)
         }
 
-        fn set_hkcu_run_value(&self, name: &str, command: &str) -> Result<(), AppError> {
+        fn set_hkcu_run_value(
+            &self,
+            name: &str,
+            command: &str,
+            expand_env: bool,
+        ) -> Result<(), AppError> {
             let wide_subkey = to_wide_null(RUN_SUBKEY);
             let mut hkey = HKEY::default();
             // SAFETY: `wide_subkey` is NUL-terminated UTF-16; opens current user's Run key for writing.
@@ -452,13 +464,15 @@ mod win32_impl {
                 }
             };
 
+            let value_type = if expand_env { REG_EXPAND_SZ } else { REG_SZ };
+
             // SAFETY: `guard.0` is an open HKCU key; `wide_name` and `byte_slice` are valid UTF-16 buffers.
             let set_res = unsafe {
                 RegSetValueExW(
                     guard.0,
                     PCWSTR(wide_name.as_ptr()),
                     Some(0),
-                    REG_SZ,
+                    value_type,
                     Some(byte_slice),
                 )
             };
@@ -578,7 +592,12 @@ impl HygienePlatform for Win32HygienePlatform {
         Ok(Vec::new())
     }
 
-    fn set_hkcu_run_value(&self, _name: &str, _command: &str) -> Result<(), AppError> {
+    fn set_hkcu_run_value(
+        &self,
+        _name: &str,
+        _command: &str,
+        _expand_env: bool,
+    ) -> Result<(), AppError> {
         Err(AppError::unavailable("Startup registry requires Windows"))
     }
 
