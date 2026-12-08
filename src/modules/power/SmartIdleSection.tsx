@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { AlertTriangle, FlaskConical, Moon, PauseCircle } from "lucide-react";
 import type {
   SmartIdleAction,
@@ -6,6 +6,7 @@ import type {
   SmartIdleDryRunResult,
   SmartIdleStatus,
 } from "@/shared/ipc";
+import { ConfirmDialog } from "@/shared/ui/ConfirmDialog";
 import {
   SegmentedControl,
   type SegmentedOption,
@@ -17,12 +18,70 @@ const ACTION_OPTIONS: readonly SegmentedOption<SmartIdleAction>[] = [
   { value: "sleep", label: "Sleep PC" },
 ];
 
+const IDLE_MINUTES_MIN = 1;
+const IDLE_MINUTES_MAX = 240;
+const MAX_CPU_MIN = 1;
+const MAX_CPU_MAX = 90;
+const MAX_NET_MIN = 0;
+const MAX_NET_MAX = 100_000;
+
+interface ThresholdDrafts {
+  idleMinutes?: string;
+  maxCpuPercent?: string;
+  maxNetKbps?: string;
+  action?: SmartIdleAction;
+}
+
+type NumericThresholdField = "idleMinutes" | "maxCpuPercent" | "maxNetKbps";
+
+function parseAndClampNumber(
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (raw === undefined) return fallback;
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(parsed)));
+}
+
+function parseAndClampThresholds(
+  draftOverrides: ThresholdDrafts | null,
+  base: SmartIdleConfig,
+): SmartIdleConfig {
+  return {
+    ...base,
+    idleMinutes: parseAndClampNumber(
+      draftOverrides?.idleMinutes,
+      base.idleMinutes,
+      IDLE_MINUTES_MIN,
+      IDLE_MINUTES_MAX,
+    ),
+    maxCpuPercent: parseAndClampNumber(
+      draftOverrides?.maxCpuPercent,
+      base.maxCpuPercent,
+      MAX_CPU_MIN,
+      MAX_CPU_MAX,
+    ),
+    maxNetKbps: parseAndClampNumber(
+      draftOverrides?.maxNetKbps,
+      base.maxNetKbps,
+      MAX_NET_MIN,
+      MAX_NET_MAX,
+    ),
+    action: draftOverrides?.action ?? base.action,
+  };
+}
+
 export interface SmartIdleSectionProps {
   smartIdle: SmartIdleStatus;
   keepAwakeActive: boolean;
   dryRunResult: SmartIdleDryRunResult | null;
   busyAction: string | null;
-  onUpdateConfig: (config: SmartIdleConfig) => void;
+  onUpdateConfig: (config: SmartIdleConfig) => Promise<boolean>;
   onCancelCountdown: () => void;
   onDryRun: () => void;
 }
@@ -36,40 +95,51 @@ export function SmartIdleSection({
   onCancelCountdown,
   onDryRun,
 }: SmartIdleSectionProps) {
-  const [draftOverrides, setDraftOverrides] =
-    useState<Partial<SmartIdleConfig> | null>(null);
+  const [draftOverrides, setDraftOverrides] = useState<ThresholdDrafts | null>(
+    null,
+  );
   const [pendingSleepConfig, setPendingSleepConfig] =
     useState<SmartIdleConfig | null>(null);
-  const dialogRef = useRef<HTMLDialogElement | null>(null);
 
-  const draft: SmartIdleConfig = draftOverrides
-    ? { ...smartIdle.config, ...draftOverrides }
-    : smartIdle.config;
+  const resolvedDraft = parseAndClampThresholds(
+    draftOverrides,
+    smartIdle.config,
+  );
 
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (pendingSleepConfig && !dialog.open) {
-      if (typeof dialog.showModal === "function") {
-        dialog.showModal();
-      } else {
-        dialog.setAttribute("open", "");
-      }
-    } else if (!pendingSleepConfig && dialog.open) {
-      if (typeof dialog.close === "function") {
-        dialog.close();
-      } else {
-        dialog.removeAttribute("open");
-      }
-    }
-  }, [pendingSleepConfig]);
+  const idleMinutesText =
+    draftOverrides?.idleMinutes ?? String(smartIdle.config.idleMinutes);
+  const maxCpuText =
+    draftOverrides?.maxCpuPercent ?? String(smartIdle.config.maxCpuPercent);
+  const maxNetText =
+    draftOverrides?.maxNetKbps ?? String(smartIdle.config.maxNetKbps);
 
   const busy = busyAction !== null;
   const isDirty =
-    draft.idleMinutes !== smartIdle.config.idleMinutes ||
-    draft.maxCpuPercent !== smartIdle.config.maxCpuPercent ||
-    draft.maxNetKbps !== smartIdle.config.maxNetKbps ||
-    draft.action !== smartIdle.config.action;
+    resolvedDraft.idleMinutes !== smartIdle.config.idleMinutes ||
+    resolvedDraft.maxCpuPercent !== smartIdle.config.maxCpuPercent ||
+    resolvedDraft.maxNetKbps !== smartIdle.config.maxNetKbps ||
+    resolvedDraft.action !== smartIdle.config.action;
+
+  const normalizeNumericFieldOnBlur = (field: NumericThresholdField) => {
+    setDraftOverrides((prev) => {
+      if (!prev || prev[field] === undefined) return prev;
+      const clamped = parseAndClampThresholds(prev, smartIdle.config)[field];
+      const next: ThresholdDrafts = { ...prev };
+      if (clamped === smartIdle.config[field]) {
+        delete next[field];
+      } else {
+        next[field] = String(clamped);
+      }
+      return Object.keys(next).length > 0 ? next : null;
+    });
+  };
+
+  const applyConfig = async (next: SmartIdleConfig) => {
+    const ok = await onUpdateConfig(next);
+    if (ok) {
+      setDraftOverrides(null);
+    }
+  };
 
   const commitConfig = (next: SmartIdleConfig) => {
     // Require explicit user confirmation when enabling Sleep action.
@@ -82,29 +152,42 @@ export function SmartIdleSection({
       setPendingSleepConfig(next);
       return;
     }
-    onUpdateConfig(next);
+    void applyConfig(next);
   };
 
   const handleToggleEnabled = (enabled: boolean) => {
-    const next = { ...draft, enabled };
-    setDraftOverrides(null);
+    const next: SmartIdleConfig = {
+      ...parseAndClampThresholds(draftOverrides, smartIdle.config),
+      enabled,
+    };
     commitConfig(next);
   };
 
   const handleActionChange = (action: SmartIdleAction) => {
-    const next = { ...draft, action };
-    setDraftOverrides(null);
+    const next: SmartIdleConfig = {
+      ...parseAndClampThresholds(draftOverrides, smartIdle.config),
+      action,
+    };
     if (next.enabled) {
       commitConfig(next);
     } else {
-      onUpdateConfig(next);
+      void applyConfig(next);
     }
   };
 
   const handleSaveThresholds = (event: React.FormEvent) => {
     event.preventDefault();
-    setDraftOverrides(null);
-    commitConfig(draft);
+    const next = parseAndClampThresholds(draftOverrides, smartIdle.config);
+    commitConfig(next);
+  };
+
+  const handleConfirmSleep = async () => {
+    if (!pendingSleepConfig) return;
+    const ok = await onUpdateConfig(pendingSleepConfig);
+    if (ok) {
+      setDraftOverrides(null);
+    }
+    setPendingSleepConfig(null);
   };
 
   const phaseLabel = (() => {
@@ -211,7 +294,7 @@ export function SmartIdleSection({
           </div>
           <SegmentedControl
             options={ACTION_OPTIONS}
-            value={draft.action}
+            value={resolvedDraft.action}
             disabled={busy}
             ariaLabel="Smart Idle action"
             onChange={handleActionChange}
@@ -220,6 +303,7 @@ export function SmartIdleSection({
 
         {/* Threshold Form */}
         <form
+          noValidate
           onSubmit={handleSaveThresholds}
           className="space-y-3 px-4 py-3.5"
         >
@@ -230,15 +314,16 @@ export function SmartIdleSection({
               </span>
               <input
                 type="number"
-                min={1}
-                max={240}
-                value={draft.idleMinutes}
+                min={IDLE_MINUTES_MIN}
+                max={IDLE_MINUTES_MAX}
+                value={idleMinutesText}
                 onChange={(e) =>
                   setDraftOverrides((prev) => ({
                     ...prev,
-                    idleMinutes: Math.max(1, Number(e.target.value) || 1),
+                    idleMinutes: e.target.value,
                   }))
                 }
+                onBlur={() => normalizeNumericFieldOnBlur("idleMinutes")}
                 className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-xs tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
               />
             </label>
@@ -249,15 +334,16 @@ export function SmartIdleSection({
               </span>
               <input
                 type="number"
-                min={1}
-                max={90}
-                value={draft.maxCpuPercent}
+                min={MAX_CPU_MIN}
+                max={MAX_CPU_MAX}
+                value={maxCpuText}
                 onChange={(e) =>
                   setDraftOverrides((prev) => ({
                     ...prev,
-                    maxCpuPercent: Math.max(1, Number(e.target.value) || 1),
+                    maxCpuPercent: e.target.value,
                   }))
                 }
+                onBlur={() => normalizeNumericFieldOnBlur("maxCpuPercent")}
                 className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-xs tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
               />
             </label>
@@ -268,15 +354,16 @@ export function SmartIdleSection({
               </span>
               <input
                 type="number"
-                min={0}
-                max={100000}
-                value={draft.maxNetKbps}
+                min={MAX_NET_MIN}
+                max={MAX_NET_MAX}
+                value={maxNetText}
                 onChange={(e) =>
                   setDraftOverrides((prev) => ({
                     ...prev,
-                    maxNetKbps: Math.max(0, Number(e.target.value) || 0),
+                    maxNetKbps: e.target.value,
                   }))
                 }
+                onBlur={() => normalizeNumericFieldOnBlur("maxNetKbps")}
                 className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-xs tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
               />
             </label>
@@ -332,70 +419,36 @@ export function SmartIdleSection({
       </div>
 
       {/* Native <dialog> confirmation for enabling Smart Idle -> Sleep */}
-      <dialog
-        ref={dialogRef}
-        aria-labelledby="smart-idle-sleep-title"
-        onCancel={(event) => {
-          event.preventDefault();
-          setPendingSleepConfig(null);
-          setDraftOverrides(null);
-        }}
-        className="caliber-dialog m-auto max-w-md rounded-2xl border border-[var(--border-default)] bg-[var(--surface)] p-5 text-[var(--ink-primary)] shadow-[var(--shadow-overlay)] backdrop:bg-black/55"
-      >
-        <div className="space-y-3">
-          <div className="flex items-start gap-3">
-            <AlertTriangle
-              aria-hidden="true"
-              className="mt-0.5 h-5 w-5 shrink-0 text-[var(--signal-warn)]"
-            />
-            <div className="space-y-1">
-              <h3
-                id="smart-idle-sleep-title"
-                className="text-sm font-semibold text-[var(--ink-primary)]"
-              >
-                Enable Smart Idle Sleep?
-              </h3>
-              <p className="text-xs leading-relaxed text-[var(--ink-secondary)]">
-                Caliber will put Windows to sleep after{" "}
-                <strong className="font-mono tabular-nums text-[var(--ink-primary)]">
-                  {pendingSleepConfig?.idleMinutes ?? draft.idleMinutes} min
-                </strong>{" "}
-                of inactivity when CPU &le;{" "}
-                {pendingSleepConfig?.maxCpuPercent ?? draft.maxCpuPercent}% and
-                network &le;{" "}
-                {pendingSleepConfig?.maxNetKbps ?? draft.maxNetKbps} KB/s. A
-                30-second cancelable countdown always runs first, and Keep Awake
-                takes precedence.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => {
-                setPendingSleepConfig(null);
-                setDraftOverrides(null);
-              }}
-              className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (pendingSleepConfig) {
-                  onUpdateConfig(pendingSleepConfig);
-                }
-                setPendingSleepConfig(null);
-              }}
-              className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-xs font-medium text-white hover:brightness-110"
-            >
-              Confirm Sleep Rule
-            </button>
-          </div>
-        </div>
-      </dialog>
+      <ConfirmDialog
+        open={pendingSleepConfig !== null}
+        title="Enable Smart Idle Sleep?"
+        description={
+          pendingSleepConfig ? (
+            <p>
+              Caliber will put Windows to sleep after{" "}
+              <strong className="font-mono tabular-nums text-[var(--ink-primary)]">
+                {pendingSleepConfig.idleMinutes} min
+              </strong>{" "}
+              of inactivity when CPU &le; {pendingSleepConfig.maxCpuPercent}%
+              and network &le; {pendingSleepConfig.maxNetKbps} KB/s. A 30-second
+              cancelable countdown always runs first, and Keep Awake takes
+              precedence.
+            </p>
+          ) : undefined
+        }
+        icon={
+          <AlertTriangle
+            aria-hidden="true"
+            className="mt-0.5 h-5 w-5 shrink-0 text-[var(--signal-warn)]"
+          />
+        }
+        confirmLabel="Confirm Sleep Rule"
+        busyLabel="Enabling..."
+        confirmTone="primary"
+        busy={busyAction === "smart_idle"}
+        onCancel={() => setPendingSleepConfig(null)}
+        onConfirm={() => void handleConfirmSleep()}
+      />
     </section>
   );
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   commands,
   events,
@@ -7,6 +7,7 @@ import {
   type SmartIdleConfig,
   type SmartIdleDryRunResult,
 } from "@/shared/ipc";
+import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 
 export function formatRemainingClock(
   expiresAt: string | null | undefined,
@@ -28,10 +29,13 @@ export interface UsePowerStateResult {
   loading: boolean;
   loadError: AppError | null;
   actionError: AppError | null;
+  actionNotice: string | null;
+  noticeKey: number;
   busyAction: string | null;
   dryRunResult: SmartIdleDryRunResult | null;
   remainingClock: string | null;
   clearActionError: () => void;
+  clearActionNotice: () => void;
   refresh: () => Promise<void>;
   startKeepAwake: (
     durationMinutes: number | null,
@@ -39,33 +43,104 @@ export interface UsePowerStateResult {
   ) => Promise<void>;
   stopKeepAwake: () => Promise<void>;
   switchPowerPlan: (planGuid: string) => Promise<void>;
-  updateSmartIdle: (config: SmartIdleConfig) => Promise<void>;
+  updateSmartIdle: (config: SmartIdleConfig) => Promise<boolean>;
   cancelSmartIdleCountdown: () => Promise<void>;
   runSmartIdleDryRun: () => Promise<void>;
 }
 
 export function usePowerState(enabled: boolean): UsePowerStateResult {
+  const [prevEnabled, setPrevEnabled] = useState(enabled);
   const [snapshot, setSnapshot] = useState<PowerSnapshot | null>(null);
   const [loading, setLoading] = useState(enabled);
   const [loadError, setLoadError] = useState<AppError | null>(null);
   const [actionError, setActionError] = useState<AppError | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [noticeKey, setNoticeKey] = useState(0);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [dryRunResult, setDryRunResult] =
     useState<SmartIdleDryRunResult | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const refresh = async () => {
-    if (!enabled) return;
-    setLoading(true);
+  // Reset state synchronously during render when Power flips disabled <-> enabled
+  // so re-enable immediately displays the loading skeleton instead of a blank view.
+  if (enabled !== prevEnabled) {
+    setPrevEnabled(enabled);
+    setSnapshot(null);
+    setLoading(enabled);
     setLoadError(null);
-    const result = await commands.getPowerState();
-    if (result.status === "ok") {
-      setSnapshot(result.data);
-    } else {
-      setLoadError(result.error);
+    setActionError(null);
+    setActionNotice(null);
+    setBusyAction(null);
+    setDryRunResult(null);
+  }
+
+  const mountedRef = useRef(true);
+  const enabledRef = useRef(enabled);
+  const snapshotRef = useRef(snapshot);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    enabledRef.current = enabled;
+    if (!enabled) {
+      requestSeqRef.current += 1;
     }
-    setLoading(false);
-  };
+  }, [enabled]);
+
+  useEffect(() => {
+    snapshotRef.current = snapshot;
+  }, [snapshot]);
+
+  const emitNotice = useCallback((message: string) => {
+    setActionNotice(message);
+    setNoticeKey((prev) => prev + 1);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    if (!enabledRef.current) return;
+    const seq = ++requestSeqRef.current;
+    const isInitialLoad = snapshotRef.current === null;
+    if (isInitialLoad) {
+      setLoading(true);
+      setLoadError(null);
+    } else {
+      setActionError(null);
+    }
+
+    try {
+      const result = await commands.getPowerState();
+      if (
+        !mountedRef.current ||
+        !enabledRef.current ||
+        seq !== requestSeqRef.current
+      ) {
+        return;
+      }
+      if (result.status === "ok") {
+        setSnapshot(result.data);
+        setLoadError(null);
+        setNowMs(Date.now());
+      } else if (snapshotRef.current === null) {
+        setLoadError(result.error);
+      } else {
+        setActionError(result.error);
+      }
+    } finally {
+      if (
+        mountedRef.current &&
+        enabledRef.current &&
+        seq === requestSeqRef.current
+      ) {
+        setLoading(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
     if (!enabled) {
@@ -73,9 +148,18 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
     }
 
     let cancelled = false;
+    const seq = ++requestSeqRef.current;
+
     const hydrate = async () => {
       const result = await commands.getPowerState();
-      if (cancelled) return;
+      if (
+        cancelled ||
+        !mountedRef.current ||
+        !enabledRef.current ||
+        seq !== requestSeqRef.current
+      ) {
+        return;
+      }
       if (result.status === "ok") {
         setSnapshot(result.data);
         setLoadError(null);
@@ -88,31 +172,23 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
 
     void hydrate();
 
-    let unlisten: (() => void) | null = null;
-    const subscribe = async () => {
-      try {
-        const stop = await events.powerStateEvent.listen((event) => {
-          if (!cancelled) {
-            setSnapshot(event.payload.snapshot);
-            setNowMs(Date.now());
-          }
-        });
-        if (cancelled) {
-          stop();
-        } else {
-          unlisten = stop;
-        }
-      } catch (err) {
-        console.warn("Failed to subscribe to PowerStateEvent:", err);
-      }
-    };
-    void subscribe();
-
     return () => {
       cancelled = true;
-      unlisten?.();
     };
   }, [enabled]);
+
+  useTauriEvent(
+    events.powerStateEvent,
+    (payload) => {
+      if (!enabledRef.current) return;
+      requestSeqRef.current += 1;
+      setSnapshot(payload.snapshot);
+      setLoadError(null);
+      setLoading(false);
+      setNowMs(Date.now());
+    },
+    enabled,
+  );
 
   const effectiveSnapshot = enabled ? snapshot : null;
   const expiresAt =
@@ -129,75 +205,138 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
     return () => window.clearInterval(timer);
   }, [expiresAt]);
 
-  const runMutation = async (
-    key: string,
-    op: () => Promise<
-      { status: "ok"; data: PowerSnapshot } | { status: "error"; error: AppError }
-    >,
-  ) => {
-    setBusyAction(key);
-    setActionError(null);
-    const result = await op();
-    if (result.status === "ok") {
-      setSnapshot(result.data);
-      setLoadError(null);
-      setNowMs(Date.now());
-    } else {
-      setActionError(result.error);
-    }
-    setBusyAction(null);
-  };
+  const runMutation = useCallback(
+    async (
+      key: string,
+      op: () => Promise<
+        | { status: "ok"; data: PowerSnapshot }
+        | { status: "error"; error: AppError }
+      >,
+      buildNotice?: (data: PowerSnapshot) => string | null,
+    ): Promise<boolean> => {
+      if (!enabledRef.current) return false;
+      setBusyAction(key);
+      setActionError(null);
 
-  const startKeepAwake = async (
-    durationMinutes: number | null,
-    keepDisplayOn: boolean,
-  ) => {
-    await runMutation("keep_awake", () =>
-      commands.startKeepAwake(durationMinutes, keepDisplayOn),
+      try {
+        const result = await op();
+        if (!mountedRef.current || !enabledRef.current) return false;
+        if (result.status === "ok") {
+          requestSeqRef.current += 1;
+          setSnapshot(result.data);
+          setLoadError(null);
+          setLoading(false);
+          setNowMs(Date.now());
+          const notice = buildNotice?.(result.data);
+          if (notice) {
+            emitNotice(notice);
+          }
+          return true;
+        }
+        setActionError(result.error);
+        return false;
+      } finally {
+        if (mountedRef.current && enabledRef.current) {
+          setBusyAction(null);
+        }
+      }
+    },
+    [emitNotice],
+  );
+
+  const startKeepAwake = useCallback(
+    async (durationMinutes: number | null, keepDisplayOn: boolean) => {
+      await runMutation(
+        "keep_awake",
+        () => commands.startKeepAwake(durationMinutes, keepDisplayOn),
+        () =>
+          durationMinutes !== null
+            ? `Keep Awake enabled for ${durationMinutes}m.`
+            : "Keep Awake enabled indefinitely.",
+      );
+    },
+    [runMutation],
+  );
+
+  const stopKeepAwake = useCallback(async () => {
+    await runMutation(
+      "keep_awake",
+      () => commands.stopKeepAwake(),
+      () => "Keep Awake stopped.",
     );
-  };
+  }, [runMutation]);
 
-  const stopKeepAwake = async () => {
-    await runMutation("keep_awake", () => commands.stopKeepAwake());
-  };
+  const switchPowerPlan = useCallback(
+    async (planGuid: string) => {
+      await runMutation(
+        `plan:${planGuid}`,
+        () => commands.switchPowerPlan(planGuid),
+        (data) => {
+          const activePlan = data.plans.find((plan) => plan.isActive);
+          return activePlan
+            ? `Switched power plan to ${activePlan.name}.`
+            : "Switched Windows Power Plan.";
+        },
+      );
+    },
+    [runMutation],
+  );
 
-  const switchPowerPlan = async (planGuid: string) => {
-    await runMutation(`plan:${planGuid}`, () =>
-      commands.switchPowerPlan(planGuid),
+  const updateSmartIdle = useCallback(
+    async (config: SmartIdleConfig): Promise<boolean> =>
+      runMutation(
+        "smart_idle",
+        () => commands.updateSmartIdle(config),
+        () =>
+          config.enabled
+            ? "Smart Idle settings saved and active."
+            : "Smart Idle settings saved.",
+      ),
+    [runMutation],
+  );
+
+  const cancelSmartIdleCountdown = useCallback(async () => {
+    await runMutation(
+      "smart_idle_cancel",
+      () => commands.cancelSmartIdleCountdown(),
+      () => "Smart Idle countdown canceled.",
     );
-  };
+  }, [runMutation]);
 
-  const updateSmartIdle = async (config: SmartIdleConfig) => {
-    await runMutation("smart_idle", () => commands.updateSmartIdle(config));
-  };
-
-  const cancelSmartIdleCountdown = async () => {
-    await runMutation("smart_idle_cancel", () =>
-      commands.cancelSmartIdleCountdown(),
-    );
-  };
-
-  const runSmartIdleDryRun = async () => {
+  const runSmartIdleDryRun = useCallback(async () => {
+    if (!enabledRef.current) return;
     setBusyAction("smart_idle_dry_run");
     setActionError(null);
-    const result = await commands.runSmartIdleDryRun();
-    if (result.status === "ok") {
-      setDryRunResult(result.data);
-    } else {
-      setActionError(result.error);
+    try {
+      const result = await commands.runSmartIdleDryRun();
+      if (!mountedRef.current || !enabledRef.current) return;
+      if (result.status === "ok") {
+        setDryRunResult(result.data);
+      } else {
+        setActionError(result.error);
+      }
+    } finally {
+      if (mountedRef.current && enabledRef.current) {
+        setBusyAction(null);
+      }
     }
-    setBusyAction(null);
-  };
+  }, []);
+
+  const clearActionError = useCallback(() => setActionError(null), []);
+  const clearActionNotice = useCallback(() => setActionNotice(null), []);
 
   return {
     snapshot: effectiveSnapshot,
     loading: enabled ? loading : false,
     loadError: enabled ? loadError : null,
     actionError: enabled ? actionError : null,
+    actionNotice: enabled ? actionNotice : null,
+    noticeKey,
     busyAction: enabled ? busyAction : null,
     dryRunResult: enabled ? dryRunResult : null,
     remainingClock: formatRemainingClock(expiresAt, nowMs),
-    clearActionError: () => setActionError(null),
+    clearActionError,
+    clearActionNotice,
     refresh,
     startKeepAwake,
     stopKeepAwake,

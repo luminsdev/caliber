@@ -22,7 +22,7 @@ import {
   type RefreshSpeedMs,
 } from "./useProcessesState";
 
-type ProcessesTab = "ports" | "processes";
+export type ProcessesTab = "ports" | "processes";
 
 const TAB_OPTIONS: readonly SegmentedOption<ProcessesTab>[] = [
   { value: "ports", label: "Port Finder" },
@@ -42,6 +42,8 @@ const REFRESH_SPEED_OPTIONS: readonly {
 export interface ProcessesViewProps {
   status: ModuleStatus;
   onEnable: () => void;
+  activeTab?: ProcessesTab;
+  onTabChange?: (tab: ProcessesTab) => void;
   initialQuery?: string | null;
   initialQueryNonce?: number;
   onConsumeInitialQuery?: () => void;
@@ -50,13 +52,17 @@ export interface ProcessesViewProps {
 export function ProcessesView({
   status,
   onEnable,
+  activeTab,
+  onTabChange,
   initialQuery,
   initialQueryNonce,
   onConsumeInitialQuery,
 }: ProcessesViewProps) {
   const isModuleActive = isModuleStatusActive(status);
 
-  const [tab, setTab] = useState<ProcessesTab>("ports");
+  const [localTab, setLocalTab] = useState<ProcessesTab>("ports");
+  const isControlledTab = onTabChange !== undefined;
+  const tab = activeTab ?? localTab;
   const [query, setQuery] = useState("");
   const [prevNav, setPrevNav] = useState<{
     query: string | null;
@@ -95,7 +101,9 @@ export function ProcessesView({
   ) {
     setPrevNav({ query: normalizedInitialQuery, nonce: initialQueryNonce });
     if (normalizedInitialQuery.startsWith("port:")) {
-      setTab("ports");
+      if (!isControlledTab) {
+        setLocalTab("ports");
+      }
       setQuery(normalizedInitialQuery.slice("port:".length));
     } else {
       setQuery(normalizedInitialQuery);
@@ -133,9 +141,13 @@ export function ProcessesView({
   const handleTabChange = useCallback(
     (nextTab: ProcessesTab) => {
       setInteractionPaused(false);
-      setTab(nextTab);
+      if (onTabChange) {
+        onTabChange(nextTab);
+      } else {
+        setLocalTab(nextTab);
+      }
     },
-    [setInteractionPaused],
+    [onTabChange, setInteractionPaused],
   );
 
   const handleChangePriority = useCallback(

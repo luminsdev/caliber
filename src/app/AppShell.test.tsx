@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AppBootstrap,
@@ -16,6 +16,8 @@ const mockCommands = vi.hoisted(() => ({
   listAuditEntries: vi.fn(),
   toggleWindow: vi.fn(),
   getProcessesSnapshot: vi.fn(),
+  scanHygieneCaches: vi.fn(),
+  listStartupEntries: vi.fn(),
 }));
 
 const mockEvents = vi.hoisted(() => ({
@@ -511,5 +513,199 @@ describe("AppShell", () => {
       expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
     });
     expect(input).toHaveValue("Ctrl+Shift+Z");
+  });
+
+  it("retains Processes/Hygiene sub-tabs and Hygiene scan results across sidebar switches and clears Hygiene scan state on disable", async () => {
+    const enabledBootstrap: AppBootstrap = {
+      ...baseBootstrap,
+      modules: baseBootstrap.modules.map((mod) =>
+        mod.id === "hygiene"
+          ? { ...mod, enabled: true, health: { state: "running" } }
+          : mod,
+      ),
+    };
+    mockCommands.getAppBootstrap.mockResolvedValueOnce({
+      status: "ok",
+      data: enabledBootstrap,
+    });
+    mockCommands.scanHygieneCaches.mockResolvedValue({
+      status: "ok",
+      data: {
+        targets: [
+          {
+            id: "cargo_cache",
+            name: "Cargo Registry Cache",
+            description: "Downloaded Rust crate archives.",
+            category: "developer",
+            rootPath: "C:\\Users\\Test\\.cargo\\registry\\cache",
+            exists: true,
+            fileCount: 42,
+            totalBytes: 52_428_800,
+            samplePaths: [],
+            reparseSkippedCount: 0,
+          },
+        ],
+        projectArtifacts: [],
+        totalReclaimableBytes: 52_428_800,
+        scannedAt: "2026-12-08T12:00:00Z",
+        warnings: [],
+      },
+    });
+    mockCommands.listStartupEntries.mockResolvedValue({
+      status: "ok",
+      data: {
+        entries: [],
+        readOnlyCount: 0,
+        capturedAt: "2026-12-08T12:00:00Z",
+      },
+    });
+
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      render(<AppShell />);
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        ).toBeInTheDocument();
+      });
+
+      const nav = screen.getByRole("navigation", { name: "Workbench" });
+
+      // Switch to Processes, pick Processes sub-tab, switch away to Monitor, then return.
+      fireEvent.click(within(nav).getByRole("button", { name: "Processes" }));
+      await waitFor(() => {
+        expect(screen.getByText(":3000")).toBeInTheDocument();
+      });
+      const procTabs = screen.getByRole("group", {
+        name: "Processes view mode",
+      });
+      fireEvent.click(within(procTabs).getByRole("button", { name: "Processes" }));
+      expect(screen.getByText("node.exe")).toBeInTheDocument();
+
+      fireEvent.click(within(nav).getByRole("button", { name: "Monitor" }));
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+
+      fireEvent.click(within(nav).getByRole("button", { name: "Processes" }));
+      await waitFor(() => {
+        expect(screen.getByText("node.exe")).toBeInTheDocument();
+      });
+      expect(
+        within(
+          screen.getByRole("group", { name: "Processes view mode" }),
+        ).getByRole("button", { name: "Processes" }),
+      ).toHaveAttribute("aria-pressed", "true");
+
+      // Switch to Hygiene, run dry-run scan, switch to Startup tab, navigate away and return.
+      fireEvent.click(within(nav).getByRole("button", { name: "Hygiene" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      );
+      await waitFor(() => {
+        expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+      await waitFor(() => {
+        expect(screen.getByText("No startup entries found")).toBeInTheDocument();
+      });
+
+      // Navigate away to Monitor and back to Hygiene: sub-tab and scan report both survive.
+      fireEvent.click(within(nav).getByRole("button", { name: "Monitor" }));
+      fireEvent.click(within(nav).getByRole("button", { name: "Hygiene" }));
+      const startupTabBtn = await screen.findByRole("button", {
+        name: "Startup Manager",
+      });
+      expect(startupTabBtn).toHaveAttribute("aria-pressed", "true");
+
+      fireEvent.click(screen.getByRole("button", { name: "Cache Cleaner" }));
+      expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
+
+      // Disable Hygiene in Settings -> clears cached scan report so re-enable starts fresh.
+      mockCommands.setModuleEnabled
+        .mockResolvedValueOnce({
+          status: "ok",
+          data: {
+            id: "hygiene",
+            name: "Hygiene",
+            enabled: false,
+            health: { state: "disabled" },
+          },
+        })
+        .mockResolvedValueOnce({
+          status: "ok",
+          data: {
+            id: "hygiene",
+            name: "Hygiene",
+            enabled: true,
+            health: { state: "running" },
+          },
+        });
+
+      fireEvent.keyDown(window, { key: "6", ctrlKey: true });
+      await screen.findByRole("heading", { name: "Settings" });
+
+      fireEvent.click(
+        screen.getByRole("switch", { name: "Toggle Hygiene module" }),
+      );
+      await waitFor(() => {
+        expect(mockCommands.setModuleEnabled).toHaveBeenCalledWith(
+          "hygiene",
+          false,
+        );
+      });
+
+      fireEvent.click(
+        screen.getByRole("switch", { name: "Toggle Hygiene module" }),
+      );
+      await waitFor(() => {
+        expect(mockCommands.setModuleEnabled).toHaveBeenCalledWith(
+          "hygiene",
+          true,
+        );
+      });
+
+      fireEvent.click(within(nav).getByRole("button", { name: "Hygiene" }));
+      expect(screen.getByText("Ready for dry-run inspection")).toBeInTheDocument();
+      expect(screen.queryByText("Cargo Registry Cache")).not.toBeInTheDocument();
+
+      // Re-scan, then verify configUpdatedEvent disabling Hygiene also clears cached scan state.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      );
+      await waitFor(() => {
+        expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
+      });
+
+      const configListenCall =
+        mockEvents.configUpdatedEvent.listen.mock.calls[0]?.[0] as
+          | ((event: { payload: { config: AppBootstrap["config"] } }) => void)
+          | undefined;
+      expect(configListenCall).toBeDefined();
+      act(() => {
+        configListenCall?.({
+          payload: {
+            config: {
+              ...enabledBootstrap.config,
+              modules: {
+                ...enabledBootstrap.config.modules,
+                hygiene: false,
+              },
+            },
+          },
+        });
+      });
+
+      expect(screen.getByText("Ready for dry-run inspection")).toBeInTheDocument();
+      expect(screen.queryByText("Cargo Registry Cache")).not.toBeInTheDocument();
+
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 });

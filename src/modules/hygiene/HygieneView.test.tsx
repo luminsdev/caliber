@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { StrictMode } from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CacheScanReport,
@@ -212,5 +213,360 @@ describe("HygieneView", () => {
     expect(
       screen.getByRole("region", { name: "Notifications" }),
     ).toHaveTextContent('Disabled startup entry "DevHelper"');
+  });
+
+  it("keeps cleaning busy until post-clean rescan completes, preserves includeProjects flag, keeps permanent state stable while busy, and clears cleaned selections", async () => {
+    type ScanResult = { status: "ok"; data: CacheScanReport };
+    let resolvePostCleanScan!: (value: ScanResult) => void;
+
+    const postCleanScan: CacheScanReport = {
+      ...sampleScan,
+      targets: [
+        {
+          ...sampleScan.targets[0]!,
+          fileCount: 2,
+          totalBytes: 2_048,
+        },
+      ],
+      totalReclaimableBytes: 2_048,
+    };
+
+    mockCommands.scanHygieneCaches
+      .mockResolvedValueOnce({ status: "ok", data: sampleScan })
+      .mockImplementationOnce(
+        () =>
+          new Promise<ScanResult>((resolve) => {
+            resolvePostCleanScan = resolve;
+          }),
+      );
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    // defaultConfig has projectScanRoots, so includeProjects starts true.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    );
+    await waitFor(() => {
+      expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith(null, true);
+      expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
+    });
+
+    const targetCheckbox = screen.getByLabelText("Select Cargo Registry Cache");
+    fireEvent.click(targetCheckbox);
+    expect(targetCheckbox).toBeChecked();
+
+    fireEvent.click(screen.getByRole("button", { name: /Clean Selected/i }));
+
+    const permanentCheckbox = screen.getByLabelText(
+      "Bypass Recycle Bin and delete permanently",
+    );
+    fireEvent.click(permanentCheckbox);
+    expect(permanentCheckbox).toBeChecked();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Delete Permanently" }),
+    );
+
+    await waitFor(() => {
+      expect(mockCommands.cleanHygieneCaches).toHaveBeenCalledWith(
+        ["cargo_cache"],
+        [],
+        true,
+      );
+      expect(mockCommands.scanHygieneCaches).toHaveBeenCalledTimes(2);
+    });
+
+    // Post-clean rescan must preserve lastIncludeProjects = true even though artifactPaths was [].
+    expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith(null, true);
+
+    // Cleaning must remain busy and permanent checkbox stable until post-clean rescan resolves.
+    expect(screen.getByRole("button", { name: "Cleaning..." })).toBeDisabled();
+    expect(permanentCheckbox).toBeChecked();
+    expect(permanentCheckbox).toBeDisabled();
+
+    await act(async () => {
+      resolvePostCleanScan({ status: "ok", data: postCleanScan });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("heading", { name: "Clean Selected Caches?" }),
+      ).not.toBeInTheDocument();
+    });
+
+    // Cleaned target selection must be cleared after cleanup completes.
+    expect(screen.getByLabelText("Select Cargo Registry Cache")).not.toBeChecked();
+  });
+
+  it("does not eagerly call listStartupEntries while on default Caches tab and loads lazily on switching to Startup tab", async () => {
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    await Promise.resolve();
+    expect(mockCommands.listStartupEntries).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+
+    await waitFor(() => {
+      expect(mockCommands.listStartupEntries).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("DevHelper")).toBeInTheDocument();
+    });
+  });
+
+  it("prevents adding duplicate project scan roots (case/slash-insensitive), preserves root input on failed save, and allows backspacing staleDays cleanly", async () => {
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    const rootInput = screen.getByLabelText("Add project scan directory");
+
+    // Duplicate root differing only in case and slashes must not trigger save IPC.
+    fireEvent.change(rootInput, { target: { value: "c:/dev/" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add Folder" }));
+    expect(mockCommands.updateHygieneConfig).not.toHaveBeenCalled();
+
+    // Failed save must preserve the user's typed root input.
+    mockCommands.updateHygieneConfig.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "invalid_path",
+        category: "user",
+        message: "Directory does not exist",
+        detail: null,
+        recoverable: true,
+      },
+    });
+    fireEvent.change(rootInput, { target: { value: "D:\\Work\\Repos" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add Folder" }));
+
+    await waitFor(() => {
+      expect(mockCommands.updateHygieneConfig).toHaveBeenCalledWith({
+        projectScanRoots: ["C:\\Dev", "D:\\Work\\Repos"],
+        staleDays: 14,
+      });
+    });
+    expect(rootInput).toHaveValue("D:\\Work\\Repos");
+
+    // Successful save clears the input.
+    mockCommands.updateHygieneConfig.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        schemaVersion: 3,
+        theme: "dark",
+        startMinimized: false,
+        paletteShortcut: "Alt+Space",
+        modules: {
+          monitor: true,
+          power: true,
+          processes: true,
+          hygiene: true,
+        },
+        power: {
+          keepDisplayOn: true,
+          smartIdle: {
+            enabled: false,
+            idleMinutes: 15,
+            maxCpuPercent: 10,
+            maxNetKbps: 50,
+            action: "display_off",
+          },
+        },
+        hygiene: {
+          projectScanRoots: ["C:\\Dev", "D:\\Work\\Repos"],
+          staleDays: 14,
+        },
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Add Folder" }));
+    await waitFor(() => {
+      expect(rootInput).toHaveValue("");
+    });
+
+    // Backspacing staleDays input clears cleanly to "" before typing a new value and committing on blur.
+    const staleDaysInput = screen.getByLabelText(/Stale threshold \(days\)/i);
+    fireEvent.change(staleDaysInput, { target: { value: "" } });
+    expect(staleDaysInput).toHaveValue(null);
+
+    fireEvent.change(staleDaysInput, { target: { value: "30" } });
+    expect(staleDaysInput).toHaveValue(30);
+
+    mockCommands.updateHygieneConfig.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        schemaVersion: 3,
+        theme: "dark",
+        startMinimized: false,
+        paletteShortcut: "Alt+Space",
+        modules: {
+          monitor: true,
+          power: true,
+          processes: true,
+          hygiene: true,
+        },
+        power: {
+          keepDisplayOn: true,
+          smartIdle: {
+            enabled: false,
+            idleMinutes: 15,
+            maxCpuPercent: 10,
+            maxNetKbps: 50,
+            action: "display_off",
+          },
+        },
+        hygiene: {
+          projectScanRoots: ["C:\\Dev"],
+          staleDays: 30,
+        },
+      },
+    });
+    fireEvent.blur(staleDaysInput);
+    await waitFor(() => {
+      expect(mockCommands.updateHygieneConfig).toHaveBeenCalledWith({
+        projectScanRoots: ["C:\\Dev"],
+        staleDays: 30,
+      });
+    });
+  });
+
+  it("defers clean deep-link consumption while disabled and avoids StrictMode double-scan once active", async () => {
+    const onConsume = vi.fn();
+    const { rerender } = render(
+      <StrictMode>
+        <HygieneView
+          status={disabledStatus}
+          config={defaultConfig}
+          onEnable={vi.fn()}
+          initialQuery="clean:cargo_cache"
+          initialQueryNonce={1}
+          onConsumeInitialQuery={onConsume}
+        />
+      </StrictMode>,
+    );
+
+    await Promise.resolve();
+    expect(onConsume).not.toHaveBeenCalled();
+    expect(mockCommands.scanHygieneCaches).not.toHaveBeenCalled();
+
+    rerender(
+      <StrictMode>
+        <HygieneView
+          status={runningStatus}
+          config={defaultConfig}
+          onEnable={vi.fn()}
+          initialQuery="clean:cargo_cache"
+          initialQueryNonce={1}
+          onConsumeInitialQuery={onConsume}
+        />
+      </StrictMode>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
+    });
+    expect(mockCommands.scanHygieneCaches).toHaveBeenCalledTimes(1);
+    expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith(
+      ["cargo_cache"],
+      true,
+    );
+    expect(onConsume).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores out-of-order stale dry-run scan responses", async () => {
+    type ScanResult = { status: "ok"; data: CacheScanReport };
+    let resolveFirstScan!: (value: ScanResult) => void;
+    let resolveSecondScan!: (value: ScanResult) => void;
+
+    const staleScan: CacheScanReport = {
+      ...sampleScan,
+      targets: [
+        {
+          ...sampleScan.targets[0]!,
+          name: "Stale Cache Target",
+        },
+      ],
+    };
+    const freshScan: CacheScanReport = {
+      ...sampleScan,
+      targets: [
+        {
+          ...sampleScan.targets[0]!,
+          name: "Fresh Cache Target",
+        },
+      ],
+    };
+
+    mockCommands.scanHygieneCaches
+      .mockImplementationOnce(
+        () =>
+          new Promise<ScanResult>((resolve) => {
+            resolveFirstScan = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<ScanResult>((resolve) => {
+            resolveSecondScan = resolve;
+          }),
+      );
+
+    const { rerender } = render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+        initialQuery="clean:all"
+        initialQueryNonce={1}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockCommands.scanHygieneCaches).toHaveBeenCalledTimes(1);
+    });
+
+    // Trigger a newer deep-link scan while scan #1 is still in flight.
+    rerender(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+        initialQuery="clean:all"
+        initialQueryNonce={2}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockCommands.scanHygieneCaches).toHaveBeenCalledTimes(2);
+    });
+
+    // Scan #2 resolves first with freshScan.
+    await act(async () => {
+      resolveSecondScan({ status: "ok", data: freshScan });
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Fresh Cache Target")).toBeInTheDocument();
+
+    // Older scan #1 resolves second with staleScan -> must be ignored.
+    await act(async () => {
+      resolveFirstScan({ status: "ok", data: staleScan });
+      await Promise.resolve();
+    });
+    expect(screen.getByText("Fresh Cache Target")).toBeInTheDocument();
+    expect(screen.queryByText("Stale Cache Target")).not.toBeInTheDocument();
   });
 });

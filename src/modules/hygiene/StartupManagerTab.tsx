@@ -5,6 +5,7 @@ import { Switch } from "@/shared/ui/Switch";
 export interface StartupManagerTabProps {
   snapshot: StartupSnapshot | null;
   busyEntryId: string | null;
+  refreshing?: boolean;
   onRefresh: () => void;
   onToggleEntry: (entryId: string, enabled: boolean) => void;
 }
@@ -27,6 +28,7 @@ function sourceLabel(source: StartupEntry["source"]): string {
 export function StartupManagerTab({
   snapshot,
   busyEntryId,
+  refreshing = false,
   onRefresh,
   onToggleEntry,
 }: StartupManagerTabProps) {
@@ -43,10 +45,16 @@ export function StartupManagerTab({
         </span>
         <button
           type="button"
+          disabled={refreshing}
           onClick={onRefresh}
-          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
         >
-          <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
+          <RefreshCw
+            aria-hidden="true"
+            className={
+              refreshing ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"
+            }
+          />
           Refresh
         </button>
       </div>

@@ -15,68 +15,143 @@ import type {
 import { formatBytes } from "@/shared/format";
 import type { CleanConfirmSummary } from "./CleanConfirmDialog";
 
+const STALE_DAYS_MIN = 1;
+const STALE_DAYS_MAX = 365;
+
+function normalizeScanRootKey(raw: string): string {
+  const unified = raw.trim().replace(/\\/g, "/");
+  const prefix = unified.startsWith("//") ? "//" : "";
+  const body = unified
+    .slice(prefix.length)
+    .replace(/\/+/g, "/")
+    .replace(/\/+$/, "");
+  return `${prefix}${body}`.toLowerCase();
+}
+
+function parseAndClampStaleDays(raw: string, fallback: number): number {
+  const trimmed = raw.trim();
+  if (!trimmed) return fallback;
+  const parsed = Number(trimmed);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.max(
+    STALE_DAYS_MIN,
+    Math.min(STALE_DAYS_MAX, Math.round(parsed)),
+  );
+}
+
 export interface CacheCleanerTabProps {
   config: HygieneConfig;
   scanReport: CacheScanReport | null;
+  lastIncludeProjects: boolean;
   scanning: boolean;
   cleaning: boolean;
   savingConfig: boolean;
   lastCleanResult: CleanCachesResult | null;
+  selectedTargetIds: string[];
+  selectedArtifacts: string[];
+  onToggleTarget: (id: string) => void;
+  onToggleArtifact: (path: string) => void;
   onScan: (includeProjectArtifacts: boolean) => void;
   onRequestClean: (summary: CleanConfirmSummary) => void;
-  onSaveConfig: (config: HygieneConfig) => void;
+  onSaveConfig: (config: HygieneConfig) => Promise<boolean>;
 }
 
 export function CacheCleanerTab({
   config,
   scanReport,
+  lastIncludeProjects,
   scanning,
   cleaning,
   savingConfig,
   lastCleanResult,
+  selectedTargetIds,
+  selectedArtifacts,
+  onToggleTarget,
+  onToggleArtifact,
   onScan,
   onRequestClean,
   onSaveConfig,
 }: CacheCleanerTabProps) {
-  const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
-  const [selectedArtifacts, setSelectedArtifacts] = useState<string[]>([]);
-  const [includeProjects, setIncludeProjects] = useState(
-    config.projectScanRoots.length > 0,
-  );
+  const [includeProjectsOverride, setIncludeProjectsOverride] = useState<
+    boolean | null
+  >(null);
   const [newRootInput, setNewRootInput] = useState("");
-  const [staleDaysInput, setStaleDaysInput] = useState(config.staleDays);
+  const [duplicateRootNotice, setDuplicateRootNotice] = useState<string | null>(
+    null,
+  );
+  const [staleDaysDraft, setStaleDaysDraft] = useState<string | null>(null);
 
-  const toggleTarget = (id: string) => {
-    setSelectedTargetIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
-    );
-  };
+  const includeProjects =
+    includeProjectsOverride ??
+    (scanReport !== null
+      ? lastIncludeProjects
+      : config.projectScanRoots.length > 0);
+  const staleDaysValue = staleDaysDraft ?? String(config.staleDays);
 
-  const toggleArtifact = (path: string) => {
-    setSelectedArtifacts((prev) =>
-      prev.includes(path)
-        ? prev.filter((item) => item !== path)
-        : [...prev, path],
-    );
-  };
+  const resolveCurrentStaleDays = (): number =>
+    staleDaysDraft === null
+      ? config.staleDays
+      : parseAndClampStaleDays(staleDaysDraft, config.staleDays);
 
-  const handleAddRoot = (event: React.FormEvent) => {
+  const handleAddRoot = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (savingConfig) return;
     const trimmed = newRootInput.trim();
     if (!trimmed) return;
-    onSaveConfig({
+
+    const normalizedCandidate = normalizeScanRootKey(trimmed);
+    const isDuplicate = config.projectScanRoots.some(
+      (existing) => normalizeScanRootKey(existing) === normalizedCandidate,
+    );
+    if (isDuplicate) {
+      setDuplicateRootNotice(
+        "This directory is already included in your scan roots.",
+      );
+      return;
+    }
+
+    setDuplicateRootNotice(null);
+    const saved = await onSaveConfig({
       projectScanRoots: [...config.projectScanRoots, trimmed],
-      staleDays: staleDaysInput,
+      staleDays: resolveCurrentStaleDays(),
     });
-    setNewRootInput("");
-    setIncludeProjects(true);
+    if (saved) {
+      setNewRootInput("");
+      setStaleDaysDraft(null);
+      setIncludeProjectsOverride(true);
+    }
   };
 
-  const handleRemoveRoot = (root: string) => {
-    onSaveConfig({
-      projectScanRoots: config.projectScanRoots.filter((r) => r !== root),
-      staleDays: staleDaysInput,
+  const handleRemoveRoot = async (root: string) => {
+    const nextRoots = config.projectScanRoots.filter((r) => r !== root);
+    const saved = await onSaveConfig({
+      projectScanRoots: nextRoots,
+      staleDays: resolveCurrentStaleDays(),
     });
+    if (saved) {
+      setStaleDaysDraft(null);
+      if (nextRoots.length === 0) {
+        setIncludeProjectsOverride(null);
+      }
+    }
+  };
+
+  const handleStaleDaysBlur = async () => {
+    if (staleDaysDraft === null) return;
+    const nextDays = parseAndClampStaleDays(staleDaysDraft, config.staleDays);
+    if (nextDays === config.staleDays) {
+      setStaleDaysDraft(null);
+      return;
+    }
+    const saved = await onSaveConfig({
+      projectScanRoots: config.projectScanRoots,
+      staleDays: nextDays,
+    });
+    if (saved) {
+      setStaleDaysDraft(null);
+    } else {
+      setStaleDaysDraft(String(nextDays));
+    }
   };
 
   const targets = scanReport?.targets ?? [];
@@ -109,7 +184,7 @@ export function CacheCleanerTab({
             checked={checked}
             disabled={!selectable || cleaning}
             aria-label={`Select ${target.name}`}
-            onChange={() => toggleTarget(target.id)}
+            onChange={() => onToggleTarget(target.id)}
             className="mt-0.5 h-4 w-4 shrink-0 rounded border-[var(--border-default)] accent-[var(--accent-solid)] disabled:opacity-40"
           />
           <div className="min-w-0 space-y-0.5">
@@ -243,7 +318,10 @@ export function CacheCleanerTab({
             Ready for dry-run inspection
           </p>
           <p className="mt-1 text-xs text-[var(--ink-muted)]">
-            Click <strong className="text-[var(--ink-primary)]">Scan Caches (Dry Run)</strong>{" "}
+            Click{" "}
+            <strong className="text-[var(--ink-primary)]">
+              Scan Caches (Dry Run)
+            </strong>{" "}
             to measure Windows Temp, shader caches, and developer package stores
             without modifying any files.
           </p>
@@ -319,7 +397,7 @@ export function CacheCleanerTab({
                         type="checkbox"
                         checked={selectedArtifacts.includes(artifact.path)}
                         disabled={cleaning}
-                        onChange={() => toggleArtifact(artifact.path)}
+                        onChange={() => onToggleArtifact(artifact.path)}
                         className="mt-0.5 h-4 w-4 shrink-0 rounded border-[var(--border-default)] accent-[var(--accent-solid)]"
                       />
                       <div className="min-w-0 space-y-0.5">
@@ -379,7 +457,9 @@ export function CacheCleanerTab({
               <input
                 type="checkbox"
                 checked={includeProjects}
-                onChange={(event) => setIncludeProjects(event.target.checked)}
+                onChange={(event) =>
+                  setIncludeProjectsOverride(event.target.checked)
+                }
                 className="h-3.5 w-3.5 rounded accent-[var(--accent-solid)]"
               />
               <span>Include stale project folders when scanning</span>
@@ -389,46 +469,49 @@ export function CacheCleanerTab({
               <span>Stale threshold (days):</span>
               <input
                 type="number"
-                min={1}
-                max={365}
-                value={staleDaysInput}
-                onChange={(event) => {
-                  const nextDays = Math.max(
-                    1,
-                    Math.min(365, Number(event.target.value) || 1),
-                  );
-                  setStaleDaysInput(nextDays);
-                }}
-                onBlur={() => {
-                  if (staleDaysInput !== config.staleDays) {
-                    onSaveConfig({
-                      projectScanRoots: config.projectScanRoots,
-                      staleDays: staleDaysInput,
-                    });
-                  }
-                }}
-                className="w-18 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2 py-1 font-mono tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
+                min={STALE_DAYS_MIN}
+                max={STALE_DAYS_MAX}
+                value={staleDaysValue}
+                disabled={savingConfig}
+                onChange={(event) => setStaleDaysDraft(event.target.value)}
+                onBlur={() => void handleStaleDaysBlur()}
+                className="w-18 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2 py-1 font-mono tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--accent)] disabled:opacity-50"
               />
             </label>
           </div>
 
-          <form onSubmit={handleAddRoot} className="flex flex-wrap gap-2">
-            <input
-              type="text"
-              aria-label="Add project scan directory"
-              value={newRootInput}
-              onChange={(event) => setNewRootInput(event.target.value)}
-              placeholder="e.g. C:\Dev\Projects"
-              className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
-            />
-            <button
-              type="submit"
-              disabled={savingConfig || !newRootInput.trim()}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-45"
-            >
-              <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />
-              Add Folder
-            </button>
+          <form
+            onSubmit={(event) => void handleAddRoot(event)}
+            className="space-y-1.5"
+          >
+            <div className="flex flex-wrap gap-2">
+              <input
+                type="text"
+                aria-label="Add project scan directory"
+                value={newRootInput}
+                onChange={(event) => {
+                  setNewRootInput(event.target.value);
+                  if (duplicateRootNotice) {
+                    setDuplicateRootNotice(null);
+                  }
+                }}
+                placeholder="e.g. C:\Dev\Projects"
+                className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 font-mono text-xs text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
+              />
+              <button
+                type="submit"
+                disabled={savingConfig || !newRootInput.trim()}
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-45"
+              >
+                <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />
+                Add Folder
+              </button>
+            </div>
+            {duplicateRootNotice ? (
+              <p role="status" className="text-[var(--signal-warn)]">
+                {duplicateRootNotice}
+              </p>
+            ) : null}
           </form>
 
           {config.projectScanRoots.length > 0 ? (
@@ -441,9 +524,10 @@ export function CacheCleanerTab({
                   <span>{root}</span>
                   <button
                     type="button"
+                    disabled={savingConfig}
                     aria-label={`Remove scan root ${root}`}
-                    onClick={() => handleRemoveRoot(root)}
-                    className="cursor-pointer rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+                    onClick={() => void handleRemoveRoot(root)}
+                    className="cursor-pointer rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                   >
                     <X aria-hidden="true" className="h-3 w-3" />
                   </button>

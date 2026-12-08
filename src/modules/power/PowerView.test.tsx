@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModuleStatus, PowerSnapshot } from "@/shared/ipc";
 
@@ -274,6 +274,246 @@ describe("PowerView", () => {
       expect(mockCommands.updateSmartIdle).toHaveBeenCalledWith(
         expect.objectContaining({ action: "sleep", enabled: true }),
       );
+    });
+  });
+
+  it("renders loading skeleton (not blank ready state) when Power transitions from disabled to enabled", async () => {
+    type PowerResult = { status: "ok"; data: PowerSnapshot };
+    let resolvePower!: (value: PowerResult) => void;
+
+    mockCommands.getPowerState.mockImplementationOnce(
+      () =>
+        new Promise<PowerResult>((resolve) => {
+          resolvePower = resolve;
+        }),
+    );
+
+    const disabledStatus: ModuleStatus = {
+      id: "power",
+      name: "Power",
+      enabled: false,
+      health: { state: "disabled" },
+    };
+
+    const { rerender } = render(
+      <PowerView status={disabledStatus} onEnable={vi.fn()} />,
+    );
+    expect(screen.getByText("Power module is disabled")).toBeInTheDocument();
+    expect(mockCommands.getPowerState).not.toHaveBeenCalled();
+
+    rerender(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+    expect(
+      screen.getByText("Reading Windows Power Plans and power state..."),
+    ).toBeInTheDocument();
+
+    await act(async () => {
+      resolvePower({ status: "ok", data: baseSnapshot });
+      await Promise.resolve();
+    });
+    expect(screen.getByText("High performance")).toBeInTheDocument();
+  });
+
+  it("highlights custom duration cleanly without a falsely active preset thumb for 45m Keep Awake and shows Custom badge", async () => {
+    mockCommands.getPowerState.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...baseSnapshot,
+        keepAwake: {
+          active: true,
+          mode: "timed",
+          keepDisplayOn: true,
+          durationMinutes: 45,
+          startedAt: "2026-12-07T13:00:00Z",
+          expiresAt: "2026-12-07T13:45:00Z",
+        },
+      },
+    });
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Custom (45m)")).toBeInTheDocument();
+    });
+
+    const durationGroup = screen.getByRole("group", {
+      name: "Keep Awake duration",
+    });
+    const presetButtons = Array.from(
+      durationGroup.querySelectorAll("button"),
+    );
+    expect(presetButtons).toHaveLength(5);
+    for (const btn of presetButtons) {
+      expect(btn).toHaveAttribute("aria-pressed", "false");
+    }
+    // No sliding thumb span should be rendered when value is null.
+    expect(
+      durationGroup.querySelector('[aria-hidden="true"]'),
+    ).not.toBeInTheDocument();
+  });
+
+  it("supports PowerPlansSection keyboard arrow navigation across radio group without firing redundant IPC on active plan", async () => {
+    mockCommands.getPowerState.mockResolvedValueOnce({
+      status: "ok",
+      data: baseSnapshot,
+    });
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+
+    const balancedRadio = await screen.findByRole("radio", {
+      name: /Balanced/i,
+    });
+    const highPerfRadio = screen.getByRole("radio", {
+      name: /High performance/i,
+    });
+
+    // Active plan stays enabled with roving tabIndex=0; inactive plan has tabIndex=-1.
+    expect(balancedRadio).not.toBeDisabled();
+    expect(balancedRadio).toHaveAttribute("tabindex", "0");
+    expect(highPerfRadio).toHaveAttribute("tabindex", "-1");
+
+    // Clicking the already-active plan must not fire redundant IPC.
+    fireEvent.click(balancedRadio);
+    expect(mockCommands.switchPowerPlan).not.toHaveBeenCalled();
+
+    // ArrowDown moves focus to High performance and switches plan.
+    mockCommands.switchPowerPlan.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...baseSnapshot,
+        activePlanGuid: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+        previousPlanGuid: "381b4222-f694-41f0-9685-ff5bb260df2e",
+        previousPlanName: "Balanced",
+        plans: [
+          { ...baseSnapshot.plans[0]!, isActive: false },
+          { ...baseSnapshot.plans[1]!, isActive: true },
+        ],
+      },
+    });
+
+    balancedRadio.focus();
+    fireEvent.keyDown(balancedRadio, { key: "ArrowDown" });
+
+    expect(highPerfRadio).toHaveFocus();
+    await waitFor(() => {
+      expect(mockCommands.switchPowerPlan).toHaveBeenCalledWith(
+        "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+      );
+    });
+  });
+
+  it("allows backspacing and upper-clamping Smart Idle numeric inputs and preserves drafts when Sleep confirmation is canceled", async () => {
+    mockCommands.getPowerState.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...baseSnapshot,
+        smartIdle: {
+          ...baseSnapshot.smartIdle,
+          config: {
+            ...baseSnapshot.smartIdle.config,
+            action: "sleep",
+            enabled: false,
+          },
+        },
+      },
+    });
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+
+    const idleInput = await screen.findByLabelText(/Idle minutes/i);
+    const cpuInput = screen.getByLabelText(/Max CPU %/i);
+    const netInput = screen.getByLabelText(/Max Network KB\/s/i);
+
+    // Backspacing to empty string works cleanly.
+    fireEvent.change(idleInput, { target: { value: "" } });
+    expect(idleInput).toHaveValue(null);
+
+    // Exceeding upper bounds clamps cleanly on blur (240 / 90 / 100000).
+    fireEvent.change(idleInput, { target: { value: "999" } });
+    fireEvent.blur(idleInput);
+    expect(idleInput).toHaveValue(240);
+
+    fireEvent.change(cpuInput, { target: { value: "150" } });
+    fireEvent.blur(cpuInput);
+    expect(cpuInput).toHaveValue(90);
+
+    fireEvent.change(netInput, { target: { value: "500000" } });
+    fireEvent.blur(netInput);
+    expect(netInput).toHaveValue(100000);
+
+    // Toggling Smart Idle with Sleep opens confirmation; canceling must preserve edited drafts.
+    fireEvent.click(screen.getByRole("switch", { name: "Toggle Smart Idle" }));
+    expect(screen.getByText("Enable Smart Idle Sleep?")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(idleInput).toHaveValue(240);
+    expect(cpuInput).toHaveValue(90);
+    expect(netInput).toHaveValue(100000);
+    expect(mockCommands.updateSmartIdle).not.toHaveBeenCalled();
+  });
+
+  it("ignores stale getPowerState response after newer powerStateEvent and announces mutation toast", async () => {
+    type PowerResult = { status: "ok"; data: PowerSnapshot };
+    let resolveInitialLoad!: (value: PowerResult) => void;
+    let emitPowerEvent:
+      | ((event: { payload: { snapshot: PowerSnapshot } }) => void)
+      | undefined;
+
+    mockEvents.powerStateEvent.listen.mockImplementationOnce((cb) => {
+      emitPowerEvent = cb;
+      return Promise.resolve(() => {});
+    });
+    mockCommands.getPowerState.mockImplementationOnce(
+      () =>
+        new Promise<PowerResult>((resolve) => {
+          resolveInitialLoad = resolve;
+        }),
+    );
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(emitPowerEvent).toBeDefined();
+    });
+
+    const pushedSnapshot: PowerSnapshot = {
+      ...baseSnapshot,
+      keepAwake: {
+        active: true,
+        mode: "indefinite",
+        keepDisplayOn: true,
+        durationMinutes: null,
+        startedAt: "2026-12-08T12:00:00Z",
+        expiresAt: null,
+      },
+    };
+
+    // Newer live event arrives before initial getPowerState resolves.
+    act(() => {
+      emitPowerEvent?.({ payload: { snapshot: pushedSnapshot } });
+    });
+    expect(
+      screen.getByRole("switch", { name: "Toggle Keep Awake" }),
+    ).toHaveAttribute("aria-checked", "true");
+
+    // Older getPowerState resolves later with active=false -> must not clobber live state.
+    await act(async () => {
+      resolveInitialLoad({ status: "ok", data: baseSnapshot });
+      await Promise.resolve();
+    });
+    expect(
+      screen.getByRole("switch", { name: "Toggle Keep Awake" }),
+    ).toHaveAttribute("aria-checked", "true");
+
+    // Stopping Keep Awake surfaces toast feedback in Notifications region.
+    mockCommands.stopKeepAwake.mockResolvedValueOnce({
+      status: "ok",
+      data: baseSnapshot,
+    });
+    fireEvent.click(screen.getByRole("switch", { name: "Toggle Keep Awake" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("region", { name: "Notifications" }),
+      ).toHaveTextContent("Keep Awake stopped.");
     });
   });
 });

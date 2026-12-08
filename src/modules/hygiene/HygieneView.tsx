@@ -1,23 +1,29 @@
-import { useEffect, useState } from "react";
-import { X } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { HygieneConfig, ModuleStatus } from "@/shared/ipc";
-import { ModuleStateView, type UiState } from "@/shared/ui/ModuleStateView";
+import { ErrorBanner } from "@/shared/ui/ErrorBanner";
+import { ModuleHeader } from "@/shared/ui/ModuleHeader";
+import { ModuleStateView } from "@/shared/ui/ModuleStateView";
+import {
+  isModuleStatusActive,
+  resolveModuleUiState,
+} from "@/shared/ui/moduleState";
 import {
   SegmentedControl,
   type SegmentedOption,
 } from "@/shared/ui/SegmentedControl";
-import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
 import { ToastNotice } from "@/shared/ui/ToastNotice";
-import { formatBytes } from "@/shared/format";
 import { CacheCleanerTab } from "./CacheCleanerTab";
 import {
   CleanConfirmDialog,
   type CleanConfirmSummary,
 } from "./CleanConfirmDialog";
 import { StartupManagerTab } from "./StartupManagerTab";
-import { useHygieneState } from "./useHygieneState";
+import {
+  useHygieneState,
+  type HygieneCacheState,
+} from "./useHygieneState";
 
-type HygieneTab = "caches" | "startup";
+export type HygieneTab = "caches" | "startup";
 
 const TAB_OPTIONS: readonly SegmentedOption<HygieneTab>[] = [
   { value: "caches", label: "Cache Cleaner" },
@@ -28,68 +34,98 @@ export interface HygieneViewProps {
   status: ModuleStatus;
   config: HygieneConfig;
   onEnable: () => void;
+  activeTab?: HygieneTab;
+  onTabChange?: (tab: HygieneTab) => void;
+  persistedCacheState?: HygieneCacheState;
+  onCacheStateChange?: (next: HygieneCacheState) => void;
   initialQuery?: string | null;
   initialQueryNonce?: number;
   onConsumeInitialQuery?: () => void;
-}
-
-function resolveTone(status: ModuleStatus): { tone: HealthTone; label: string } {
-  if (!status.enabled || status.health.state === "disabled") {
-    return { tone: "disabled", label: "Disabled" };
-  }
-  if (status.health.state === "running") {
-    return { tone: "running", label: "Running" };
-  }
-  if (status.health.state === "degraded") {
-    return { tone: "degraded", label: "Degraded" };
-  }
-  return { tone: "error", label: "Error" };
 }
 
 export function HygieneView({
   status,
   config,
   onEnable,
+  activeTab,
+  onTabChange,
+  persistedCacheState,
+  onCacheStateChange,
   initialQuery,
   initialQueryNonce,
   onConsumeInitialQuery,
 }: HygieneViewProps) {
-  const isModuleActive =
-    status.enabled &&
-    status.health.state !== "disabled" &&
-    status.health.state !== "error";
+  const isModuleActive = isModuleStatusActive(status);
 
-  const state = useHygieneState(isModuleActive);
-  const [tab, setTab] = useState<HygieneTab>("caches");
+  const [prevActive, setPrevActive] = useState(isModuleActive);
+  const [localTab, setLocalTab] = useState<HygieneTab>("caches");
   const [prevNav, setPrevNav] = useState<{
     query: string | null;
     nonce: number | undefined;
   }>({ query: null, nonce: undefined });
+  const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
+  const [selectedArtifacts, setSelectedArtifacts] = useState<string[]>([]);
   const [pendingClean, setPendingClean] = useState<CleanConfirmSummary | null>(
     null,
   );
 
+  if (isModuleActive !== prevActive) {
+    setPrevActive(isModuleActive);
+    if (!isModuleActive) {
+      setSelectedTargetIds([]);
+      setSelectedArtifacts([]);
+      setPendingClean(null);
+    }
+  }
+
+  const isControlledTab = onTabChange !== undefined;
+  const tab = activeTab ?? localTab;
+
   const normalizedInitialQuery = initialQuery ?? null;
   if (
+    !isControlledTab &&
     normalizedInitialQuery &&
     (normalizedInitialQuery !== prevNav.query ||
       initialQueryNonce !== prevNav.nonce)
   ) {
     setPrevNav({ query: normalizedInitialQuery, nonce: initialQueryNonce });
     if (normalizedInitialQuery === "startup") {
-      setTab("startup");
+      setLocalTab("startup");
     } else if (normalizedInitialQuery.startsWith("clean:")) {
-      setTab("caches");
+      setLocalTab("caches");
     }
-  } else if (!normalizedInitialQuery && prevNav.query !== null) {
+  } else if (
+    !isControlledTab &&
+    !normalizedInitialQuery &&
+    prevNav.query !== null
+  ) {
     setPrevNav({ query: null, nonce: initialQueryNonce });
   }
 
+  const state = useHygieneState(isModuleActive, tab === "startup", {
+    persistedCacheState,
+    onCacheStateChange,
+  });
+
   const { runDryRunScan } = state;
+  const lastConsumedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!normalizedInitialQuery) return;
-    if (isModuleActive && normalizedInitialQuery.startsWith("clean:")) {
+    if (!normalizedInitialQuery) {
+      lastConsumedKeyRef.current = null;
+      return;
+    }
+    if (!isModuleActive) {
+      return;
+    }
+
+    const consumeKey = `${normalizedInitialQuery}::${initialQueryNonce ?? "none"}`;
+    if (lastConsumedKeyRef.current === consumeKey) {
+      return;
+    }
+    lastConsumedKeyRef.current = consumeKey;
+
+    if (normalizedInitialQuery.startsWith("clean:")) {
       const target = normalizedInitialQuery.slice("clean:".length);
       const targetIds = target && target !== "all" ? [target] : null;
       void runDryRunScan(targetIds, config.projectScanRoots.length > 0);
@@ -104,121 +140,99 @@ export function HygieneView({
     onConsumeInitialQuery,
   ]);
 
-  const badge = resolveTone(status);
+  const extraDegradedReason =
+    tab === "startup" &&
+    state.startupSnapshot &&
+    state.startupSnapshot.readOnlyCount > 0
+      ? `${state.startupSnapshot.readOnlyCount} system-wide startup entries are read-only under Standard User privileges.`
+      : undefined;
 
-  const uiState: UiState = (() => {
-    if (!status.enabled || status.health.state === "disabled") return "empty";
-    if (status.health.state === "error") return "error";
-    if (tab === "startup" && state.loadingStartup && !state.startupSnapshot) {
-      return "loading";
-    }
-    if (tab === "startup" && state.startupLoadError && !state.startupSnapshot) {
-      return "error";
-    }
-    if (status.health.state === "degraded") return "degraded";
-    if (
-      tab === "startup" &&
-      state.startupSnapshot &&
-      state.startupSnapshot.readOnlyCount > 0
-    ) {
-      return "degraded";
-    }
-    return "ready";
-  })();
+  const resolvedUi = resolveModuleUiState(status, {
+    loading: tab === "startup" && state.loadingStartup,
+    hasData: tab === "startup" ? state.startupSnapshot !== null : true,
+    loadError: tab === "startup" ? state.startupLoadError : null,
+    degradedReason: extraDegradedReason,
+  });
 
-  const degradedReason =
-    status.health.state === "degraded"
-      ? status.health.reason
-      : tab === "startup" &&
-          state.startupSnapshot &&
-          state.startupSnapshot.readOnlyCount > 0
-        ? `${state.startupSnapshot.readOnlyCount} system-wide startup entries are read-only under Standard User privileges.`
-        : undefined;
+  const handleTabChange = useCallback(
+    (nextTab: HygieneTab) => {
+      if (onTabChange) {
+        onTabChange(nextTab);
+      } else {
+        setLocalTab(nextTab);
+      }
+    },
+    [onTabChange],
+  );
 
-  const moduleError =
-    status.health.state === "error"
-      ? {
-          code: status.health.code,
-          category: "internal" as const,
-          message: status.health.message,
-          detail: null,
-          recoverable: true,
-        }
-      : state.startupLoadError;
+  const handleToggleTarget = useCallback((id: string) => {
+    setSelectedTargetIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
+    );
+  }, []);
+
+  const handleToggleArtifact = useCallback((path: string) => {
+    setSelectedArtifacts((prev) =>
+      prev.includes(path)
+        ? prev.filter((item) => item !== path)
+        : [...prev, path],
+    );
+  }, []);
 
   const handleConfirmClean = async (permanent: boolean) => {
     if (!pendingClean) return;
+    const cleanedTargets = new Set(pendingClean.targetIds);
+    const cleanedArtifacts = new Set(pendingClean.artifactPaths);
     const ok = await state.cleanSelected(
       pendingClean.targetIds,
       pendingClean.artifactPaths,
       permanent,
     );
     if (ok) {
+      setSelectedTargetIds((prev) =>
+        prev.filter((id) => !cleanedTargets.has(id)),
+      );
+      setSelectedArtifacts((prev) =>
+        prev.filter((path) => !cleanedArtifacts.has(path)),
+      );
       setPendingClean(null);
     }
   };
 
   return (
     <div className="space-y-5">
-      <header className="space-y-1.5 border-b border-[var(--border-subtle)] pb-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h1
-            tabIndex={-1}
-            className="text-[1.125rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
-          >
-            System Hygiene &amp; Startup
-          </h1>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-secondary)]">
-            <StatusDot tone={badge.tone} />
-            {badge.label}
-          </span>
-        </div>
-        <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
-          Dry-run dev &amp; system cache cleanup (Recycle Bin default) and
-          reversible Windows startup control.
-        </p>
-      </header>
+      <ModuleHeader
+        title="System Hygiene & Startup"
+        description="Dry-run dev & system cache cleanup (Recycle Bin default) and reversible Windows startup control."
+        status={status}
+      />
 
-      {state.actionError ? (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-danger)_32%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2.5 text-xs text-[var(--signal-danger)]"
-        >
-          <span className="min-w-0">
-            {state.actionError.message}{" "}
-            <code className="font-mono">({state.actionError.code})</code>
-          </span>
-          <button
-            type="button"
-            aria-label="Dismiss hygiene error"
-            onClick={state.clearActionError}
-            className="cursor-pointer rounded p-1 text-[var(--signal-danger)] hover:bg-[var(--surface)]/50"
-          >
-            <X aria-hidden="true" className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      ) : null}
+      <ErrorBanner
+        error={state.actionError}
+        onDismiss={state.clearActionError}
+        dismissLabel="Dismiss hygiene error"
+      />
 
       <ModuleStateView
-        state={uiState}
+        state={resolvedUi.state}
         title="Hygiene Module"
-        disabled={!status.enabled}
+        disabled={resolvedUi.isDisabled}
         loadingLabel="Loading Windows startup entries..."
         emptyTitle="Hygiene module is disabled"
         emptyDescription="Zero filesystem scanners or startup monitors are active. Enable Hygiene to inspect caches and startup entries."
-        degradedReason={degradedReason}
-        error={moduleError}
+        degradedReason={resolvedUi.degradedReason}
+        error={resolvedUi.error}
         actionLabel={
-          !status.enabled
+          resolvedUi.isDisabled
             ? "Enable Hygiene"
-            : uiState === "error"
+            : resolvedUi.state === "error"
               ? "Retry"
               : undefined
         }
         onAction={
-          !status.enabled
+          resolvedUi.isDisabled
             ? onEnable
-            : uiState === "error"
+            : resolvedUi.state === "error"
               ? () => void state.refreshStartup()
               : undefined
         }
@@ -229,7 +243,7 @@ export function HygieneView({
               options={TAB_OPTIONS}
               value={tab}
               ariaLabel="Hygiene section"
-              onChange={setTab}
+              onChange={handleTabChange}
             />
           </div>
 
@@ -237,20 +251,29 @@ export function HygieneView({
             <CacheCleanerTab
               config={config}
               scanReport={state.scanReport}
+              lastIncludeProjects={state.lastIncludeProjects}
               scanning={state.scanning}
               cleaning={state.cleaning}
               savingConfig={state.savingConfig}
               lastCleanResult={state.lastCleanResult}
+              selectedTargetIds={selectedTargetIds}
+              selectedArtifacts={selectedArtifacts}
+              onToggleTarget={handleToggleTarget}
+              onToggleArtifact={handleToggleArtifact}
               onScan={(includeProjects) =>
                 void state.runDryRunScan(null, includeProjects)
               }
               onRequestClean={setPendingClean}
-              onSaveConfig={(next) => void state.updateHygieneConfig(next)}
+              onSaveConfig={async (next) => {
+                const updated = await state.updateHygieneConfig(next);
+                return updated !== null;
+              }}
             />
           ) : (
             <StartupManagerTab
               snapshot={state.startupSnapshot}
               busyEntryId={state.busyEntryId}
+              refreshing={state.refreshingStartup}
               onRefresh={() => void state.refreshStartup()}
               onToggleEntry={(id, enabled) =>
                 void state.toggleStartupEntry(id, enabled)
@@ -263,13 +286,13 @@ export function HygieneView({
       <CleanConfirmDialog
         summary={pendingClean}
         busy={state.cleaning}
-        formatBytes={formatBytes}
         onCancel={() => setPendingClean(null)}
         onConfirm={(permanent) => void handleConfirmClean(permanent)}
       />
 
       <ToastNotice
         message={state.actionNotice}
+        noticeKey={state.noticeKey}
         onDismiss={state.clearActionNotice}
       />
     </div>

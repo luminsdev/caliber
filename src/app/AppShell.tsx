@@ -38,10 +38,17 @@ import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { Kbd } from "@/shared/ui/Kbd";
 import { ModuleStateView } from "@/shared/ui/ModuleStateView";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
-import { HygieneView } from "@/modules/hygiene/HygieneView";
+import { HygieneView, type HygieneTab } from "@/modules/hygiene/HygieneView";
+import {
+  EMPTY_HYGIENE_CACHE_STATE,
+  type HygieneCacheState,
+} from "@/modules/hygiene/useHygieneState";
 import { MonitorView } from "@/modules/monitor/MonitorView";
 import { PowerView } from "@/modules/power/PowerView";
-import { ProcessesView } from "@/modules/processes/ProcessesView";
+import {
+  ProcessesView,
+  type ProcessesTab,
+} from "@/modules/processes/ProcessesView";
 import { AuditLogView } from "./views/AuditLogView";
 import { SettingsView } from "./views/SettingsView";
 
@@ -270,6 +277,11 @@ function SidebarNavItem({
 
 export function AppShell() {
   const [active, setActive] = useState<NavSection>("monitor");
+  const [processesTab, setProcessesTab] = useState<ProcessesTab>("ports");
+  const [hygieneTab, setHygieneTab] = useState<HygieneTab>("caches");
+  const [hygieneCacheState, setHygieneCacheState] = useState<HygieneCacheState>(
+    EMPTY_HYGIENE_CACHE_STATE,
+  );
   const [navRequest, setNavRequest] = useState<NavigationRequest>({
     section: "monitor",
     query: null,
@@ -307,6 +319,16 @@ export function AppShell() {
 
   const navigateTo = useCallback(
     (next: NavSection, query: string | null = null) => {
+      if (next === "processes" && query?.startsWith("port:")) {
+        setProcessesTab("ports");
+      } else if (next === "hygiene") {
+        if (query === "startup") {
+          setHygieneTab("startup");
+        } else if (query?.startsWith("clean:")) {
+          setHygieneTab("caches");
+        }
+      }
+
       const nonce = ++navNonceRef.current;
       setNavRequest({ section: next, query, nonce });
 
@@ -450,6 +472,12 @@ export function AppShell() {
   }, [isCompactViewport, navigateTo]);
 
   useTauriEvent(events.moduleHealthEvent, (payload) => {
+    if (
+      payload.module === "hygiene" &&
+      payload.health.state === "disabled"
+    ) {
+      setHygieneCacheState(EMPTY_HYGIENE_CACHE_STATE);
+    }
     setBootstrap((prev) => {
       if (!prev) return prev;
       return {
@@ -466,6 +494,9 @@ export function AppShell() {
   });
 
   useTauriEvent(events.configUpdatedEvent, (payload) => {
+    if (!payload.config.modules.hygiene) {
+      setHygieneCacheState(EMPTY_HYGIENE_CACHE_STATE);
+    }
     setBootstrap((prev) =>
       prev ? { ...prev, config: payload.config } : prev,
     );
@@ -488,6 +519,9 @@ export function AppShell() {
     setActionError(null);
     const result = await commands.setModuleEnabled(module, enabled);
     if (result.status === "ok") {
+      if (module === "hygiene" && !result.data.enabled) {
+        setHygieneCacheState(EMPTY_HYGIENE_CACHE_STATE);
+      }
       setBootstrap((prev) => {
         if (!prev) return prev;
         return {
@@ -845,6 +879,8 @@ export function AppShell() {
               <ProcessesView
                 status={findModule("processes")}
                 onEnable={() => void handleToggleModule("processes", true)}
+                activeTab={processesTab}
+                onTabChange={setProcessesTab}
                 initialQuery={
                   navRequest.section === "processes" ? navRequest.query : null
                 }
@@ -860,6 +896,10 @@ export function AppShell() {
                 status={findModule("hygiene")}
                 config={bootstrap.config.hygiene}
                 onEnable={() => void handleToggleModule("hygiene", true)}
+                activeTab={hygieneTab}
+                onTabChange={setHygieneTab}
+                persistedCacheState={hygieneCacheState}
+                onCacheStateChange={setHygieneCacheState}
                 initialQuery={
                   navRequest.section === "hygiene" ? navRequest.query : null
                 }

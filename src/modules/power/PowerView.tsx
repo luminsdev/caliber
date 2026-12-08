@@ -1,7 +1,12 @@
-import { X } from "lucide-react";
 import type { ModuleStatus } from "@/shared/ipc";
-import { ModuleStateView, type UiState } from "@/shared/ui/ModuleStateView";
-import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
+import { ErrorBanner } from "@/shared/ui/ErrorBanner";
+import { ModuleHeader } from "@/shared/ui/ModuleHeader";
+import { ModuleStateView } from "@/shared/ui/ModuleStateView";
+import {
+  isModuleStatusActive,
+  resolveModuleUiState,
+} from "@/shared/ui/moduleState";
+import { ToastNotice } from "@/shared/ui/ToastNotice";
 import { KeepAwakeSection } from "./KeepAwakeSection";
 import { PowerPlansSection } from "./PowerPlansSection";
 import { SmartIdleSection } from "./SmartIdleSection";
@@ -12,116 +17,51 @@ export interface PowerViewProps {
   onEnable: () => void;
 }
 
-function resolveTone(status: ModuleStatus): { tone: HealthTone; label: string } {
-  if (!status.enabled || status.health.state === "disabled") {
-    return { tone: "disabled", label: "Disabled" };
-  }
-  if (status.health.state === "running") {
-    return { tone: "running", label: "Running" };
-  }
-  if (status.health.state === "degraded") {
-    return { tone: "degraded", label: "Degraded" };
-  }
-  return { tone: "error", label: "Error" };
-}
-
 export function PowerView({ status, onEnable }: PowerViewProps) {
-  const isModuleActive =
-    status.enabled &&
-    status.health.state !== "disabled" &&
-    status.health.state !== "error";
-
+  const isModuleActive = isModuleStatusActive(status);
   const power = usePowerState(isModuleActive);
-  const badge = resolveTone(status);
 
-  const uiState: UiState = (() => {
-    if (!status.enabled || status.health.state === "disabled") return "empty";
-    if (status.health.state === "error") return "error";
-    if (power.loading && !power.snapshot) return "loading";
-    if (power.loadError && !power.snapshot) return "error";
-    if (status.health.state === "degraded" || power.snapshot?.plansError) {
-      return "degraded";
-    }
-    return "ready";
-  })();
-
-  const degradedReason =
-    status.health.state === "degraded"
-      ? status.health.reason
-      : power.snapshot?.plansError ?? undefined;
-
-  const moduleError =
-    status.health.state === "error"
-      ? {
-          code: status.health.code,
-          category: "internal" as const,
-          message: status.health.message,
-          detail: null,
-          recoverable: true,
-        }
-      : power.loadError;
+  const resolvedUi = resolveModuleUiState(status, {
+    loading: power.loading,
+    hasData: power.snapshot !== null,
+    loadError: power.loadError,
+    degradedReason: power.snapshot?.plansError ?? undefined,
+  });
 
   return (
     <div className="space-y-6">
-      <header className="space-y-1.5 border-b border-[var(--border-subtle)] pb-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h1
-            tabIndex={-1}
-            className="text-[1.125rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
-          >
-            Power &amp; Keep Awake
-          </h1>
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-secondary)]">
-            <StatusDot tone={badge.tone} />
-            {badge.label}
-          </span>
-        </div>
-        <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
-          Timed or indefinite Keep Awake, native Windows Power Plan switching,
-          and Smart Idle automation.
-        </p>
-      </header>
+      <ModuleHeader
+        title="Power & Keep Awake"
+        description="Timed or indefinite Keep Awake, native Windows Power Plan switching, and Smart Idle automation."
+        status={status}
+      />
 
-      {power.actionError ? (
-        <div
-          role="alert"
-          className="flex items-center justify-between gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-danger)_32%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2.5 text-xs text-[var(--signal-danger)]"
-        >
-          <span className="min-w-0">
-            {power.actionError.message}{" "}
-            <code className="font-mono">({power.actionError.code})</code>
-          </span>
-          <button
-            type="button"
-            aria-label="Dismiss power error"
-            onClick={power.clearActionError}
-            className="cursor-pointer rounded p-1 text-[var(--signal-danger)] hover:bg-[var(--surface)]/50"
-          >
-            <X aria-hidden="true" className="h-3.5 w-3.5" />
-          </button>
-        </div>
-      ) : null}
+      <ErrorBanner
+        error={power.actionError}
+        onDismiss={power.clearActionError}
+        dismissLabel="Dismiss power error"
+      />
 
       <ModuleStateView
-        state={uiState}
+        state={resolvedUi.state}
         title="Power Module"
-        disabled={!status.enabled}
+        disabled={resolvedUi.isDisabled}
         loadingLabel="Reading Windows Power Plans and power state..."
         emptyTitle="Power module is disabled"
         emptyDescription="Keep Awake and Smart Idle are inactive. Enable Power to manage sleep locks, Power Plans, and Smart Idle."
-        degradedReason={degradedReason}
-        error={moduleError}
+        degradedReason={resolvedUi.degradedReason}
+        error={resolvedUi.error}
         actionLabel={
-          !status.enabled
+          resolvedUi.isDisabled
             ? "Enable Power"
-            : uiState === "error"
+            : resolvedUi.state === "error"
               ? "Retry"
               : undefined
         }
         onAction={
-          !status.enabled
+          resolvedUi.isDisabled
             ? onEnable
-            : uiState === "error"
+            : resolvedUi.state === "error"
               ? () => void power.refresh()
               : undefined
         }
@@ -153,13 +93,19 @@ export function PowerView({ status, onEnable }: PowerViewProps) {
               keepAwakeActive={power.snapshot.keepAwake.active}
               dryRunResult={power.dryRunResult}
               busyAction={power.busyAction}
-              onUpdateConfig={(cfg) => void power.updateSmartIdle(cfg)}
+              onUpdateConfig={(cfg) => power.updateSmartIdle(cfg)}
               onCancelCountdown={() => void power.cancelSmartIdleCountdown()}
               onDryRun={() => void power.runSmartIdleDryRun()}
             />
           </div>
         ) : null}
       </ModuleStateView>
+
+      <ToastNotice
+        message={power.actionNotice}
+        noticeKey={power.noticeKey}
+        onDismiss={power.clearActionNotice}
+      />
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { useRef, type KeyboardEvent } from "react";
 import { Check, Info, RefreshCw, RotateCcw, Zap } from "lucide-react";
 import type { PowerPlan } from "@/shared/ipc";
 import { cn } from "@/shared/ui/cn";
@@ -22,6 +23,43 @@ export function PowerPlansSection({
   onRefresh,
 }: PowerPlansSectionProps) {
   const isBusy = busyAction !== null;
+  const radioRefs = useRef<(HTMLButtonElement | null)[]>([]);
+
+  const activeIndex = plans.findIndex((plan) => plan.isActive);
+  const focusableIndex = activeIndex >= 0 ? activeIndex : 0;
+
+  const activatePlan = (plan: PowerPlan) => {
+    if (!isBusy && !plan.isActive) {
+      onSwitchPlan(plan.guid);
+    }
+  };
+
+  const handleRadioKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    if (plans.length === 0) return;
+
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+      nextIndex = (index + 1) % plans.length;
+    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + plans.length) % plans.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = plans.length - 1;
+    }
+
+    if (nextIndex === null) return;
+    event.preventDefault();
+
+    const nextPlan = plans[nextIndex];
+    if (!nextPlan) return;
+
+    radioRefs.current[nextIndex]?.focus();
+    activatePlan(nextPlan);
+  };
 
   return (
     <section className="space-y-2.5">
@@ -83,73 +121,77 @@ export function PowerPlansSection({
           No Windows Power Plans were returned by the system.
         </div>
       ) : (
-        <ul
+        <div
           role="radiogroup"
           aria-label="Windows Power Plans"
           className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
         >
-          {plans.map((plan) => {
+          {plans.map((plan, index) => {
             const switchingThis = busyAction === `plan:${plan.guid}`;
             return (
-              <li key={plan.guid}>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={plan.isActive}
-                  title={`Windows Power Plan GUID: ${plan.guid}`}
-                  disabled={isBusy || plan.isActive}
-                  onClick={() => onSwitchPlan(plan.guid)}
-                  className={cn(
-                    "flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-100",
-                    plan.isActive
-                      ? "cursor-default bg-[var(--surface-hover)]/45"
-                      : "cursor-pointer hover:bg-[var(--surface-hover)]/65 disabled:cursor-not-allowed disabled:opacity-60",
-                  )}
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border",
-                        plan.isActive
-                          ? "border-[var(--accent-solid)] bg-[var(--accent-solid)] text-white"
-                          : "border-[var(--border-strong)] bg-[var(--surface)] text-transparent",
-                      )}
-                    >
-                      <Check className="h-3 w-3" strokeWidth={2.5} />
-                    </span>
-
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
-                        {plan.name}
-                      </span>
-                      {plan.kind === "custom" ? (
-                        <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--ink-muted)]">
-                          Custom
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  <span className="shrink-0 text-xs font-medium">
-                    {plan.isActive ? (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_35%,transparent)] bg-[var(--signal-ok-soft)] px-2.5 py-0.5 text-[0.6875rem] text-[var(--signal-ok)]">
-                        <Zap aria-hidden="true" className="h-3 w-3" />
-                        Active
-                      </span>
-                    ) : switchingThis ? (
-                      <span className="text-[var(--ink-muted)]">
-                        Switching...
-                      </span>
-                    ) : (
-                      <span className="text-[var(--accent)]">Switch</span>
+              <button
+                key={plan.guid}
+                ref={(el) => {
+                  radioRefs.current[index] = el;
+                }}
+                type="button"
+                role="radio"
+                aria-checked={plan.isActive}
+                tabIndex={index === focusableIndex ? 0 : -1}
+                title={`Windows Power Plan GUID: ${plan.guid}`}
+                disabled={isBusy}
+                onClick={() => activatePlan(plan)}
+                onKeyDown={(event) => handleRadioKeyDown(event, index)}
+                className={cn(
+                  "flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-60",
+                  plan.isActive
+                    ? "cursor-default bg-[var(--surface-hover)]/45"
+                    : "cursor-pointer hover:bg-[var(--surface-hover)]/65",
+                )}
+              >
+                <div className="flex min-w-0 items-center gap-3">
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border",
+                      plan.isActive
+                        ? "border-[var(--accent-solid)] bg-[var(--accent-solid)] text-white"
+                        : "border-[var(--border-strong)] bg-[var(--surface)] text-transparent",
                     )}
+                  >
+                    <Check className="h-3 w-3" strokeWidth={2.5} />
                   </span>
-                </button>
-              </li>
+
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                      {plan.name}
+                    </span>
+                    {plan.kind === "custom" ? (
+                      <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--ink-muted)]">
+                        Custom
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+
+                <span className="shrink-0 text-xs font-medium">
+                  {plan.isActive ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_35%,transparent)] bg-[var(--signal-ok-soft)] px-2.5 py-0.5 text-[0.6875rem] text-[var(--signal-ok)]">
+                      <Zap aria-hidden="true" className="h-3 w-3" />
+                      Active
+                    </span>
+                  ) : switchingThis ? (
+                    <span className="text-[var(--ink-muted)]">
+                      Switching...
+                    </span>
+                  ) : (
+                    <span className="text-[var(--accent)]">Switch</span>
+                  )}
+                </span>
+              </button>
             );
           })}
-        </ul>
+        </div>
       )}
     </section>
   );

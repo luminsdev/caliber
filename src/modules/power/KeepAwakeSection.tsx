@@ -17,13 +17,14 @@ const DURATION_OPTIONS: readonly SegmentedOption<DurationPreset>[] = [
   { value: "indefinite", label: "Indefinite" },
 ];
 
-function presetFromState(state: KeepAwakeState): DurationPreset {
+function presetFromState(state: KeepAwakeState): DurationPreset | null {
   if (!state.active || state.mode === "indefinite") return "indefinite";
-  const mins = String(state.durationMinutes ?? 60);
+  if (state.durationMinutes === null) return "indefinite";
+  const mins = String(state.durationMinutes);
   if (mins === "30" || mins === "60" || mins === "120" || mins === "240") {
     return mins;
   }
-  return "60";
+  return null;
 }
 
 function minutesFromPreset(preset: DurationPreset): number | null {
@@ -45,23 +46,31 @@ export function KeepAwakeSection({
   onStart,
   onStop,
 }: KeepAwakeSectionProps) {
-  const [selectedPreset, setSelectedPreset] = useState<DurationPreset>(() =>
-    presetFromState(keepAwake),
+  const [selectedPreset, setSelectedPreset] = useState<DurationPreset>(
+    () => presetFromState(keepAwake) ?? "indefinite",
   );
   const [keepDisplayOn, setKeepDisplayOn] = useState<boolean>(
     keepAwake.keepDisplayOn,
   );
 
-  const effectivePreset = keepAwake.active
+  const effectivePreset: DurationPreset | null = keepAwake.active
     ? presetFromState(keepAwake)
     : selectedPreset;
+  const isCustomDuration =
+    keepAwake.active &&
+    keepAwake.mode === "timed" &&
+    keepAwake.durationMinutes !== null &&
+    effectivePreset === null;
   const effectiveDisplay = keepAwake.active
     ? keepAwake.keepDisplayOn
     : keepDisplayOn;
 
   const handleToggleAwake = (nextActive: boolean) => {
     if (nextActive) {
-      onStart(minutesFromPreset(effectivePreset), effectiveDisplay);
+      onStart(
+        minutesFromPreset(effectivePreset ?? selectedPreset),
+        effectiveDisplay,
+      );
     } else {
       onStop();
     }
@@ -137,9 +146,16 @@ export function KeepAwakeSection({
         {/* Duration Presets */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="space-y-0.5">
-            <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
-              Duration Preset
-            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                Duration Preset
+              </p>
+              {isCustomDuration ? (
+                <span className="inline-flex items-center rounded-full border border-[color-mix(in_oklab,var(--accent)_35%,transparent)] bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[0.6875rem] font-medium tabular-nums text-[var(--accent)]">
+                  Custom ({keepAwake.durationMinutes}m)
+                </span>
+              ) : null}
+            </div>
             <p className="text-xs text-[var(--ink-muted)]">
               Applies immediately when active, or sets the next session
               duration.
