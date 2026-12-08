@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 
 function hasTauriRuntime(): boolean {
@@ -14,37 +14,45 @@ export interface WindowControls {
   minimize: () => void;
   toggleMaximize: () => void;
   close: () => void;
-  startDragging: () => void;
 }
 
 export function useWindowControls(): WindowControls {
   const [isMaximized, setIsMaximized] = useState(false);
+  const seqRef = useRef(0);
+  const activeRef = useRef(true);
 
   useEffect(() => {
-    if (!hasTauriRuntime()) return;
+    activeRef.current = true;
+    if (!hasTauriRuntime()) {
+      return () => {
+        activeRef.current = false;
+      };
+    }
 
-    let active = true;
+    let effectActive = true;
     const win = getCurrentWindow();
 
-    void win
-      .isMaximized()
-      .then((value) => {
-        if (active) setIsMaximized(value);
-      })
-      .catch((error: unknown) => logWindowError("isMaximized", error));
+    const syncMaximized = (action: string) => {
+      const seq = ++seqRef.current;
+      void win
+        .isMaximized()
+        .then((value) => {
+          if (effectActive && activeRef.current && seq === seqRef.current) {
+            setIsMaximized(value);
+          }
+        })
+        .catch((error: unknown) => logWindowError(action, error));
+    };
+
+    syncMaximized("isMaximized");
 
     let unlisten: (() => void) | undefined;
     void win
       .onResized(() => {
-        void win
-          .isMaximized()
-          .then((value) => {
-            if (active) setIsMaximized(value);
-          })
-          .catch((error: unknown) => logWindowError("onResized", error));
+        syncMaximized("onResized");
       })
       .then((fn) => {
-        if (active) {
+        if (effectActive) {
           unlisten = fn;
         } else {
           fn();
@@ -53,46 +61,45 @@ export function useWindowControls(): WindowControls {
       .catch((error: unknown) => logWindowError("subscribeResize", error));
 
     return () => {
-      active = false;
+      effectActive = false;
+      activeRef.current = false;
       unlisten?.();
     };
   }, []);
 
-  const minimize = () => {
+  const minimize = useCallback(() => {
     if (!hasTauriRuntime()) return;
     void getCurrentWindow()
       .minimize()
       .catch((error: unknown) => logWindowError("minimize", error));
-  };
+  }, []);
 
-  const toggleMaximize = () => {
+  const toggleMaximize = useCallback(() => {
     if (!hasTauriRuntime()) return;
-    void getCurrentWindow()
+    const seq = ++seqRef.current;
+    const win = getCurrentWindow();
+    void win
       .toggleMaximize()
-      .then(() => getCurrentWindow().isMaximized())
-      .then((value) => setIsMaximized(value))
+      .then(() => win.isMaximized())
+      .then((value) => {
+        if (activeRef.current && seq === seqRef.current) {
+          setIsMaximized(value);
+        }
+      })
       .catch((error: unknown) => logWindowError("toggleMaximize", error));
-  };
+  }, []);
 
-  const close = () => {
+  const close = useCallback(() => {
     if (!hasTauriRuntime()) return;
     void getCurrentWindow()
       .close()
       .catch((error: unknown) => logWindowError("close", error));
-  };
-
-  const startDragging = () => {
-    if (!hasTauriRuntime()) return;
-    void getCurrentWindow()
-      .startDragging()
-      .catch((error: unknown) => logWindowError("startDragging", error));
-  };
+  }, []);
 
   return {
     isMaximized,
     minimize,
     toggleMaximize,
     close,
-    startDragging,
   };
 }

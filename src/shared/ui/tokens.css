@@ -101,7 +101,6 @@ body,
   background-color: var(--chassis);
   color: var(--ink-primary);
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   overflow: clip;
 }
@@ -307,7 +306,13 @@ dialog.caliber-dialog[open],
   }
 }
 
+dialog.caliber-dialog:modal {
+  overscroll-behavior: contain;
+}
+
 dialog.caliber-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
   background-color: transparent;
   backdrop-filter: blur(0px);
   transition-property: background-color, backdrop-filter, display, overlay;

@@ -19,7 +19,7 @@ import {
   buildCollapsibleTreeRows,
   buildFlatRows,
   formatCpuTenths,
-  formatMemoryMb,
+  formatMemoryKb,
   type ProcessSortKey,
   type SortDirection,
 } from "./processTree";
@@ -519,7 +519,7 @@ export function ProcessExplorerTab({
                       }
                       className="whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums text-[var(--ink-secondary)]"
                     >
-                      {formatMemoryMb(displayMemoryKb)}
+                      {formatMemoryKb(displayMemoryKb)}
                     </td>
                     <td className="whitespace-nowrap px-3 py-2.5">
                       <select

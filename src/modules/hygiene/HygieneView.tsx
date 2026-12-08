@@ -8,8 +8,8 @@ import {
 } from "@/shared/ui/SegmentedControl";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
 import { ToastNotice } from "@/shared/ui/ToastNotice";
+import { formatBytes } from "@/shared/format";
 import { CacheCleanerTab } from "./CacheCleanerTab";
-import { formatBytes } from "./formatBytes";
 import {
   CleanConfirmDialog,
   type CleanConfirmSummary,

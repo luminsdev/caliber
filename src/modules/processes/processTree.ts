@@ -1,5 +1,7 @@
 import type { ProcessInfo } from "@/shared/ipc";
 
+export { formatCpuTenths, formatMemoryKb } from "@/shared/format";
+
 export type ProcessSortKey = "memory" | "cpu" | "name" | "pid";
 export type SortDirection = "asc" | "desc";
 
@@ -12,16 +14,6 @@ export interface DisplayProcessRow {
   displayCpuTenths: number;
   displayMemoryKb: number;
   isSearchContext: boolean;
-}
-
-export function formatCpuTenths(cpuTenths: number): string {
-  const clamped = Math.max(0, Math.min(1000, cpuTenths));
-  return `${(clamped / 10).toFixed(1)}%`;
-}
-
-export function formatMemoryMb(memoryKb: number): string {
-  const mb = memoryKb / 1024;
-  return mb >= 100 ? `${Math.round(mb)} MB` : `${mb.toFixed(1)} MB`;
 }
 
 export function matchesProcessQuery(

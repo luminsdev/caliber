@@ -10,7 +10,9 @@ function getSystemScheme(): "dark" | "light" {
     : "light";
 }
 
-export function useThemeSync(theme: ThemeMode): "dark" | "light" {
+export function useThemeSync(
+  theme: ThemeMode | null | undefined,
+): "dark" | "light" {
   const [systemScheme, setSystemScheme] = useState<"dark" | "light">(
     getSystemScheme,
   );
@@ -28,6 +30,7 @@ export function useThemeSync(theme: ThemeMode): "dark" | "light" {
   }, []);
 
   useEffect(() => {
+    if (!theme) return;
     const meta = document.querySelector<HTMLMetaElement>(
       'meta[name="color-scheme"]',
     );
@@ -35,9 +38,7 @@ export function useThemeSync(theme: ThemeMode): "dark" | "light" {
     if (meta) {
       meta.content = content;
     }
-    document.documentElement.dataset.theme =
-      theme === "system" ? systemScheme : theme;
-  }, [theme, systemScheme]);
+  }, [theme]);
 
   return systemScheme;
 }

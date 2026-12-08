@@ -12,8 +12,8 @@ import type {
   CleanCachesResult,
   HygieneConfig,
 } from "@/shared/ipc";
+import { formatBytes } from "@/shared/format";
 import type { CleanConfirmSummary } from "./CleanConfirmDialog";
-import { formatBytes } from "./formatBytes";
 
 export interface CacheCleanerTabProps {
   config: HygieneConfig;

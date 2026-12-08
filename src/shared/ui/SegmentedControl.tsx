@@ -8,7 +8,7 @@ export interface SegmentedOption<T extends string> {
 
 export interface SegmentedControlProps<T extends string> {
   options: readonly SegmentedOption<T>[];
-  value: T;
+  value: T | null;
   disabled?: boolean;
   ariaLabel: string;
   onChange: (value: T) => void;
@@ -23,10 +23,10 @@ export function SegmentedControl<T extends string>({
   onChange,
   className,
 }: SegmentedControlProps<T>) {
-  const activeIndex = Math.max(
-    0,
-    options.findIndex((option) => option.value === value),
-  );
+  const activeIndex =
+    value === null
+      ? -1
+      : options.findIndex((option) => option.value === value);
   const count = Math.max(1, options.length);
 
   return (
@@ -39,16 +39,18 @@ export function SegmentedControl<T extends string>({
       )}
       style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
     >
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-[0.375rem] border border-[var(--border-subtle)] bg-[var(--surface-raised)] shadow-[var(--shadow-control)] transition-transform duration-180 ease-[var(--ease-snappy)]"
-        style={{
-          width: `calc((100% - 4px) / ${count})`,
-          transform: `translateX(${activeIndex * 100}%)`,
-        }}
-      />
+      {activeIndex >= 0 ? (
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-[0.375rem] border border-[var(--border-subtle)] bg-[var(--surface-raised)] shadow-[var(--shadow-control)] transition-transform duration-180 ease-[var(--ease-snappy)]"
+          style={{
+            width: `calc((100% - 4px) / ${count})`,
+            transform: `translateX(${activeIndex * 100}%)`,
+          }}
+        />
+      ) : null}
       {options.map((option) => {
-        const selected = option.value === value;
+        const selected = value !== null && option.value === value;
         return (
           <button
             key={option.value}
