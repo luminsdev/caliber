@@ -85,4 +85,142 @@ describe("ConfirmDialog", () => {
     fireEvent(dialog, new Event("cancel", { cancelable: true }));
     expect(onCancel).not.toHaveBeenCalled();
   });
+
+  it("focuses Cancel button after showModal() even when children contain focusable controls", () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+    const callOrder: string[] = [];
+
+    const { rerender } = render(
+      <ConfirmDialog
+        open={false}
+        title="Delete Permanently?"
+        confirmLabel="Delete"
+        confirmTone="danger"
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      >
+        <label>
+          <input type="checkbox" aria-label="Also remove backups" />
+          Also remove backups
+        </label>
+      </ConfirmDialog>,
+    );
+
+    const dialog = document.querySelector("dialog.caliber-dialog") as HTMLDialogElement;
+    const showModalSpy = vi.fn(function (this: HTMLDialogElement) {
+      callOrder.push("showModal");
+      this.setAttribute("open", "");
+      // Simulate HTML <dialog>.showModal() focusing steps: [autofocus] or first focusable descendant.
+      const target =
+        this.querySelector<HTMLElement>("[autofocus]") ??
+        this.querySelector<HTMLElement>("input, button");
+      target?.focus();
+    });
+    const closeSpy = vi.fn(function (this: HTMLDialogElement) {
+      this.removeAttribute("open");
+    });
+    dialog.showModal = showModalSpy;
+    dialog.close = closeSpy;
+
+    const focusSpy = vi
+      .spyOn(HTMLButtonElement.prototype, "focus")
+      .mockImplementation(function (this: HTMLButtonElement) {
+        if (this.textContent === "Cancel") {
+          callOrder.push("cancel.focus");
+        }
+        HTMLElement.prototype.focus.call(this);
+      });
+
+    try {
+      rerender(
+        <ConfirmDialog
+          open={true}
+          title="Delete Permanently?"
+          confirmLabel="Delete"
+          confirmTone="danger"
+          onConfirm={onConfirm}
+          onCancel={onCancel}
+        >
+          <label>
+            <input type="checkbox" aria-label="Also remove backups" />
+            Also remove backups
+          </label>
+        </ConfirmDialog>,
+      );
+
+      const cancelBtn = screen.getByRole("button", { name: "Cancel" });
+      expect(showModalSpy).toHaveBeenCalledTimes(1);
+      expect(cancelBtn).toHaveFocus();
+      expect(callOrder).toEqual(["showModal", "cancel.focus"]);
+    } finally {
+      focusSpy.mockRestore();
+    }
+  });
+
+  it("focuses Cancel on open in jsdom fallback and does not steal focus when tone changes while open", () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+
+    const { rerender } = render(
+      <ConfirmDialog
+        open={true}
+        title="Clean Caches?"
+        confirmLabel="Move to Recycle Bin"
+        confirmTone="primary"
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      >
+        <input type="checkbox" aria-label="Bypass Recycle Bin" />
+      </ConfirmDialog>,
+    );
+
+    const checkbox = screen.getByRole("checkbox", {
+      name: "Bypass Recycle Bin",
+    });
+    checkbox.focus();
+    expect(checkbox).toHaveFocus();
+
+    // Toggling permanent mode switches confirmTone from primary -> danger while already open.
+    rerender(
+      <ConfirmDialog
+        open={true}
+        title="Clean Caches?"
+        confirmLabel="Delete Permanently"
+        confirmTone="danger"
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      >
+        <input type="checkbox" aria-label="Bypass Recycle Bin" />
+      </ConfirmDialog>,
+    );
+    expect(checkbox).toHaveFocus();
+
+    // Closing and reopening directly in danger mode focuses Cancel in jsdom fallback too.
+    rerender(
+      <ConfirmDialog
+        open={false}
+        title="Clean Caches?"
+        confirmLabel="Delete Permanently"
+        confirmTone="danger"
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      >
+        <input type="checkbox" aria-label="Bypass Recycle Bin" />
+      </ConfirmDialog>,
+    );
+    rerender(
+      <ConfirmDialog
+        open={true}
+        title="Clean Caches?"
+        confirmLabel="Delete Permanently"
+        confirmTone="danger"
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      >
+        <input type="checkbox" aria-label="Bypass Recycle Bin" />
+      </ConfirmDialog>,
+    );
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
 });

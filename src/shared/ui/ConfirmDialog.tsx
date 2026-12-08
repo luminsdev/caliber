@@ -40,6 +40,7 @@ export function ConfirmDialog({
   const titleId = useId();
   const descriptionId = useId();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -52,6 +53,9 @@ export function ConfirmDialog({
       } else {
         dialog.setAttribute("open", "");
       }
+      if (confirmTone === "danger") {
+        cancelButtonRef.current?.focus();
+      }
     } else if (!open && isOpen) {
       if (typeof dialog.close === "function") {
         dialog.close();
@@ -59,7 +63,7 @@ export function ConfirmDialog({
         dialog.removeAttribute("open");
       }
     }
-  }, [open]);
+  }, [open, confirmTone]);
 
   const resolvedIcon =
     icon === undefined ? (
@@ -118,8 +122,8 @@ export function ConfirmDialog({
 
           <div className="flex items-center justify-end gap-2 pt-1">
             <button
+              ref={cancelButtonRef}
               type="button"
-              autoFocus={confirmTone === "danger"}
               disabled={busy}
               onClick={onCancel}
               className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
