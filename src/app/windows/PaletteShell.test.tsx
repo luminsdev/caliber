@@ -1,11 +1,23 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AppBootstrap,
   HotkeyStatusUpdatedEvent,
   PaletteOpenedEvent,
   PowerSnapshot,
 } from "@/shared/ipc";
+
+type TauriWindow = Window & {
+  __TAURI_INTERNALS__?: Record<string, unknown>;
+};
+
+const mockIsVisible = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    isVisible: mockIsVisible,
+  }),
+}));
 
 const mockCommands = vi.hoisted(() => ({
   getAppBootstrap: vi.fn(),
@@ -121,6 +133,8 @@ describe("PaletteShell", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    delete (window as TauriWindow).__TAURI_INTERNALS__;
+    mockIsVisible.mockResolvedValue(false);
     emitOpened = undefined;
     emitHotkey = undefined;
 
@@ -153,6 +167,10 @@ describe("PaletteShell", () => {
       status: "ok",
       data: samplePowerSnapshot,
     });
+  });
+
+  afterEach(() => {
+    delete (window as TauriWindow).__TAURI_INTERNALS__;
   });
 
   it("defers boot-time IPC hydration until paletteOpenedEvent and falls back shortcut badge to Ctrl+K when not registered", async () => {
@@ -330,5 +348,129 @@ describe("PaletteShell", () => {
     } finally {
       Element.prototype.scrollIntoView = originalScrollIntoView;
     }
+  });
+
+  it("hydrates immediately and focuses the combobox on mount when Tauri window isVisible() resolves to true", async () => {
+    let resolveVisible: ((visible: boolean) => void) | undefined;
+    mockIsVisible.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveVisible = resolve;
+        }),
+    );
+
+    (window as TauriWindow).__TAURI_INTERNALS__ = {};
+    try {
+      render(<PaletteShell />);
+
+      await waitFor(() => {
+        expect(mockIsVisible).toHaveBeenCalledTimes(1);
+        expect(resolveVisible).toBeDefined();
+      });
+
+      const combobox = screen.getByRole("combobox", {
+        name: "Command Palette query",
+      });
+      // Clear initial autoFocus so the assertion proves isVisible()->true triggers focusInput().
+      combobox.blur();
+      expect(combobox).not.toHaveFocus();
+      expect(mockCommands.getAppBootstrap).not.toHaveBeenCalled();
+      expect(mockCommands.getPowerState).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveVisible?.(true);
+      });
+
+      await waitFor(() => {
+        expect(mockCommands.getAppBootstrap).toHaveBeenCalledTimes(1);
+        expect(mockCommands.getPowerState).toHaveBeenCalledTimes(1);
+        expect(screen.getByText("Alt+Space")).toBeInTheDocument();
+        expect(screen.getByText("power Power Balanced Turbo")).toBeInTheDocument();
+        expect(combobox).toHaveFocus();
+      });
+    } finally {
+      delete (window as TauriWindow).__TAURI_INTERNALS__;
+    }
+  });
+
+  it("defers mount hydration when Tauri window isVisible() resolves to false until paletteOpenedEvent fires", async () => {
+    mockIsVisible.mockResolvedValue(false);
+    (window as TauriWindow).__TAURI_INTERNALS__ = {};
+
+    try {
+      render(<PaletteShell />);
+
+      await waitFor(() => {
+        expect(mockIsVisible).toHaveBeenCalledTimes(1);
+        expect(emitOpened).toBeDefined();
+      });
+
+      // Allow the isVisible() promise chain to settle completely.
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(mockCommands.getAppBootstrap).not.toHaveBeenCalled();
+      expect(mockCommands.getPowerState).not.toHaveBeenCalled();
+
+      act(() => {
+        emitOpened?.({ payload: { seq: 1 } });
+      });
+
+      await waitFor(() => {
+        expect(mockCommands.getAppBootstrap).toHaveBeenCalledTimes(1);
+        expect(mockCommands.getPowerState).toHaveBeenCalledTimes(1);
+        expect(screen.getByText("Alt+Space")).toBeInTheDocument();
+        expect(screen.getByText("power Power Balanced Turbo")).toBeInTheDocument();
+      });
+    } finally {
+      delete (window as TauriWindow).__TAURI_INTERNALS__;
+    }
+  });
+
+  it("executes navigation commands via navigateMainView and dismisses with hideWindow without calling toggleWindow", async () => {
+    render(<PaletteShell />);
+
+    await waitFor(() => {
+      expect(emitOpened).toBeDefined();
+    });
+
+    act(() => {
+      emitOpened?.({ payload: { seq: 1 } });
+    });
+
+    await waitFor(() => {
+      expect(mockCommands.getPowerState).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("power Power Balanced Turbo")).toBeInTheDocument();
+    });
+
+    const combobox = screen.getByRole("combobox", {
+      name: "Command Palette query",
+    });
+    fireEvent.change(combobox, { target: { value: "open processes" } });
+
+    const options = screen.getAllByRole("option");
+    expect(options.length).toBeGreaterThan(0);
+    expect(options[0]).toHaveTextContent("open processes");
+    expect(options[0]).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.keyDown(combobox, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(mockCommands.navigateMainView).toHaveBeenCalledTimes(1);
+      expect(mockCommands.navigateMainView).toHaveBeenCalledWith(
+        "processes",
+        null,
+      );
+      expect(mockCommands.hideWindow).toHaveBeenCalledTimes(1);
+      expect(mockCommands.hideWindow).toHaveBeenCalledWith("palette");
+    });
+
+    expect(mockCommands.toggleWindow).not.toHaveBeenCalled();
+    const navOrder = mockCommands.navigateMainView.mock.invocationCallOrder[0];
+    const hideOrder = mockCommands.hideWindow.mock.invocationCallOrder[0];
+    expect(navOrder).toBeDefined();
+    expect(hideOrder).toBeDefined();
+    expect(navOrder!).toBeLessThan(hideOrder!);
   });
 });

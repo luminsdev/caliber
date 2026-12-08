@@ -231,4 +231,119 @@ describe("ConfirmDialog", () => {
     );
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
   });
+
+  it("links aria-describedby to the description container when provided and omits it when absent", () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+
+    const { rerender, unmount } = render(
+      <ConfirmDialog
+        open={true}
+        title="Clean Caches?"
+        description="Moves selected cache directories to the Recycle Bin."
+        confirmLabel="Move to Recycle Bin"
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />,
+    );
+
+    const dialog = document.querySelector("dialog.caliber-dialog");
+    expect(dialog).not.toBeNull();
+    const descriptionEl = screen.getByText(
+      "Moves selected cache directories to the Recycle Bin.",
+    );
+    expect(descriptionEl.id).toBeTruthy();
+    const describedById = dialog?.getAttribute("aria-describedby");
+    expect(describedById).toBe(descriptionEl.id);
+    expect(document.getElementById(describedById!)).toBe(descriptionEl);
+
+    // Removing description drops aria-describedby so no dangling ARIA reference remains.
+    rerender(
+      <ConfirmDialog
+        open={true}
+        title="Clean Caches?"
+        confirmLabel="Move to Recycle Bin"
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />,
+    );
+    expect(dialog).not.toHaveAttribute("aria-describedby");
+    expect(
+      screen.queryByText("Moves selected cache directories to the Recycle Bin."),
+    ).not.toBeInTheDocument();
+
+    unmount();
+
+    // Fresh mount with open={true} and no description also omits aria-describedby.
+    render(
+      <ConfirmDialog
+        open={true}
+        title="Confirm Action?"
+        confirmLabel="Proceed"
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />,
+    );
+    const freshDialog = document.querySelector("dialog.caliber-dialog");
+    expect(freshDialog).not.toBeNull();
+    expect(freshDialog).not.toHaveAttribute("aria-describedby");
+  });
+
+  it("disables only the confirm action when confirmDisabled is true independent of busy, keeping Cancel and Escape active", () => {
+    const onConfirm = vi.fn();
+    const onCancel = vi.fn();
+
+    const { rerender } = render(
+      <ConfirmDialog
+        open={true}
+        title="Clean Caches?"
+        description="Select at least one target before continuing."
+        confirmLabel="Move to Recycle Bin"
+        busyLabel="Cleaning..."
+        busy={false}
+        confirmDisabled={true}
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />,
+    );
+
+    const confirmBtn = screen.getByRole("button", {
+      name: "Move to Recycle Bin",
+    });
+    const cancelBtn = screen.getByRole("button", { name: "Cancel" });
+    expect(confirmBtn).toBeDisabled();
+    expect(cancelBtn).toBeEnabled();
+
+    fireEvent.click(confirmBtn);
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    fireEvent.click(cancelBtn);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+
+    const dialog = document.querySelector("dialog.caliber-dialog");
+    expect(dialog).not.toBeNull();
+    const cancelEvent = new Event("cancel", { cancelable: true });
+    fireEvent(dialog!, cancelEvent);
+    expect(cancelEvent.defaultPrevented).toBe(true);
+    expect(onCancel).toHaveBeenCalledTimes(2);
+
+    // Clearing confirmDisabled re-enables confirm while busy remains false.
+    rerender(
+      <ConfirmDialog
+        open={true}
+        title="Clean Caches?"
+        description="Select at least one target before continuing."
+        confirmLabel="Move to Recycle Bin"
+        busyLabel="Cleaning..."
+        busy={false}
+        confirmDisabled={false}
+        onConfirm={onConfirm}
+        onCancel={onCancel}
+      />,
+    );
+
+    expect(confirmBtn).toBeEnabled();
+    fireEvent.click(confirmBtn);
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
 });

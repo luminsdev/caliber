@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import type { PowerSnapshot } from "@/shared/ipc";
 import {
@@ -261,5 +262,325 @@ describe("commandParser", () => {
         module: "power",
       });
     }
+  });
+});
+
+function arbCasing(word: string): fc.Arbitrary<string> {
+  const lower = word.toLowerCase();
+  const upper = word.toUpperCase();
+  const title = lower.slice(0, 1).toUpperCase() + lower.slice(1);
+  return fc.constantFrom(lower, upper, title);
+}
+
+const arbPad = fc.constantFrom("", " ", "  ");
+const arbSpace = fc.constantFrom(" ", "  ");
+const arbOptionalSpace = fc.constantFrom("", " ");
+
+const arbPortString = fc
+  .tuple(fc.integer({ min: 1, max: 65535 }), fc.boolean())
+  .map(([port, zeroPad]) => ({
+    port,
+    text: zeroPad ? String(port).padStart(5, "0") : String(port),
+  }));
+
+const arbValidPortOrKillQuery = fc.oneof(
+  // :port
+  fc
+    .tuple(arbPad, arbPortString, arbPad)
+    .map(([lead, { port, text }, trail]) => ({
+      query: `${lead}:${text}${trail}`,
+      expectedPort: port,
+    })),
+  // port :<N>
+  fc
+    .tuple(arbPad, arbCasing("port"), arbSpace, arbPortString, arbPad)
+    .map(([lead, keyword, sp, { port, text }, trail]) => ({
+      query: `${lead}${keyword}${sp}:${text}${trail}`,
+      expectedPort: port,
+    })),
+  // port <N>
+  fc
+    .tuple(arbPad, arbCasing("port"), arbSpace, arbPortString, arbPad)
+    .map(([lead, keyword, sp, { port, text }, trail]) => ({
+      query: `${lead}${keyword}${sp}${text}${trail}`,
+      expectedPort: port,
+    })),
+  // kill <pid> (parsed by parseDynamicPortQuery within 1..65535)
+  fc
+    .tuple(arbPad, arbCasing("kill"), arbSpace, arbPortString, arbPad)
+    .map(([lead, keyword, sp, { port, text }, trail]) => ({
+      query: `${lead}${keyword}${sp}${text}${trail}`,
+      expectedPort: port,
+    })),
+  // kill :<port>
+  fc
+    .tuple(arbPad, arbCasing("kill"), arbSpace, arbPortString, arbPad)
+    .map(([lead, keyword, sp, { port, text }, trail]) => ({
+      query: `${lead}${keyword}${sp}:${text}${trail}`,
+      expectedPort: port,
+    })),
+);
+
+const MINUTE_UNITS = ["m", "min", "mins", "minute", "minutes"] as const;
+const HOUR_UNITS = ["h", "hr", "hrs", "hour", "hours"] as const;
+
+const arbValidAwakeQuery = fc.oneof(
+  // awake <N><m|min|mins|minute|minutes>
+  fc
+    .tuple(
+      arbPad,
+      arbCasing("awake"),
+      arbSpace,
+      fc.integer({ min: 1, max: 1440 }),
+      arbOptionalSpace,
+      fc.constantFrom(...MINUTE_UNITS).chain(arbCasing),
+      arbPad,
+    )
+    .map(([lead, kw, sp, mins, gap, unit, trail]) => ({
+      query: `${lead}${kw}${sp}${mins}${gap}${unit}${trail}`,
+      expectedMinutes: mins as number | null,
+    })),
+  // awake <N><h|hr|hrs|hour|hours>
+  fc
+    .tuple(
+      arbPad,
+      arbCasing("awake"),
+      arbSpace,
+      fc.integer({ min: 1, max: 24 }),
+      arbOptionalSpace,
+      fc.constantFrom(...HOUR_UNITS).chain(arbCasing),
+      arbPad,
+    )
+    .map(([lead, kw, sp, hours, gap, unit, trail]) => ({
+      query: `${lead}${kw}${sp}${hours}${gap}${unit}${trail}`,
+      expectedMinutes: (hours * 60) as number | null,
+    })),
+  // awake <decimal>h within 1..1440 rounded minutes (0.01h..24.00h)
+  fc
+    .tuple(
+      arbPad,
+      arbCasing("awake"),
+      arbSpace,
+      fc.integer({ min: 1, max: 2400 }),
+      fc.boolean(),
+      arbOptionalSpace,
+      fc.constantFrom(...HOUR_UNITS).chain(arbCasing),
+      arbPad,
+    )
+    .map(([lead, kw, sp, hundredths, singleDecimal, gap, unit, trail]) => {
+      const valueStr = singleDecimal
+        ? (Math.max(1, Math.round(hundredths / 10)) / 10).toFixed(1)
+        : (hundredths / 100).toFixed(2);
+      const expectedMinutes = Math.round(Number(valueStr) * 60);
+      return {
+        query: `${lead}${kw}${sp}${valueStr}${gap}${unit}${trail}`,
+        expectedMinutes: expectedMinutes as number | null,
+      };
+    }),
+  // awake on | awake indefinite
+  fc
+    .tuple(
+      arbPad,
+      arbCasing("awake"),
+      arbSpace,
+      fc.constantFrom("on", "indefinite").chain(arbCasing),
+      arbPad,
+    )
+    .map(([lead, kw, sp, mode, trail]) => ({
+      query: `${lead}${kw}${sp}${mode}${trail}`,
+      expectedMinutes: null as number | null,
+    })),
+);
+
+const KNOWN_CLEAN_TARGETS: ReadonlyArray<{
+  alias: string;
+  targetId: string | null;
+}> = [
+  { alias: "cargo", targetId: "cargo_cache" },
+  { alias: "pnpm", targetId: "pnpm_store" },
+  { alias: "npm", targetId: "npm_cache" },
+  { alias: "pip", targetId: "pip_cache" },
+  { alias: "nuget", targetId: "nuget_cache" },
+  { alias: "temp", targetId: "windows_temp" },
+  { alias: "shaders", targetId: "directx_shaders" },
+  { alias: "dx", targetId: "directx_shaders" },
+  { alias: "all", targetId: null },
+];
+
+const arbValidCleanQuery = fc
+  .tuple(
+    arbPad,
+    arbCasing("clean"),
+    arbSpace,
+    fc.constantFrom(...KNOWN_CLEAN_TARGETS).chain((entry) =>
+      arbCasing(entry.alias).map((casedAlias) => ({
+        casedAlias,
+        alias: entry.alias,
+        targetId: entry.targetId,
+      })),
+    ),
+    arbPad,
+  )
+  .map(([lead, kw, sp, target, trail]) => ({
+    query: `${lead}${kw}${sp}${target.casedAlias}${trail}`,
+    expectedTargetId: target.targetId,
+    expectedLabel: `clean ${target.alias}`,
+  }));
+
+describe("commandParser (fast-check properties)", () => {
+  it("ranks every valid port/kill dynamic query at index 0 when enabled and surfaces enable_module(processes) when disabled", () => {
+    fc.assert(
+      fc.property(
+        arbValidPortOrKillQuery,
+        fc.boolean(),
+        fc.boolean(),
+        fc.boolean(),
+        ({ query, expectedPort }, powerEnabled, hygieneEnabled, withSnapshot) => {
+          const parsed = parseDynamicPortQuery(query);
+          expect(parsed).not.toBeNull();
+          expect(parsed?.port).toBe(expectedPort);
+
+          // All-enabled context: exact inspect_port action at index 0, non-disabled.
+          const enabledResults = buildPaletteCommands(query, allEnabledCtx);
+          expect(enabledResults.length).toBeGreaterThan(0);
+          expect(enabledResults[0]?.disabled).not.toBe(true);
+          expect(enabledResults[0]?.action).toEqual({
+            type: "inspect_port",
+            port: expectedPort,
+          });
+
+          // Disabled-module context: top-ranked non-disabled enable_module action for processes.
+          const disabledResults = buildPaletteCommands(query, {
+            powerEnabled,
+            processesEnabled: false,
+            hygieneEnabled,
+            powerSnapshot: withSnapshot ? sampleSnapshot : null,
+          });
+          expect(disabledResults.length).toBeGreaterThan(0);
+          expect(disabledResults[0]?.disabled).not.toBe(true);
+          expect(disabledResults[0]?.action).toEqual({
+            type: "enable_module",
+            module: "processes",
+          });
+        },
+      ),
+      { numRuns: 150 },
+    );
+  });
+
+  it("ranks every valid awake dynamic query at index 0 when enabled and surfaces enable_module(power) when disabled", () => {
+    fc.assert(
+      fc.property(
+        arbValidAwakeQuery,
+        fc.boolean(),
+        fc.boolean(),
+        ({ query, expectedMinutes }, processesEnabled, hygieneEnabled) => {
+          const parsed = parseDynamicAwakeQuery(query);
+          expect(parsed).not.toBeNull();
+          expect(parsed?.durationMinutes).toBe(expectedMinutes);
+
+          // All-enabled context: exact awake_start action at index 0, non-disabled.
+          const enabledResults = buildPaletteCommands(query, allEnabledCtx);
+          expect(enabledResults.length).toBeGreaterThan(0);
+          expect(enabledResults[0]?.disabled).not.toBe(true);
+          expect(enabledResults[0]?.action).toEqual({
+            type: "awake_start",
+            durationMinutes: expectedMinutes,
+          });
+
+          // Disabled-module context: top-ranked non-disabled enable_module action for power.
+          const disabledResults = buildPaletteCommands(query, {
+            powerEnabled: false,
+            processesEnabled,
+            hygieneEnabled,
+            powerSnapshot: null,
+          });
+          expect(disabledResults.length).toBeGreaterThan(0);
+          expect(disabledResults[0]?.disabled).not.toBe(true);
+          expect(disabledResults[0]?.action).toEqual({
+            type: "enable_module",
+            module: "power",
+          });
+        },
+      ),
+      { numRuns: 150 },
+    );
+  });
+
+  it("ranks every valid clean dynamic query at index 0 when enabled and surfaces enable_module(hygiene) when disabled", () => {
+    fc.assert(
+      fc.property(
+        arbValidCleanQuery,
+        fc.boolean(),
+        fc.boolean(),
+        fc.boolean(),
+        (
+          { query, expectedTargetId, expectedLabel },
+          powerEnabled,
+          processesEnabled,
+          withSnapshot,
+        ) => {
+          const parsed = parseDynamicCleanQuery(query);
+          expect(parsed).not.toBeNull();
+          expect(parsed?.targetId).toBe(expectedTargetId);
+          expect(parsed?.label).toBe(expectedLabel);
+
+          // All-enabled context: exact clean_preview action at index 0, non-disabled.
+          const enabledResults = buildPaletteCommands(query, allEnabledCtx);
+          expect(enabledResults.length).toBeGreaterThan(0);
+          expect(enabledResults[0]?.disabled).not.toBe(true);
+          expect(enabledResults[0]?.action).toEqual({
+            type: "clean_preview",
+            targetId: expectedTargetId,
+            label: expectedLabel,
+          });
+
+          // Disabled-module context: top-ranked non-disabled enable_module action for hygiene.
+          const disabledResults = buildPaletteCommands(query, {
+            powerEnabled,
+            processesEnabled,
+            hygieneEnabled: false,
+            powerSnapshot: withSnapshot ? sampleSnapshot : null,
+          });
+          expect(disabledResults.length).toBeGreaterThan(0);
+          expect(disabledResults[0]?.disabled).not.toBe(true);
+          expect(disabledResults[0]?.action).toEqual({
+            type: "enable_module",
+            module: "hygiene",
+          });
+        },
+      ),
+      { numRuns: 150 },
+    );
+  });
+
+  it("rejects out-of-range port and Keep Awake duration queries cleanly", () => {
+    fc.assert(
+      fc.property(
+        fc.oneof(fc.constant(0), fc.integer({ min: 65536, max: 999_999 })),
+        fc.constantFrom(":", "port ", "port :", "kill ", "kill :"),
+        (invalidPort, prefix) => {
+          expect(parseDynamicPortQuery(`${prefix}${invalidPort}`)).toBeNull();
+        },
+      ),
+      { numRuns: 100 },
+    );
+
+    fc.assert(
+      fc.property(
+        fc.oneof(
+          fc
+            .oneof(fc.constant(0), fc.integer({ min: 1441, max: 10_000 }))
+            .map((m) => `awake ${m}m`),
+          fc
+            .oneof(fc.constant(0), fc.integer({ min: 25, max: 500 }))
+            .map((h) => `awake ${h}h`),
+        ),
+        (invalidAwake) => {
+          expect(parseDynamicAwakeQuery(invalidAwake)).toBeNull();
+        },
+      ),
+      { numRuns: 100 },
+    );
   });
 });
