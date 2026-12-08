@@ -1,12 +1,10 @@
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use crate::core::audit::{AuditEntry, AuditOutcome};
 use crate::core::config::HygieneConfig;
 use crate::core::error::{AppError, ErrorCode};
-use crate::core::event_bus::CoreEvent;
-use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId};
+use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
 use crate::core::platform::hygiene::{HygienePlatform, Win32HygienePlatform};
 
 pub mod cache;
@@ -19,11 +17,11 @@ use crate::modules::hygiene::types::{
 };
 
 pub struct HygieneModule {
-    active: AtomicBool,
+    lifecycle: ModuleLifecycle,
     platform: Arc<dyn HygienePlatform>,
     config: RwLock<HygieneConfig>,
     data_dir: PathBuf,
-    context: RwLock<Option<ModuleContext>>,
+    startup_lock: Mutex<()>,
 }
 
 impl HygieneModule {
@@ -37,11 +35,11 @@ impl HygieneModule {
         data_dir: PathBuf,
     ) -> Self {
         Self {
-            active: AtomicBool::new(false),
+            lifecycle: ModuleLifecycle::new(),
             platform,
             config: RwLock::new(config.sanitized()),
             data_dir,
-            context: RwLock::new(None),
+            startup_lock: Mutex::new(()),
         }
     }
 
@@ -58,7 +56,7 @@ impl HygieneModule {
         target_ids: Option<Vec<String>>,
         include_project_artifacts: bool,
     ) -> Result<CacheScanReport, AppError> {
-        self.ensure_active()?;
+        self.lifecycle.ensure_active("Hygiene")?;
         let cfg = self
             .config
             .read()
@@ -79,7 +77,7 @@ impl HygieneModule {
         artifact_paths: Vec<String>,
         permanent: bool,
     ) -> Result<CleanCachesResult, AppError> {
-        self.ensure_active()?;
+        let ctx = self.lifecycle.ensure_active("Hygiene")?;
         let cfg = self
             .config
             .read()
@@ -125,11 +123,11 @@ impl HygieneModule {
                 if result.skipped_locked_count > 0 || result.failed_count > 0 {
                     entry = entry.with_error_code(ErrorCode::CleanupPartial);
                 }
-                self.record_audit(entry);
+                ctx.record_audit(entry);
                 Ok(result)
             }
             Err(err) => {
-                self.record_audit(
+                ctx.record_audit(
                     AuditEntry::new(
                         "hygiene",
                         "cache.clean",
@@ -145,7 +143,8 @@ impl HygieneModule {
     }
 
     pub fn list_startup_entries(&self) -> Result<StartupSnapshot, AppError> {
-        self.ensure_active()?;
+        self.lifecycle.ensure_active("Hygiene")?;
+        let _guard = self.lock_startup();
         startup::list_startup_entries(self.platform.as_ref(), &self.data_dir)
     }
 
@@ -154,26 +153,31 @@ impl HygieneModule {
         entry_id: &str,
         enabled: bool,
     ) -> Result<StartupEntry, AppError> {
-        self.ensure_active()?;
+        let ctx = self.lifecycle.ensure_active("Hygiene")?;
         let action = if enabled {
             "startup.restore"
         } else {
             "startup.disable"
         };
 
-        match startup::set_startup_entry_enabled(
-            self.platform.as_ref(),
-            &self.data_dir,
-            entry_id,
-            enabled,
-        ) {
+        let outcome = {
+            let _guard = self.lock_startup();
+            startup::set_startup_entry_enabled(
+                self.platform.as_ref(),
+                &self.data_dir,
+                entry_id,
+                enabled,
+            )
+        };
+
+        match outcome {
             Ok(updated) => {
                 let hint = if enabled {
                     format!("Disable '{}' in Hygiene -> Startup Manager", updated.name)
                 } else {
                     format!("Restore '{}' in Hygiene -> Startup Manager", updated.name)
                 };
-                self.record_audit(
+                ctx.record_audit(
                     AuditEntry::new(
                         "hygiene",
                         action,
@@ -186,7 +190,7 @@ impl HygieneModule {
                 Ok(updated)
             }
             Err(err) => {
-                self.record_audit(
+                ctx.record_audit(
                     AuditEntry::new("hygiene", action, entry_id, false, AuditOutcome::Failed)
                         .with_error_code(err.code),
                 );
@@ -195,23 +199,11 @@ impl HygieneModule {
         }
     }
 
-    fn ensure_active(&self) -> Result<(), AppError> {
-        if self.active.load(Ordering::SeqCst) {
-            Ok(())
-        } else {
-            Err(AppError::module_disabled("Hygiene"))
-        }
-    }
-
-    fn record_audit(&self, entry: AuditEntry) {
-        let ctx = self.context.read().ok().and_then(|guard| guard.clone());
-        if let Some(context) = ctx
-            && let Ok(saved) = context.audit_log.record(entry)
-        {
-            context
-                .event_bus
-                .publish(CoreEvent::AuditEntryRecorded { entry: saved });
-        }
+    fn lock_startup(&self) -> MutexGuard<'_, ()> {
+        self.startup_lock.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("Hygiene startup lock poisoned; recovering");
+            poisoned.into_inner()
+        })
     }
 }
 
@@ -221,23 +213,18 @@ impl Module for HygieneModule {
     }
 
     fn start(&self, ctx: &ModuleContext) -> Result<(), AppError> {
-        if let Ok(mut guard) = self.context.write() {
-            *guard = Some(ctx.clone());
-        }
-        self.active.store(true, Ordering::SeqCst);
+        self.lifecycle.start(ctx);
         Ok(())
     }
 
     fn stop(&self) -> Result<(), AppError> {
-        self.active.store(false, Ordering::SeqCst);
-        if let Ok(mut guard) = self.context.write() {
-            *guard = None;
-        }
+        self.lifecycle.stop();
+        let _guard = self.lock_startup();
         Ok(())
     }
 
     fn health(&self) -> ModuleHealth {
-        if self.active.load(Ordering::SeqCst) {
+        if self.lifecycle.is_active() {
             ModuleHealth::Running
         } else {
             ModuleHealth::Disabled
@@ -595,5 +582,63 @@ mod tests {
         let entries = audit_log.recent(10).unwrap();
         assert_eq!(entries.len(), 5);
         assert_eq!(entries[0].action, "startup.restore");
+    }
+
+    #[test]
+    fn concurrent_startup_mutations_are_serialized_without_losing_backup_entries() {
+        use std::sync::Barrier;
+        use std::thread;
+
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let platform = Arc::new(MockHygienePlatform {
+            caches: Vec::new(),
+            locked_name: None,
+            recycle_calls: Mutex::new(Vec::new()),
+            permanent_calls: Mutex::new(Vec::new()),
+            hkcu_entries: Mutex::new(
+                (0..6_u32)
+                    .map(|idx| {
+                        (
+                            format!("App{idx}"),
+                            format!(r"C:\Apps\App{idx}.exe"),
+                            idx % 2 == 0,
+                        )
+                    })
+                    .collect(),
+            ),
+            hklm_entries: Vec::new(),
+            user_startup_dir: None,
+            common_startup_dir: None,
+        });
+
+        let (module, audit_log) =
+            start_hygiene(Arc::clone(&platform), HygieneConfig::default(), &data_dir);
+        let module = Arc::new(module);
+        let barrier = Arc::new(Barrier::new(6));
+
+        let handles: Vec<_> = (0..6_u32)
+            .map(|idx| {
+                let module = Arc::clone(&module);
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    let id = startup::make_entry_id(StartupSource::HkcuRun, &format!("App{idx}"));
+                    barrier.wait();
+                    module.set_startup_entry_enabled(&id, false).unwrap();
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let snapshot = module.list_startup_entries().unwrap();
+        assert_eq!(snapshot.entries.len(), 6);
+        assert!(
+            snapshot.entries.iter().all(|e| !e.enabled),
+            "all 6 concurrently disabled entries must survive in startup-backup.json"
+        );
+        assert_eq!(audit_log.recent(10).unwrap().len(), 6);
     }
 }

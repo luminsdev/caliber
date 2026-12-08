@@ -7,8 +7,64 @@
 
 use std::path::{Path, PathBuf};
 
+#[cfg(windows)]
+use super::to_wide_null;
 use crate::core::error::AppError;
 use crate::modules::hygiene::types::{CacheCategory, StartupSource};
+
+#[cfg(any(windows, test))]
+const DEFAULT_NAME_BUF_UNITS: usize = 260;
+#[cfg(any(windows, test))]
+const MAX_REG_NAME_BUF_UNITS: usize = 16_384;
+#[cfg(any(windows, test))]
+const DEFAULT_DATA_BUF_BYTES: usize = 2048;
+#[cfg(any(windows, test))]
+const MAX_REG_DATA_BUF_BYTES: usize = 1024 * 1024;
+
+#[cfg(any(windows, test))]
+fn decode_reg_string(bytes: &[u8]) -> String {
+    let mut units = Vec::with_capacity(bytes.len() / 2);
+    for chunk in bytes.chunks_exact(2) {
+        let unit = u16::from_le_bytes([chunk[0], chunk[1]]);
+        if unit == 0 {
+            break;
+        }
+        units.push(unit);
+    }
+    String::from_utf16_lossy(&units)
+}
+
+#[cfg(any(windows, test))]
+fn grow_reg_enum_buffers(
+    name_buf: &mut Vec<u16>,
+    data_buf: &mut Vec<u8>,
+    reported_data_len: u32,
+) -> bool {
+    let mut grew = false;
+    let reported_data = reported_data_len as usize;
+    if reported_data > data_buf.len() {
+        if reported_data > MAX_REG_DATA_BUF_BYTES {
+            return false;
+        }
+        let next_data = reported_data.saturating_add(2).min(MAX_REG_DATA_BUF_BYTES);
+        if next_data > data_buf.len() {
+            data_buf.resize(next_data, 0);
+            grew = true;
+        }
+    }
+
+    // `RegEnumValueW` updates `data_len` on `ERROR_MORE_DATA`, but does not update `name_len`.
+    // When `data_buf` did not need to grow, double `name_buf` up to the Windows 16,384-unit cap.
+    if !grew && name_buf.len() < MAX_REG_NAME_BUF_UNITS {
+        let next_name = name_buf.len().saturating_mul(2).min(MAX_REG_NAME_BUF_UNITS);
+        if next_name > name_buf.len() {
+            name_buf.resize(next_name, 0);
+            grew = true;
+        }
+    }
+
+    grew
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownCacheSpec {
@@ -211,19 +267,23 @@ pub fn default_known_cache_targets() -> Vec<KnownCacheSpec> {
 
 #[cfg(windows)]
 mod win32_impl {
-    use std::ffi::OsStr;
-    use std::os::windows::ffi::OsStrExt;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
 
     use windows::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
-        ERROR_SUCCESS, WIN32_ERROR,
+        ERROR_SUCCESS,
     };
+    use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ,
         REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW,
-        RegSetValueExW,
+        RegQueryInfoKeyW, RegSetValueExW,
     };
-    use windows::core::PCWSTR;
+    use windows::Win32::UI::Shell::{
+        FOLDERID_CommonStartup, FOLDERID_Startup, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+    };
+    use windows::core::{GUID, PCWSTR, PWSTR};
 
     use crate::core::error::ErrorCode;
 
@@ -232,6 +292,7 @@ mod win32_impl {
     const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
     const RUN_WOW64_SUBKEY: &str = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run";
     const MAX_ENUM_ENTRIES: u32 = 512;
+    const MAX_MORE_DATA_RETRIES: usize = 10;
     const RECYCLE_BIN_CHUNK_SIZE: usize = 256;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
     const WIN32_ERROR_DIR_NOT_EMPTY: i32 = 145;
@@ -567,19 +628,58 @@ mod win32_impl {
         }
     }
 
-    fn to_wide_null(text: &str) -> Vec<u16> {
-        OsStr::new(text).encode_wide().chain(Some(0)).collect()
+    struct CoTaskMemPwstrGuard(PWSTR);
+
+    impl Drop for CoTaskMemPwstrGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was allocated by `SHGetKnownFolderPath` via the COM task
+                // allocator and is freed exactly once with `CoTaskMemFree` on drop.
+                unsafe {
+                    CoTaskMemFree(Some(self.0.0.cast::<std::ffi::c_void>().cast_const()));
+                }
+            }
+        }
     }
 
-    fn decode_reg_string(bytes: &[u8]) -> String {
-        let mut units = Vec::with_capacity(bytes.len() / 2);
-        for chunk in bytes.chunks_exact(2) {
-            units.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+    fn known_folder_path(folder_id: &GUID) -> Option<PathBuf> {
+        // SAFETY: `folder_id` references a valid static `KNOWNFOLDERID` GUID. On success,
+        // `SHGetKnownFolderPath` returns a COM-allocated NUL-terminated UTF-16 path owned
+        // immediately by `CoTaskMemPwstrGuard`.
+        let raw_ptr = unsafe { SHGetKnownFolderPath(folder_id, KF_FLAG_DEFAULT, None) }.ok()?;
+        let guard = CoTaskMemPwstrGuard(raw_ptr);
+        if guard.0.is_null() {
+            return None;
         }
-        while units.last() == Some(&0) {
-            units.pop();
+        // SAFETY: `guard.0` is non-null, NUL-terminated UTF-16, and remains live until `guard` drops.
+        let wide = unsafe { guard.0.as_wide() };
+        if wide.is_empty() {
+            return None;
         }
-        String::from_utf16_lossy(&units)
+        Some(PathBuf::from(OsString::from_wide(wide)))
+    }
+
+    fn open_hkcu_run_write(action_label: &str) -> Result<HKeyGuard, AppError> {
+        let wide_subkey = to_wide_null(RUN_SUBKEY);
+        let mut hkey = HKEY::default();
+        // SAFETY: `wide_subkey` is NUL-terminated UTF-16; opens current user's Run key for writing.
+        let open_res = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(wide_subkey.as_ptr()),
+                Some(0),
+                KEY_SET_VALUE,
+                &mut hkey,
+            )
+        };
+        if open_res != ERROR_SUCCESS {
+            return Err(AppError::internal(
+                ErrorCode::RegistryError,
+                format!("Failed to open current-user Startup registry key for {action_label}."),
+            )
+            .with_detail(format!("win32_error={}", open_res.0)));
+        }
+        Ok(HKeyGuard(hkey))
     }
 
     fn enumerate_run_key(
@@ -613,38 +713,62 @@ mod win32_impl {
         }
 
         let guard = HKeyGuard(hkey);
+
+        let mut max_value_name_len: u32 = 0;
+        let mut max_value_data_len: u32 = 0;
+        // SAFETY: `guard.0` is an open `KEY_READ` handle; output pointers are valid stack locals.
+        let info_res = unsafe {
+            RegQueryInfoKeyW(
+                guard.0,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some(&mut max_value_name_len),
+                Some(&mut max_value_data_len),
+                None,
+                None,
+            )
+        };
+
+        let initial_name_cap = if info_res == ERROR_SUCCESS {
+            (max_value_name_len as usize)
+                .saturating_add(1)
+                .clamp(DEFAULT_NAME_BUF_UNITS, MAX_REG_NAME_BUF_UNITS)
+        } else {
+            DEFAULT_NAME_BUF_UNITS
+        };
+        let initial_data_cap = if info_res == ERROR_SUCCESS {
+            (max_value_data_len as usize)
+                .saturating_add(2)
+                .clamp(DEFAULT_DATA_BUF_BYTES, MAX_REG_DATA_BUF_BYTES)
+        } else {
+            DEFAULT_DATA_BUF_BYTES
+        };
+
+        let mut name_buf = vec![0_u16; initial_name_cap];
+        let mut data_buf = vec![0_u8; initial_data_cap];
+
         for index in 0..MAX_ENUM_ENTRIES {
-            let mut name_buf = vec![0_u16; 260];
-            let mut name_len = u32::try_from(name_buf.len()).unwrap_or(260);
+            let mut status = ERROR_SUCCESS;
+            let mut name_len: u32 = 0;
             let mut value_type: u32 = 0;
-            let mut data_buf = vec![0_u8; 2048];
-            let mut data_len = u32::try_from(data_buf.len()).unwrap_or(2048);
+            let mut data_len: u32 = 0;
 
-            // SAFETY: Buffers and length pointers are valid for the duration of `RegEnumValueW`.
-            let mut status: WIN32_ERROR = unsafe {
-                RegEnumValueW(
-                    guard.0,
-                    index,
-                    Some(windows::core::PWSTR(name_buf.as_mut_ptr())),
-                    &mut name_len,
-                    None,
-                    Some(&mut value_type),
-                    Some(data_buf.as_mut_ptr()),
-                    Some(&mut data_len),
-                )
-            };
-
-            if status == ERROR_MORE_DATA {
-                name_buf.resize(name_len as usize + 1, 0);
+            for _attempt in 0..=MAX_MORE_DATA_RETRIES {
                 name_len = u32::try_from(name_buf.len()).unwrap_or(u32::MAX);
-                data_buf.resize(data_len as usize + 2, 0);
+                value_type = 0;
                 data_len = u32::try_from(data_buf.len()).unwrap_or(u32::MAX);
-                // SAFETY: Resized buffers match the sizes reported by `RegEnumValueW`.
+
+                // SAFETY: Buffers and length pointers are valid for the duration of `RegEnumValueW`.
                 status = unsafe {
                     RegEnumValueW(
                         guard.0,
                         index,
-                        Some(windows::core::PWSTR(name_buf.as_mut_ptr())),
+                        Some(PWSTR(name_buf.as_mut_ptr())),
                         &mut name_len,
                         None,
                         Some(&mut value_type),
@@ -652,6 +776,14 @@ mod win32_impl {
                         Some(&mut data_len),
                     )
                 };
+
+                if status == ERROR_MORE_DATA {
+                    if !grow_reg_enum_buffers(&mut name_buf, &mut data_buf, data_len) {
+                        break;
+                    }
+                    continue;
+                }
+                break;
             }
 
             if status == ERROR_NO_MORE_ITEMS {
@@ -666,11 +798,14 @@ mod win32_impl {
                 continue;
             }
 
-            let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
-            if name.trim().is_empty() {
+            let name_units = (name_len as usize).min(name_buf.len());
+            let name = String::from_utf16_lossy(&name_buf[..name_units]);
+            // Skip only the unnamed `(Default)` value; preserve whitespace-only value names.
+            if name.is_empty() {
                 continue;
             }
-            let command = decode_reg_string(&data_buf[..data_len as usize]);
+            let data_bytes = (data_len as usize).min(data_buf.len());
+            let command = decode_reg_string(&data_buf[..data_bytes]);
 
             out.push(RawRegistryStartupEntry {
                 source,
@@ -805,26 +940,7 @@ mod win32_impl {
             command: &str,
             expand_env: bool,
         ) -> Result<(), AppError> {
-            let wide_subkey = to_wide_null(RUN_SUBKEY);
-            let mut hkey = HKEY::default();
-            // SAFETY: `wide_subkey` is NUL-terminated UTF-16; opens current user's Run key for writing.
-            let open_res = unsafe {
-                RegOpenKeyExW(
-                    HKEY_CURRENT_USER,
-                    PCWSTR(wide_subkey.as_ptr()),
-                    Some(0),
-                    KEY_SET_VALUE,
-                    &mut hkey,
-                )
-            };
-            if open_res != ERROR_SUCCESS {
-                return Err(AppError::internal(
-                    ErrorCode::RegistryError,
-                    "Failed to open current-user Startup registry key for writing.",
-                )
-                .with_detail(format!("win32_error={}", open_res.0)));
-            }
-            let guard = HKeyGuard(hkey);
+            let guard = open_hkcu_run_write("writing")?;
 
             let wide_name = to_wide_null(name);
             let wide_val = to_wide_null(command);
@@ -861,32 +977,17 @@ mod win32_impl {
         }
 
         fn delete_hkcu_run_value(&self, name: &str) -> Result<(), AppError> {
-            let wide_subkey = to_wide_null(RUN_SUBKEY);
-            let mut hkey = HKEY::default();
-            // SAFETY: `wide_subkey` is NUL-terminated UTF-16; opens current user's Run key for writing.
-            let open_res = unsafe {
-                RegOpenKeyExW(
-                    HKEY_CURRENT_USER,
-                    PCWSTR(wide_subkey.as_ptr()),
-                    Some(0),
-                    KEY_SET_VALUE,
-                    &mut hkey,
-                )
-            };
-            if open_res != ERROR_SUCCESS {
-                return Err(AppError::internal(
-                    ErrorCode::RegistryError,
-                    "Failed to open current-user Startup registry key for editing.",
-                )
-                .with_detail(format!("win32_error={}", open_res.0)));
-            }
-            let guard = HKeyGuard(hkey);
+            let guard = open_hkcu_run_write("editing")?;
 
             let wide_name = to_wide_null(name);
             // SAFETY: `guard.0` is open for `KEY_SET_VALUE` and `wide_name` is NUL-terminated UTF-16.
             let del_res = unsafe { RegDeleteValueW(guard.0, PCWSTR(wide_name.as_ptr())) };
             if del_res == ERROR_FILE_NOT_FOUND {
-                return Ok(());
+                return Err(AppError::user(
+                    ErrorCode::RegistryError,
+                    format!("Startup entry '{name}' was not found."),
+                )
+                .with_detail(format!("win32_error={}", del_res.0)));
             }
             if del_res != ERROR_SUCCESS {
                 return Err(AppError::internal(
@@ -899,26 +1000,30 @@ mod win32_impl {
         }
 
         fn startup_folders(&self) -> StartupFolders {
-            let user_folder = std::env::var_os("APPDATA")
-                .filter(|v| !v.is_empty())
-                .map(|p| {
-                    PathBuf::from(p)
-                        .join("Microsoft")
-                        .join("Windows")
-                        .join("Start Menu")
-                        .join("Programs")
-                        .join("Startup")
-                });
-            let common_folder = std::env::var_os("PROGRAMDATA")
-                .filter(|v| !v.is_empty())
-                .map(|p| {
-                    PathBuf::from(p)
-                        .join("Microsoft")
-                        .join("Windows")
-                        .join("Start Menu")
-                        .join("Programs")
-                        .join("Startup")
-                });
+            let user_folder = known_folder_path(&FOLDERID_Startup).or_else(|| {
+                std::env::var_os("APPDATA")
+                    .filter(|v| !v.is_empty())
+                    .map(|p| {
+                        PathBuf::from(p)
+                            .join("Microsoft")
+                            .join("Windows")
+                            .join("Start Menu")
+                            .join("Programs")
+                            .join("Startup")
+                    })
+            });
+            let common_folder = known_folder_path(&FOLDERID_CommonStartup).or_else(|| {
+                std::env::var_os("PROGRAMDATA")
+                    .filter(|v| !v.is_empty())
+                    .map(|p| {
+                        PathBuf::from(p)
+                            .join("Microsoft")
+                            .join("Windows")
+                            .join("Start Menu")
+                            .join("Programs")
+                            .join("Startup")
+                    })
+            });
 
             StartupFolders {
                 user_folder,
@@ -1199,5 +1304,67 @@ mod tests {
     fn delete_batch_to_recycle_bin_short_circuits_empty_input() {
         let platform = Win32HygienePlatform::new();
         assert!(platform.delete_batch_to_recycle_bin(&[]).is_empty());
+    }
+
+    #[test]
+    fn decode_reg_string_stops_at_first_nul_and_ignores_trailing_garbage() {
+        let wide: Vec<u16> = "app.exe\0garbage\0".encode_utf16().collect();
+        let bytes: Vec<u8> = wide.into_iter().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(decode_reg_string(&bytes), "app.exe");
+    }
+
+    #[test]
+    fn grow_reg_enum_buffers_grows_data_and_name_within_caps() {
+        let mut name_buf = vec![0_u16; DEFAULT_NAME_BUF_UNITS];
+        let mut data_buf = vec![0_u8; DEFAULT_DATA_BUF_BYTES];
+
+        // Larger reported data grows data_buf (+2 for UTF-16 NUL) without touching name_buf.
+        assert!(grow_reg_enum_buffers(&mut name_buf, &mut data_buf, 4096));
+        assert_eq!(data_buf.len(), 4098);
+        assert_eq!(name_buf.len(), DEFAULT_NAME_BUF_UNITS);
+
+        // When reported_data fits in data_buf, name_buf doubles up to 16_384.
+        let mut doublings = 0;
+        while name_buf.len() < MAX_REG_NAME_BUF_UNITS {
+            assert!(grow_reg_enum_buffers(&mut name_buf, &mut data_buf, 128));
+            doublings += 1;
+        }
+        assert_eq!(name_buf.len(), MAX_REG_NAME_BUF_UNITS);
+        assert!(doublings <= 8);
+
+        // At cap with fitting data_len, returns false so retry loop terminates.
+        assert!(!grow_reg_enum_buffers(&mut name_buf, &mut data_buf, 128));
+
+        // Data up to 1 MiB is allowed; data exceeding 1 MiB is refused.
+        assert!(grow_reg_enum_buffers(
+            &mut name_buf,
+            &mut data_buf,
+            MAX_REG_DATA_BUF_BYTES as u32
+        ));
+        assert_eq!(data_buf.len(), MAX_REG_DATA_BUF_BYTES);
+        assert!(!grow_reg_enum_buffers(
+            &mut name_buf,
+            &mut data_buf,
+            (MAX_REG_DATA_BUF_BYTES + 1) as u32
+        ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn startup_folders_resolves_user_startup_via_known_folder_path() {
+        let platform = Win32HygienePlatform::new();
+        let folders = platform.startup_folders();
+        let user_dir = folders
+            .user_folder
+            .expect("Windows user Startup folder should resolve");
+        assert!(!user_dir.as_os_str().is_empty());
+        assert!(
+            user_dir
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case("Startup")),
+            "unexpected user Startup path: {}",
+            user_dir.display()
+        );
     }
 }
