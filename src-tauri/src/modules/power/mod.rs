@@ -2,23 +2,28 @@ pub mod keep_awake;
 pub mod smart_idle;
 pub mod types;
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use crate::core::audit::{AuditEntry, AuditOutcome};
 use crate::core::config::{PowerConfig, SmartIdleAction, SmartIdleConfig};
 use crate::core::error::AppError;
 use crate::core::event_bus::CoreEvent;
-use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId};
-use crate::core::platform::power::{PowerPlatform, SystemPowerPlatform};
+use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
+use crate::core::platform::power::{PowerPlatform, SystemPowerPlatform, normalize_guid};
 use crate::modules::power::keep_awake::KeepAwakeController;
 use crate::modules::power::smart_idle::SmartIdleController;
 use crate::modules::power::types::{PowerPlan, PowerSnapshot, SmartIdleDryRunResult};
 
+fn guids_match(left: &str, right: &str) -> bool {
+    match (normalize_guid(left), normalize_guid(right)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => left.trim().eq_ignore_ascii_case(right.trim()),
+    }
+}
+
 pub struct PowerModule {
     platform: Arc<dyn PowerPlatform>,
-    active: AtomicBool,
-    context: RwLock<Option<ModuleContext>>,
+    lifecycle: ModuleLifecycle,
     keep_awake: Arc<KeepAwakeController>,
     smart_idle: Arc<SmartIdleController>,
     previous_plan: RwLock<Option<(String, String)>>,
@@ -47,8 +52,7 @@ impl PowerModule {
 
         Self {
             platform,
-            active: AtomicBool::new(false),
-            context: RwLock::new(None),
+            lifecycle: ModuleLifecycle::new(),
             keep_awake,
             smart_idle,
             previous_plan: RwLock::new(None),
@@ -58,12 +62,12 @@ impl PowerModule {
     }
 
     pub fn snapshot(&self) -> Result<PowerSnapshot, AppError> {
-        self.ensure_active()?;
+        self.lifecycle.ensure_active("Power")?;
         Ok(self.refresh_snapshot())
     }
 
     pub fn cached_snapshot(&self) -> Option<PowerSnapshot> {
-        if !self.active.load(Ordering::SeqCst) {
+        if !self.lifecycle.is_active() {
             return None;
         }
         let mut snap = self.cached_snapshot.read().ok().and_then(|g| g.clone())?;
@@ -77,36 +81,32 @@ impl PowerModule {
         duration_minutes: Option<u32>,
         keep_display_on: bool,
     ) -> Result<PowerSnapshot, AppError> {
-        self.ensure_active()?;
+        let ctx = self.lifecycle.ensure_active("Power")?;
 
         let target_label = match duration_minutes {
             Some(mins) => format!("{mins}m (display={keep_display_on})"),
             None => format!("indefinite (display={keep_display_on})"),
         };
 
-        let ctx_for_expiry = self.clone_context();
+        let ctx_for_expiry = ctx.clone();
         let start_result = self
             .keep_awake
             .start(duration_minutes, keep_display_on, move || {
-                if let Some(ctx) = ctx_for_expiry {
-                    let entry = AuditEntry::new(
-                        "power",
-                        "keep_awake.stop",
-                        "expired",
-                        false,
-                        AuditOutcome::Success,
-                    );
-                    if let Ok(saved) = ctx.audit_log.record(entry) {
-                        ctx.event_bus
-                            .publish(CoreEvent::AuditEntryRecorded { entry: saved });
-                    }
-                    ctx.event_bus.publish(CoreEvent::PowerStateChanged);
-                }
+                ctx_for_expiry.record_audit(AuditEntry::new(
+                    "power",
+                    "keep_awake.stop",
+                    "expired",
+                    false,
+                    AuditOutcome::Success,
+                ));
+                ctx_for_expiry
+                    .event_bus
+                    .publish(CoreEvent::PowerStateChanged);
             });
 
         match start_result {
             Ok(_) => {
-                self.record_audit(
+                ctx.record_audit(
                     AuditEntry::new(
                         "power",
                         "keep_awake.start",
@@ -116,12 +116,12 @@ impl PowerModule {
                     )
                     .with_undo_hint("Stop Keep Awake in Power or run 'awake off'"),
                 );
-                let snapshot = self.refresh_snapshot();
-                self.publish_power_changed();
+                let snapshot = self.snapshot_with_cached_plans();
+                ctx.event_bus.publish(CoreEvent::PowerStateChanged);
                 Ok(snapshot)
             }
             Err(err) => {
-                self.record_audit(
+                ctx.record_audit(
                     AuditEntry::new(
                         "power",
                         "keep_awake.start",
@@ -137,10 +137,10 @@ impl PowerModule {
     }
 
     pub fn stop_keep_awake(&self) -> Result<PowerSnapshot, AppError> {
-        self.ensure_active()?;
+        let ctx = self.lifecycle.ensure_active("Power")?;
         let was_active = self.keep_awake.stop();
         if was_active {
-            self.record_audit(AuditEntry::new(
+            ctx.record_audit(AuditEntry::new(
                 "power",
                 "keep_awake.stop",
                 "manual",
@@ -148,31 +148,55 @@ impl PowerModule {
                 AuditOutcome::Success,
             ));
         }
-        let snapshot = self.refresh_snapshot();
-        self.publish_power_changed();
+        let snapshot = self.snapshot_with_cached_plans();
+        ctx.event_bus.publish(CoreEvent::PowerStateChanged);
         Ok(snapshot)
     }
 
     pub fn switch_power_plan(&self, plan_guid: &str) -> Result<PowerSnapshot, AppError> {
-        self.ensure_active()?;
+        let ctx = self.lifecycle.ensure_active("Power")?;
 
-        let before_plans = self.platform.list_power_plans().unwrap_or_default();
-        let prev_active = before_plans
-            .iter()
-            .find(|p| p.is_active)
-            .map(|p| (p.guid.clone(), p.name.clone()));
-        let target_name = before_plans
-            .iter()
-            .find(|p| p.guid.eq_ignore_ascii_case(plan_guid))
-            .map(|p| p.name.clone())
-            .unwrap_or_else(|| plan_guid.to_string());
+        let normalized_target = normalize_guid(plan_guid).ok();
+        let effective_guid = normalized_target.as_deref().unwrap_or(plan_guid);
 
-        if let Err(err) = self.platform.set_active_power_plan(plan_guid) {
-            self.record_audit(
+        let cached_plans = self
+            .cached_snapshot
+            .read()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.plans.clone()))
+            .filter(|plans| !plans.is_empty());
+
+        let (prev_active, target_name) = if let Some(plans) = cached_plans {
+            let prev = plans
+                .iter()
+                .find(|p| p.is_active)
+                .map(|p| (p.guid.clone(), p.name.clone()));
+            let target = plans
+                .iter()
+                .find(|p| guids_match(&p.guid, effective_guid))
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| effective_guid.to_string());
+            (prev, target)
+        } else {
+            let before_plans = self.platform.list_power_plans().unwrap_or_default();
+            let prev = before_plans
+                .iter()
+                .find(|p| p.is_active)
+                .map(|p| (p.guid.clone(), p.name.clone()));
+            let target = before_plans
+                .iter()
+                .find(|p| guids_match(&p.guid, effective_guid))
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| effective_guid.to_string());
+            (prev, target)
+        };
+
+        if let Err(err) = self.platform.set_active_power_plan(effective_guid) {
+            ctx.record_audit(
                 AuditEntry::new(
                     "power",
                     "plan.switch",
-                    format!("{target_name} ({plan_guid})"),
+                    format!("{target_name} ({effective_guid})"),
                     false,
                     AuditOutcome::Failed,
                 )
@@ -181,8 +205,11 @@ impl PowerModule {
             return Err(err);
         }
 
-        if let Some((prev_guid, prev_name)) = &prev_active
-            && !prev_guid.eq_ignore_ascii_case(plan_guid)
+        let changed_plan = prev_active
+            .as_ref()
+            .is_some_and(|(prev_guid, _)| !guids_match(prev_guid, effective_guid));
+        if changed_plan
+            && let Some((prev_guid, prev_name)) = &prev_active
             && let Ok(mut slot) = self.previous_plan.write()
         {
             *slot = Some((prev_guid.clone(), prev_name.clone()));
@@ -191,17 +218,17 @@ impl PowerModule {
         let mut entry = AuditEntry::new(
             "power",
             "plan.switch",
-            format!("{target_name} ({plan_guid})"),
+            format!("{target_name} ({effective_guid})"),
             false,
             AuditOutcome::Success,
         );
-        if let Some((_, prev_name)) = prev_active {
+        if changed_plan && let Some((_, prev_name)) = prev_active {
             entry = entry.with_undo_hint(format!("Switch back to {prev_name}"));
         }
-        self.record_audit(entry);
+        ctx.record_audit(entry);
 
         let snapshot = self.refresh_snapshot();
-        self.publish_power_changed();
+        ctx.event_bus.publish(CoreEvent::PowerStateChanged);
         Ok(snapshot)
     }
 
@@ -217,9 +244,9 @@ impl PowerModule {
     where
         F: FnMut(SmartIdleConfig) -> Result<(), AppError>,
     {
-        self.update_smart_idle_with_hooks(config, persist, |enabled| {
+        self.update_smart_idle_with_hooks(config, persist, |ctx, enabled| {
             if enabled {
-                self.start_smart_idle_watcher()
+                self.start_smart_idle_watcher(ctx)
             } else {
                 self.smart_idle.stop_watcher();
                 Ok(())
@@ -235,9 +262,9 @@ impl PowerModule {
     ) -> Result<PowerSnapshot, AppError>
     where
         FPersist: FnMut(SmartIdleConfig) -> Result<(), AppError>,
-        FWatcher: FnMut(bool) -> Result<(), AppError>,
+        FWatcher: FnMut(&ModuleContext, bool) -> Result<(), AppError>,
     {
-        self.ensure_active()?;
+        let ctx = self.lifecycle.ensure_active("Power")?;
 
         let sanitized = config.sanitized();
         let previous = self.smart_idle.status().config;
@@ -251,7 +278,7 @@ impl PowerModule {
         );
 
         if let Err(persist_err) = persist(sanitized.clone()) {
-            self.record_audit(
+            ctx.record_audit(
                 AuditEntry::new(
                     "power",
                     "smart_idle.update",
@@ -266,16 +293,16 @@ impl PowerModule {
 
         let _status = self.smart_idle.update_config(sanitized.clone());
 
-        if let Err(watcher_err) = sync_watcher(sanitized.enabled) {
+        if let Err(watcher_err) = sync_watcher(&ctx, sanitized.enabled) {
             self.smart_idle.update_config(previous.clone());
-            let _ = sync_watcher(previous.enabled);
+            let _ = sync_watcher(&ctx, previous.enabled);
             if let Err(rollback_err) = persist(previous) {
                 tracing::error!(
                     error = %rollback_err,
                     "Failed to roll back Smart Idle config after watcher startup error"
                 );
             }
-            self.record_audit(
+            ctx.record_audit(
                 AuditEntry::new(
                     "power",
                     "smart_idle.update",
@@ -288,7 +315,7 @@ impl PowerModule {
             return Err(watcher_err);
         }
 
-        self.record_audit(AuditEntry::new(
+        ctx.record_audit(AuditEntry::new(
             "power",
             "smart_idle.update",
             target,
@@ -296,16 +323,16 @@ impl PowerModule {
             AuditOutcome::Success,
         ));
 
-        let snapshot = self.refresh_snapshot();
-        self.publish_power_changed();
+        let snapshot = self.snapshot_with_cached_plans();
+        ctx.event_bus.publish(CoreEvent::PowerStateChanged);
         Ok(snapshot)
     }
 
     pub fn cancel_smart_idle_countdown(&self) -> Result<PowerSnapshot, AppError> {
-        self.ensure_active()?;
+        let ctx = self.lifecycle.ensure_active("Power")?;
         let cancelled = self.smart_idle.cancel_countdown();
         if cancelled {
-            self.record_audit(AuditEntry::new(
+            ctx.record_audit(AuditEntry::new(
                 "power",
                 "smart_idle.cancel",
                 "countdown",
@@ -313,15 +340,15 @@ impl PowerModule {
                 AuditOutcome::Success,
             ));
         }
-        let snapshot = self.refresh_snapshot();
-        self.publish_power_changed();
+        let snapshot = self.snapshot_with_cached_plans();
+        ctx.event_bus.publish(CoreEvent::PowerStateChanged);
         Ok(snapshot)
     }
 
     pub fn run_smart_idle_dry_run(&self) -> Result<SmartIdleDryRunResult, AppError> {
-        self.ensure_active()?;
+        let ctx = self.lifecycle.ensure_active("Power")?;
         let result = self.smart_idle.dry_run(self.keep_awake.is_active())?;
-        self.record_audit(AuditEntry::new(
+        ctx.record_audit(AuditEntry::new(
             "power",
             "smart_idle.dry_run",
             format!("{:?}: {}", result.action, result.summary),
@@ -331,51 +358,52 @@ impl PowerModule {
         Ok(result)
     }
 
-    fn ensure_active(&self) -> Result<(), AppError> {
-        if !self.active.load(Ordering::SeqCst) {
-            return Err(AppError::module_disabled("Power"));
-        }
-        Ok(())
-    }
-
-    fn start_smart_idle_watcher(&self) -> Result<(), AppError> {
+    fn start_smart_idle_watcher(&self, ctx: &ModuleContext) -> Result<(), AppError> {
         let keep_awake = Arc::clone(&self.keep_awake);
-        let ctx_state = self.clone_context();
-        let ctx_trigger = self.clone_context();
+        let ctx_state = ctx.clone();
+        let ctx_trigger = ctx.clone();
 
         self.smart_idle.start_watcher(
             move || keep_awake.is_active(),
             move || {
-                if let Some(ctx) = &ctx_state {
-                    ctx.event_bus.publish(CoreEvent::PowerStateChanged);
-                }
+                ctx_state.event_bus.publish(CoreEvent::PowerStateChanged);
             },
             move |action: SmartIdleAction, result: Result<(), AppError>| {
-                if let Some(ctx) = &ctx_trigger {
-                    let entry = match result {
-                        Ok(()) => AuditEntry::new(
-                            "power",
-                            "smart_idle.trigger",
-                            format!("{action:?}"),
-                            false,
-                            AuditOutcome::Success,
-                        ),
-                        Err(err) => AuditEntry::new(
-                            "power",
-                            "smart_idle.trigger",
-                            format!("{action:?}"),
-                            false,
-                            AuditOutcome::Failed,
-                        )
-                        .with_error_code(err.code),
-                    };
-                    if let Ok(saved) = ctx.audit_log.record(entry) {
-                        ctx.event_bus
-                            .publish(CoreEvent::AuditEntryRecorded { entry: saved });
-                    }
-                }
+                let entry = match result {
+                    Ok(()) => AuditEntry::new(
+                        "power",
+                        "smart_idle.trigger",
+                        format!("{action:?}"),
+                        false,
+                        AuditOutcome::Success,
+                    ),
+                    Err(err) => AuditEntry::new(
+                        "power",
+                        "smart_idle.trigger",
+                        format!("{action:?}"),
+                        false,
+                        AuditOutcome::Failed,
+                    )
+                    .with_error_code(err.code),
+                };
+                ctx_trigger.record_audit(entry);
             },
         )
+    }
+
+    fn snapshot_with_cached_plans(&self) -> PowerSnapshot {
+        let keep_awake = self.keep_awake.state();
+        let smart_idle = self.smart_idle.status();
+
+        if let Ok(mut cache) = self.cached_snapshot.write()
+            && let Some(cached) = cache.as_mut()
+        {
+            cached.keep_awake = keep_awake;
+            cached.smart_idle = smart_idle;
+            return cached.clone();
+        }
+
+        self.refresh_snapshot()
     }
 
     fn refresh_snapshot(&self) -> PowerSnapshot {
@@ -422,25 +450,6 @@ impl PowerModule {
 
         snapshot
     }
-
-    fn clone_context(&self) -> Option<ModuleContext> {
-        self.context.read().ok().and_then(|g| g.clone())
-    }
-
-    fn publish_power_changed(&self) {
-        if let Some(ctx) = self.clone_context() {
-            ctx.event_bus.publish(CoreEvent::PowerStateChanged);
-        }
-    }
-
-    fn record_audit(&self, entry: AuditEntry) {
-        if let Some(ctx) = self.clone_context()
-            && let Ok(saved) = ctx.audit_log.record(entry)
-        {
-            ctx.event_bus
-                .publish(CoreEvent::AuditEntryRecorded { entry: saved });
-        }
-    }
 }
 
 impl Default for PowerModule {
@@ -455,22 +464,20 @@ impl Module for PowerModule {
     }
 
     fn start(&self, ctx: &ModuleContext) -> Result<(), AppError> {
-        if let Ok(mut slot) = self.context.write() {
-            *slot = Some(ctx.clone());
-        }
-        self.active.store(true, Ordering::SeqCst);
-        let _ = self.refresh_snapshot();
         if self.smart_idle.status().config.enabled {
-            self.start_smart_idle_watcher()?;
+            self.start_smart_idle_watcher(ctx)?;
         }
+        let _ = self.refresh_snapshot();
+        self.lifecycle.start(ctx);
         Ok(())
     }
 
     fn stop(&self) -> Result<(), AppError> {
+        let ctx = self.lifecycle.context();
         self.smart_idle.stop_watcher();
         let was_awake = self.keep_awake.stop();
-        if was_awake {
-            self.record_audit(AuditEntry::new(
+        if was_awake && let Some(ctx) = ctx {
+            ctx.record_audit(AuditEntry::new(
                 "power",
                 "keep_awake.stop",
                 "module_stop",
@@ -478,18 +485,19 @@ impl Module for PowerModule {
                 AuditOutcome::Success,
             ));
         }
-        self.active.store(false, Ordering::SeqCst);
+        self.platform.reset_baselines();
+        self.lifecycle.stop();
         if let Ok(mut cache) = self.cached_snapshot.write() {
             *cache = None;
         }
-        if let Ok(mut slot) = self.context.write() {
-            *slot = None;
+        if let Ok(mut degraded) = self.degraded_reason.write() {
+            *degraded = None;
         }
         Ok(())
     }
 
     fn health(&self) -> ModuleHealth {
-        if !self.active.load(Ordering::SeqCst) {
+        if !self.lifecycle.is_active() {
             return ModuleHealth::Disabled;
         }
         if let Ok(degraded) = self.degraded_reason.read()
@@ -504,6 +512,7 @@ impl Module for PowerModule {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use tempfile::TempDir;
 
@@ -519,6 +528,9 @@ mod tests {
         plans: Mutex<Vec<RawPowerPlan>>,
         deny_switch: AtomicBool,
         fail_list: AtomicBool,
+        list_calls: AtomicUsize,
+        dry_run_calls: AtomicUsize,
+        reset_calls: AtomicUsize,
     }
 
     impl MockPowerPlatform {
@@ -538,6 +550,9 @@ mod tests {
                 ]),
                 deny_switch: AtomicBool::new(false),
                 fail_list: AtomicBool::new(false),
+                list_calls: AtomicUsize::new(0),
+                dry_run_calls: AtomicUsize::new(0),
+                reset_calls: AtomicUsize::new(0),
             }
         }
 
@@ -550,6 +565,9 @@ mod tests {
                 }]),
                 deny_switch: AtomicBool::new(false),
                 fail_list: AtomicBool::new(false),
+                list_calls: AtomicUsize::new(0),
+                dry_run_calls: AtomicUsize::new(0),
+                reset_calls: AtomicUsize::new(0),
             }
         }
     }
@@ -560,6 +578,7 @@ mod tests {
         }
 
         fn list_power_plans(&self) -> Result<Vec<RawPowerPlan>, AppError> {
+            self.list_calls.fetch_add(1, Ordering::SeqCst);
             if self.fail_list.load(Ordering::SeqCst) {
                 return Err(AppError::unavailable("PowerEnumerate unavailable"));
             }
@@ -583,6 +602,19 @@ mod tests {
                 cpu_percent: Some(3),
                 net_kbps: Some(12),
             })
+        }
+
+        fn sample_idle_metrics_dry_run(&self) -> Result<IdleMetricsSample, AppError> {
+            self.dry_run_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(IdleMetricsSample {
+                user_idle_seconds: 1200,
+                cpu_percent: Some(3),
+                net_kbps: Some(12),
+            })
+        }
+
+        fn reset_baselines(&self) {
+            self.reset_calls.fetch_add(1, Ordering::SeqCst);
         }
 
         fn execute_idle_action(&self, _: SmartIdleAction) -> Result<(), AppError> {
@@ -674,11 +706,12 @@ mod tests {
     }
 
     #[test]
-    fn stop_releases_active_keep_awake_and_logs_audit() {
+    fn stop_releases_active_keep_awake_resets_baselines_and_logs_audit() {
         let dir = TempDir::new().unwrap();
         let ctx = make_ctx(&dir);
         let platform = Arc::new(MockPowerPlatform::new_two_plans());
-        let module = PowerModule::with_platform_and_config(platform, PowerConfig::default());
+        let module =
+            PowerModule::with_platform_and_config(platform.clone(), PowerConfig::default());
         module.start(&ctx).unwrap();
 
         let snap = module.start_keep_awake(Some(60), true).unwrap();
@@ -686,11 +719,26 @@ mod tests {
 
         module.stop().unwrap();
         assert_eq!(module.health(), ModuleHealth::Disabled);
+        assert_eq!(platform.reset_calls.load(Ordering::SeqCst), 1);
 
         let entries = ctx.audit_log.recent(5).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].action, "keep_awake.stop");
         assert_eq!(entries[0].target, "module_stop");
+    }
+
+    #[test]
+    fn dry_run_uses_isolated_dry_run_metrics_sampler() {
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        let module =
+            PowerModule::with_platform_and_config(platform.clone(), PowerConfig::default());
+        module.start(&ctx).unwrap();
+
+        let result = module.run_smart_idle_dry_run().unwrap();
+        assert!(result.would_trigger);
+        assert_eq!(platform.dry_run_calls.load(Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -786,7 +834,7 @@ mod tests {
                     persisted_history.push(cfg);
                     Ok(())
                 },
-                |enabled| {
+                |_ctx, enabled| {
                     if enabled {
                         Err(AppError::internal(
                             ErrorCode::Internal,
@@ -814,5 +862,79 @@ mod tests {
         assert_eq!(audit.len(), 1);
         assert_eq!(audit[0].action, "smart_idle.update");
         assert_eq!(audit[0].outcome, AuditOutcome::Failed);
+    }
+
+    #[test]
+    fn keep_awake_and_smart_idle_actions_do_not_reenumerate_power_plans() {
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        let module =
+            PowerModule::with_platform_and_config(platform.clone(), PowerConfig::default());
+        module.start(&ctx).unwrap();
+
+        // start() enumerated plans once to populate cached_snapshot.
+        assert_eq!(platform.list_calls.load(Ordering::SeqCst), 1);
+
+        let snap = module.start_keep_awake(Some(15), true).unwrap();
+        assert!(snap.keep_awake.active);
+        let snap = module.stop_keep_awake().unwrap();
+        assert!(!snap.keep_awake.active);
+        let snap = module
+            .update_smart_idle(SmartIdleConfig {
+                enabled: false,
+                idle_minutes: 20,
+                max_cpu_percent: 15,
+                max_net_kbps: 75,
+                action: SmartIdleAction::DisplayOff,
+            })
+            .unwrap();
+        assert_eq!(snap.smart_idle.config.idle_minutes, 20);
+        let _ = module.cancel_smart_idle_countdown().unwrap();
+
+        assert_eq!(
+            platform.list_calls.load(Ordering::SeqCst),
+            1,
+            "Keep Awake and Smart Idle actions must use cached power plans without calling list_power_plans()"
+        );
+    }
+
+    #[test]
+    fn switch_power_plan_uses_cached_plans_and_normalizes_braced_guids() {
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        let module =
+            PowerModule::with_platform_and_config(platform.clone(), PowerConfig::default());
+        module.start(&ctx).unwrap();
+        assert_eq!(platform.list_calls.load(Ordering::SeqCst), 1);
+
+        // Switching to the already-active plan using braced uppercase GUID must not set previous_plan
+        // to itself and must only refresh plans once (after switching), not twice.
+        let braced_balanced = format!("{{{}}}", GUID_BALANCED.to_uppercase());
+        let snap = module.switch_power_plan(&braced_balanced).unwrap();
+        assert_eq!(snap.previous_plan_guid, None);
+        assert_eq!(
+            platform.list_calls.load(Ordering::SeqCst),
+            2,
+            "switch_power_plan should read prev_active/target_name from cache before calling set_active_power_plan"
+        );
+
+        // Switching to High Performance via braced uppercase GUID resolves friendly name from cache.
+        let braced_hp = format!("{{{}}}", GUID_HIGH_PERFORMANCE.to_uppercase());
+        let snap = module.switch_power_plan(&braced_hp).unwrap();
+        assert_eq!(
+            snap.active_plan_guid.as_deref(),
+            Some(GUID_HIGH_PERFORMANCE)
+        );
+        assert_eq!(snap.previous_plan_guid.as_deref(), Some(GUID_BALANCED));
+        assert_eq!(platform.list_calls.load(Ordering::SeqCst), 3);
+
+        let audit = ctx.audit_log.recent(5).unwrap();
+        assert!(
+            audit[0].target.starts_with("High performance "),
+            "Expected friendly plan name resolved from cache, got: {}",
+            audit[0].target
+        );
     }
 }

@@ -5,11 +5,28 @@
 
 #![allow(unsafe_code)]
 
+#[cfg(any(windows, test))]
+use std::collections::HashMap;
+#[cfg(any(windows, test))]
 use std::sync::Mutex;
+#[cfg(any(windows, test))]
 use std::time::Instant;
 
 use crate::core::config::SmartIdleAction;
 use crate::core::error::{AppError, ErrorCode};
+
+#[cfg(any(windows, test))]
+const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+#[cfg(any(windows, test))]
+const IF_TYPE_TUNNEL: u32 = 131;
+#[cfg(any(windows, test))]
+const IF_OPER_STATUS_UP: i32 = 1;
+/// MSVC LSB-first bitfield mask for `MIB_IF_ROW2.InterfaceAndOperStatusFlags.HardwareInterface`.
+#[cfg(any(windows, test))]
+const IF_FLAG_HARDWARE_INTERFACE: u8 = 0x01;
+/// MSVC LSB-first bitfield mask for `MIB_IF_ROW2.InterfaceAndOperStatusFlags.FilterInterface`.
+#[cfg(any(windows, test))]
+const IF_FLAG_FILTER_INTERFACE: u8 = 0x02;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawPowerPlan {
@@ -28,6 +45,101 @@ pub struct IdleMetricsSample {
     pub net_kbps: Option<u32>,
 }
 
+/// Platform-independent parsed representation of a Windows Power Plan GUID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParsedGuid {
+    pub data1: u32,
+    pub data2: u16,
+    pub data3: u16,
+    pub data4: [u8; 8],
+}
+
+impl ParsedGuid {
+    pub fn to_canonical_string(&self) -> String {
+        format!(
+            "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            self.data1,
+            self.data2,
+            self.data3,
+            self.data4[0],
+            self.data4[1],
+            self.data4[2],
+            self.data4[3],
+            self.data4[4],
+            self.data4[5],
+            self.data4[6],
+            self.data4[7],
+        )
+    }
+}
+
+/// Parses a Windows Power Plan GUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` or `{...}`).
+///
+/// Rejects unbalanced or repeated braces and any non-ASCII-hexadecimal characters (such as `+`).
+pub fn parse_guid(input: &str) -> Result<ParsedGuid, AppError> {
+    let invalid = || {
+        AppError::user(
+            ErrorCode::InvalidInput,
+            format!("Invalid Windows Power Plan GUID: '{input}'"),
+        )
+    };
+
+    let trimmed = input.trim();
+    let core = if trimmed.starts_with('{') || trimmed.ends_with('}') {
+        trimmed
+            .strip_prefix('{')
+            .and_then(|inner| inner.strip_suffix('}'))
+            .ok_or_else(invalid)?
+    } else {
+        trimmed
+    };
+
+    let parts: Vec<&str> = core.split('-').collect();
+    if parts.len() != 5
+        || parts[0].len() != 8
+        || parts[1].len() != 4
+        || parts[2].len() != 4
+        || parts[3].len() != 4
+        || parts[4].len() != 12
+        || !parts
+            .iter()
+            .all(|part| part.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(invalid());
+    }
+
+    let data1 = u32::from_str_radix(parts[0], 16).map_err(|_| invalid())?;
+    let data2 = u16::from_str_radix(parts[1], 16).map_err(|_| invalid())?;
+    let data3 = u16::from_str_radix(parts[2], 16).map_err(|_| invalid())?;
+    let d4_hi = u16::from_str_radix(parts[3], 16).map_err(|_| invalid())?;
+    let d4_lo = u64::from_str_radix(parts[4], 16).map_err(|_| invalid())?;
+
+    let hi_bytes = d4_hi.to_be_bytes();
+    let lo_bytes = d4_lo.to_be_bytes();
+    let data4 = [
+        hi_bytes[0],
+        hi_bytes[1],
+        lo_bytes[2],
+        lo_bytes[3],
+        lo_bytes[4],
+        lo_bytes[5],
+        lo_bytes[6],
+        lo_bytes[7],
+    ];
+
+    Ok(ParsedGuid {
+        data1,
+        data2,
+        data3,
+        data4,
+    })
+}
+
+/// Validates and normalizes a Windows Power Plan GUID into canonical lowercase dashed form.
+pub fn normalize_guid(input: &str) -> Result<String, AppError> {
+    Ok(parse_guid(input)?.to_canonical_string())
+}
+
 pub trait PowerPlatform: Send + Sync {
     /// Applies `ES_CONTINUOUS` (plus optional `ES_SYSTEM_REQUIRED` / `ES_DISPLAY_REQUIRED`)
     /// on the **calling thread**. Callers must invoke set and clear on the exact same OS thread.
@@ -43,11 +155,170 @@ pub trait PowerPlatform: Send + Sync {
     /// Switches the active Windows Power Plan by canonical GUID string.
     fn set_active_power_plan(&self, guid: &str) -> Result<(), AppError>;
 
-    /// Reads current user idle time and lightweight CPU/network activity deltas.
+    /// Reads current user idle time and lightweight CPU/network activity deltas using the live
+    /// Smart Idle watcher baseline.
     fn sample_idle_metrics(&self) -> Result<IdleMetricsSample, AppError>;
+
+    /// Reads current user idle time and CPU/network activity deltas using an isolated dry-run
+    /// baseline so manual previews never perturb the live Smart Idle watcher.
+    fn sample_idle_metrics_dry_run(&self) -> Result<IdleMetricsSample, AppError> {
+        self.sample_idle_metrics()
+    }
+
+    /// Resets any cached CPU/network sampling baselines (e.g., when the `power` module stops).
+    fn reset_baselines(&self) {}
 
     /// Triggers a Smart Idle OS power action (`DisplayOff` or `Sleep`).
     fn execute_idle_action(&self, action: SmartIdleAction) -> Result<(), AppError>;
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy)]
+struct CpuTimesSnapshot {
+    idle: u64,
+    kernel: u64,
+    user: u64,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone)]
+struct NetTimesSnapshot {
+    captured_at: Instant,
+    octets_by_luid: HashMap<u64, u64>,
+}
+
+#[cfg(any(windows, test))]
+#[derive(Debug, Clone, Copy)]
+struct InterfaceCounterSample {
+    luid: u64,
+    if_type: u32,
+    oper_status: i32,
+    flags: u8,
+    octets: u64,
+}
+
+/// Computes elapsed idle seconds from 32-bit Windows tick counts, clamping negative multi-core
+/// tick skew (`(elapsed_ms as i32) < 0`) to `0`.
+#[cfg(any(windows, test))]
+fn elapsed_idle_seconds_from_ticks(now_ticks: u32, last_input_ticks: u32) -> u64 {
+    let elapsed_ms = now_ticks.wrapping_sub(last_input_ticks);
+    if (elapsed_ms as i32) < 0 {
+        return 0;
+    }
+    u64::from(elapsed_ms / 1000)
+}
+
+/// Selects non-loopback, non-tunnel, operationally UP interfaces while excluding NDIS filter
+/// interfaces (`FilterInterface == 1`). Prefers `HardwareInterface == 1` NICs and falls back to
+/// non-filter UP interfaces when zero hardware interfaces are UP (e.g., virtual machines).
+#[cfg(any(windows, test))]
+fn select_interface_octets(
+    rows: impl IntoIterator<Item = InterfaceCounterSample>,
+) -> HashMap<u64, u64> {
+    let mut hardware_octets = HashMap::new();
+    let mut fallback_octets = HashMap::new();
+
+    for row in rows {
+        if row.if_type == IF_TYPE_SOFTWARE_LOOPBACK
+            || row.if_type == IF_TYPE_TUNNEL
+            || row.oper_status != IF_OPER_STATUS_UP
+        {
+            continue;
+        }
+        if (row.flags & IF_FLAG_FILTER_INTERFACE) != 0 {
+            continue;
+        }
+
+        if (row.flags & IF_FLAG_HARDWARE_INTERFACE) != 0 {
+            hardware_octets.insert(row.luid, row.octets);
+        } else {
+            fallback_octets.insert(row.luid, row.octets);
+        }
+    }
+
+    if !hardware_octets.is_empty() {
+        hardware_octets
+    } else {
+        fallback_octets
+    }
+}
+
+/// Sums per-interface byte deltas across NICs present in both `prev` and `current`.
+///
+/// Disconnected NICs are ignored (so their removal does not subtract from active NIC traffic),
+/// and newly connected NICs establish their baseline without causing a lifetime-counter spike.
+#[cfg(any(windows, test))]
+fn compute_per_luid_delta(prev: &HashMap<u64, u64>, current: &HashMap<u64, u64>) -> u64 {
+    let mut total_delta: u64 = 0;
+    for (&luid, &curr_octets) in current {
+        if let Some(&prev_octets) = prev.get(&luid) {
+            total_delta = total_delta.saturating_add(curr_octets.saturating_sub(prev_octets));
+        }
+    }
+    total_delta
+}
+
+#[cfg(any(windows, test))]
+fn update_cpu_baseline_and_compute(
+    prev_slot: &Mutex<Option<CpuTimesSnapshot>>,
+    current: CpuTimesSnapshot,
+) -> Option<u8> {
+    let mut guard = prev_slot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(prev) = *guard else {
+        *guard = Some(current);
+        return None;
+    };
+
+    let idle_delta = current.idle.saturating_sub(prev.idle);
+    let kernel_delta = current.kernel.saturating_sub(prev.kernel);
+    let user_delta = current.user.saturating_sub(prev.user);
+    // Note: Windows `GetSystemTimes` includes idle time inside `kernel_time`.
+    let total = kernel_delta.saturating_add(user_delta);
+    if total == 0 {
+        // Do not overwrite `prev_slot` when no clock ticks have elapsed.
+        return None;
+    }
+
+    *guard = Some(current);
+    drop(guard);
+
+    let busy = total.saturating_sub(idle_delta);
+    let pct = ((busy.saturating_mul(100)) / total).min(100);
+    Some(u8::try_from(pct).unwrap_or(100))
+}
+
+#[cfg(any(windows, test))]
+fn update_net_baseline_and_compute(
+    prev_slot: &Mutex<Option<NetTimesSnapshot>>,
+    current: NetTimesSnapshot,
+) -> Option<u32> {
+    let mut guard = prev_slot
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some(prev) = guard.as_ref() else {
+        *guard = Some(current);
+        return None;
+    };
+
+    let elapsed_ms = current
+        .captured_at
+        .saturating_duration_since(prev.captured_at)
+        .as_millis();
+    if elapsed_ms == 0 {
+        // Do not overwrite `prev_slot` when zero milliseconds have elapsed.
+        return None;
+    }
+
+    let delta_bytes = compute_per_luid_delta(&prev.octets_by_luid, &current.octets_by_luid);
+    *guard = Some(current);
+    drop(guard);
+
+    // Exact KiB/s: delta_bytes * 1000 / (elapsed_ms * 1024)
+    let kbps =
+        (u128::from(delta_bytes).saturating_mul(1000)) / (elapsed_ms.saturating_mul(1024)).max(1);
+    Some(u32::try_from(kbps).unwrap_or(u32::MAX))
 }
 
 #[cfg(windows)]
@@ -70,28 +341,37 @@ mod win32_impl {
     use windows::Win32::System::Threading::GetSystemTimes;
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
     use windows::Win32::UI::WindowsAndMessaging::{
-        HWND_BROADCAST, SC_MONITORPOWER, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SYSCOMMAND,
+        HWND_BROADCAST, SC_MONITORPOWER, SendNotifyMessageW, WM_SYSCOMMAND,
     };
     use windows::core::GUID;
 
     use super::*;
 
-    const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
-    const IF_TYPE_TUNNEL: u32 = 131;
-    const IF_OPER_STATUS_UP: i32 = 1;
     const MAX_ENUMERATED_PLANS: u32 = 256;
 
-    #[derive(Debug, Clone, Copy)]
-    struct CpuTimesSnapshot {
-        idle: u64,
-        kernel: u64,
-        user: u64,
+    struct IdleBaselineSlot {
+        prev_cpu: Mutex<Option<CpuTimesSnapshot>>,
+        prev_net: Mutex<Option<NetTimesSnapshot>>,
     }
 
-    #[derive(Debug, Clone, Copy)]
-    struct NetTimesSnapshot {
-        captured_at: Instant,
-        total_octets: u64,
+    impl IdleBaselineSlot {
+        fn new() -> Self {
+            Self {
+                prev_cpu: Mutex::new(None),
+                prev_net: Mutex::new(None),
+            }
+        }
+
+        fn reset(&self) {
+            *self
+                .prev_cpu
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            *self
+                .prev_net
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        }
     }
 
     struct LocalFreeGuard(*mut c_void);
@@ -123,16 +403,31 @@ mod win32_impl {
     }
 
     pub struct Win32PowerPlatform {
-        prev_cpu: Mutex<Option<CpuTimesSnapshot>>,
-        prev_net: Mutex<Option<NetTimesSnapshot>>,
+        watcher_baseline: IdleBaselineSlot,
+        dry_run_baseline: IdleBaselineSlot,
     }
 
     impl Win32PowerPlatform {
         pub fn new() -> Self {
             Self {
-                prev_cpu: Mutex::new(None),
-                prev_net: Mutex::new(None),
+                watcher_baseline: IdleBaselineSlot::new(),
+                dry_run_baseline: IdleBaselineSlot::new(),
             }
+        }
+
+        fn sample_with_baseline(
+            &self,
+            baseline: &IdleBaselineSlot,
+        ) -> Result<IdleMetricsSample, AppError> {
+            let user_idle_seconds = read_user_idle_seconds()?;
+            let cpu_percent = sample_cpu_percent(&baseline.prev_cpu)?;
+            let net_kbps = sample_net_kbps(&baseline.prev_net)?;
+
+            Ok(IdleMetricsSample {
+                user_idle_seconds,
+                cpu_percent,
+                net_kbps,
+            })
         }
     }
 
@@ -232,10 +527,12 @@ mod win32_impl {
 
         fn set_active_power_plan(&self, guid: &str) -> Result<(), AppError> {
             let parsed = parse_guid(guid)?;
+            let win_guid =
+                GUID::from_values(parsed.data1, parsed.data2, parsed.data3, parsed.data4);
 
-            // SAFETY: `parsed` is a valid stack-allocated `GUID` passed by const pointer for
+            // SAFETY: `win_guid` is a valid stack-allocated `GUID` passed by const pointer for
             // the duration of `PowerSetActiveScheme`.
-            let status = unsafe { PowerSetActiveScheme(None, Some(&parsed)) };
+            let status = unsafe { PowerSetActiveScheme(None, Some(&win_guid)) };
             if status == ERROR_SUCCESS {
                 return Ok(());
             }
@@ -256,38 +553,41 @@ mod win32_impl {
         }
 
         fn sample_idle_metrics(&self) -> Result<IdleMetricsSample, AppError> {
-            let user_idle_seconds = read_user_idle_seconds()?;
-            let cpu_percent = sample_cpu_percent(&self.prev_cpu)?;
-            let net_kbps = sample_net_kbps(&self.prev_net)?;
+            self.sample_with_baseline(&self.watcher_baseline)
+        }
 
-            Ok(IdleMetricsSample {
-                user_idle_seconds,
-                cpu_percent,
-                net_kbps,
-            })
+        fn sample_idle_metrics_dry_run(&self) -> Result<IdleMetricsSample, AppError> {
+            self.sample_with_baseline(&self.dry_run_baseline)
+        }
+
+        fn reset_baselines(&self) {
+            self.watcher_baseline.reset();
+            self.dry_run_baseline.reset();
         }
 
         fn execute_idle_action(&self, action: SmartIdleAction) -> Result<(), AppError> {
             match action {
                 SmartIdleAction::DisplayOff => {
-                    // SAFETY: `SendMessageTimeoutW` with `HWND_BROADCAST` and `SMTO_ABORTIFHUNG`
-                    // uses scalar message parameters (`WM_SYSCOMMAND`, `SC_MONITORPOWER`, `2`)
-                    // and bounds wait time to 1000ms so hung windows cannot block Caliber.
-                    let sent = unsafe {
-                        SendMessageTimeoutW(
+                    // SAFETY: `SendNotifyMessageW` broadcasts scalar `WM_SYSCOMMAND`
+                    // (`SC_MONITORPOWER`, `LPARAM(2)` = display off) to top-level windows without
+                    // blocking on hung threads or producing false `ERROR_TIMEOUT` failures.
+                    unsafe {
+                        SendNotifyMessageW(
                             HWND_BROADCAST,
                             WM_SYSCOMMAND,
                             WPARAM(SC_MONITORPOWER as usize),
                             LPARAM(2),
-                            SMTO_ABORTIFHUNG,
-                            1000,
-                            None,
                         )
-                    };
-                    if sent.0 == 0 {
-                        tracing::warn!("SendMessageTimeoutW(SC_MONITORPOWER) returned 0");
                     }
-                    Ok(())
+                    .map_err(|err| {
+                        AppError::new(
+                            ErrorCode::PowerApiFailed,
+                            crate::core::error::ErrorCategory::Unavailable,
+                            "Failed to broadcast display power-off notification",
+                            true,
+                        )
+                        .with_detail(err.to_string())
+                    })
                 }
                 SmartIdleAction::Sleep => {
                     // SAFETY: `SetSuspendState(false, false, false)` requests standard S3/Modern
@@ -383,8 +683,7 @@ mod win32_impl {
 
         // SAFETY: `GetTickCount` takes no parameters and returns 32-bit uptime ticks matching `dwTime`.
         let now_ticks = unsafe { GetTickCount() };
-        let elapsed_ms = now_ticks.wrapping_sub(info.dwTime);
-        Ok(u64::from(elapsed_ms / 1000))
+        Ok(elapsed_idle_seconds_from_ticks(now_ticks, info.dwTime))
     }
 
     fn filetime_to_u64(ft: FILETIME) -> u64 {
@@ -417,29 +716,7 @@ mod win32_impl {
             user: filetime_to_u64(user),
         };
 
-        let previous = {
-            let mut guard = prev_slot
-                .lock()
-                .map_err(|_| AppError::internal(ErrorCode::Internal, "CPU sample lock poisoned"))?;
-            guard.replace(current)
-        };
-
-        let Some(prev) = previous else {
-            return Ok(None);
-        };
-
-        let idle_delta = current.idle.saturating_sub(prev.idle);
-        let kernel_delta = current.kernel.saturating_sub(prev.kernel);
-        let user_delta = current.user.saturating_sub(prev.user);
-        // Note: Windows `GetSystemTimes` includes idle time inside `kernel_time`.
-        let total = kernel_delta.saturating_add(user_delta);
-        if total == 0 {
-            return Ok(Some(0));
-        }
-
-        let busy = total.saturating_sub(idle_delta);
-        let pct = ((busy.saturating_mul(100)) / total).min(100);
-        Ok(Some(u8::try_from(pct).unwrap_or(100)))
+        Ok(update_cpu_baseline_and_compute(prev_slot, current))
     }
 
     fn sample_net_kbps(
@@ -460,135 +737,43 @@ mod win32_impl {
         }
 
         let _guard = MibTableGuard(table_ptr);
-        let total_octets = {
+        let octets_by_luid = {
             // SAFETY: `table_ptr` is non-null and `NumEntries` indicates the valid count of
             // `MIB_IF_ROW2` elements in the flexible array member `Table`.
             let table = unsafe { &*table_ptr };
             let count = usize::try_from(table.NumEntries).unwrap_or(0);
             let rows = unsafe { std::slice::from_raw_parts(table.Table.as_ptr(), count) };
 
-            let mut octets: u64 = 0;
-            for row in rows {
-                if row.Type == IF_TYPE_SOFTWARE_LOOPBACK
-                    || row.Type == IF_TYPE_TUNNEL
-                    || row.OperStatus.0 != IF_OPER_STATUS_UP
-                {
-                    continue;
+            select_interface_octets(rows.iter().map(|row| {
+                // SAFETY: `NET_LUID_LH` is a C union of `Value: u64` and its 64-bit bitfield
+                // representation; every row in `GetIfTable2`'s output table is fully initialized.
+                let luid = unsafe { row.InterfaceLuid.Value };
+                InterfaceCounterSample {
+                    luid,
+                    if_type: row.Type,
+                    oper_status: row.OperStatus.0,
+                    flags: row.InterfaceAndOperStatusFlags._bitfield,
+                    octets: row.InOctets.saturating_add(row.OutOctets),
                 }
-                octets = octets
-                    .saturating_add(row.InOctets)
-                    .saturating_add(row.OutOctets);
-            }
-            octets
+            }))
         };
 
-        let now = Instant::now();
         let current = NetTimesSnapshot {
-            captured_at: now,
-            total_octets,
+            captured_at: Instant::now(),
+            octets_by_luid,
         };
 
-        let previous = {
-            let mut guard = prev_slot.lock().map_err(|_| {
-                AppError::internal(ErrorCode::Internal, "Network sample lock poisoned")
-            })?;
-            guard.replace(current)
-        };
-
-        let Some(prev) = previous else {
-            return Ok(None);
-        };
-
-        let elapsed_ms = now.duration_since(prev.captured_at).as_millis();
-        if elapsed_ms == 0 {
-            return Ok(Some(0));
-        }
-
-        let delta_bytes = current.total_octets.saturating_sub(prev.total_octets);
-        // bytes/ms ~= KB/s (exact: delta_bytes * 1000 / (elapsed_ms * 1024))
-        let kbps = (u128::from(delta_bytes).saturating_mul(1000))
-            / (elapsed_ms.saturating_mul(1024)).max(1);
-        Ok(Some(u32::try_from(kbps).unwrap_or(u32::MAX)))
+        Ok(update_net_baseline_and_compute(prev_slot, current))
     }
 
     pub fn format_guid(guid: &GUID) -> String {
-        format!(
-            "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-            guid.data1,
-            guid.data2,
-            guid.data3,
-            guid.data4[0],
-            guid.data4[1],
-            guid.data4[2],
-            guid.data4[3],
-            guid.data4[4],
-            guid.data4[5],
-            guid.data4[6],
-            guid.data4[7],
-        )
-    }
-
-    pub fn parse_guid(input: &str) -> Result<GUID, AppError> {
-        let trimmed = input.trim().trim_start_matches('{').trim_end_matches('}');
-        let parts: Vec<&str> = trimmed.split('-').collect();
-        if parts.len() != 5
-            || parts[0].len() != 8
-            || parts[1].len() != 4
-            || parts[2].len() != 4
-            || parts[3].len() != 4
-            || parts[4].len() != 12
-        {
-            return Err(AppError::user(
-                ErrorCode::InvalidInput,
-                format!("Invalid Windows Power Plan GUID: '{input}'"),
-            ));
+        ParsedGuid {
+            data1: guid.data1,
+            data2: guid.data2,
+            data3: guid.data3,
+            data4: guid.data4,
         }
-
-        let invalid = || {
-            AppError::user(
-                ErrorCode::InvalidInput,
-                format!("Invalid Windows Power Plan GUID: '{input}'"),
-            )
-        };
-
-        let data1 = u32::from_str_radix(parts[0], 16).map_err(|_| invalid())?;
-        let data2 = u16::from_str_radix(parts[1], 16).map_err(|_| invalid())?;
-        let data3 = u16::from_str_radix(parts[2], 16).map_err(|_| invalid())?;
-        let d4_hi = u16::from_str_radix(parts[3], 16).map_err(|_| invalid())?;
-        let d4_lo = u64::from_str_radix(parts[4], 16).map_err(|_| invalid())?;
-
-        let hi_bytes = d4_hi.to_be_bytes();
-        let lo_bytes = d4_lo.to_be_bytes();
-        let data4 = [
-            hi_bytes[0],
-            hi_bytes[1],
-            lo_bytes[2],
-            lo_bytes[3],
-            lo_bytes[4],
-            lo_bytes[5],
-            lo_bytes[6],
-            lo_bytes[7],
-        ];
-
-        Ok(GUID::from_values(data1, data2, data3, data4))
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn guid_round_trip_preserves_canonical_lowercase_form() {
-            let original = "381b4222-f694-41f0-9685-ff5bb260df2e";
-            let parsed = parse_guid(&format!("{{{}}}", original.to_uppercase())).unwrap();
-            assert_eq!(format_guid(&parsed), original);
-        }
-
-        #[test]
-        fn invalid_guid_returns_structured_invalid_input_error() {
-            let err = parse_guid("not-a-guid").unwrap_err();
-            assert_eq!(err.code, ErrorCode::InvalidInput);
-        }
+        .to_canonical_string()
     }
 }
 
@@ -643,3 +828,179 @@ pub type SystemPowerPlatform = win32_impl::Win32PowerPlatform;
 
 #[cfg(not(windows))]
 pub type SystemPowerPlatform = fallback_impl::FallbackPowerPlatform;
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn guid_round_trip_preserves_canonical_lowercase_form() {
+        let original = "381b4222-f694-41f0-9685-ff5bb260df2e";
+        let braced = format!("{{{}}}", original.to_uppercase());
+        let parsed = parse_guid(&braced).unwrap();
+        assert_eq!(parsed.to_canonical_string(), original);
+        assert_eq!(normalize_guid(&braced).unwrap(), original);
+        assert_eq!(
+            normalize_guid(&format!("  {original}  ")).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn invalid_guid_returns_structured_invalid_input_error() {
+        let err = parse_guid("not-a-guid").unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidInput);
+    }
+
+    #[test]
+    fn parse_guid_rejects_plus_sign_and_unbalanced_braces() {
+        for bad in [
+            "+0000001-+002-+003-+004-+00000000005",
+            "{{381b4222-f694-41f0-9685-ff5bb260df2e",
+            "{381b4222-f694-41f0-9685-ff5bb260df2e",
+            "381b4222-f694-41f0-9685-ff5bb260df2e}",
+            "{{381b4222-f694-41f0-9685-ff5bb260df2e}}",
+        ] {
+            let err = parse_guid(bad).unwrap_err();
+            assert_eq!(
+                err.code,
+                ErrorCode::InvalidInput,
+                "expected InvalidInput for '{bad}'"
+            );
+        }
+    }
+
+    #[test]
+    fn per_interface_luid_delta_ignores_disconnected_nic_drop() {
+        let prev = HashMap::from([(1_u64, 10_000_000_u64), (2_u64, 1_000_000_u64)]);
+        let current = HashMap::from([(2_u64, 2_000_000_u64)]);
+        assert_eq!(compute_per_luid_delta(&prev, &current), 1_000_000);
+
+        // Newly connected NIC C does not inject its lifetime byte counter into the delta.
+        let with_new = HashMap::from([(2_u64, 2_500_000_u64), (3_u64, 50_000_000_u64)]);
+        assert_eq!(compute_per_luid_delta(&current, &with_new), 500_000);
+    }
+
+    #[test]
+    fn select_interface_octets_prefers_hardware_excludes_filters_and_falls_back_for_vms() {
+        let mixed = vec![
+            // Loopback (excluded)
+            InterfaceCounterSample {
+                luid: 1,
+                if_type: IF_TYPE_SOFTWARE_LOOPBACK,
+                oper_status: IF_OPER_STATUS_UP,
+                flags: IF_FLAG_HARDWARE_INTERFACE,
+                octets: 999,
+            },
+            // Tunnel (excluded)
+            InterfaceCounterSample {
+                luid: 2,
+                if_type: IF_TYPE_TUNNEL,
+                oper_status: IF_OPER_STATUS_UP,
+                flags: IF_FLAG_HARDWARE_INTERFACE,
+                octets: 888,
+            },
+            // NDIS filter stacked over hardware NIC (excluded)
+            InterfaceCounterSample {
+                luid: 3,
+                if_type: 6,
+                oper_status: IF_OPER_STATUS_UP,
+                flags: IF_FLAG_HARDWARE_INTERFACE | IF_FLAG_FILTER_INTERFACE,
+                octets: 500,
+            },
+            // Real hardware NIC (selected)
+            InterfaceCounterSample {
+                luid: 4,
+                if_type: 6,
+                oper_status: IF_OPER_STATUS_UP,
+                flags: IF_FLAG_HARDWARE_INTERFACE,
+                octets: 500,
+            },
+            // Virtual non-hardware adapter (ignored when hardware NIC is UP)
+            InterfaceCounterSample {
+                luid: 5,
+                if_type: 6,
+                oper_status: IF_OPER_STATUS_UP,
+                flags: 0,
+                octets: 500,
+            },
+        ];
+        let selected = select_interface_octets(mixed);
+        assert_eq!(selected, HashMap::from([(4_u64, 500_u64)]));
+
+        // VM fallback: zero hardware NICs UP -> uses non-filter UP non-loopback non-tunnel NIC.
+        let vm_only = vec![
+            InterfaceCounterSample {
+                luid: 10,
+                if_type: 6,
+                oper_status: IF_OPER_STATUS_UP,
+                flags: IF_FLAG_FILTER_INTERFACE,
+                octets: 700,
+            },
+            InterfaceCounterSample {
+                luid: 11,
+                if_type: 6,
+                oper_status: IF_OPER_STATUS_UP,
+                flags: 0,
+                octets: 700,
+            },
+        ];
+        assert_eq!(
+            select_interface_octets(vm_only),
+            HashMap::from([(11_u64, 700_u64)])
+        );
+    }
+
+    #[test]
+    fn elapsed_idle_seconds_clamps_negative_multicore_skew_to_zero() {
+        // Multi-core skew where GetLastInputInfo dwTime is slightly ahead of GetTickCount.
+        assert_eq!(elapsed_idle_seconds_from_ticks(1_000, 1_016), 0);
+        assert_eq!(elapsed_idle_seconds_from_ticks(0, 1), 0);
+
+        // Normal positive idle time and 32-bit tick rollover.
+        assert_eq!(elapsed_idle_seconds_from_ticks(15_500, 10_000), 5);
+        assert_eq!(elapsed_idle_seconds_from_ticks(500, u32::MAX - 1_499), 2);
+    }
+
+    #[test]
+    fn zero_cpu_total_and_zero_net_elapsed_preserve_baseline_slot() {
+        let cpu_slot = Mutex::new(None);
+        let t0 = CpuTimesSnapshot {
+            idle: 100,
+            kernel: 200,
+            user: 100,
+        };
+        assert_eq!(update_cpu_baseline_and_compute(&cpu_slot, t0), None);
+        // Same snapshot (total == 0) returns None and must NOT clobber t0.
+        assert_eq!(update_cpu_baseline_and_compute(&cpu_slot, t0), None);
+        // Next snapshot advances by total=200 (idle +100, kernel +150, user +50 -> busy=100 -> 50%).
+        let t1 = CpuTimesSnapshot {
+            idle: 200,
+            kernel: 350,
+            user: 150,
+        };
+        assert_eq!(update_cpu_baseline_and_compute(&cpu_slot, t1), Some(50));
+
+        let net_slot = Mutex::new(None);
+        let start = Instant::now();
+        let n0 = NetTimesSnapshot {
+            captured_at: start,
+            octets_by_luid: HashMap::from([(1_u64, 1_024_u64)]),
+        };
+        assert_eq!(update_net_baseline_and_compute(&net_slot, n0), None);
+        // Same timestamp (elapsed_ms == 0) returns None and preserves n0's counter (1024).
+        let n_same_ms = NetTimesSnapshot {
+            captured_at: start,
+            octets_by_luid: HashMap::from([(1_u64, 5_120_u64)]),
+        };
+        assert_eq!(update_net_baseline_and_compute(&net_slot, n_same_ms), None);
+        // 1 second later with 11_264 bytes -> delta from preserved n0 is 10_240 bytes = 10 KiB/s.
+        let n1 = NetTimesSnapshot {
+            captured_at: start + Duration::from_secs(1),
+            octets_by_luid: HashMap::from([(1_u64, 11_264_u64)]),
+        };
+        assert_eq!(update_net_baseline_and_compute(&net_slot, n1), Some(10));
+    }
+}

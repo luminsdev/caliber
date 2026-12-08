@@ -1,19 +1,36 @@
-use std::sync::{Arc, Condvar, Mutex, RwLock, mpsc};
-use std::thread::{self, JoinHandle};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
 use chrono::{Duration as ChronoDuration, Utc};
 
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::platform::power::PowerPlatform;
+use crate::core::stoppable_thread::StoppableThread;
 use crate::modules::power::types::{KeepAwakeMode, KeepAwakeState};
 
 pub const MIN_AWAKE_MINUTES: u32 = 1;
 pub const MAX_AWAKE_MINUTES: u32 = 24 * 60;
 
-struct ActiveSession {
-    stop_signal: Arc<(Mutex<bool>, Condvar)>,
-    handle: Option<JoinHandle<()>>,
+/// Stack-owned RAII guard ensuring `SetThreadExecutionState(ES_CONTINUOUS)` is always restored
+/// on the exact worker thread that acquired it, including during stack unwind.
+struct ExecutionStateGuard {
+    platform: Arc<dyn PowerPlatform>,
+}
+
+impl ExecutionStateGuard {
+    fn acquire(platform: Arc<dyn PowerPlatform>, keep_display_on: bool) -> Result<Self, AppError> {
+        platform.set_thread_execution_state(true, keep_display_on)?;
+        Ok(Self { platform })
+    }
+}
+
+impl Drop for ExecutionStateGuard {
+    fn drop(&mut self) {
+        if let Err(err) = self.platform.set_thread_execution_state(false, false) {
+            tracing::warn!(error = %err, "Failed to restore Windows thread execution state");
+        }
+    }
 }
 
 /// Manages a single dedicated OS thread for `SetThreadExecutionState`.
@@ -22,31 +39,51 @@ struct ActiveSession {
 /// thread strictly while Keep Awake is active ensures:
 /// 1. Zero threads exist when Keep Awake is inactive or the `power` module is disabled.
 /// 2. The exact same thread that sets `ES_SYSTEM_REQUIRED` / `ES_DISPLAY_REQUIRED`
-///    always clears it with `ES_CONTINUOUS` on manual stop, timer expiry, or shutdown.
+///    always clears it with `ES_CONTINUOUS` on manual stop, timer expiry, unwind, or shutdown.
+///
+/// Lock hierarchy (deadlock-free DAG):
+/// `op_lock` -> `worker` (`StoppableThread`) -> `state`.
+/// The worker thread **never** acquires `op_lock` or `worker`, and never holds `state` across
+/// `on_expired()`. External callers never hold `state` across `worker.stop()` / `worker.replace()`.
 pub struct KeepAwakeController {
     platform: Arc<dyn PowerPlatform>,
-    state: Arc<RwLock<KeepAwakeState>>,
-    session: Mutex<Option<ActiveSession>>,
+    op_lock: Mutex<()>,
+    next_session_id: AtomicU64,
+    state: Arc<RwLock<(u64, KeepAwakeState)>>,
+    worker: StoppableThread,
 }
 
 impl KeepAwakeController {
     pub fn new(platform: Arc<dyn PowerPlatform>, default_keep_display_on: bool) -> Self {
         Self {
             platform,
-            state: Arc::new(RwLock::new(KeepAwakeState {
-                keep_display_on: default_keep_display_on,
-                ..KeepAwakeState::default()
-            })),
-            session: Mutex::new(None),
+            op_lock: Mutex::new(()),
+            next_session_id: AtomicU64::new(1),
+            state: Arc::new(RwLock::new((
+                0,
+                KeepAwakeState {
+                    keep_display_on: default_keep_display_on,
+                    ..KeepAwakeState::default()
+                },
+            ))),
+            worker: StoppableThread::new(),
         }
     }
 
     pub fn state(&self) -> KeepAwakeState {
-        self.state.read().map(|g| g.clone()).unwrap_or_default()
+        self.state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .1
+            .clone()
     }
 
     pub fn is_active(&self) -> bool {
-        self.state.read().map(|g| g.active).unwrap_or(false)
+        self.state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .1
+            .active
     }
 
     pub fn start(
@@ -77,16 +114,21 @@ impl KeepAwakeController {
         keep_display_on: bool,
         on_expired: impl FnOnce() + Send + 'static,
     ) -> Result<KeepAwakeState, AppError> {
-        // Always cleanly stop any prior session so its owning thread clears ES_CONTINUOUS.
-        self.stop_inner();
+        let _op = self
+            .op_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
 
-        let stop_signal = Arc::new((Mutex::new(false), Condvar::new()));
-        let signal_clone = Arc::clone(&stop_signal);
+        // Always cleanly stop any prior session so its owning thread clears ES_CONTINUOUS.
+        self.stop_locked();
+
+        let my_id = self.next_session_id.fetch_add(1, Ordering::Relaxed);
         let platform_clone = Arc::clone(&self.platform);
         let state_clone = Arc::clone(&self.state);
         let (init_tx, init_rx) = mpsc::channel::<Result<(), AppError>>();
 
         let now = Utc::now();
+        let deadline = duration.and_then(|dur| Instant::now().checked_add(dur));
         let expires_at = duration.map(|dur| {
             let millis = i64::try_from(dur.as_millis()).unwrap_or(i64::MAX);
             (now + ChronoDuration::milliseconds(millis)).to_rfc3339()
@@ -104,145 +146,117 @@ impl KeepAwakeController {
             started_at: Some(now.to_rfc3339()),
             expires_at,
         };
+        let worker_active_state = active_state.clone();
 
-        let handle = thread::Builder::new()
-            .name("caliber-keep-awake".into())
-            .spawn(move || {
-                if let Err(err) = platform_clone.set_thread_execution_state(true, keep_display_on) {
+        self.worker.replace("caliber-keep-awake", move |signal| {
+            let exec_guard = match ExecutionStateGuard::acquire(platform_clone, keep_display_on) {
+                Ok(guard) => guard,
+                Err(err) => {
                     let _ = init_tx.send(Err(err));
                     return;
                 }
-                let _ = init_tx.send(Ok(()));
+            };
 
-                let (lock, cvar) = &*signal_clone;
-                let expired = match duration {
-                    None => {
-                        if let Ok(mut stopped) = lock.lock() {
-                            while !*stopped {
-                                match cvar.wait(stopped) {
-                                    Ok(guard) => stopped = guard,
-                                    Err(_) => break,
-                                }
-                            }
-                        }
-                        false
-                    }
-                    Some(total) => {
-                        let deadline = Instant::now() + total;
-                        let mut timed_out = false;
-                        if let Ok(mut stopped) = lock.lock() {
-                            while !*stopped {
-                                let now_inst = Instant::now();
-                                if now_inst >= deadline {
-                                    timed_out = true;
-                                    break;
-                                }
-                                let remaining = deadline.saturating_duration_since(now_inst);
-                                match cvar.wait_timeout(stopped, remaining) {
-                                    Ok((guard, result)) => {
-                                        stopped = guard;
-                                        if result.timed_out() && !*stopped {
-                                            timed_out = true;
-                                            break;
-                                        }
-                                    }
-                                    Err(_) => break,
-                                }
-                            }
-                        }
-                        timed_out
-                    }
-                };
+            // Publish active state before notifying caller so a fast timed expiry can never
+            // race with the caller overwriting state back to active.
+            {
+                let mut guard = state_clone
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *guard = (my_id, worker_active_state);
+            }
 
-                // Release execution state on the EXACT SAME thread that acquired it.
-                if let Err(err) = platform_clone.set_thread_execution_state(false, false) {
-                    tracing::warn!(error = %err, "Failed to restore Windows thread execution state");
+            let _ = init_tx.send(Ok(()));
+
+            let expired = match duration {
+                None => {
+                    signal.wait();
+                    false
                 }
+                Some(total) => {
+                    let rem = deadline
+                        .map(|d| d.saturating_duration_since(Instant::now()))
+                        .unwrap_or(total);
+                    !signal.wait_timeout(rem)
+                }
+            };
 
-                if expired {
-                    if let Ok(mut guard) = state_clone.write() {
-                        *guard = KeepAwakeState {
+            // Release execution state on the EXACT SAME thread that acquired it before notifying.
+            drop(exec_guard);
+
+            if expired {
+                {
+                    let mut guard = state_clone
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if guard.0 == my_id {
+                        guard.1 = KeepAwakeState {
                             keep_display_on,
                             ..KeepAwakeState::default()
                         };
                     }
-                    on_expired();
                 }
-            })
-            .map_err(|err| {
-                AppError::internal(ErrorCode::Internal, "Failed to spawn Keep Awake thread")
-                    .with_detail(err.to_string())
-            })?;
+                on_expired();
+            }
+        })?;
 
         match init_rx.recv() {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => Ok(active_state),
             Ok(Err(err)) => {
-                let _ = handle.join();
-                return Err(err);
+                self.worker.stop();
+                Err(err)
             }
             Err(_) => {
-                let _ = handle.join();
-                return Err(AppError::internal(
+                self.stop_locked();
+                Err(AppError::internal(
                     ErrorCode::PowerApiFailed,
                     "Keep Awake worker exited unexpectedly during initialization",
-                ));
+                ))
             }
         }
-
-        if let Ok(mut guard) = self.state.write() {
-            *guard = active_state.clone();
-        }
-        if let Ok(mut session) = self.session.lock() {
-            *session = Some(ActiveSession {
-                stop_signal,
-                handle: Some(handle),
-            });
-        }
-
-        Ok(active_state)
     }
 
     /// Stops Keep Awake if active and blocks briefly until the owning thread clears `ES_CONTINUOUS`.
-    /// Returns `true` if an active session was stopped.
+    /// Returns `true` if an active session was stopped by this call.
     pub fn stop(&self) -> bool {
-        let was_active = self.is_active();
-        self.stop_inner();
-        was_active
+        let _op = self
+            .op_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.stop_locked()
     }
 
-    fn stop_inner(&self) {
-        let existing = self.session.lock().ok().and_then(|mut guard| guard.take());
-        if let Some(mut session) = existing {
-            let (lock, cvar) = &*session.stop_signal;
-            if let Ok(mut stopped) = lock.lock() {
-                *stopped = true;
-                cvar.notify_all();
-            }
-            if let Some(handle) = session.handle.take() {
-                let _ = handle.join();
-            }
-        }
+    fn stop_locked(&self) -> bool {
+        // Stop and join worker WITHOUT holding `state` so an expiring worker can never deadlock.
+        self.worker.stop();
 
-        if let Ok(mut guard) = self.state.write() {
-            let keep_display = guard.keep_display_on;
-            *guard = KeepAwakeState {
-                keep_display_on: keep_display,
-                ..KeepAwakeState::default()
-            };
-        }
+        let mut guard = self
+            .state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let was_active = guard.1.active;
+        let keep_display = guard.1.keep_display_on;
+        guard.1 = KeepAwakeState {
+            keep_display_on: keep_display,
+            ..KeepAwakeState::default()
+        };
+        was_active
     }
 }
 
 impl Drop for KeepAwakeController {
     fn drop(&mut self) {
-        self.stop_inner();
+        let _ = self.stop();
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread::ThreadId;
+    use std::collections::HashMap;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Barrier, Condvar};
+    use std::thread::{self, ThreadId};
 
     use crate::core::config::SmartIdleAction;
     use crate::core::platform::power::{IdleMetricsSample, RawPowerPlan};
@@ -251,13 +265,21 @@ mod tests {
 
     struct RecordingPlatform {
         calls: Mutex<Vec<(ThreadId, bool, bool)>>,
+        active_threads: AtomicUsize,
+        acquire_delay: Duration,
         fail_set: AtomicBool,
     }
 
     impl RecordingPlatform {
         fn new() -> Self {
+            Self::with_delay(Duration::ZERO)
+        }
+
+        fn with_delay(acquire_delay: Duration) -> Self {
             Self {
                 calls: Mutex::new(Vec::new()),
+                active_threads: AtomicUsize::new(0),
+                acquire_delay,
                 fail_set: AtomicBool::new(false),
             }
         }
@@ -271,6 +293,14 @@ mod tests {
         ) -> Result<(), AppError> {
             if keep_system && self.fail_set.load(Ordering::SeqCst) {
                 return Err(AppError::unavailable("simulated execution state failure"));
+            }
+            if keep_system && !self.acquire_delay.is_zero() {
+                thread::sleep(self.acquire_delay);
+            }
+            if keep_system {
+                self.active_threads.fetch_add(1, Ordering::SeqCst);
+            } else {
+                self.active_threads.fetch_sub(1, Ordering::SeqCst);
             }
             self.calls
                 .lock()
@@ -370,5 +400,116 @@ mod tests {
         let err = controller.start(Some(30), true, || {}).unwrap_err();
         assert_eq!(err.code, ErrorCode::Unavailable);
         assert!(!controller.is_active());
+    }
+
+    #[test]
+    fn execution_state_guard_restores_state_on_stack_unwind() {
+        let platform = Arc::new(RecordingPlatform::new());
+        let p = platform.clone();
+
+        let panicked = catch_unwind(AssertUnwindSafe(move || {
+            let _guard = ExecutionStateGuard::acquire(p, true).unwrap();
+            panic!("simulated worker panic");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(platform.active_threads.load(Ordering::SeqCst), 0);
+
+        let calls = platform.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, calls[1].0);
+        assert!(calls[0].1);
+        assert!(!calls[1].1);
+    }
+
+    #[test]
+    fn concurrent_start_calls_never_orphan_execution_state_thread() {
+        let platform = Arc::new(RecordingPlatform::with_delay(Duration::from_millis(20)));
+        let controller = Arc::new(KeepAwakeController::new(platform.clone(), true));
+        let barrier = Arc::new(Barrier::new(4));
+
+        let mut handles = Vec::new();
+        for idx in 0..4 {
+            let ctrl = Arc::clone(&controller);
+            let bar = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                bar.wait();
+                ctrl.start(Some(10 + idx), idx % 2 == 0, || {}).unwrap();
+            }));
+        }
+
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        assert!(controller.stop());
+        assert!(!controller.is_active());
+        assert_eq!(
+            platform.active_threads.load(Ordering::SeqCst),
+            0,
+            "Every execution-state thread must have released ES_CONTINUOUS"
+        );
+
+        let calls = platform.calls.lock().unwrap();
+        let mut counts_by_thread: HashMap<ThreadId, (usize, usize)> = HashMap::new();
+        for &(tid, keep_system, _) in calls.iter() {
+            let entry = counts_by_thread.entry(tid).or_insert((0, 0));
+            if keep_system {
+                entry.0 += 1;
+            } else {
+                entry.1 += 1;
+            }
+        }
+        assert!(
+            !counts_by_thread.is_empty(),
+            "Expected at least one Keep Awake worker thread"
+        );
+        for (tid, (acquires, releases)) in counts_by_thread {
+            assert_eq!(
+                acquires, releases,
+                "Thread {tid:?} acquired execution state {acquires} time(s) but released {releases} time(s)"
+            );
+        }
+    }
+
+    #[test]
+    fn timed_expiry_racing_with_stop_never_deadlocks() {
+        let (done_tx, done_rx) = mpsc::channel();
+        let runner = thread::spawn(move || {
+            let platform = Arc::new(RecordingPlatform::new());
+            let controller = Arc::new(KeepAwakeController::new(platform.clone(), false));
+
+            for _ in 0..20 {
+                let ctrl_for_cb = Arc::clone(&controller);
+                controller
+                    .start_with_duration(
+                        Some(Duration::from_millis(8)),
+                        Some(1),
+                        false,
+                        move || {
+                            let _ = ctrl_for_cb.state();
+                            let _ = ctrl_for_cb.is_active();
+                        },
+                    )
+                    .unwrap();
+
+                let ctrl_for_stop = Arc::clone(&controller);
+                let stop_handle = thread::spawn(move || {
+                    thread::sleep(Duration::from_millis(8));
+                    let _ = ctrl_for_stop.stop();
+                });
+
+                stop_handle.join().unwrap();
+                let _ = controller.stop();
+                assert!(!controller.is_active());
+            }
+
+            assert_eq!(platform.active_threads.load(Ordering::SeqCst), 0);
+            let _ = done_tx.send(());
+        });
+
+        done_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("timed expiry racing with stop deadlocked");
+        runner.join().unwrap();
     }
 }
