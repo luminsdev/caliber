@@ -435,6 +435,24 @@ export function ProcessExplorerTab({
     [orderedRows, tableWindow.startIndex, tableWindow.endIndex],
   );
 
+  const reconcileFocus = useCallback((container: HTMLElement | null) => {
+    if (!focusedRef.current) return;
+    const activeEl =
+      typeof document !== "undefined" ? document.activeElement : null;
+    if (!container || !activeEl || !container.contains(activeEl)) {
+      focusedRef.current = false;
+      onPauseChangeRef.current?.(hoveredRef.current);
+    }
+  }, []);
+
+  // Reconcile detached DOM focus when windowing, filtering, or collapsing unmounts a focused row.
+  const prevWindowedRowsRef = useRef(windowedRows);
+  useEffect(() => {
+    if (prevWindowedRowsRef.current === windowedRows) return;
+    prevWindowedRowsRef.current = windowedRows;
+    reconcileFocus(scrollRef.current);
+  }, [windowedRows, reconcileFocus]);
+
   const handleSort = (nextKey: ProcessSortKey) => {
     if (nextKey === sortKey) {
       setSortDir((prev) => (prev === "desc" ? "asc" : "desc"));
@@ -540,12 +558,23 @@ export function ProcessExplorerTab({
 
       <div
         ref={tableRegionRef}
+        onScroll={(event) => {
+          reconcileFocus(event.currentTarget);
+        }}
         onMouseEnter={() => {
           hoveredRef.current = true;
           onPauseChangeRef.current?.(true);
         }}
-        onMouseLeave={() => {
+        onMouseLeave={(event) => {
           hoveredRef.current = false;
+          const activeEl =
+            typeof document !== "undefined" ? document.activeElement : null;
+          if (
+            focusedRef.current &&
+            (!activeEl || !event.currentTarget.contains(activeEl))
+          ) {
+            focusedRef.current = false;
+          }
           onPauseChangeRef.current?.(focusedRef.current);
         }}
         onFocusCapture={() => {

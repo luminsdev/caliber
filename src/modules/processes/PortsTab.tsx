@@ -30,6 +30,7 @@ export function PortsTab({
   onRequestTerminate,
   onInteractionPauseChange,
 }: PortsTabProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
   const hoveredRef = useRef(false);
   const focusedRef = useRef(false);
   const onPauseChangeRef = useRef(onInteractionPauseChange);
@@ -39,8 +40,10 @@ export function PortsTab({
   }, [onInteractionPauseChange]);
 
   // React 19 ref cleanup fires whenever the table container unmounts (0 rows or tab switch).
-  const tableRegionRef = useCallback((_node: HTMLDivElement | null) => {
+  const tableRegionRef = useCallback((node: HTMLDivElement | null) => {
+    containerRef.current = node;
     return () => {
+      containerRef.current = null;
       hoveredRef.current = false;
       focusedRef.current = false;
       onPauseChangeRef.current?.(false);
@@ -68,6 +71,20 @@ export function PortsTab({
     return result;
   }, [ports, normalized]);
 
+  const prevKeyedRowsRef = useRef(keyedRows);
+  useEffect(() => {
+    if (prevKeyedRowsRef.current === keyedRows) return;
+    prevKeyedRowsRef.current = keyedRows;
+    if (!focusedRef.current) return;
+    const container = containerRef.current;
+    const activeEl =
+      typeof document !== "undefined" ? document.activeElement : null;
+    if (!container || !activeEl || !container.contains(activeEl)) {
+      focusedRef.current = false;
+      onPauseChangeRef.current?.(hoveredRef.current);
+    }
+  }, [keyedRows]);
+
   if (keyedRows.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-10 text-center">
@@ -92,8 +109,16 @@ export function PortsTab({
         hoveredRef.current = true;
         onPauseChangeRef.current?.(true);
       }}
-      onMouseLeave={() => {
+      onMouseLeave={(event) => {
         hoveredRef.current = false;
+        const activeEl =
+          typeof document !== "undefined" ? document.activeElement : null;
+        if (
+          focusedRef.current &&
+          (!activeEl || !event.currentTarget.contains(activeEl))
+        ) {
+          focusedRef.current = false;
+        }
         onPauseChangeRef.current?.(focusedRef.current);
       }}
       onFocusCapture={() => {

@@ -803,4 +803,88 @@ describe("ProcessesView", () => {
       errorSpy.mockRestore();
     }
   });
+
+  it("clears hover pause when virtualized scroll or narrowing filter unmounts a focused ProcessRow", async () => {
+    const largeSnapshot: ProcessesSnapshot = {
+      processes: Array.from({ length: 400 }, (_, idx) => ({
+        pid: 1000 + idx,
+        parentPid: null,
+        name: `worker-${String(idx).padStart(3, "0")}.exe`,
+        exePath: `C:\\Apps\\worker-${idx}.exe`,
+        commandLine: `worker-${idx} --run`,
+        creationTime: `13380000000000${String(idx).padStart(4, "0")}`,
+        cpuTenths: 1,
+        memoryKb: 10_240 + (400 - idx) * 10,
+        priority: "normal",
+        protected: false,
+        protectedReason: null,
+        accessLimited: false,
+        listeningPorts: [],
+      })),
+      ports: [],
+      accessLimitedCount: 0,
+      capturedAt: "2026-12-07T14:00:00Z",
+    };
+
+    mockCommands.getProcessesSnapshot.mockResolvedValue({
+      status: "ok",
+      data: largeSnapshot,
+    });
+
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("400")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+
+    const table = screen.getByRole("table");
+    const scrollContainer = table.parentElement as HTMLDivElement;
+
+    // Hover table and focus a control inside row 0 so both hoveredRef and focusedRef are true.
+    fireEvent.mouseEnter(scrollContainer);
+    const firstPrioritySelect = screen.getByLabelText(
+      "CPU priority for worker-000.exe PID 1000",
+    );
+    act(() => {
+      firstPrioritySelect.focus();
+    });
+    expect(document.activeElement).toBe(firstPrioritySelect);
+    expect(screen.getByText("Paused on hover")).toBeInTheDocument();
+
+    // Scroll far enough (>= 7 rows) that row 0 unmounts from the virtualized window.
+    Object.defineProperty(scrollContainer, "scrollTop", {
+      value: 10_400,
+      writable: true,
+      configurable: true,
+    });
+    fireEvent.scroll(scrollContainer);
+
+    await waitFor(() => {
+      expect(screen.getByText("worker-200.exe")).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByLabelText("CPU priority for worker-000.exe PID 1000"),
+    ).not.toBeInTheDocument();
+
+    // Leaving the table must clear "Paused on hover" even though no blur event fired on the unmounted row.
+    fireEvent.mouseLeave(scrollContainer);
+    expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
+
+    // Focus a control without hovering, then narrow filter to another row (non-empty table) -> pause must still clear.
+    const row200Select = screen.getByLabelText(
+      "CPU priority for worker-200.exe PID 1200",
+    );
+    act(() => {
+      row200Select.focus();
+    });
+    expect(screen.getByText("Paused on hover")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Filter processes and ports"), {
+      target: { value: "worker-399" },
+    });
+    expect(screen.getByText("worker-399.exe")).toBeInTheDocument();
+    expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
+  });
 });
