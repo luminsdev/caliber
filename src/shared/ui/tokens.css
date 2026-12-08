@@ -105,8 +105,10 @@ body,
   overflow: clip;
 }
 
-body.window-transparent,
-html.window-transparent {
+html.window-transparent,
+html.window-transparent body,
+html.window-transparent #root,
+body.window-transparent {
   background-color: transparent;
 }
 

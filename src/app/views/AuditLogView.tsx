@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { CheckCircle2, Eye, RefreshCw, Search, XCircle } from "lucide-react";
 import type { AppError, AuditEntry, AuditOutcome } from "@/shared/ipc";
 import { cn } from "@/shared/ui/cn";
@@ -62,19 +62,34 @@ export function AuditLogView({
         ? "empty"
         : "ready";
 
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const filteredEntries = entries.filter((entry) => {
-    if (filterOutcome !== "all" && entry.outcome !== filterOutcome) {
-      return false;
+  const outcomeCounts = useMemo(() => {
+    const counts: Record<FilterOutcome, number> = {
+      all: entries.length,
+      success: 0,
+      dry_run: 0,
+      failed: 0,
+    };
+    for (const entry of entries) {
+      counts[entry.outcome] += 1;
     }
-    if (!normalizedQuery) return true;
-    return (
-      entry.action.toLowerCase().includes(normalizedQuery) ||
-      entry.module.toLowerCase().includes(normalizedQuery) ||
-      entry.target.toLowerCase().includes(normalizedQuery) ||
-      (entry.undoHint?.toLowerCase().includes(normalizedQuery) ?? false)
-    );
-  });
+    return counts;
+  }, [entries]);
+
+  const filteredEntries = useMemo(() => {
+    const normalizedQuery = searchQuery.trim().toLowerCase();
+    return entries.filter((entry) => {
+      if (filterOutcome !== "all" && entry.outcome !== filterOutcome) {
+        return false;
+      }
+      if (!normalizedQuery) return true;
+      return (
+        entry.action.toLowerCase().includes(normalizedQuery) ||
+        entry.module.toLowerCase().includes(normalizedQuery) ||
+        entry.target.toLowerCase().includes(normalizedQuery) ||
+        (entry.undoHint?.toLowerCase().includes(normalizedQuery) ?? false)
+      );
+    });
+  }, [entries, filterOutcome, searchQuery]);
 
   return (
     <div className="space-y-5">
@@ -128,10 +143,7 @@ export function AuditLogView({
               className="flex flex-wrap items-center gap-1"
             >
               {OUTCOME_FILTERS.map((item) => {
-                const count =
-                  item.value === "all"
-                    ? entries.length
-                    : entries.filter((e) => e.outcome === item.value).length;
+                const count = outcomeCounts[item.value];
                 const active = filterOutcome === item.value;
                 return (
                   <button

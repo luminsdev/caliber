@@ -1,0 +1,285 @@
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  AppBootstrap,
+  HotkeyStatusUpdatedEvent,
+  PaletteOpenedEvent,
+  PowerSnapshot,
+} from "@/shared/ipc";
+
+const mockCommands = vi.hoisted(() => ({
+  getAppBootstrap: vi.fn(),
+  getPowerState: vi.fn(),
+  hideWindow: vi.fn(),
+  toggleWindow: vi.fn(),
+  navigateMainView: vi.fn(),
+  startKeepAwake: vi.fn(),
+  stopKeepAwake: vi.fn(),
+  switchPowerPlan: vi.fn(),
+  updateSmartIdle: vi.fn(),
+  runSmartIdleDryRun: vi.fn(),
+  findPortBindings: vi.fn(),
+  setModuleEnabled: vi.fn(),
+  updateShellSettings: vi.fn(),
+}));
+
+const mockEvents = vi.hoisted(() => ({
+  paletteOpenedEvent: { listen: vi.fn() },
+  configUpdatedEvent: { listen: vi.fn() },
+  powerStateEvent: { listen: vi.fn() },
+  hotkeyStatusUpdatedEvent: { listen: vi.fn() },
+}));
+
+vi.mock("@/shared/ipc", () => ({
+  commands: mockCommands,
+  events: mockEvents,
+}));
+
+import { PaletteShell } from "./PaletteShell";
+
+const samplePowerSnapshot: PowerSnapshot = {
+  keepAwake: {
+    active: false,
+    mode: "off",
+    keepDisplayOn: true,
+    durationMinutes: null,
+    startedAt: null,
+    expiresAt: null,
+  },
+  plans: [
+    {
+      guid: "balanced-guid",
+      name: "Balanced",
+      kind: "balanced",
+      isActive: true,
+    },
+    {
+      guid: "balanced-turbo-guid",
+      name: "Power Balanced Turbo",
+      kind: "custom",
+      isActive: false,
+    },
+    {
+      guid: "balanced-quiet-guid",
+      name: "Power Balanced Quiet",
+      kind: "custom",
+      isActive: false,
+    },
+  ],
+  activePlanGuid: "balanced-guid",
+  previousPlanGuid: null,
+  previousPlanName: null,
+  modernStandbyLimited: false,
+  plansError: null,
+  smartIdle: {
+    config: {
+      enabled: false,
+      idleMinutes: 15,
+      maxCpuPercent: 10,
+      maxNetKbps: 50,
+      action: "display_off",
+    },
+    phase: { state: "disabled" },
+    lastIdleSeconds: null,
+    lastCpuPercent: null,
+    lastNetKbps: null,
+  },
+};
+
+const sampleBootstrap: AppBootstrap = {
+  appVersion: "0.1.0",
+  config: {
+    schemaVersion: 3,
+    theme: "dark",
+    startMinimized: false,
+    paletteShortcut: "Alt+Space",
+    modules: {
+      monitor: true,
+      power: true,
+      processes: true,
+      hygiene: true,
+    },
+    power: {
+      keepDisplayOn: true,
+      smartIdle: samplePowerSnapshot.smartIdle.config,
+    },
+    hygiene: {
+      projectScanRoots: [],
+      staleDays: 14,
+    },
+  },
+  configNotice: null,
+  modules: [],
+  hotkeyStatus: { state: "registered", shortcut: "Alt+Space" },
+};
+
+describe("PaletteShell", () => {
+  let emitOpened: ((event: { payload: PaletteOpenedEvent }) => void) | undefined;
+  let emitHotkey:
+    | ((event: { payload: HotkeyStatusUpdatedEvent }) => void)
+    | undefined;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    emitOpened = undefined;
+    emitHotkey = undefined;
+
+    mockEvents.paletteOpenedEvent.listen.mockImplementation((cb) => {
+      emitOpened = cb;
+      return Promise.resolve(() => {});
+    });
+    mockEvents.configUpdatedEvent.listen.mockResolvedValue(() => {});
+    mockEvents.powerStateEvent.listen.mockResolvedValue(() => {});
+    mockEvents.hotkeyStatusUpdatedEvent.listen.mockImplementation((cb) => {
+      emitHotkey = cb;
+      return Promise.resolve(() => {});
+    });
+
+    mockCommands.getAppBootstrap.mockResolvedValue({
+      status: "ok",
+      data: sampleBootstrap,
+    });
+    mockCommands.getPowerState.mockResolvedValue({
+      status: "ok",
+      data: samplePowerSnapshot,
+    });
+    mockCommands.hideWindow.mockResolvedValue({ status: "ok", data: null });
+    mockCommands.toggleWindow.mockResolvedValue({ status: "ok", data: false });
+    mockCommands.navigateMainView.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
+    mockCommands.switchPowerPlan.mockResolvedValue({
+      status: "ok",
+      data: samplePowerSnapshot,
+    });
+  });
+
+  it("defers boot-time IPC hydration until paletteOpenedEvent and falls back shortcut badge to Ctrl+K when not registered", async () => {
+    render(<PaletteShell />);
+
+    await waitFor(() => {
+      expect(emitOpened).toBeDefined();
+    });
+
+    // Zero boot-time IPC calls while palette window is hidden.
+    expect(mockCommands.getAppBootstrap).not.toHaveBeenCalled();
+    expect(screen.getByText("Ctrl+K")).toBeInTheDocument();
+
+    act(() => {
+      emitOpened?.({ payload: { seq: 1 } });
+    });
+
+    await waitFor(() => {
+      expect(mockCommands.getAppBootstrap).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("Alt+Space")).toBeInTheDocument();
+    });
+
+    act(() => {
+      emitHotkey?.({
+        payload: {
+          status: {
+            state: "conflict",
+            shortcut: "Alt+Space",
+            reason: "In use",
+          },
+        },
+      });
+    });
+
+    expect(screen.getByText("Ctrl+K")).toBeInTheDocument();
+  });
+
+  it("uses hideWindow for dismissal and skips disabled options with valid ARIA combobox semantics", async () => {
+    render(<PaletteShell />);
+
+    await waitFor(() => {
+      expect(emitOpened).toBeDefined();
+    });
+
+    act(() => {
+      emitOpened?.({ payload: { seq: 1 } });
+    });
+
+    await waitFor(() => {
+      expect(mockCommands.getPowerState).toHaveBeenCalledTimes(1);
+    });
+
+    const combobox = screen.getByRole("combobox", {
+      name: "Command Palette query",
+    });
+    expect(combobox).toHaveAttribute("aria-autocomplete", "list");
+    expect(combobox).toHaveAttribute("aria-expanded", "true");
+
+    // Options must not nest interactive buttons inside role="option".
+    const options = screen.getAllByRole("option");
+    expect(options.length).toBeGreaterThan(0);
+    for (const option of options) {
+      expect(option.querySelector("button")).toBeNull();
+    }
+
+    // Filter to "power balanced": index 0 ("Balanced") is active/disabled (score +35),
+    // while indices 1 & 2 ("Power Balanced Turbo" / "Quiet") are enabled (score +30).
+    fireEvent.change(combobox, { target: { value: "power balanced" } });
+
+    const planOptions = screen.getAllByRole("option");
+    expect(planOptions).toHaveLength(3);
+    expect(planOptions[0]).toHaveAttribute("aria-disabled", "true");
+    expect(planOptions[0]).toHaveAttribute("aria-selected", "false");
+    expect(planOptions[1]).toHaveAttribute("aria-selected", "true");
+    expect(combobox.getAttribute("aria-activedescendant")).toBe(
+      planOptions[1]?.id,
+    );
+
+    // ArrowDown advances to index 2, then wraps past disabled index 0 back to index 1.
+    fireEvent.keyDown(combobox, { key: "ArrowDown" });
+    expect(planOptions[2]).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(combobox, { key: "ArrowDown" });
+    expect(planOptions[1]).toHaveAttribute("aria-selected", "true");
+
+    // ArrowUp wraps backwards past disabled index 0 to index 2.
+    fireEvent.keyDown(combobox, { key: "ArrowUp" });
+    expect(planOptions[2]).toHaveAttribute("aria-selected", "true");
+
+    // Pressing Enter executes the selected enabled plan and dismisses via hideWindow("palette").
+    fireEvent.keyDown(combobox, { key: "Enter" });
+    await waitFor(() => {
+      expect(mockCommands.switchPowerPlan).toHaveBeenCalledWith(
+        "balanced-quiet-guid",
+      );
+      expect(mockCommands.hideWindow).toHaveBeenCalledWith("palette");
+    });
+    expect(mockCommands.toggleWindow).not.toHaveBeenCalled();
+
+    // Pressing Escape dismisses via hideWindow("palette"), never toggleWindow("palette").
+    fireEvent.keyDown(combobox, { key: "Escape" });
+    expect(mockCommands.hideWindow).toHaveBeenCalledTimes(2);
+    expect(mockCommands.toggleWindow).not.toHaveBeenCalled();
+
+    // Clicking the close button also calls hideWindow("palette").
+    fireEvent.click(
+      screen.getByRole("button", { name: "Close Command Palette" }),
+    );
+    expect(mockCommands.hideWindow).toHaveBeenCalledTimes(3);
+    expect(mockCommands.toggleWindow).not.toHaveBeenCalled();
+  });
+
+  it("hydrates via one-shot window focus fallback if initial paletteOpenedEvent was missed", async () => {
+    render(<PaletteShell />);
+
+    await waitFor(() => {
+      expect(emitOpened).toBeDefined();
+    });
+    expect(mockCommands.getAppBootstrap).not.toHaveBeenCalled();
+
+    fireEvent.focus(window);
+    await waitFor(() => {
+      expect(mockCommands.getAppBootstrap).toHaveBeenCalledTimes(1);
+    });
+
+    // Subsequent window focus does not re-trigger the one-shot fallback.
+    fireEvent.focus(window);
+    await Promise.resolve();
+    expect(mockCommands.getAppBootstrap).toHaveBeenCalledTimes(1);
+  });
+});

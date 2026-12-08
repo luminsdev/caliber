@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 import {
   Activity,
   AlertTriangle,
+  Copy,
   Cpu,
   FileText,
   Minus,
@@ -16,7 +17,6 @@ import {
   Square,
   X,
   Zap,
-  Copy,
 } from "lucide-react";
 import {
   commands,
@@ -30,9 +30,11 @@ import {
   type ThemeMode,
   type WindowLabel,
 } from "@/shared/ipc";
+import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { useWindowControls } from "@/shared/hooks/useWindowControls";
 import { cn } from "@/shared/ui/cn";
+import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { Kbd } from "@/shared/ui/Kbd";
 import { ModuleStateView } from "@/shared/ui/ModuleStateView";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
@@ -45,6 +47,12 @@ import { SettingsView } from "./views/SettingsView";
 
 type NavSection = MainSection;
 
+interface NavigationRequest {
+  section: MainSection;
+  query: string | null;
+  nonce: number;
+}
+
 interface NavItem {
   id: NavSection;
   label: string;
@@ -52,6 +60,8 @@ interface NavItem {
   group: "workbench" | "system";
   icon: typeof Activity;
 }
+
+const AUDIT_ENTRY_LIMIT = 100;
 
 const NAV_ITEMS: readonly NavItem[] = [
   {
@@ -98,6 +108,9 @@ const NAV_ITEMS: readonly NavItem[] = [
   },
 ];
 
+const WORKBENCH_ITEMS = NAV_ITEMS.filter((item) => item.group === "workbench");
+const SYSTEM_ITEMS = NAV_ITEMS.filter((item) => item.group === "system");
+
 function isModuleSection(id: NavSection): id is ModuleId {
   return (
     id === "monitor" ||
@@ -108,10 +121,41 @@ function isModuleSection(id: NavSection): id is ModuleId {
 }
 
 function resolveHealthTone(mod: ModuleStatus | undefined): HealthTone {
-  if (!mod || !mod.enabled || mod.health.state === "disabled") {
+  if (!mod) {
+    return "disabled";
+  }
+  if (mod.health.state === "error") {
+    return "error";
+  }
+  if (!mod.enabled || mod.health.state === "disabled") {
     return "disabled";
   }
   return mod.health.state;
+}
+
+function mergeAuditEntries(
+  primary: readonly AuditEntry[],
+  secondary: readonly AuditEntry[],
+  limit = AUDIT_ENTRY_LIMIT,
+): AuditEntry[] {
+  const seen = new Set<string>();
+  const merged: AuditEntry[] = [];
+
+  for (const entry of primary) {
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    merged.push(entry);
+    if (merged.length >= limit) return merged;
+  }
+
+  for (const entry of secondary) {
+    if (seen.has(entry.id)) continue;
+    seen.add(entry.id);
+    merged.push(entry);
+    if (merged.length >= limit) return merged;
+  }
+
+  return merged;
 }
 
 function getCompactBreakpoint(): boolean {
@@ -148,10 +192,96 @@ function CaliberMark() {
   );
 }
 
+interface SidebarNavItemProps {
+  item: NavItem;
+  isCurrent: boolean;
+  railCollapsed: boolean;
+  healthTone?: HealthTone;
+  badgeCount?: number;
+  onSelect: (id: NavSection) => void;
+}
+
+function SidebarNavItem({
+  item,
+  isCurrent,
+  railCollapsed,
+  healthTone,
+  badgeCount,
+  onSelect,
+}: SidebarNavItemProps) {
+  const Icon = item.icon;
+
+  return (
+    <li>
+      <button
+        type="button"
+        aria-current={isCurrent ? "page" : undefined}
+        title={
+          railCollapsed
+            ? `${item.label} (Ctrl+${item.shortcut})`
+            : `Ctrl+${item.shortcut}`
+        }
+        onClick={() => onSelect(item.id)}
+        className={cn(
+          "caliber-pressable group relative flex w-full cursor-pointer items-center rounded-lg border text-left text-[0.8125rem]",
+          railCollapsed
+            ? "justify-center px-0 py-2"
+            : "justify-between px-2.5 py-[0.4375rem]",
+          isCurrent
+            ? "border-[var(--border-subtle)] bg-[var(--surface-raised)] font-medium text-[var(--ink-primary)] shadow-[var(--shadow-control)]"
+            : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/70 hover:text-[var(--ink-primary)]",
+        )}
+      >
+        <span className="flex min-w-0 items-center gap-2.5">
+          <Icon
+            aria-hidden="true"
+            className={cn(
+              "h-4 w-4 shrink-0 transition-colors duration-150",
+              isCurrent
+                ? "text-[var(--ink-primary)]"
+                : "text-[var(--ink-muted)] group-hover:text-[var(--ink-secondary)]",
+            )}
+          />
+          {!railCollapsed ? (
+            <span className="truncate">{item.label}</span>
+          ) : (
+            <span className="sr-only">{item.label}</span>
+          )}
+        </span>
+
+        {healthTone ? (
+          !railCollapsed ? (
+            <StatusDot tone={healthTone} />
+          ) : (
+            <StatusDot
+              tone={healthTone}
+              className="absolute right-1.5 bottom-1.5 h-1.5 w-1.5"
+            />
+          )
+        ) : !railCollapsed && badgeCount && badgeCount > 0 ? (
+          <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.6875rem] leading-none tabular-nums text-[var(--ink-muted)]">
+            {badgeCount}
+          </span>
+        ) : null}
+      </button>
+    </li>
+  );
+}
+
 export function AppShell() {
   const [active, setActive] = useState<NavSection>("monitor");
-  const [navQuery, setNavQuery] = useState<string | null>(null);
-  const clearNavQuery = useCallback(() => setNavQuery(null), []);
+  const [navRequest, setNavRequest] = useState<NavigationRequest>({
+    section: "monitor",
+    query: null,
+    nonce: 0,
+  });
+  const navNonceRef = useRef(0);
+  const clearNavQuery = useCallback(() => {
+    setNavRequest((prev) =>
+      prev.query === null ? prev : { ...prev, query: null },
+    );
+  }, []);
+
   const [bootstrap, setBootstrap] = useState<AppBootstrap | null>(null);
   const [bootError, setBootError] = useState<AppError | null>(null);
   const [loadingBoot, setLoadingBoot] = useState(true);
@@ -172,41 +302,50 @@ export function AppShell() {
   const railCollapsed = userRailCollapsed ?? isCompactViewport;
 
   const mainRef = useRef<HTMLElement | null>(null);
-  const systemScheme = useThemeSync(bootstrap?.config.theme ?? "dark");
+  const systemScheme = useThemeSync(bootstrap?.config.theme);
   const windowControls = useWindowControls();
 
-  const navigateTo = (next: NavSection) => {
-    if (next === active) return;
+  const navigateTo = useCallback(
+    (next: NavSection, query: string | null = null) => {
+      const nonce = ++navNonceRef.current;
+      setNavRequest({ section: next, query, nonce });
 
-    const prefersReducedMotion =
-      typeof window !== "undefined" &&
-      typeof window.matchMedia === "function" &&
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (next === active) return;
 
-    const doc = document as Document & {
-      startViewTransition?: (cb: () => void) => { finished: Promise<void> };
-    };
+      const prefersReducedMotion =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-    const routeFocus = () => {
-      if (mainRef.current) {
-        mainRef.current.scrollTop = 0;
-      }
-      const heading = mainRef.current?.querySelector<HTMLElement>("h1");
-      heading?.focus({ preventScroll: true });
-    };
+      const doc = document as Document & {
+        startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+      };
 
-    if (!prefersReducedMotion && typeof doc.startViewTransition === "function") {
-      const transition = doc.startViewTransition(() => {
-        flushSync(() => {
-          setActive(next);
+      const routeFocus = () => {
+        if (mainRef.current) {
+          mainRef.current.scrollTop = 0;
+        }
+        const heading = mainRef.current?.querySelector<HTMLElement>("h1");
+        heading?.focus({ preventScroll: true });
+      };
+
+      if (
+        !prefersReducedMotion &&
+        typeof doc.startViewTransition === "function"
+      ) {
+        const transition = doc.startViewTransition(() => {
+          flushSync(() => {
+            setActive(next);
+          });
         });
-      });
-      void transition.finished.finally(routeFocus);
-    } else {
-      setActive(next);
-      queueMicrotask(routeFocus);
-    }
-  };
+        void transition.finished.finally(routeFocus);
+      } else {
+        setActive(next);
+        queueMicrotask(routeFocus);
+      }
+    },
+    [active],
+  );
 
   useEffect(() => {
     if (
@@ -238,9 +377,9 @@ export function AppShell() {
   const loadAuditEntries = async () => {
     setLoadingAudit(true);
     setAuditError(null);
-    const result = await commands.listAuditEntries(100);
+    const result = await commands.listAuditEntries(AUDIT_ENTRY_LIMIT);
     if (result.status === "ok") {
-      setAuditEntries(result.data);
+      setAuditEntries(mergeAuditEntries(result.data, []));
     } else {
       setAuditError(result.error);
     }
@@ -253,7 +392,7 @@ export function AppShell() {
     const hydrate = async () => {
       const [bootResult, auditResult] = await Promise.all([
         commands.getAppBootstrap(),
-        commands.listAuditEntries(100),
+        commands.listAuditEntries(AUDIT_ENTRY_LIMIT),
       ]);
       if (cancelled) return;
 
@@ -266,7 +405,7 @@ export function AppShell() {
       setLoadingBoot(false);
 
       if (auditResult.status === "ok") {
-        setAuditEntries(auditResult.data);
+        setAuditEntries((prev) => mergeAuditEntries(prev, auditResult.data));
         setAuditError(null);
       } else {
         setAuditError(auditResult.error);
@@ -303,91 +442,46 @@ export function AppShell() {
       const item = NAV_ITEMS.find((entry) => entry.shortcut === event.key);
       if (item) {
         event.preventDefault();
-        setActive(item.id);
+        navigateTo(item.id);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [isCompactViewport]);
+  }, [isCompactViewport, navigateTo]);
 
-  useEffect(() => {
-    let activeListener = true;
-    const unlisteners: Array<() => void> = [];
+  useTauriEvent(events.moduleHealthEvent, (payload) => {
+    setBootstrap((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        modules: prev.modules.map((mod) =>
+          mod.id === payload.module ? { ...mod, health: payload.health } : mod,
+        ),
+      };
+    });
+  });
 
-    const subscribe = async () => {
-      try {
-        const unlistenHealth = await events.moduleHealthEvent.listen(
-          (event) => {
-            if (!activeListener) return;
-            setBootstrap((prev) => {
-              if (!prev) return prev;
-              return {
-                ...prev,
-                modules: prev.modules.map((mod) =>
-                  mod.id === event.payload.module
-                    ? { ...mod, health: event.payload.health }
-                    : mod,
-                ),
-              };
-            });
-          },
-        );
-        unlisteners.push(unlistenHealth);
+  useTauriEvent(events.auditLogUpdatedEvent, (payload) => {
+    setAuditEntries((prev) => mergeAuditEntries([payload.entry], prev));
+  });
 
-        const unlistenAudit = await events.auditLogUpdatedEvent.listen(
-          (event) => {
-            if (!activeListener) return;
-            setAuditEntries((prev) =>
-              [event.payload.entry, ...prev].slice(0, 100),
-            );
-          },
-        );
-        unlisteners.push(unlistenAudit);
+  useTauriEvent(events.configUpdatedEvent, (payload) => {
+    setBootstrap((prev) =>
+      prev ? { ...prev, config: payload.config } : prev,
+    );
+  });
 
-        const unlistenConfig = await events.configUpdatedEvent.listen(
-          (event) => {
-            if (!activeListener) return;
-            setBootstrap((prev) =>
-              prev ? { ...prev, config: event.payload.config } : prev,
-            );
-          },
-        );
-        unlisteners.push(unlistenConfig);
+  useTauriEvent(events.hotkeyStatusUpdatedEvent, (payload) => {
+    setBootstrap((prev) =>
+      prev ? { ...prev, hotkeyStatus: payload.status } : prev,
+    );
+  });
 
-        const unlistenHotkey = await events.hotkeyStatusUpdatedEvent.listen(
-          (event) => {
-            if (!activeListener) return;
-            setBootstrap((prev) =>
-              prev ? { ...prev, hotkeyStatus: event.payload.status } : prev,
-            );
-          },
-        );
-        unlisteners.push(unlistenHotkey);
-
-        const unlistenNavigate = await events.mainNavigateEvent.listen(
-          (event) => {
-            if (!activeListener) return;
-            const target = event.payload.section;
-            if (NAV_ITEMS.some((item) => item.id === target)) {
-              setActive(target);
-              setNavQuery(event.payload.query ?? null);
-            }
-          },
-        );
-        unlisteners.push(unlistenNavigate);
-      } catch (err) {
-        console.warn("Failed to subscribe to Caliber runtime events:", err);
-      }
-    };
-
-    void subscribe();
-    return () => {
-      activeListener = false;
-      for (const unlisten of unlisteners) {
-        unlisten();
-      }
-    };
-  }, []);
+  useTauriEvent(events.mainNavigateEvent, (payload) => {
+    if (NAV_ITEMS.some((item) => item.id === payload.section)) {
+      navigateTo(payload.section, payload.query ?? null);
+    }
+  });
 
   const handleToggleModule = async (module: ModuleId, enabled: boolean) => {
     setBusyModule(module);
@@ -407,7 +501,6 @@ export function AppShell() {
           ),
         };
       });
-      void loadAuditEntries();
     } else {
       setActionError(result.error);
     }
@@ -425,7 +518,6 @@ export function AppShell() {
       setBootstrap((prev) =>
         prev ? { ...prev, config: result.data } : prev,
       );
-      void loadAuditEntries();
     } else {
       setActionError(result.error);
     }
@@ -440,33 +532,38 @@ export function AppShell() {
     }
   };
 
-  const handleUpdatePaletteShortcut = async (shortcut: string) => {
+  const handleUpdatePaletteShortcut = async (
+    shortcut: string,
+  ): Promise<boolean> => {
     setSavingHotkey(true);
     setActionError(null);
-    const result = await commands.updatePaletteShortcut(shortcut);
-    if (result.status === "ok") {
-      setBootstrap((prev) =>
-        prev
-          ? {
-              ...prev,
-              hotkeyStatus: result.data,
-              config: {
-                ...prev.config,
-                paletteShortcut:
-                  result.data.state === "registered"
-                    ? result.data.shortcut
-                    : result.data.state === "disabled"
-                      ? ""
-                      : prev.config.paletteShortcut,
-              },
-            }
-          : prev,
-      );
-      void loadAuditEntries();
-    } else {
+    try {
+      const result = await commands.updatePaletteShortcut(shortcut);
+      if (result.status === "ok") {
+        setBootstrap((prev) =>
+          prev
+            ? {
+                ...prev,
+                hotkeyStatus: result.data,
+                config: {
+                  ...prev.config,
+                  paletteShortcut:
+                    result.data.state === "registered"
+                      ? result.data.shortcut
+                      : result.data.state === "disabled"
+                        ? ""
+                        : prev.config.paletteShortcut,
+                },
+              }
+            : prev,
+        );
+        return result.data.state !== "conflict";
+      }
       setActionError(result.error);
+      return false;
+    } finally {
+      setSavingHotkey(false);
     }
-    setSavingHotkey(false);
   };
 
   const findModule = (id: ModuleId): ModuleStatus =>
@@ -477,10 +574,14 @@ export function AppShell() {
       health: { state: "disabled" },
     };
 
-  const workbenchItems = NAV_ITEMS.filter((i) => i.group === "workbench");
-  const systemItems = NAV_ITEMS.filter((i) => i.group === "system");
   const enabledCount =
     bootstrap?.modules.filter((m) => m.enabled).length ?? 0;
+
+  const paletteShortcutBadge =
+    bootstrap?.hotkeyStatus.state === "registered" &&
+    bootstrap.hotkeyStatus.shortcut.trim()
+      ? bootstrap.hotkeyStatus.shortcut.trim()
+      : "Ctrl+K";
 
   return (
     <div className="flex h-full w-full flex-col bg-[var(--chassis)] text-[var(--ink-primary)]">
@@ -532,9 +633,7 @@ export function AppShell() {
             <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">Search commands, ports, power...</span>
           </span>
-          <Kbd className="shrink-0">
-            {bootstrap?.config.paletteShortcut?.trim() || "Ctrl+K"}
-          </Kbd>
+          <Kbd className="shrink-0">{paletteShortcutBadge}</Kbd>
         </button>
 
         {/* Right Controls: Mini Mode + Window Caption Controls */}
@@ -602,7 +701,7 @@ export function AppShell() {
         {/* Collapsible Navigation Rail */}
         <aside
           className={cn(
-            "flex shrink-0 flex-col justify-between transition-[width] duration-180 ease-[var(--ease-snappy)]",
+            "flex shrink-0 flex-col justify-between",
             railCollapsed ? "w-12" : "w-52",
           )}
         >
@@ -617,62 +716,19 @@ export function AppShell() {
                 </p>
               ) : null}
               <ul className="space-y-0.5">
-                {workbenchItems.map((item) => {
-                  const Icon = item.icon;
-                  const isCurrent = active === item.id;
+                {WORKBENCH_ITEMS.map((item) => {
                   const mod = isModuleSection(item.id)
                     ? bootstrap?.modules.find((m) => m.id === item.id)
                     : undefined;
-                  const tone = resolveHealthTone(mod);
-
                   return (
-                    <li key={item.id}>
-                      <button
-                        type="button"
-                        aria-current={isCurrent ? "page" : undefined}
-                        title={
-                          railCollapsed
-                            ? `${item.label} (Ctrl+${item.shortcut})`
-                            : `Ctrl+${item.shortcut}`
-                        }
-                        onClick={() => navigateTo(item.id)}
-                        className={cn(
-                          "caliber-pressable group relative flex w-full cursor-pointer items-center rounded-lg border text-left text-[0.8125rem]",
-                          railCollapsed
-                            ? "justify-center px-0 py-2"
-                            : "justify-between px-2.5 py-[0.4375rem]",
-                          isCurrent
-                            ? "border-[var(--border-subtle)] bg-[var(--surface-raised)] font-medium text-[var(--ink-primary)] shadow-[var(--shadow-control)]"
-                            : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/70 hover:text-[var(--ink-primary)]",
-                        )}
-                      >
-                        <span className="flex min-w-0 items-center gap-2.5">
-                          <Icon
-                            aria-hidden="true"
-                            className={cn(
-                              "h-4 w-4 shrink-0 transition-colors duration-150",
-                              isCurrent
-                                ? "text-[var(--ink-primary)]"
-                                : "text-[var(--ink-muted)] group-hover:text-[var(--ink-secondary)]",
-                            )}
-                          />
-                          {!railCollapsed ? (
-                            <span className="truncate">{item.label}</span>
-                          ) : (
-                            <span className="sr-only">{item.label}</span>
-                          )}
-                        </span>
-
-                        {!railCollapsed ? (
-                          <StatusDot tone={tone} />
-                        ) : (
-                          <StatusDot
-                            tone={tone}
-                            className="absolute right-1.5 bottom-1.5 h-1.5 w-1.5"
-                          />
-                        )}
-                      </button>
-                    </li>
+                    <SidebarNavItem
+                      key={item.id}
+                      item={item}
+                      isCurrent={active === item.id}
+                      railCollapsed={railCollapsed}
+                      healthTone={resolveHealthTone(mod)}
+                      onSelect={navigateTo}
+                    />
                   );
                 })}
               </ul>
@@ -690,59 +746,18 @@ export function AppShell() {
                 />
               )}
               <ul className="space-y-0.5">
-                {systemItems.map((item) => {
-                  const Icon = item.icon;
-                  const isCurrent = active === item.id;
-
-                  return (
-                    <li key={item.id}>
-                      <button
-                        type="button"
-                        aria-current={isCurrent ? "page" : undefined}
-                        title={
-                          railCollapsed
-                            ? `${item.label} (Ctrl+${item.shortcut})`
-                            : `Ctrl+${item.shortcut}`
-                        }
-                        onClick={() => navigateTo(item.id)}
-                        className={cn(
-                          "caliber-pressable group flex w-full cursor-pointer items-center rounded-lg border text-left text-[0.8125rem]",
-                          railCollapsed
-                            ? "justify-center px-0 py-2"
-                            : "justify-between px-2.5 py-[0.4375rem]",
-                          isCurrent
-                            ? "border-[var(--border-subtle)] bg-[var(--surface-raised)] font-medium text-[var(--ink-primary)] shadow-[var(--shadow-control)]"
-                            : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/70 hover:text-[var(--ink-primary)]",
-                        )}
-                      >
-                        <span className="flex min-w-0 items-center gap-2.5">
-                          <Icon
-                            aria-hidden="true"
-                            className={cn(
-                              "h-4 w-4 shrink-0 transition-colors duration-150",
-                              isCurrent
-                                ? "text-[var(--ink-primary)]"
-                                : "text-[var(--ink-muted)] group-hover:text-[var(--ink-secondary)]",
-                            )}
-                          />
-                          {!railCollapsed ? (
-                            <span className="truncate">{item.label}</span>
-                          ) : (
-                            <span className="sr-only">{item.label}</span>
-                          )}
-                        </span>
-
-                        {!railCollapsed &&
-                        item.id === "audit" &&
-                        auditEntries.length > 0 ? (
-                          <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.6875rem] leading-none tabular-nums text-[var(--ink-muted)]">
-                            {auditEntries.length}
-                          </span>
-                        ) : null}
-                      </button>
-                    </li>
-                  );
-                })}
+                {SYSTEM_ITEMS.map((item) => (
+                  <SidebarNavItem
+                    key={item.id}
+                    item={item}
+                    isCurrent={active === item.id}
+                    railCollapsed={railCollapsed}
+                    badgeCount={
+                      item.id === "audit" ? auditEntries.length : undefined
+                    }
+                    onSelect={navigateTo}
+                  />
+                ))}
               </ul>
             </div>
           </nav>
@@ -796,25 +811,11 @@ export function AppShell() {
               </div>
             ) : null}
 
-            {actionError ? (
-              <div
-                role="alert"
-                className="mb-5 flex items-center justify-between gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-danger)_32%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2.5 text-xs text-[var(--signal-danger)]"
-              >
-                <span className="min-w-0">
-                  {actionError.message}{" "}
-                  <code className="font-mono">({actionError.code})</code>
-                </span>
-                <button
-                  type="button"
-                  aria-label="Dismiss error"
-                  onClick={() => setActionError(null)}
-                  className="cursor-pointer rounded p-1 text-[var(--signal-danger)] hover:bg-[var(--surface)]/50"
-                >
-                  <X aria-hidden="true" className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            ) : null}
+            <ErrorBanner
+              error={actionError}
+              onDismiss={() => setActionError(null)}
+              className="mb-5"
+            />
 
             {loadingBoot ? (
               <ModuleStateView
@@ -844,7 +845,14 @@ export function AppShell() {
               <ProcessesView
                 status={findModule("processes")}
                 onEnable={() => void handleToggleModule("processes", true)}
-                initialQuery={navQuery}
+                initialQuery={
+                  navRequest.section === "processes" ? navRequest.query : null
+                }
+                initialQueryNonce={
+                  navRequest.section === "processes"
+                    ? navRequest.nonce
+                    : undefined
+                }
                 onConsumeInitialQuery={clearNavQuery}
               />
             ) : active === "hygiene" ? (
@@ -852,7 +860,14 @@ export function AppShell() {
                 status={findModule("hygiene")}
                 config={bootstrap.config.hygiene}
                 onEnable={() => void handleToggleModule("hygiene", true)}
-                initialQuery={navQuery}
+                initialQuery={
+                  navRequest.section === "hygiene" ? navRequest.query : null
+                }
+                initialQueryNonce={
+                  navRequest.section === "hygiene"
+                    ? navRequest.nonce
+                    : undefined
+                }
                 onConsumeInitialQuery={clearNavQuery}
               />
             ) : active === "audit" ? (
@@ -877,9 +892,7 @@ export function AppShell() {
                 onUpdateShellSettings={(theme, min) =>
                   void handleUpdateShellSettings(theme, min)
                 }
-                onUpdatePaletteShortcut={(shortcut) =>
-                  void handleUpdatePaletteShortcut(shortcut)
-                }
+                onUpdatePaletteShortcut={handleUpdatePaletteShortcut}
                 onToggleWindow={(label) => void handleToggleWindow(label)}
               />
             )}

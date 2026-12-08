@@ -164,4 +164,102 @@ describe("commandParser", () => {
       module: "hygiene",
     });
   });
+
+  it("dynamic queries with shorthand/unit rewrites always match at index 0 when modules are enabled", () => {
+    const cases: Array<{
+      query: string;
+      expectedAction: NonNullable<
+        ReturnType<typeof buildPaletteCommands>[number]["action"]
+      >;
+    }> = [
+      { query: ":8080", expectedAction: { type: "inspect_port", port: 8080 } },
+      {
+        query: "port :5173",
+        expectedAction: { type: "inspect_port", port: 5173 },
+      },
+      {
+        query: "kill :3000",
+        expectedAction: { type: "inspect_port", port: 3000 },
+      },
+      {
+        query: "port 00080",
+        expectedAction: { type: "inspect_port", port: 80 },
+      },
+      {
+        query: "awake 1.5h",
+        expectedAction: { type: "awake_start", durationMinutes: 90 },
+      },
+      {
+        query: "awake 60m",
+        expectedAction: { type: "awake_start", durationMinutes: 60 },
+      },
+      {
+        query: "awake 120m",
+        expectedAction: { type: "awake_start", durationMinutes: 120 },
+      },
+      {
+        query: "awake 2 hours",
+        expectedAction: { type: "awake_start", durationMinutes: 120 },
+      },
+      {
+        query: "awake 30 mins",
+        expectedAction: { type: "awake_start", durationMinutes: 30 },
+      },
+      {
+        query: "awake 45min",
+        expectedAction: { type: "awake_start", durationMinutes: 45 },
+      },
+    ];
+
+    for (const { query, expectedAction } of cases) {
+      const results = buildPaletteCommands(query, allEnabledCtx);
+      expect(results.length, `expected matches for "${query}"`).toBeGreaterThan(
+        0,
+      );
+      expect(results[0]?.action, `index 0 mismatch for "${query}"`).toEqual(
+        expectedAction,
+      );
+    }
+
+    const oneMinuteParsed = parseDynamicAwakeQuery("awake 1m");
+    expect(oneMinuteParsed).toEqual({
+      durationMinutes: 1,
+      label: "awake 1m",
+      description: "Keep Windows awake for 1m (1 minute)",
+    });
+
+    const oneMinuteMatches = buildPaletteCommands("awake 1m", allEnabledCtx);
+    expect(oneMinuteMatches[0]?.action).toEqual({
+      type: "awake_start",
+      durationMinutes: 1,
+    });
+    expect(oneMinuteMatches[0]?.description).toBe(
+      "Keep Windows awake for 1m (1 minute)",
+    );
+  });
+
+  it("disabled power fallback still surfaces enable action for awake off and power high", () => {
+    const disabledPowerCtx = {
+      powerEnabled: false,
+      processesEnabled: true,
+      hygieneEnabled: true,
+      powerSnapshot: null,
+    };
+
+    for (const query of [
+      "awake off",
+      "power high",
+      "power balanced",
+      "power saver",
+    ]) {
+      const results = buildPaletteCommands(query, disabledPowerCtx);
+      expect(results.length, `expected matches for "${query}"`).toBeGreaterThan(
+        0,
+      );
+      expect(results[0]?.action, `index 0 mismatch for "${query}"`).toEqual({
+        type: "enable_module",
+        module: "power",
+      });
+    }
+  });
 });

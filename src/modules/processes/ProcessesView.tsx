@@ -38,6 +38,7 @@ export interface ProcessesViewProps {
   status: ModuleStatus;
   onEnable: () => void;
   initialQuery?: string | null;
+  initialQueryNonce?: number;
   onConsumeInitialQuery?: () => void;
 }
 
@@ -58,6 +59,7 @@ export function ProcessesView({
   status,
   onEnable,
   initialQuery,
+  initialQueryNonce,
   onConsumeInitialQuery,
 }: ProcessesViewProps) {
   const isModuleActive =
@@ -67,31 +69,37 @@ export function ProcessesView({
 
   const [tab, setTab] = useState<ProcessesTab>("ports");
   const [query, setQuery] = useState("");
-  const [prevInitialQuery, setPrevInitialQuery] = useState<
-    string | null | undefined
-  >(null);
+  const [prevNav, setPrevNav] = useState<{
+    query: string | null;
+    nonce: number | undefined;
+  }>({ query: null, nonce: undefined });
   const [pendingTerminate, setPendingTerminate] =
     useState<TerminateTarget | null>(null);
 
   const state = useProcessesState(isModuleActive, pendingTerminate !== null);
 
-  if (initialQuery && initialQuery !== prevInitialQuery) {
-    setPrevInitialQuery(initialQuery);
-    if (initialQuery.startsWith("port:")) {
+  const normalizedInitialQuery = initialQuery ?? null;
+  if (
+    normalizedInitialQuery &&
+    (normalizedInitialQuery !== prevNav.query ||
+      initialQueryNonce !== prevNav.nonce)
+  ) {
+    setPrevNav({ query: normalizedInitialQuery, nonce: initialQueryNonce });
+    if (normalizedInitialQuery.startsWith("port:")) {
       setTab("ports");
-      setQuery(initialQuery.slice("port:".length));
+      setQuery(normalizedInitialQuery.slice("port:".length));
     } else {
-      setQuery(initialQuery);
+      setQuery(normalizedInitialQuery);
     }
-  } else if (!initialQuery && prevInitialQuery !== null) {
-    setPrevInitialQuery(null);
+  } else if (!normalizedInitialQuery && prevNav.query !== null) {
+    setPrevNav({ query: null, nonce: initialQueryNonce });
   }
 
   useEffect(() => {
-    if (initialQuery) {
+    if (normalizedInitialQuery) {
       onConsumeInitialQuery?.();
     }
-  }, [initialQuery, onConsumeInitialQuery]);
+  }, [normalizedInitialQuery, initialQueryNonce, onConsumeInitialQuery]);
 
   const badge = resolveTone(status);
 

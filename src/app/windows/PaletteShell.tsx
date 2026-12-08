@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   AlertCircle,
   AppWindow,
@@ -18,8 +19,10 @@ import {
   events,
   type AppConfig,
   type AppError,
+  type HotkeyStatus,
   type PowerSnapshot,
 } from "@/shared/ipc";
+import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { cn } from "@/shared/ui/cn";
 import { Kbd } from "@/shared/ui/Kbd";
@@ -50,114 +53,188 @@ function iconFor(kind: PaletteIconKind) {
   }
 }
 
+function findFirstSelectableIndex(items: readonly PaletteCommandItem[]): number {
+  return items.findIndex((item) => !item.disabled);
+}
+
+function findNextSelectableIndex(
+  items: readonly PaletteCommandItem[],
+  current: number,
+  step: 1 | -1,
+): number {
+  const len = items.length;
+  if (len === 0) return -1;
+  const start = current >= 0 && current < len ? current : step === 1 ? -1 : 0;
+  for (let offset = 1; offset <= len; offset++) {
+    const idx = (start + step * offset + len * 2) % len;
+    if (!items[idx]?.disabled) {
+      return idx;
+    }
+  }
+  return -1;
+}
+
 export function PaletteShell() {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [config, setConfig] = useState<AppConfig | null>(null);
+  const [hotkeyStatus, setHotkeyStatus] = useState<HotkeyStatus | null>(null);
   const [powerSnapshot, setPowerSnapshot] = useState<PowerSnapshot | null>(
     null,
   );
   const [executing, setExecuting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<AppError | null>(null);
+
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const optionRefs = useRef<Map<string, HTMLLIElement>>(new Map());
+  const mountedRef = useRef(true);
+  const hydratedRef = useRef(false);
+  const hydratingRef = useRef(false);
+  const hydrateSeqRef = useRef(0);
 
-  useThemeSync(config?.theme ?? "dark");
+  useThemeSync(config?.theme);
 
-  const reloadPaletteContext = async () => {
-    const boot = await commands.getAppBootstrap();
-    if (boot.status === "ok") {
+  const focusInput = useCallback(() => {
+    queueMicrotask(() => {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+    });
+  }, []);
+
+  const hydrate = useCallback(async () => {
+    hydratingRef.current = true;
+    const seq = ++hydrateSeqRef.current;
+    try {
+      const boot = await commands.getAppBootstrap();
+      if (
+        !mountedRef.current ||
+        seq !== hydrateSeqRef.current ||
+        boot.status !== "ok"
+      ) {
+        return;
+      }
+      hydratedRef.current = true;
       setConfig(boot.data.config);
+      setHotkeyStatus(boot.data.hotkeyStatus);
       if (boot.data.config.modules.power) {
         const power = await commands.getPowerState();
-        if (power.status === "ok") {
+        if (
+          mountedRef.current &&
+          seq === hydrateSeqRef.current &&
+          power.status === "ok"
+        ) {
           setPowerSnapshot(power.data);
         }
       } else {
         setPowerSnapshot(null);
       }
+    } finally {
+      if (seq === hydrateSeqRef.current) {
+        hydratingRef.current = false;
+      }
     }
-  };
+  }, []);
+
+  useTauriEvent(events.paletteOpenedEvent, () => {
+    setQuery("");
+    setSelectedIndex(0);
+    setError(null);
+    setFeedback(null);
+    void hydrate();
+    focusInput();
+  });
+
+  useTauriEvent(events.configUpdatedEvent, (payload) => {
+    setConfig(payload.config);
+  });
+
+  useTauriEvent(events.powerStateEvent, (payload) => {
+    setPowerSnapshot(payload.snapshot);
+  });
+
+  useTauriEvent(events.hotkeyStatusUpdatedEvent, (payload) => {
+    setHotkeyStatus(payload.status);
+  });
 
   useEffect(() => {
+    mountedRef.current = true;
     document.title = "Caliber Command Palette";
     document.documentElement.classList.add("window-transparent");
     document.body.classList.add("window-transparent");
 
-    let active = true;
-    const unlisteners: Array<() => void> = [];
+    let effectActive = true;
 
-    const hydrate = async () => {
-      const boot = await commands.getAppBootstrap();
-      if (!active || boot.status !== "ok") return;
-      setConfig(boot.data.config);
-      if (boot.data.config.modules.power) {
-        const power = await commands.getPowerState();
-        if (active && power.status === "ok") {
-          setPowerSnapshot(power.data);
-        }
-      } else {
-        setPowerSnapshot(null);
-      }
+    const onWindowFocus = () => {
+      if (!effectActive || hydratedRef.current || hydratingRef.current) return;
+      void hydrate();
+      focusInput();
     };
-    void hydrate();
+    window.addEventListener("focus", onWindowFocus, { once: true });
 
-    const subscribe = async () => {
-      try {
-        const uOpened = await events.paletteOpenedEvent.listen(() => {
-          if (!active) return;
-          setQuery("");
-          setSelectedIndex(0);
-          setError(null);
-          setFeedback(null);
-          void hydrate();
-          queueMicrotask(() => {
-            inputRef.current?.focus();
-            inputRef.current?.select();
-          });
+    if ("__TAURI_INTERNALS__" in window) {
+      void getCurrentWindow()
+        .isVisible()
+        .then((visible) => {
+          if (
+            effectActive &&
+            visible &&
+            !hydratedRef.current &&
+            !hydratingRef.current
+          ) {
+            void hydrate();
+            focusInput();
+          }
+        })
+        .catch((err: unknown) => {
+          console.warn("Failed to check Palette visibility:", err);
         });
-        unlisteners.push(uOpened);
-
-        const uConfig = await events.configUpdatedEvent.listen((evt) => {
-          if (!active) return;
-          setConfig(evt.payload.config);
-        });
-        unlisteners.push(uConfig);
-
-        const uPower = await events.powerStateEvent.listen((evt) => {
-          if (!active) return;
-          setPowerSnapshot(evt.payload.snapshot);
-        });
-        unlisteners.push(uPower);
-      } catch (err) {
-        console.warn("Failed to subscribe to Palette runtime events:", err);
-      }
-    };
-
-    void subscribe();
+    }
 
     return () => {
-      active = false;
-      for (const unlisten of unlisteners) {
-        unlisten();
-      }
-      document.documentElement.classList.remove("window-transparent");
-      document.body.classList.remove("window-transparent");
+      effectActive = false;
+      mountedRef.current = false;
+      window.removeEventListener("focus", onWindowFocus);
     };
-  }, []);
+  }, [hydrate, focusInput]);
 
   const powerEnabled = config?.modules.power ?? true;
   const processesEnabled = config?.modules.processes ?? true;
   const hygieneEnabled = config?.modules.hygiene ?? true;
-  const filtered = buildPaletteCommands(query, {
-    powerEnabled,
-    processesEnabled,
-    hygieneEnabled,
-    powerSnapshot,
-  });
 
-  const clampedIndex =
-    filtered.length === 0 ? 0 : Math.min(selectedIndex, filtered.length - 1);
+  const filtered = useMemo(
+    () =>
+      buildPaletteCommands(query, {
+        powerEnabled,
+        processesEnabled,
+        hygieneEnabled,
+        powerSnapshot,
+      }),
+    [query, powerEnabled, processesEnabled, hygieneEnabled, powerSnapshot],
+  );
+
+  const activeIndex = (() => {
+    if (filtered.length === 0) return -1;
+    if (
+      selectedIndex >= 0 &&
+      selectedIndex < filtered.length &&
+      !filtered[selectedIndex]?.disabled
+    ) {
+      return selectedIndex;
+    }
+    return findFirstSelectableIndex(filtered);
+  })();
+
+  const activeItem = activeIndex >= 0 ? filtered[activeIndex] : undefined;
+  const activeOptionId = activeItem
+    ? `palette-option-${activeItem.id}`
+    : undefined;
+
+  useEffect(() => {
+    if (!activeItem) return;
+    const el = optionRefs.current.get(activeItem.id);
+    el?.scrollIntoView?.({ block: "nearest" });
+  }, [activeItem]);
 
   const runItem = async (item: PaletteCommandItem | undefined) => {
     if (!item || item.disabled || !item.action || executing) return;
@@ -254,7 +331,7 @@ export function PaletteShell() {
           setError(res.error);
           return;
         }
-        await reloadPaletteContext();
+        await hydrate();
         setFeedback(`${res.data.name} module enabled.`);
       } else if (action.type === "toggle_window") {
         const res = await commands.toggleWindow(action.label);
@@ -284,7 +361,7 @@ export function PaletteShell() {
       }
 
       if (hideAfter) {
-        await commands.toggleWindow("palette");
+        await commands.hideWindow("palette");
       }
     } finally {
       setExecuting(false);
@@ -294,36 +371,41 @@ export function PaletteShell() {
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "Escape") {
       event.preventDefault();
-      void commands.toggleWindow("palette");
+      void commands.hideWindow("palette");
       return;
     }
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      if (filtered.length > 0) {
-        setSelectedIndex((prev) => (prev + 1) % filtered.length);
+      const next = findNextSelectableIndex(filtered, activeIndex, 1);
+      if (next !== -1) {
+        setSelectedIndex(next);
       }
       return;
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
-      if (filtered.length > 0) {
-        setSelectedIndex(
-          (prev) => (prev - 1 + filtered.length) % filtered.length,
-        );
+      const next = findNextSelectableIndex(filtered, activeIndex, -1);
+      if (next !== -1) {
+        setSelectedIndex(next);
       }
       return;
     }
     if (event.key === "Enter") {
       event.preventDefault();
-      void runItem(filtered[clampedIndex]);
+      if (activeItem) {
+        void runItem(activeItem);
+      }
     }
   };
 
-  const shortcutLabel = config?.paletteShortcut?.trim() || "Ctrl+K";
+  const shortcutLabel =
+    hotkeyStatus?.state === "registered" && hotkeyStatus.shortcut.trim()
+      ? hotkeyStatus.shortcut.trim()
+      : "Ctrl+K";
 
   return (
     <div className="h-full w-full p-1.5" onKeyDown={handleKeyDown}>
-      <main className="caliber-squircle flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_96%,transparent)] shadow-[var(--shadow-overlay)] backdrop-blur-xl">
+      <main className="caliber-squircle flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_96%,transparent)] shadow-[var(--shadow-overlay)]">
         {/* Search Input Row */}
         <div className="flex h-13 shrink-0 items-center gap-3 border-b border-[var(--border-subtle)] px-4">
           <Search
@@ -337,6 +419,14 @@ export function PaletteShell() {
             ref={inputRef}
             id="palette-input"
             type="text"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={filtered.length > 0}
+            aria-controls={
+              filtered.length > 0 ? "palette-listbox" : undefined
+            }
+            aria-activedescendant={activeOptionId}
+            autoComplete="off"
             autoFocus
             value={query}
             onChange={(event) => {
@@ -350,7 +440,7 @@ export function PaletteShell() {
           <button
             type="button"
             aria-label="Close Command Palette"
-            onClick={() => void commands.toggleWindow("palette")}
+            onClick={() => void commands.hideWindow("palette")}
             className="caliber-pressable flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <X aria-hidden="true" className="h-3.5 w-3.5" />
@@ -364,9 +454,13 @@ export function PaletteShell() {
             className="flex items-center justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-danger)_30%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2 text-xs text-[var(--signal-danger)]"
           >
             <span className="flex min-w-0 items-center gap-2">
-              <AlertCircle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              <AlertCircle
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0"
+              />
               <span className="truncate">
-                {error.message} <code className="font-mono">({error.code})</code>
+                {error.message}{" "}
+                <code className="font-mono">({error.code})</code>
               </span>
             </span>
             <button
@@ -410,54 +504,79 @@ export function PaletteShell() {
               </p>
             </div>
           ) : (
-            <ul role="listbox" aria-label="Commands" className="space-y-0.5">
+            <ul
+              id="palette-listbox"
+              role="listbox"
+              aria-label="Commands"
+              className="space-y-0.5"
+            >
               {filtered.map((item, index) => {
                 const Icon = iconFor(item.icon);
-                const isSelected = index === clampedIndex;
+                const isSelected = index === activeIndex;
+                const isItemDisabled = Boolean(item.disabled) || executing;
                 return (
-                  <li key={item.id} role="option" aria-selected={isSelected}>
-                    <button
-                      type="button"
-                      disabled={item.disabled || executing}
-                      onMouseEnter={() => setSelectedIndex(index)}
-                      onClick={() => void runItem(item)}
-                      className={cn(
-                        "flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors duration-100",
-                        item.disabled
-                          ? "cursor-default opacity-60"
-                          : "cursor-pointer",
-                        isSelected
-                          ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
-                          : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/60",
-                      )}
-                    >
-                      <span className="flex min-w-0 items-center gap-3">
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-raised)] text-[var(--ink-secondary)]">
-                          <Icon aria-hidden="true" className="h-3.5 w-3.5" />
+                  <li
+                    key={item.id}
+                    id={`palette-option-${item.id}`}
+                    ref={(node) => {
+                      if (node) {
+                        optionRefs.current.set(item.id, node);
+                      } else {
+                        optionRefs.current.delete(item.id);
+                      }
+                    }}
+                    role="option"
+                    aria-selected={isSelected}
+                    aria-disabled={isItemDisabled || undefined}
+                    onMouseEnter={() => {
+                      if (!item.disabled) {
+                        setSelectedIndex(index);
+                      }
+                    }}
+                    onMouseDown={(event) => {
+                      event.preventDefault();
+                    }}
+                    onClick={() => {
+                      if (!isItemDisabled) {
+                        void runItem(item);
+                      }
+                    }}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors duration-100 select-none",
+                      isItemDisabled
+                        ? "cursor-default opacity-60"
+                        : "cursor-pointer",
+                      isSelected
+                        ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+                        : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/60",
+                    )}
+                  >
+                    <span className="flex min-w-0 items-center gap-3">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-raised)] text-[var(--ink-secondary)]">
+                        <Icon aria-hidden="true" className="h-3.5 w-3.5" />
+                      </span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                          {item.label}
                         </span>
-                        <span className="min-w-0">
-                          <span className="block truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
-                            {item.label}
-                          </span>
-                          <span className="block truncate text-xs text-[var(--ink-muted)]">
-                            {item.description}
-                          </span>
+                        <span className="block truncate text-xs text-[var(--ink-muted)]">
+                          {item.description}
                         </span>
                       </span>
+                    </span>
 
-                      <span className="flex shrink-0 items-center gap-2">
-                        {item.badge ? (
-                          <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[var(--ink-muted)]">
-                            {item.badge}
-                          </span>
-                        ) : isSelected && !item.disabled ? (
-                          <CornerDownLeft
-                            aria-hidden="true"
-                            className="h-3.5 w-3.5 text-[var(--ink-muted)]"
-                          />
-                        ) : null}
-                      </span>
-                    </button>
+                    <span className="flex shrink-0 items-center gap-2">
+                      {item.badge ? (
+                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[var(--ink-muted)]">
+                          {item.badge}
+                        </span>
+                      ) : isSelected && !item.disabled ? (
+                        <CornerDownLeft
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 text-[var(--ink-muted)]"
+                        />
+                      ) : null}
+                    </span>
                   </li>
                 );
               })}

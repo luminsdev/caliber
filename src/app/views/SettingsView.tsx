@@ -34,7 +34,7 @@ export interface SettingsViewProps {
   savingHotkey: boolean;
   onToggleModule: (module: ModuleId, enabled: boolean) => void;
   onUpdateShellSettings: (theme: ThemeMode, startMinimized: boolean) => void;
-  onUpdatePaletteShortcut: (shortcut: string) => void;
+  onUpdatePaletteShortcut: (shortcut: string) => Promise<boolean>;
   onToggleWindow: (label: WindowLabel) => void;
 }
 
@@ -69,16 +69,16 @@ const MODULE_META: Record<
 };
 
 function resolveHealth(mod: ModuleStatus): { tone: HealthTone; label: string } {
+  if (mod.health.state === "error") {
+    return { tone: "error", label: `Error (${mod.health.code})` };
+  }
   if (!mod.enabled || mod.health.state === "disabled") {
     return { tone: "disabled", label: "Disabled · Zero Cost" };
   }
   if (mod.health.state === "running") {
     return { tone: "running", label: "Running" };
   }
-  if (mod.health.state === "degraded") {
-    return { tone: "degraded", label: "Degraded" };
-  }
-  return { tone: "error", label: `Error (${mod.health.code})` };
+  return { tone: "degraded", label: "Degraded" };
 }
 
 export function SettingsView({
@@ -113,10 +113,16 @@ export function SettingsView({
     return { tone: "disabled", label: "Disabled" };
   })();
 
+  const applyShortcut = async (nextShortcut: string) => {
+    const saved = await onUpdatePaletteShortcut(nextShortcut);
+    if (saved) {
+      setShortcutOverride(null);
+    }
+  };
+
   const handleShortcutSubmit = (event: React.FormEvent) => {
     event.preventDefault();
-    setShortcutOverride(null);
-    onUpdatePaletteShortcut(shortcutDraft.trim());
+    void applyShortcut(shortcutDraft.trim());
   };
 
   return (
@@ -351,8 +357,7 @@ export function SettingsView({
                       type="button"
                       disabled={savingHotkey}
                       onClick={() => {
-                        setShortcutOverride(null);
-                        onUpdatePaletteShortcut(preset);
+                        void applyShortcut(preset);
                       }}
                       className={
                         isCurrent
@@ -368,8 +373,7 @@ export function SettingsView({
                   type="button"
                   disabled={savingHotkey || !config.paletteShortcut}
                   onClick={() => {
-                    setShortcutOverride(null);
-                    onUpdatePaletteShortcut("");
+                    void applyShortcut("");
                   }}
                   className="cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-[0.6875rem] text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45"
                 >

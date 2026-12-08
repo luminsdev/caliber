@@ -39,6 +39,7 @@ export interface PaletteCommandItem {
   icon: PaletteIconKind;
   badge?: string;
   disabled?: boolean;
+  priorityMatch?: boolean;
   action?: PaletteAction;
 }
 
@@ -104,10 +105,12 @@ export function parseDynamicAwakeQuery(
       ? `${rawMinutes / 60}h`
       : `${rawMinutes}m`;
 
+  const minuteWord = rawMinutes === 1 ? "minute" : "minutes";
+
   return {
     durationMinutes: rawMinutes,
     label: `awake ${pretty}`,
-    description: `Keep Windows awake for ${pretty} (${rawMinutes} minutes)`,
+    description: `Keep Windows awake for ${pretty} (${rawMinutes} ${minuteWord})`,
   };
 }
 
@@ -166,10 +169,11 @@ export function buildPaletteCommands(
       label: "Enable Power module",
       description:
         "Power is currently disabled (Zero Cost). Enable to use Keep Awake, Power Plans, and Smart Idle.",
-      keywords: `power awake idle enable start ${dynAwake ? normalized : ""}`,
+      keywords: `power awake idle enable start off stop plan high balanced saver ultimate ${dynAwake ? normalized : ""}`,
       group: "Power",
       icon: "power",
       badge: "Disabled",
+      priorityMatch: Boolean(dynAwake),
       action: { type: "enable_module", module: "power" },
     });
   } else {
@@ -182,10 +186,11 @@ export function buildPaletteCommands(
         id: `awake-dynamic-${dynamicAwake.durationMinutes ?? "indefinite"}`,
         label: dynamicAwake.label,
         description: dynamicAwake.description,
-        keywords: `awake keep sleep ${dynamicAwake.label}`,
+        keywords: `awake keep sleep ${dynamicAwake.label} ${normalized}`,
         group: "Power",
         icon: "awake",
         badge: "Run",
+        priorityMatch: true,
         action: {
           type: "awake_start",
           durationMinutes: dynamicAwake.durationMinutes,
@@ -296,6 +301,7 @@ export function buildPaletteCommands(
       group: "Processes",
       icon: "processes",
       badge: "Disabled",
+      priorityMatch: Boolean(dynPort),
       action: { type: "enable_module", module: "processes" },
     });
   } else {
@@ -305,10 +311,11 @@ export function buildPaletteCommands(
         id: `port-dynamic-${dynamicPort.port}`,
         label: dynamicPort.label,
         description: dynamicPort.description,
-        keywords: `port kill process tcp udp ${dynamicPort.port}`,
+        keywords: `port kill process tcp udp ${dynamicPort.port} ${normalized}`,
         group: "Processes",
         icon: "processes",
         badge: "Inspect",
+        priorityMatch: true,
         action: { type: "inspect_port", port: dynamicPort.port },
       });
     }
@@ -338,6 +345,7 @@ export function buildPaletteCommands(
       group: "Hygiene",
       icon: "hygiene",
       badge: "Disabled",
+      priorityMatch: Boolean(dynClean),
       action: { type: "enable_module", module: "hygiene" },
     });
   } else {
@@ -347,10 +355,11 @@ export function buildPaletteCommands(
         id: `clean-dynamic-${dynamicClean.targetId ?? "all"}`,
         label: dynamicClean.label,
         description: dynamicClean.description,
-        keywords: `clean cache hygiene dry run ${dynamicClean.label}`,
+        keywords: `clean cache hygiene dry run ${dynamicClean.label} ${normalized}`,
         group: "Hygiene",
         icon: "hygiene",
         badge: "Dry Run",
+        priorityMatch: true,
         action: {
           type: "clean_preview",
           targetId: dynamicClean.targetId,
@@ -530,6 +539,7 @@ export function buildPaletteCommands(
       if (!matchesAll) return null;
 
       let score = 0;
+      if (item.priorityMatch) score += 200;
       if (labelLower === normalized) score += 100;
       else if (labelLower.startsWith(normalized)) score += 60;
       else if (labelLower.includes(normalized)) score += 30;

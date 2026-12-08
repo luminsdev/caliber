@@ -29,6 +29,7 @@ export interface HygieneViewProps {
   config: HygieneConfig;
   onEnable: () => void;
   initialQuery?: string | null;
+  initialQueryNonce?: number;
   onConsumeInitialQuery?: () => void;
 }
 
@@ -50,6 +51,7 @@ export function HygieneView({
   config,
   onEnable,
   initialQuery,
+  initialQueryNonce,
   onConsumeInitialQuery,
 }: HygieneViewProps) {
   const isModuleActive =
@@ -59,36 +61,43 @@ export function HygieneView({
 
   const state = useHygieneState(isModuleActive);
   const [tab, setTab] = useState<HygieneTab>("caches");
-  const [prevInitialQuery, setPrevInitialQuery] = useState<
-    string | null | undefined
-  >(null);
+  const [prevNav, setPrevNav] = useState<{
+    query: string | null;
+    nonce: number | undefined;
+  }>({ query: null, nonce: undefined });
   const [pendingClean, setPendingClean] = useState<CleanConfirmSummary | null>(
     null,
   );
 
-  if (initialQuery && initialQuery !== prevInitialQuery) {
-    setPrevInitialQuery(initialQuery);
-    if (initialQuery === "startup") {
+  const normalizedInitialQuery = initialQuery ?? null;
+  if (
+    normalizedInitialQuery &&
+    (normalizedInitialQuery !== prevNav.query ||
+      initialQueryNonce !== prevNav.nonce)
+  ) {
+    setPrevNav({ query: normalizedInitialQuery, nonce: initialQueryNonce });
+    if (normalizedInitialQuery === "startup") {
       setTab("startup");
-    } else if (initialQuery.startsWith("clean:")) {
+    } else if (normalizedInitialQuery.startsWith("clean:")) {
       setTab("caches");
     }
-  } else if (!initialQuery && prevInitialQuery !== null) {
-    setPrevInitialQuery(null);
+  } else if (!normalizedInitialQuery && prevNav.query !== null) {
+    setPrevNav({ query: null, nonce: initialQueryNonce });
   }
 
   const { runDryRunScan } = state;
 
   useEffect(() => {
-    if (!initialQuery) return;
-    if (isModuleActive && initialQuery.startsWith("clean:")) {
-      const target = initialQuery.slice("clean:".length);
+    if (!normalizedInitialQuery) return;
+    if (isModuleActive && normalizedInitialQuery.startsWith("clean:")) {
+      const target = normalizedInitialQuery.slice("clean:".length);
       const targetIds = target && target !== "all" ? [target] : null;
       void runDryRunScan(targetIds, config.projectScanRoots.length > 0);
     }
     onConsumeInitialQuery?.();
   }, [
-    initialQuery,
+    normalizedInitialQuery,
+    initialQueryNonce,
     isModuleActive,
     runDryRunScan,
     config.projectScanRoots.length,

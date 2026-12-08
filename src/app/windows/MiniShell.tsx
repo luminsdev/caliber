@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { commands, events, type ThemeMode } from "@/shared/ipc";
+import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { StatusDot } from "@/shared/ui/StatusDot";
 
@@ -12,8 +13,12 @@ const METRIC_SLOTS = [
 ] as const;
 
 export function MiniShell() {
-  const [theme, setTheme] = useState<ThemeMode>("dark");
+  const [theme, setTheme] = useState<ThemeMode | null>(null);
   useThemeSync(theme);
+
+  useTauriEvent(events.configUpdatedEvent, (payload) => {
+    setTheme(payload.config.theme);
+  });
 
   useEffect(() => {
     document.title = "Caliber Mini";
@@ -29,42 +34,20 @@ export function MiniShell() {
     };
     void hydrate();
 
-    let unlisten: (() => void) | null = null;
-    const subscribe = async () => {
-      try {
-        const stop = await events.configUpdatedEvent.listen((evt) => {
-          if (active) {
-            setTheme(evt.payload.config.theme);
-          }
-        });
-        if (!active) {
-          stop();
-        } else {
-          unlisten = stop;
-        }
-      } catch (err) {
-        console.warn("Failed to subscribe to Mini theme sync:", err);
-      }
-    };
-    void subscribe();
-
     return () => {
       active = false;
-      unlisten?.();
-      document.documentElement.classList.remove("window-transparent");
-      document.body.classList.remove("window-transparent");
     };
   }, []);
 
   const handleHide = () => {
-    void commands.toggleWindow("mini");
+    void commands.hideWindow("mini");
   };
 
   return (
     <div className="h-full w-full p-1">
       <main
         data-tauri-drag-region
-        className="mini-drag-region caliber-squircle group flex h-full w-full items-center justify-between gap-3 rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_90%,transparent)] px-3.5 text-[var(--ink-primary)] shadow-[inset_0_1px_0_var(--specular-top)] backdrop-blur-xl"
+        className="mini-drag-region caliber-squircle group flex h-full w-full items-center justify-between gap-3 rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_90%,transparent)] px-3.5 text-[var(--ink-primary)] shadow-[inset_0_1px_0_var(--specular-top)]"
       >
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex shrink-0 items-center gap-2">

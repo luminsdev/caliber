@@ -1,6 +1,12 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppBootstrap, AuditEntry } from "@/shared/ipc";
+import type {
+  AppBootstrap,
+  AuditEntry,
+  AuditLogUpdatedEvent,
+  MainNavigateEvent,
+  ProcessesSnapshot,
+} from "@/shared/ipc";
 
 const mockCommands = vi.hoisted(() => ({
   getAppBootstrap: vi.fn(),
@@ -9,6 +15,7 @@ const mockCommands = vi.hoisted(() => ({
   updatePaletteShortcut: vi.fn(),
   listAuditEntries: vi.fn(),
   toggleWindow: vi.fn(),
+  getProcessesSnapshot: vi.fn(),
 }));
 
 const mockEvents = vi.hoisted(() => ({
@@ -88,9 +95,64 @@ const baseBootstrap: AppBootstrap = {
   hotkeyStatus: { state: "registered", shortcut: "Alt+Space" },
 };
 
+const sampleProcessesSnapshot: ProcessesSnapshot = {
+  processes: [
+    {
+      pid: 3120,
+      parentPid: null,
+      name: "node.exe",
+      exePath: "C:\\Program Files\\nodejs\\node.exe",
+      commandLine: "node dev-server.js",
+      creationTime: "133800000000000002",
+      cpuTenths: 145,
+      memoryKb: 102400,
+      priority: "normal",
+      protected: false,
+      protectedReason: null,
+      accessLimited: false,
+      listeningPorts: [3000],
+    },
+  ],
+  ports: [
+    {
+      protocol: "tcp",
+      localAddr: "127.0.0.1",
+      localPort: 3000,
+      state: "LISTEN",
+      pid: 3120,
+      processName: "node.exe",
+      exePath: "C:\\Program Files\\nodejs\\node.exe",
+      creationTime: "133800000000000002",
+      protected: false,
+      protectedReason: null,
+      accessLimited: false,
+    },
+    {
+      protocol: "tcp",
+      localAddr: "0.0.0.0",
+      localPort: 445,
+      state: "LISTEN",
+      pid: 4,
+      processName: "System",
+      exePath: null,
+      creationTime: null,
+      protected: true,
+      protectedReason: "Core Windows kernel process",
+      accessLimited: true,
+    },
+  ],
+  accessLimitedCount: 1,
+  capturedAt: "2026-12-07T14:00:00Z",
+};
+
 describe("AppShell", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockEvents.moduleHealthEvent.listen.mockResolvedValue(() => {});
+    mockEvents.auditLogUpdatedEvent.listen.mockResolvedValue(() => {});
+    mockEvents.configUpdatedEvent.listen.mockResolvedValue(() => {});
+    mockEvents.hotkeyStatusUpdatedEvent.listen.mockResolvedValue(() => {});
+    mockEvents.mainNavigateEvent.listen.mockResolvedValue(() => {});
     mockCommands.getAppBootstrap.mockResolvedValue({
       status: "ok",
       data: baseBootstrap,
@@ -98,6 +160,10 @@ describe("AppShell", () => {
     mockCommands.listAuditEntries.mockResolvedValue({
       status: "ok",
       data: [] satisfies AuditEntry[],
+    });
+    mockCommands.getProcessesSnapshot.mockResolvedValue({
+      status: "ok",
+      data: sampleProcessesSnapshot,
     });
   });
 
@@ -227,5 +293,223 @@ describe("AppShell", () => {
         "Ctrl+Alt+Space",
       );
     });
+  });
+
+  it("deduplicates audit entries when auditLogUpdatedEvent races with initial load", async () => {
+    let emitAudit:
+      | ((event: { payload: AuditLogUpdatedEvent }) => void)
+      | undefined;
+    mockEvents.auditLogUpdatedEvent.listen.mockImplementation((cb) => {
+      emitAudit = cb;
+      return Promise.resolve(() => {});
+    });
+
+    let resolveInitialAudit!: (value: {
+      status: "ok";
+      data: AuditEntry[];
+    }) => void;
+    mockCommands.listAuditEntries.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInitialAudit = resolve;
+        }),
+    );
+
+    const makeEntry = (id: string, action: string): AuditEntry => ({
+      id,
+      timestamp: `2026-12-08T12:00:0${id}Z`,
+      module: "shell",
+      action,
+      target: `target-${id}`,
+      dryRun: false,
+      outcome: "success",
+      undoHint: null,
+      errorCode: null,
+    });
+
+    const entry1 = makeEntry("1", "action.initial.older");
+    const entry2 = makeEntry("2", "action.raced.overlap");
+    const entry3 = makeEntry("3", "action.live.before.load");
+    const entry4 = makeEntry("4", "action.live.after.load");
+
+    render(<AppShell />);
+
+    await waitFor(() => {
+      expect(emitAudit).toBeDefined();
+    });
+
+    // Live events arrive before initial listAuditEntries resolves.
+    act(() => {
+      emitAudit?.({ payload: { entry: entry2 } });
+      emitAudit?.({ payload: { entry: entry3 } });
+    });
+
+    // Initial load resolves with overlapping entry2 and older entry1.
+    await act(async () => {
+      resolveInitialAudit({ status: "ok", data: [entry2, entry1] });
+      await Promise.resolve();
+    });
+
+    // Duplicate live event for entry2 + fresh live event for entry4 after initial load.
+    act(() => {
+      emitAudit?.({ payload: { entry: entry2 } });
+      emitAudit?.({ payload: { entry: entry4 } });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Audit Log/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("action.live.after.load")).toBeInTheDocument();
+    });
+
+    expect(screen.getAllByText("action.raced.overlap")).toHaveLength(1);
+    expect(screen.getAllByText("action.live.before.load")).toHaveLength(1);
+    expect(screen.getAllByText("action.initial.older")).toHaveLength(1);
+    expect(screen.getAllByText("action.live.after.load")).toHaveLength(1);
+  });
+
+  it("routes mainNavigateEvent (including same-section deep-links) and Ctrl+1..6 through navigateTo with fresh nonce", async () => {
+    let emitNavigate:
+      | ((event: { payload: MainNavigateEvent }) => void)
+      | undefined;
+    mockEvents.mainNavigateEvent.listen.mockImplementation((cb) => {
+      emitNavigate = cb;
+      return Promise.resolve(() => {});
+    });
+
+    render(<AppShell />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+      expect(emitNavigate).toBeDefined();
+    });
+
+    // First deep-link navigates to Processes and filters to port 3000.
+    act(() => {
+      emitNavigate?.({
+        payload: { section: "processes", query: "port:3000" },
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Processes & Ports" }),
+      ).toBeInTheDocument();
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+    expect(screen.queryByText(":445")).not.toBeInTheDocument();
+
+    // User clears the search filter so port 445 becomes visible again.
+    fireEvent.change(screen.getByLabelText("Filter processes and ports"), {
+      target: { value: "" },
+    });
+    expect(screen.getByText(":445")).toBeInTheDocument();
+
+    // Repeated same-section deep-link with identical query re-applies via fresh nonce.
+    act(() => {
+      emitNavigate?.({
+        payload: { section: "processes", query: "port:3000" },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(":445")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText(":3000")).toBeInTheDocument();
+
+    // Ctrl+6 routes through navigateTo and moves focus to the Settings <h1>.
+    fireEvent.keyDown(window, { key: "6", ctrlKey: true });
+    const settingsHeading = await screen.findByRole("heading", {
+      name: "Settings",
+    });
+    await waitFor(() => {
+      expect(settingsHeading).toHaveFocus();
+    });
+  });
+
+  it("shows failed-stop error badge even when disabled and preserves shortcut draft on conflict or error", async () => {
+    mockCommands.getAppBootstrap.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...baseBootstrap,
+        modules: baseBootstrap.modules.map((mod) =>
+          mod.id === "hygiene"
+            ? {
+                ...mod,
+                enabled: false,
+                health: {
+                  state: "error",
+                  code: "module_stop_failed",
+                  message: "Stop hook timed out",
+                },
+              }
+            : mod,
+        ),
+      },
+    });
+
+    render(<AppShell />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(window, { key: "6", ctrlKey: true });
+    await screen.findByRole("heading", { name: "Settings" });
+
+    expect(screen.getByText("Error (module_stop_failed)")).toBeInTheDocument();
+
+    const input = screen.getByLabelText(
+      "Custom Command Palette global shortcut",
+    );
+    fireEvent.change(input, { target: { value: "Ctrl+Shift+Z" } });
+
+    mockCommands.updatePaletteShortcut.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        state: "conflict",
+        shortcut: "Ctrl+Shift+Z",
+        reason: "Already registered by another app",
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => {
+      expect(mockCommands.updatePaletteShortcut).toHaveBeenCalledWith(
+        "Ctrl+Shift+Z",
+      );
+    });
+    expect(input).toHaveValue("Ctrl+Shift+Z");
+
+    mockCommands.updatePaletteShortcut.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "shortcut_invalid",
+        category: "user",
+        message: "Unsupported shortcut syntax",
+        detail: null,
+        recoverable: true,
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Unsupported shortcut syntax/i),
+      ).toBeInTheDocument();
+    });
+    expect(input).toHaveValue("Ctrl+Shift+Z");
+
+    mockCommands.updatePaletteShortcut.mockResolvedValueOnce({
+      status: "ok",
+      data: { state: "registered", shortcut: "Ctrl+Shift+Z" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Apply" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+    });
+    expect(input).toHaveValue("Ctrl+Shift+Z");
   });
 });
