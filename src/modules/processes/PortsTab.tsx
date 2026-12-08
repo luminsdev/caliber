@@ -1,3 +1,4 @@
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { FolderOpen, Lock, Shield, Skull } from "lucide-react";
 import type { PortBinding } from "@/shared/ipc";
 import type { TerminateTarget } from "./TerminateDialog";
@@ -11,9 +12,11 @@ export interface PortsTabProps {
   onInteractionPauseChange?: (paused: boolean) => void;
 }
 
-function matchesPortQuery(binding: PortBinding, normalized: string): boolean {
-  if (!normalized) return true;
-  const tokens = normalized.split(/\s+/).filter(Boolean);
+function matchesPortTokens(
+  binding: PortBinding,
+  tokens: readonly string[],
+): boolean {
+  if (tokens.length === 0) return true;
   const haystack =
     `${binding.localPort} ${binding.protocol} ${binding.localAddr} ${binding.pid} ${binding.processName} ${binding.exePath ?? ""}`.toLowerCase();
   return tokens.every((tok) => haystack.includes(tok));
@@ -27,12 +30,45 @@ export function PortsTab({
   onRequestTerminate,
   onInteractionPauseChange,
 }: PortsTabProps) {
-  const normalized = query.trim().toLowerCase();
-  const filtered = ports.filter((binding) =>
-    matchesPortQuery(binding, normalized),
-  );
+  const hoveredRef = useRef(false);
+  const focusedRef = useRef(false);
+  const onPauseChangeRef = useRef(onInteractionPauseChange);
 
-  if (filtered.length === 0) {
+  useEffect(() => {
+    onPauseChangeRef.current = onInteractionPauseChange;
+  }, [onInteractionPauseChange]);
+
+  // React 19 ref cleanup fires whenever the table container unmounts (0 rows or tab switch).
+  const tableRegionRef = useCallback((_node: HTMLDivElement | null) => {
+    return () => {
+      hoveredRef.current = false;
+      focusedRef.current = false;
+      onPauseChangeRef.current?.(false);
+    };
+  }, []);
+
+  const normalized = query.trim().toLowerCase();
+
+  const keyedRows = useMemo(() => {
+    const tokens = normalized ? normalized.split(/\s+/).filter(Boolean) : [];
+    const seen = new Map<string, number>();
+    const result: Array<{ key: string; binding: PortBinding }> = [];
+
+    for (const binding of ports) {
+      if (tokens.length > 0 && !matchesPortTokens(binding, tokens)) {
+        continue;
+      }
+      const baseKey = `${binding.protocol}-${binding.localAddr}-${binding.localPort}-${binding.pid}-${binding.state}`;
+      const count = seen.get(baseKey) ?? 0;
+      seen.set(baseKey, count + 1);
+      const key = count === 0 ? baseKey : `${baseKey}#${count}`;
+      result.push({ key, binding });
+    }
+
+    return result;
+  }, [ports, normalized]);
+
+  if (keyedRows.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-10 text-center">
         <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
@@ -51,23 +87,55 @@ export function PortsTab({
 
   return (
     <div
-      onMouseEnter={() => onInteractionPauseChange?.(true)}
-      onMouseLeave={() => onInteractionPauseChange?.(false)}
+      ref={tableRegionRef}
+      onMouseEnter={() => {
+        hoveredRef.current = true;
+        onPauseChangeRef.current?.(true);
+      }}
+      onMouseLeave={() => {
+        hoveredRef.current = false;
+        onPauseChangeRef.current?.(focusedRef.current);
+      }}
+      onFocusCapture={() => {
+        focusedRef.current = true;
+        onPauseChangeRef.current?.(true);
+      }}
+      onBlurCapture={(event) => {
+        if (
+          !event.currentTarget.contains(event.relatedTarget as Node | null)
+        ) {
+          focusedRef.current = false;
+          onPauseChangeRef.current?.(hoveredRef.current);
+        }
+      }}
       className="caliber-table-region overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
     >
       <table className="w-full border-collapse text-left text-xs">
+        <caption className="sr-only">
+          Active listening TCP and UDP ports with address, owner process, PID,
+          and actions
+        </caption>
         <thead>
-          <tr className="border-b border-[var(--border-subtle)] bg-[var(--well)]/55 text-[0.6875rem] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
-            <th className="px-3.5 py-2.5">Port</th>
-            <th className="px-3.5 py-2.5">Address</th>
-            <th className="px-3.5 py-2.5">Owner Process</th>
-            <th className="px-3.5 py-2.5 text-right">PID</th>
-            <th className="px-3.5 py-2.5 text-right">Actions</th>
+          <tr className="border-b border-[var(--border-subtle)] bg-[var(--well)] text-[0.6875rem] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+            <th scope="col" className="px-3.5 py-2.5">
+              Port
+            </th>
+            <th scope="col" className="px-3.5 py-2.5">
+              Address
+            </th>
+            <th scope="col" className="px-3.5 py-2.5">
+              Owner Process
+            </th>
+            <th scope="col" className="px-3.5 py-2.5 text-right">
+              PID
+            </th>
+            <th scope="col" className="px-3.5 py-2.5 text-right">
+              Actions
+            </th>
           </tr>
         </thead>
         <tbody className="divide-y divide-[var(--border-subtle)]">
-          {filtered.map((binding) => {
-            const key = `${binding.protocol}-${binding.localAddr}-${binding.localPort}-${binding.pid}`;
+          {keyedRows.map(({ key, binding }) => {
             const cannotTerminate =
               binding.protected || binding.accessLimited || busyAction !== null;
             const terminateTitle = binding.protected

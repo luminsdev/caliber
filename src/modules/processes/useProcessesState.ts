@@ -13,8 +13,10 @@ export interface UseProcessesStateResult {
   loading: boolean;
   refreshing: boolean;
   loadError: AppError | null;
+  pollError: AppError | null;
   actionError: AppError | null;
   actionNotice: string | null;
+  noticeKey: number;
   busyAction: string | null;
   refreshSpeedMs: RefreshSpeedMs;
   setRefreshSpeedMs: (speedMs: RefreshSpeedMs) => void;
@@ -38,18 +40,27 @@ export interface UseProcessesStateResult {
   clearActionNotice: () => void;
 }
 
+interface FetchSnapshotOptions {
+  isInitial: boolean;
+  force?: boolean;
+  trackManualRefresh?: boolean;
+}
+
 export function useProcessesState(
   active: boolean,
   externalPaused = false,
 ): UseProcessesStateResult {
+  const [prevActive, setPrevActive] = useState(active);
   const [rawSnapshot, setRawSnapshot] = useState<ProcessesSnapshot | null>(
     null,
   );
   const [settled, setSettled] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [rawLoadError, setRawLoadError] = useState<AppError | null>(null);
+  const [pollError, setPollError] = useState<AppError | null>(null);
   const [actionError, setActionError] = useState<AppError | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [noticeKey, setNoticeKey] = useState(0);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [refreshSpeedMs, setRefreshSpeedMs] = useState<RefreshSpeedMs>(2000);
   const [interactionPaused, setInteractionPaused] = useState(false);
@@ -57,31 +68,83 @@ export function useProcessesState(
   const [docHidden, setDocHidden] = useState(
     typeof document !== "undefined" && document.visibilityState === "hidden",
   );
-  const inFlightRef = useRef(false);
 
-  const fetchSnapshot = useCallback(async (isInitial: boolean) => {
-    if (inFlightRef.current) return;
-    inFlightRef.current = true;
-    if (!isInitial) {
-      setRefreshing(true);
-    }
+  const activeRef = useRef(active);
+  const requestSeqRef = useRef(0);
+  const inFlightCountRef = useRef(0);
+  const manualRefreshCountRef = useRef(0);
 
-    try {
-      const result = await commands.getProcessesSnapshot();
-      if (result.status === "ok") {
-        setRawSnapshot(result.data);
-        setRawLoadError(null);
-      } else if (isInitial) {
-        setRawLoadError(result.error);
-      } else {
-        setActionError(result.error);
-      }
-      setSettled(true);
-    } finally {
-      inFlightRef.current = false;
+  // Render-time reset when module flips inactive (react-hooks/set-state-in-effect compliant).
+  if (active !== prevActive) {
+    setPrevActive(active);
+    if (!active) {
+      setRawSnapshot(null);
+      setSettled(false);
       setRefreshing(false);
+      setRawLoadError(null);
+      setPollError(null);
+      setActionError(null);
+      setActionNotice(null);
+      setBusyAction(null);
+      setInteractionPaused(false);
+      setCtrlHeld(false);
     }
+  }
+
+  useEffect(() => {
+    activeRef.current = active;
+  }, [active]);
+
+  const emitNotice = useCallback((message: string) => {
+    setActionNotice(message);
+    setNoticeKey((prev) => prev + 1);
   }, []);
+
+  const fetchSnapshot = useCallback(
+    async ({
+      isInitial,
+      force = false,
+      trackManualRefresh = false,
+    }: FetchSnapshotOptions) => {
+      if (!activeRef.current) return;
+      if (!force && inFlightCountRef.current > 0) return;
+
+      const seq = ++requestSeqRef.current;
+      inFlightCountRef.current += 1;
+      if (trackManualRefresh) {
+        manualRefreshCountRef.current += 1;
+        setRefreshing(true);
+      }
+
+      try {
+        const result = await commands.getProcessesSnapshot();
+        if (!activeRef.current || seq !== requestSeqRef.current) return;
+
+        if (result.status === "ok") {
+          setRawSnapshot(result.data);
+          setRawLoadError(null);
+          setPollError(null);
+        } else if (isInitial) {
+          setRawLoadError(result.error);
+        } else {
+          setActionError(result.error);
+        }
+        setSettled(true);
+      } finally {
+        inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+        if (trackManualRefresh) {
+          manualRefreshCountRef.current = Math.max(
+            0,
+            manualRefreshCountRef.current - 1,
+          );
+          if (activeRef.current) {
+            setRefreshing(manualRefreshCountRef.current > 0);
+          }
+        }
+      }
+    },
+    [],
+  );
 
   // Track window/tab visibility so polling stops completely when minimized to tray.
   useEffect(() => {
@@ -123,19 +186,29 @@ export function useProcessesState(
     if (!active) return;
 
     let cancelled = false;
-    void commands.getProcessesSnapshot().then((result) => {
-      if (cancelled) return;
-      if (result.status === "ok") {
-        setRawSnapshot(result.data);
-        setRawLoadError(null);
-      } else {
-        setRawLoadError(result.error);
-      }
-      setSettled(true);
-    });
+    const seq = ++requestSeqRef.current;
+    inFlightCountRef.current += 1;
+
+    void commands
+      .getProcessesSnapshot()
+      .then((result) => {
+        if (cancelled || seq !== requestSeqRef.current) return;
+        if (result.status === "ok") {
+          setRawSnapshot(result.data);
+          setRawLoadError(null);
+          setPollError(null);
+        } else {
+          setRawLoadError(result.error);
+        }
+        setSettled(true);
+      })
+      .finally(() => {
+        inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+      });
 
     return () => {
       cancelled = true;
+      requestSeqRef.current += 1;
     };
   }, [active]);
 
@@ -167,15 +240,22 @@ export function useProcessesState(
 
     const tick = async () => {
       if (cancelled) return;
-      if (!inFlightRef.current) {
-        inFlightRef.current = true;
+      if (inFlightCountRef.current === 0) {
+        const seq = ++requestSeqRef.current;
+        inFlightCountRef.current += 1;
         try {
           const result = await commands.getProcessesSnapshot();
-          if (!cancelled && result.status === "ok") {
-            setRawSnapshot(result.data);
+          if (!cancelled && seq === requestSeqRef.current) {
+            if (result.status === "ok") {
+              setRawSnapshot(result.data);
+              setRawLoadError(null);
+              setPollError(null);
+            } else {
+              setPollError(result.error);
+            }
           }
         } finally {
-          inFlightRef.current = false;
+          inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
         }
       }
       if (!cancelled) {
@@ -201,91 +281,132 @@ export function useProcessesState(
   const loadError = active ? rawLoadError : null;
   const loading = active && !settled && snapshot === null && loadError === null;
 
-  const refresh = async () => {
-    if (!active) return;
+  const refresh = useCallback(async () => {
+    if (!activeRef.current || manualRefreshCountRef.current > 0) return;
     setActionError(null);
-    await fetchSnapshot(snapshot === null);
-  };
-
-  const terminateProcess = async (
-    pid: number,
-    expectedName: string,
-    expectedCreationTime: string | null,
-  ): Promise<boolean> => {
-    setBusyAction(`terminate:${pid}`);
-    setActionError(null);
-
-    const res = await commands.terminateProcess(
-      pid,
-      expectedName,
-      expectedCreationTime,
-    );
-    setBusyAction(null);
-    if (res.status === "error") {
-      setActionError(res.error);
-      return false;
-    }
-
-    setActionNotice(
-      `Terminated ${res.data.processName} (PID ${res.data.pid}).`,
-    );
-    await fetchSnapshot(false);
-    return true;
-  };
-
-  const setProcessPriority = async (
-    pid: number,
-    expectedName: string,
-    expectedCreationTime: string | null,
-    priority: ProcessPriority,
-  ): Promise<boolean> => {
-    setBusyAction(`priority:${pid}`);
-    setActionError(null);
-
-    const res = await commands.setProcessPriority(
-      pid,
-      expectedName,
-      expectedCreationTime,
-      priority,
-    );
-    setBusyAction(null);
-    if (res.status === "error") {
-      setActionError(res.error);
-      return false;
-    }
-
-    setRawSnapshot((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        processes: prev.processes.map((proc) =>
-          proc.pid === pid && proc.creationTime === expectedCreationTime
-            ? { ...proc, priority }
-            : proc,
-        ),
-      };
+    await fetchSnapshot({
+      isInitial: rawSnapshot === null,
+      force: true,
+      trackManualRefresh: true,
     });
-    setActionNotice(`Updated priority for ${expectedName} (PID ${pid}).`);
-    return true;
-  };
+  }, [fetchSnapshot, rawSnapshot]);
 
-  const revealProcessFolder = async (pid: number) => {
+  const terminateProcess = useCallback(
+    async (
+      pid: number,
+      expectedName: string,
+      expectedCreationTime: string | null,
+    ): Promise<boolean> => {
+      if (!activeRef.current) return false;
+      setBusyAction(`terminate:${pid}`);
+      setActionError(null);
+
+      try {
+        const res = await commands.terminateProcess(
+          pid,
+          expectedName,
+          expectedCreationTime,
+        );
+        if (!activeRef.current) return false;
+
+        if (res.status === "error") {
+          setActionError(res.error);
+          return false;
+        }
+
+        emitNotice(
+          `Terminated ${res.data.processName} (PID ${res.data.pid}).`,
+        );
+        await fetchSnapshot({ isInitial: false, force: true });
+        return true;
+      } finally {
+        if (activeRef.current) {
+          setBusyAction(null);
+        }
+      }
+    },
+    [emitNotice, fetchSnapshot],
+  );
+
+  const setProcessPriority = useCallback(
+    async (
+      pid: number,
+      expectedName: string,
+      expectedCreationTime: string | null,
+      priority: ProcessPriority,
+    ): Promise<boolean> => {
+      if (!activeRef.current) return false;
+      setBusyAction(`priority:${pid}`);
+      setActionError(null);
+
+      try {
+        const res = await commands.setProcessPriority(
+          pid,
+          expectedName,
+          expectedCreationTime,
+          priority,
+        );
+        if (!activeRef.current) return false;
+
+        if (res.status === "error") {
+          setActionError(res.error);
+          return false;
+        }
+
+        // Invalidate any older in-flight poll so it cannot revert the optimistic dropdown update.
+        requestSeqRef.current += 1;
+        setRawSnapshot((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            processes: prev.processes.map((proc) =>
+              proc.pid === pid && proc.creationTime === expectedCreationTime
+                ? { ...proc, priority }
+                : proc,
+            ),
+          };
+        });
+        emitNotice(`Updated priority for ${expectedName} (PID ${pid}).`);
+        return true;
+      } finally {
+        if (activeRef.current) {
+          setBusyAction(null);
+        }
+      }
+    },
+    [emitNotice],
+  );
+
+  const revealProcessFolder = useCallback(async (pid: number) => {
+    if (!activeRef.current) return;
     setBusyAction(`reveal:${pid}`);
     setActionError(null);
-    const res = await commands.revealProcessFolder(pid);
-    setBusyAction(null);
-    if (res.status === "error") {
-      setActionError(res.error);
+
+    try {
+      const res = await commands.revealProcessFolder(pid);
+      if (!activeRef.current) return;
+      if (res.status === "error") {
+        setActionError(res.error);
+      }
+    } finally {
+      if (activeRef.current) {
+        setBusyAction(null);
+      }
     }
-  };
+  }, []);
+
+  const clearActionError = useCallback(() => setActionError(null), []);
+  const clearActionNotice = useCallback(() => setActionNotice(null), []);
 
   return {
     snapshot,
     loading,
     refreshing,
     loadError,
+    pollError: active ? pollError : null,
     actionError: active ? actionError : null,
     actionNotice: active ? actionNotice : null,
+    noticeKey,
     busyAction,
     refreshSpeedMs,
     setRefreshSpeedMs,
@@ -296,7 +417,7 @@ export function useProcessesState(
     terminateProcess,
     setProcessPriority,
     revealProcessFolder,
-    clearActionError: () => setActionError(null),
-    clearActionNotice: () => setActionNotice(null),
+    clearActionError,
+    clearActionNotice,
   };
 }

@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModuleStatus, ProcessesSnapshot } from "@/shared/ipc";
 
@@ -111,7 +111,7 @@ const sampleSnapshot: ProcessesSnapshot = {
 
 describe("ProcessesView", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     mockCommands.getProcessesSnapshot.mockResolvedValue({
       status: "ok",
       data: sampleSnapshot,
@@ -208,7 +208,7 @@ describe("ProcessesView", () => {
     // Expanding Code.exe reveals child node.exe and splits metrics per process.
     fireEvent.click(
       screen.getByRole("button", {
-        name: "Expand Code.exe (1 child processes)",
+        name: "Expand Code.exe (1 child process)",
       }),
     );
 
@@ -299,5 +299,508 @@ describe("ProcessesView", () => {
     await waitFor(() => {
       expect(screen.getByText("IP Helper table unavailable")).toBeInTheDocument();
     });
+  });
+
+  it("hover_pause_resets_when_filter_empties_table_or_tab_switches", async () => {
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    const filterInput = screen.getByLabelText("Filter processes and ports");
+
+    // Hover Ports table -> shows "Paused on hover"
+    const portsTable = screen.getByRole("table");
+    fireEvent.mouseEnter(portsTable);
+    expect(screen.getByText("Paused on hover")).toBeInTheDocument();
+
+    // Filtering Ports table to 0 rows must clear "Paused on hover"
+    fireEvent.change(filterInput, { target: { value: "no-matching-port-99999" } });
+    expect(
+      screen.getByText('No listening ports match "no-matching-port-99999"'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
+
+    // Clear filter, hover Ports table again, then switch to Processes tab without mouseLeave
+    fireEvent.change(filterInput, { target: { value: "" } });
+    fireEvent.mouseEnter(screen.getByRole("table"));
+    expect(screen.getByText("Paused on hover")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+    expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
+
+    // Hover Process Explorer table, then filter to 0 rows -> clears "Paused on hover"
+    fireEvent.mouseEnter(screen.getByRole("table"));
+    expect(screen.getByText("Paused on hover")).toBeInTheDocument();
+
+    fireEvent.change(filterInput, { target: { value: "no-matching-process-xyz" } });
+    expect(screen.getByText("No matching processes")).toBeInTheDocument();
+    expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
+  });
+
+  it("out_of_order_snapshot_response_never_overwrites_newer_snapshot", async () => {
+    vi.useFakeTimers();
+    try {
+      type SnapshotResult = { status: "ok"; data: ProcessesSnapshot };
+      let resolveStalePoll!: (value: SnapshotResult) => void;
+      let resolveFreshRefresh!: (value: SnapshotResult) => void;
+
+      const staleSnapshot: ProcessesSnapshot = {
+        ...sampleSnapshot,
+        ports: [
+          {
+            ...sampleSnapshot.ports[0]!,
+            localPort: 9999,
+            processName: "stale.exe",
+          },
+        ],
+      };
+      const freshSnapshot: ProcessesSnapshot = {
+        ...sampleSnapshot,
+        ports: [
+          {
+            ...sampleSnapshot.ports[0]!,
+            localPort: 8888,
+            processName: "fresh.exe",
+          },
+        ],
+      };
+
+      mockCommands.getProcessesSnapshot
+        .mockResolvedValueOnce({ status: "ok", data: sampleSnapshot })
+        .mockImplementationOnce(
+          () =>
+            new Promise<SnapshotResult>((resolve) => {
+              resolveStalePoll = resolve;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<SnapshotResult>((resolve) => {
+              resolveFreshRefresh = resolve;
+            }),
+        );
+
+      render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+
+      // Trigger background poll #2 (remains pending)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
+
+      // Click manual Refresh while poll #2 is still in flight -> starts request #3
+      fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(3);
+
+      // Request #3 resolves FIRST with freshSnapshot (:8888)
+      await act(async () => {
+        resolveFreshRefresh({ status: "ok", data: freshSnapshot });
+        await Promise.resolve();
+      });
+      expect(screen.getByText(":8888")).toBeInTheDocument();
+
+      // Older poll #2 resolves SECOND with staleSnapshot (:9999) -> must be ignored!
+      await act(async () => {
+        resolveStalePoll({ status: "ok", data: staleSnapshot });
+        await Promise.resolve();
+      });
+      expect(screen.getByText(":8888")).toBeInTheDocument();
+      expect(screen.queryByText(":9999")).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("terminate_keeps_busy_until_post_terminate_refresh_completes_even_during_poll", async () => {
+    vi.useFakeTimers();
+    try {
+      type SnapshotResult = { status: "ok"; data: ProcessesSnapshot };
+      let resolveBackgroundPoll!: (value: SnapshotResult) => void;
+      let resolvePostTerminate!: (value: SnapshotResult) => void;
+
+      const postTerminateSnapshot: ProcessesSnapshot = {
+        ...sampleSnapshot,
+        processes: sampleSnapshot.processes.filter((p) => p.pid !== 3120),
+        ports: sampleSnapshot.ports.filter((p) => p.pid !== 3120),
+      };
+
+      mockCommands.getProcessesSnapshot
+        .mockResolvedValueOnce({ status: "ok", data: sampleSnapshot })
+        .mockImplementationOnce(
+          () =>
+            new Promise<SnapshotResult>((resolve) => {
+              resolveBackgroundPoll = resolve;
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise<SnapshotResult>((resolve) => {
+              resolvePostTerminate = resolve;
+            }),
+        );
+
+      render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+
+      // Start an in-flight background poll (call #2)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
+
+      // Open terminate dialog and confirm while background poll #2 is still in flight
+      fireEvent.click(
+        screen.getByRole("button", { name: "Terminate node.exe PID 3120" }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Terminate Process" }),
+      );
+
+      // terminateProcess resolves immediately, triggering forced post-terminate refresh (call #3)
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockCommands.terminateProcess).toHaveBeenCalledWith(
+        3120,
+        "node.exe",
+        "133800000000000002",
+      );
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(3);
+
+      // Busy state must remain active until post-terminate refresh completes
+      expect(
+        screen.getByRole("button", { name: "Terminating..." }),
+      ).toBeDisabled();
+
+      // Even if the older background poll resolves now with stale :3000, busy stays active
+      await act(async () => {
+        resolveBackgroundPoll({ status: "ok", data: sampleSnapshot });
+        await Promise.resolve();
+      });
+      expect(
+        screen.getByRole("button", { name: "Terminating..." }),
+      ).toBeDisabled();
+
+      // Resolving the post-terminate refresh updates snapshot, closes dialog, clears busy
+      await act(async () => {
+        resolvePostTerminate({ status: "ok", data: postTerminateSnapshot });
+        await Promise.resolve();
+      });
+      expect(screen.queryByText(":3000")).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole("heading", { name: "Terminate node.exe?" }),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("windows large process tables and clamps cleanly when filtering from 400 rows to 1", async () => {
+    const largeSnapshot: ProcessesSnapshot = {
+      processes: Array.from({ length: 400 }, (_, idx) => ({
+        pid: 1000 + idx,
+        parentPid: null,
+        name: `worker-${String(idx).padStart(3, "0")}.exe`,
+        exePath: `C:\\Apps\\worker-${idx}.exe`,
+        commandLine: `worker-${idx} --run`,
+        creationTime: `13380000000000${String(idx).padStart(4, "0")}`,
+        cpuTenths: 1,
+        memoryKb: 10_240 + (400 - idx) * 10,
+        priority: "normal",
+        protected: false,
+        protectedReason: null,
+        accessLimited: false,
+        listeningPorts: [],
+      })),
+      ports: [],
+      accessLimitedCount: 0,
+      capturedAt: "2026-12-07T14:00:00Z",
+    };
+
+    mockCommands.getProcessesSnapshot.mockResolvedValue({
+      status: "ok",
+      data: largeSnapshot,
+    });
+
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("400")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+
+    expect(screen.getByText("400 rows")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Show all/i })).not.toBeInTheDocument();
+
+    // Only a bounded viewport slice + overscan should be mounted (far fewer than 400 rows).
+    const initialBodyRows = screen.getAllByRole("row");
+    expect(initialBodyRows.length).toBeLessThan(30);
+    expect(screen.getByText("worker-000.exe")).toBeInTheDocument();
+
+    // Simulate scrolling deep into the table, then filtering to a single distant row.
+    const table = screen.getByRole("table");
+    const scrollContainer = table.parentElement as HTMLDivElement;
+    Object.defineProperty(scrollContainer, "scrollTop", {
+      value: 10_400,
+      writable: true,
+      configurable: true,
+    });
+    fireEvent.scroll(scrollContainer);
+
+    await waitFor(() => {
+      expect(screen.getByText("worker-200.exe")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Filter processes and ports"), {
+      target: { value: "worker-399" },
+    });
+
+    expect(screen.getByText("1 row")).toBeInTheDocument();
+    expect(screen.getByText("worker-399.exe")).toBeInTheDocument();
+  });
+
+  it("surfaces background polling errors in degraded state and recovers on next ok poll", async () => {
+    vi.useFakeTimers();
+    try {
+      const cleanSnapshot: ProcessesSnapshot = {
+        ...sampleSnapshot,
+        accessLimitedCount: 0,
+      };
+      mockCommands.getProcessesSnapshot
+        .mockResolvedValueOnce({ status: "ok", data: cleanSnapshot })
+        .mockResolvedValueOnce({
+          status: "error",
+          error: {
+            code: "unavailable",
+            category: "unavailable",
+            message: "Snapshot collector timed out",
+            detail: null,
+            recoverable: true,
+          },
+        })
+        .mockResolvedValueOnce({ status: "ok", data: cleanSnapshot });
+
+      render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+      expect(
+        screen.queryByText(/Live refresh failed:/),
+      ).not.toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(
+        screen.getByText(/Live refresh failed: Snapshot collector timed out/),
+      ).toBeInTheDocument();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(
+        screen.queryByText(/Live refresh failed:/),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("prevents older in-flight snapshot from reverting optimistic priority change", async () => {
+    type SnapshotResult = { status: "ok"; data: ProcessesSnapshot };
+    let resolveInFlightRefresh!: (value: SnapshotResult) => void;
+
+    mockCommands.getProcessesSnapshot
+      .mockResolvedValueOnce({ status: "ok", data: sampleSnapshot })
+      .mockImplementationOnce(
+        () =>
+          new Promise<SnapshotResult>((resolve) => {
+            resolveInFlightRefresh = resolve;
+          }),
+      );
+
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Expand Code.exe (1 child process)",
+      }),
+    );
+
+    // Start an in-flight manual Refresh that will later return stale priority="normal".
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+    const select = screen.getByLabelText(
+      "CPU priority for node.exe PID 3120",
+    ) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "below_normal" } });
+
+    await waitFor(() => {
+      expect(select.value).toBe("below_normal");
+    });
+
+    // Older refresh resolves with stale priority="normal" -> must NOT revert dropdown.
+    await act(async () => {
+      resolveInFlightRefresh({ status: "ok", data: sampleSnapshot });
+      await Promise.resolve();
+    });
+
+    expect(select.value).toBe("below_normal");
+  });
+
+  it("resets snapshot and settled state when disabled and re-enabled", async () => {
+    type SnapshotResult = { status: "ok"; data: ProcessesSnapshot };
+    let resolveReEnable!: (value: SnapshotResult) => void;
+
+    mockCommands.getProcessesSnapshot
+      .mockResolvedValueOnce({ status: "ok", data: sampleSnapshot })
+      .mockImplementationOnce(
+        () =>
+          new Promise<SnapshotResult>((resolve) => {
+            resolveReEnable = resolve;
+          }),
+      );
+
+    const { rerender } = render(
+      <ProcessesView status={runningStatus} onEnable={vi.fn()} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    // Disable module -> clears snapshot and shows zero-cost empty state.
+    rerender(<ProcessesView status={disabledStatus} onEnable={vi.fn()} />);
+    expect(
+      screen.getByText("Processes module is disabled"),
+    ).toBeInTheDocument();
+
+    // Re-enable module -> must enter loading state instead of flashing stale snapshot.
+    rerender(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+    expect(
+      screen.getByText("Scanning active processes and TCP/UDP ports..."),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(":3000")).not.toBeInTheDocument();
+
+    await act(async () => {
+      resolveReEnable({ status: "ok", data: sampleSnapshot });
+      await Promise.resolve();
+    });
+    expect(screen.getByText(":3000")).toBeInTheDocument();
+  });
+
+  it("re-applies identical initialQuery when initialQueryNonce increments", async () => {
+    const onConsume = vi.fn();
+    const { rerender } = render(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="port:3000"
+        initialQueryNonce={1}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByLabelText("Filter processes and ports"), {
+      target: { value: "" },
+    });
+    expect(screen.getByText(":445")).toBeInTheDocument();
+
+    rerender(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="port:3000"
+        initialQueryNonce={2}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    expect(screen.queryByText(":445")).not.toBeInTheDocument();
+    expect(screen.getByText(":3000")).toBeInTheDocument();
+  });
+
+  it("handles duplicate port tuples with stable keys and pauses PortsTab on focus capture", async () => {
+    const dupPortsSnapshot: ProcessesSnapshot = {
+      ...sampleSnapshot,
+      ports: [
+        {
+          protocol: "udp",
+          localAddr: "0.0.0.0",
+          localPort: 5353,
+          state: "BOUND",
+          pid: 3120,
+          processName: "node.exe",
+          exePath: "C:\\Program Files\\nodejs\\node.exe",
+          creationTime: "133800000000000002",
+          protected: false,
+          protectedReason: null,
+          accessLimited: false,
+        },
+        {
+          protocol: "udp",
+          localAddr: "0.0.0.0",
+          localPort: 5353,
+          state: "BOUND",
+          pid: 3120,
+          processName: "node.exe",
+          exePath: "C:\\Program Files\\nodejs\\node.exe",
+          creationTime: "133800000000000002",
+          protected: false,
+          protectedReason: null,
+          accessLimited: false,
+        },
+      ],
+    };
+    mockCommands.getProcessesSnapshot.mockResolvedValueOnce({
+      status: "ok",
+      data: dupPortsSnapshot,
+    });
+
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+      await waitFor(() => {
+        expect(screen.getAllByText(":5353")).toHaveLength(2);
+      });
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      // Focusing a control inside PortsTab triggers focus-capture pause, blurring releases it.
+      const killButtons = screen.getAllByRole("button", {
+        name: "Terminate node.exe PID 3120",
+      });
+      fireEvent.focus(killButtons[0]!);
+      expect(screen.getByText("Paused on hover")).toBeInTheDocument();
+
+      fireEvent.blur(killButtons[0]!, { relatedTarget: null });
+      expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

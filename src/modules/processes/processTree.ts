@@ -16,15 +16,31 @@ export interface DisplayProcessRow {
   isSearchContext: boolean;
 }
 
+const MAX_VISUAL_DEPTH = 8;
+
+const NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
+
+function tokenizeQuery(normalizedQuery: string): string[] {
+  const trimmed = normalizedQuery.trim().toLowerCase();
+  if (!trimmed) return [];
+  return trimmed.split(/\s+/).filter(Boolean);
+}
+
+function matchesProcessTokens(
+  proc: ProcessInfo,
+  tokens: readonly string[],
+): boolean {
+  if (tokens.length === 0) return true;
+  const haystack =
+    `${proc.pid} ${proc.name} ${proc.exePath ?? ""} ${proc.commandLine ?? ""} ${proc.listeningPorts.join(" ")}`.toLowerCase();
+  return tokens.every((tok) => haystack.includes(tok));
+}
+
 export function matchesProcessQuery(
   proc: ProcessInfo,
   normalizedQuery: string,
 ): boolean {
-  if (!normalizedQuery) return true;
-  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
-  const haystack =
-    `${proc.pid} ${proc.name} ${proc.exePath ?? ""} ${proc.commandLine ?? ""} ${proc.listeningPorts.join(" ")}`.toLowerCase();
-  return tokens.every((tok) => haystack.includes(tok));
+  return matchesProcessTokens(proc, tokenizeQuery(normalizedQuery));
 }
 
 function compareMetrics(
@@ -51,13 +67,12 @@ function compareMetrics(
       cmp = aPid - bPid;
       break;
     case "name":
-      cmp = aName.toLowerCase().localeCompare(bName.toLowerCase());
+      cmp = NAME_COLLATOR.compare(aName, bName);
       break;
   }
 
   if (cmp === 0) {
-    cmp = aName.toLowerCase().localeCompare(bName.toLowerCase()) || aPid - bPid;
-    return cmp;
+    return NAME_COLLATOR.compare(aName, bName) || aPid - bPid;
   }
   return sortDir === "asc" ? cmp : -cmp;
 }
@@ -68,9 +83,11 @@ export function buildFlatRows(
   sortKey: ProcessSortKey,
   sortDir: SortDirection,
 ): DisplayProcessRow[] {
-  const filtered = processes.filter((proc) =>
-    matchesProcessQuery(proc, normalizedQuery),
-  );
+  const tokens = tokenizeQuery(normalizedQuery);
+  const filtered =
+    tokens.length === 0
+      ? [...processes]
+      : processes.filter((proc) => matchesProcessTokens(proc, tokens));
   filtered.sort((a, b) =>
     compareMetrics(
       a.name,
@@ -100,6 +117,7 @@ export function buildFlatRows(
 
 interface SubtreeStats {
   descendantCount: number;
+  visibleDescendantCount: number;
   subtreeCpuTenths: number;
   subtreeMemoryKb: number;
   hasMatchInSubtree: boolean;
@@ -114,84 +132,135 @@ export function buildCollapsibleTreeRows(
   toggledPids: ReadonlySet<number>,
 ): { rows: DisplayProcessRow[]; parentPids: number[] } {
   const byPid = new Map<number, ProcessInfo>();
-  const childrenMap = new Map<number, ProcessInfo[]>();
-
   for (const proc of processes) {
     byPid.set(proc.pid, proc);
   }
 
-  const roots: ProcessInfo[] = [];
-  for (const proc of processes) {
-    if (
+  const uniqueProcs = Array.from(byPid.values());
+  const effectiveParent = new Map<number, number | null>();
+  for (const proc of uniqueProcs) {
+    const validParent =
       proc.parentPid !== null &&
       proc.parentPid !== proc.pid &&
       byPid.has(proc.parentPid)
-    ) {
-      const list = childrenMap.get(proc.parentPid) ?? [];
-      list.push(proc);
-      childrenMap.set(proc.parentPid, list);
+        ? proc.parentPid
+        : null;
+    effectiveParent.set(proc.pid, validParent);
+  }
+
+  // O(N) iterative 3-color (0=unvisited, 1=visiting, 2=done) functional-graph pass.
+  // Detaches the minimum PID in each cycle to produce a shuffle-invariant spanning forest.
+  const color = new Map<number, 1 | 2>();
+  for (const proc of uniqueProcs) {
+    if (color.get(proc.pid) === 2) continue;
+
+    const path: number[] = [];
+    let cur: number | null = proc.pid;
+    while (cur !== null && !color.has(cur)) {
+      color.set(cur, 1);
+      path.push(cur);
+      cur = effectiveParent.get(cur) ?? null;
+    }
+
+    if (cur !== null && color.get(cur) === 1) {
+      const cycleStart = path.indexOf(cur);
+      let minPid = cur;
+      for (let i = cycleStart + 1; i < path.length; i += 1) {
+        const candidate = path[i];
+        if (candidate !== undefined && candidate < minPid) {
+          minPid = candidate;
+        }
+      }
+      effectiveParent.set(minPid, null);
+    }
+
+    for (let i = 0; i < path.length; i += 1) {
+      const visitedPid = path[i];
+      if (visitedPid !== undefined) {
+        color.set(visitedPid, 2);
+      }
+    }
+  }
+
+  const roots: ProcessInfo[] = [];
+  const childrenMap = new Map<number, ProcessInfo[]>();
+  for (const proc of uniqueProcs) {
+    const parentPid = effectiveParent.get(proc.pid) ?? null;
+    if (parentPid !== null) {
+      const list = childrenMap.get(parentPid);
+      if (list) {
+        list.push(proc);
+      } else {
+        childrenMap.set(parentPid, [proc]);
+      }
     } else {
       roots.push(proc);
     }
   }
 
-  const isSearching = normalizedQuery.length > 0;
+  const tokens = tokenizeQuery(normalizedQuery);
+  const isSearching = tokens.length > 0;
   const directMatch = new Map<number, boolean>();
-  for (const proc of processes) {
-    directMatch.set(proc.pid, matchesProcessQuery(proc, normalizedQuery));
+  for (const proc of uniqueProcs) {
+    directMatch.set(
+      proc.pid,
+      isSearching ? matchesProcessTokens(proc, tokens) : true,
+    );
   }
 
-  // Compute subtree roll-ups with cycle protection.
-  const statsMap = new Map<number, SubtreeStats>();
-  const computing = new Set<number>();
-
-  const computeStats = (proc: ProcessInfo, depth: number): SubtreeStats => {
-    const cached = statsMap.get(proc.pid);
-    if (cached) return cached;
-    if (computing.has(proc.pid) || depth > 12) {
-      return {
-        descendantCount: 0,
-        subtreeCpuTenths: proc.cpuTenths,
-        subtreeMemoryKb: proc.memoryKb,
-        hasMatchInSubtree: directMatch.get(proc.pid) ?? false,
-      };
+  // Iterative pre-order walk over the acyclic spanning forest so parents precede children.
+  const traversalOrder: ProcessInfo[] = [];
+  const orderStack: ProcessInfo[] = [...roots];
+  while (orderStack.length > 0) {
+    const node = orderStack.pop();
+    if (!node) continue;
+    traversalOrder.push(node);
+    const children = childrenMap.get(node.pid);
+    if (children) {
+      for (let i = 0; i < children.length; i += 1) {
+        const child = children[i];
+        if (child) {
+          orderStack.push(child);
+        }
+      }
     }
+  }
 
-    computing.add(proc.pid);
+  // Iterative bottom-up subtree roll-up (reverse topological order).
+  const statsMap = new Map<number, SubtreeStats>();
+  for (let i = traversalOrder.length - 1; i >= 0; i -= 1) {
+    const proc = traversalOrder[i];
+    if (!proc) continue;
     let descendantCount = 0;
-    let subtreeCpuTenths = proc.cpuTenths;
+    let visibleDescendantCount = 0;
+    let rawCpuTenths = proc.cpuTenths;
     let subtreeMemoryKb = proc.memoryKb;
     let hasMatchInSubtree = directMatch.get(proc.pid) ?? false;
 
     const children = childrenMap.get(proc.pid);
     if (children) {
-      for (const child of children) {
-        const childStats = computeStats(child, depth + 1);
+      for (let j = 0; j < children.length; j += 1) {
+        const child = children[j];
+        if (!child) continue;
+        const childStats = statsMap.get(child.pid);
+        if (!childStats) continue;
         descendantCount += 1 + childStats.descendantCount;
-        subtreeCpuTenths = Math.min(
-          1000,
-          subtreeCpuTenths + childStats.subtreeCpuTenths,
-        );
-        subtreeMemoryKb += childStats.subtreeMemoryKb;
         if (childStats.hasMatchInSubtree) {
+          visibleDescendantCount += 1 + childStats.visibleDescendantCount;
           hasMatchInSubtree = true;
         }
+        rawCpuTenths += childStats.subtreeCpuTenths;
+        subtreeMemoryKb += childStats.subtreeMemoryKb;
       }
     }
 
-    computing.delete(proc.pid);
-    const stats: SubtreeStats = {
+    statsMap.set(proc.pid, {
       descendantCount,
-      subtreeCpuTenths,
+      visibleDescendantCount,
+      subtreeCpuTenths: Math.min(1000, rawCpuTenths),
       subtreeMemoryKb,
       hasMatchInSubtree,
-    };
-    statsMap.set(proc.pid, stats);
-    return stats;
-  };
-
-  for (const proc of processes) {
-    computeStats(proc, 0);
+    });
   }
 
   const sortNodes = (nodes: ProcessInfo[]): ProcessInfo[] =>
@@ -216,80 +285,105 @@ export function buildCollapsibleTreeRows(
   const parentPids: number[] = [];
   const visited = new Set<number>();
 
-  const markSubtreeVisited = (pid: number, depth = 0) => {
-    if (depth > 12) return;
-    const children = childrenMap.get(pid);
-    if (!children) return;
-    for (const child of children) {
-      if (!visited.has(child.pid)) {
-        visited.add(child.pid);
-        markSubtreeVisited(child.pid, depth + 1);
+  const markSubtreeVisited = (rootPid: number) => {
+    const stack: number[] = [rootPid];
+    while (stack.length > 0) {
+      const pid = stack.pop();
+      if (pid === undefined) continue;
+      const children = childrenMap.get(pid);
+      if (!children) continue;
+      for (let i = 0; i < children.length; i += 1) {
+        const child = children[i];
+        if (child && !visited.has(child.pid)) {
+          visited.add(child.pid);
+          stack.push(child.pid);
+        }
       }
     }
   };
 
-  const walk = (node: ProcessInfo, depth: number) => {
-    if (visited.has(node.pid) || depth > 8) return;
-    const stats = statsMap.get(node.pid) ?? {
-      descendantCount: 0,
-      subtreeCpuTenths: node.cpuTenths,
-      subtreeMemoryKb: node.memoryKb,
-      hasMatchInSubtree: true,
-    };
-    if (isSearching && !stats.hasMatchInSubtree) {
-      return;
-    }
+  const emitBranch = (root: ProcessInfo) => {
+    const walkStack: Array<{ node: ProcessInfo; realDepth: number }> = [
+      { node: root, realDepth: 0 },
+    ];
 
-    visited.add(node.pid);
-    const rawChildren = childrenMap.get(node.pid) ?? [];
-    const visibleChildren = isSearching
-      ? rawChildren.filter(
-          (child) => statsMap.get(child.pid)?.hasMatchInSubtree ?? false,
-        )
-      : rawChildren;
+    while (walkStack.length > 0) {
+      const frame = walkStack.pop();
+      if (!frame) continue;
+      const { node, realDepth } = frame;
+      if (visited.has(node.pid)) continue;
 
-    const hasChildren = visibleChildren.length > 0;
-    if (hasChildren) {
-      parentPids.push(node.pid);
-    }
+      const stats = statsMap.get(node.pid) ?? {
+        descendantCount: 0,
+        visibleDescendantCount: 0,
+        subtreeCpuTenths: node.cpuTenths,
+        subtreeMemoryKb: node.memoryKb,
+        hasMatchInSubtree: true,
+      };
+      if (isSearching && !stats.hasMatchInSubtree) {
+        continue;
+      }
 
-    // While searching, always auto-expand matching branches so hits are visible.
-    const isCollapsed =
-      hasChildren && !isSearching
-        ? defaultCollapsed !== toggledPids.has(node.pid)
-        : false;
+      visited.add(node.pid);
+      const rawChildren = childrenMap.get(node.pid) ?? [];
+      const visibleChildren = isSearching
+        ? rawChildren.filter(
+            (child) => statsMap.get(child.pid)?.hasMatchInSubtree ?? false,
+          )
+        : rawChildren;
 
-    const isDirect = directMatch.get(node.pid) ?? true;
-    rows.push({
-      proc: node,
-      depth,
-      hasChildren,
-      descendantCount: stats.descendantCount,
-      isCollapsed,
-      displayCpuTenths: isCollapsed
-        ? stats.subtreeCpuTenths
-        : node.cpuTenths,
-      displayMemoryKb: isCollapsed ? stats.subtreeMemoryKb : node.memoryKb,
-      isSearchContext: isSearching && !isDirect,
-    });
+      const hasChildren = visibleChildren.length > 0;
+      if (hasChildren) {
+        parentPids.push(node.pid);
+      }
 
-    if (hasChildren) {
-      if (isCollapsed) {
-        markSubtreeVisited(node.pid);
-      } else {
-        for (const child of sortNodes(visibleChildren)) {
-          walk(child, depth + 1);
+      // While searching, always auto-expand matching branches so hits are visible.
+      const isCollapsed =
+        hasChildren && !isSearching
+          ? defaultCollapsed !== toggledPids.has(node.pid)
+          : false;
+
+      const isDirect = directMatch.get(node.pid) ?? true;
+      rows.push({
+        proc: node,
+        depth: Math.min(realDepth, MAX_VISUAL_DEPTH),
+        hasChildren,
+        descendantCount: isSearching
+          ? stats.visibleDescendantCount
+          : stats.descendantCount,
+        isCollapsed,
+        displayCpuTenths: isCollapsed
+          ? stats.subtreeCpuTenths
+          : node.cpuTenths,
+        displayMemoryKb: isCollapsed ? stats.subtreeMemoryKb : node.memoryKb,
+        isSearchContext: isSearching && !isDirect,
+      });
+
+      if (hasChildren) {
+        if (isCollapsed) {
+          markSubtreeVisited(node.pid);
+        } else {
+          const sortedChildren = sortNodes(visibleChildren);
+          for (let i = sortedChildren.length - 1; i >= 0; i -= 1) {
+            const child = sortedChildren[i];
+            if (child) {
+              walkStack.push({ node: child, realDepth: realDepth + 1 });
+            }
+          }
         }
       }
     }
   };
 
   for (const root of sortNodes(roots)) {
-    walk(root, 0);
+    emitBranch(root);
   }
-  for (const proc of sortNodes(processes)) {
-    if (!visited.has(proc.pid)) {
-      walk(proc, 0);
+
+  if (visited.size < byPid.size) {
+    for (const proc of sortNodes(uniqueProcs)) {
+      if (!visited.has(proc.pid)) {
+        emitBranch(proc);
+      }
     }
   }
 
