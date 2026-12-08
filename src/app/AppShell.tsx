@@ -314,6 +314,7 @@ export function AppShell() {
   const railCollapsed = userRailCollapsed ?? isCompactViewport;
 
   const mainRef = useRef<HTMLElement | null>(null);
+  const scrollPositionsRef = useRef<Partial<Record<NavSection, number>>>({});
   const mountedRef = useRef(true);
   const auditLoadSeqRef = useRef(0);
   const auditInFlightRef = useRef(false);
@@ -336,21 +337,37 @@ export function AppShell() {
       const nonce = ++navNonceRef.current;
       setNavRequest({ section: next, query, nonce });
 
-      if (next === active) return;
-
       const prefersReducedMotion =
         typeof window !== "undefined" &&
         typeof window.matchMedia === "function" &&
         window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+      if (next === active) {
+        if (query === null && mainRef.current && mainRef.current.scrollTop > 0) {
+          scrollPositionsRef.current[active] = 0;
+          if (typeof mainRef.current.scrollTo === "function") {
+            mainRef.current.scrollTo({
+              top: 0,
+              behavior: prefersReducedMotion ? "auto" : "smooth",
+            });
+          } else {
+            mainRef.current.scrollTop = 0;
+          }
+        }
+        return;
+      }
+
+      if (mainRef.current) {
+        scrollPositionsRef.current[active] = mainRef.current.scrollTop;
+      }
+      const targetScrollTop =
+        query !== null ? 0 : (scrollPositionsRef.current[next] ?? 0);
 
       const doc = document as Document & {
         startViewTransition?: (cb: () => void) => { finished: Promise<void> };
       };
 
       const routeFocus = () => {
-        if (mainRef.current) {
-          mainRef.current.scrollTop = 0;
-        }
         const heading = mainRef.current?.querySelector<HTMLElement>("h1");
         heading?.focus({ preventScroll: true });
       };
@@ -363,11 +380,19 @@ export function AppShell() {
           flushSync(() => {
             setActive(next);
           });
+          if (mainRef.current) {
+            mainRef.current.scrollTop = targetScrollTop;
+          }
         });
         void transition.finished.finally(routeFocus);
       } else {
         setActive(next);
-        queueMicrotask(routeFocus);
+        queueMicrotask(() => {
+          if (mainRef.current) {
+            mainRef.current.scrollTop = targetScrollTop;
+          }
+          routeFocus();
+        });
       }
     },
     [active],
@@ -871,9 +896,9 @@ export function AppShell() {
         {/* Elevated Inset Workspace Sheet */}
         <main
           ref={mainRef}
-          className="caliber-sheet caliber-workspace caliber-scroll min-w-0 flex-1"
+          className="caliber-sheet caliber-workspace caliber-workspace-viewport caliber-scroll min-w-0 flex-1"
         >
-          <div className="caliber-view-pane mx-auto w-full max-w-[980px] px-5 py-5 @2xl:px-7 @2xl:py-6">
+          <div className="mx-auto w-full max-w-[980px] px-5 py-5 @2xl:px-7 @2xl:py-6">
             {bootstrap?.configNotice ? (
               <div
                 role="alert"

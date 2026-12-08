@@ -250,38 +250,38 @@ a {
   }
 }
 
-/* View Transitions API — Workspace Pane Cross-Fade & Subtle Optical Settle */
-.caliber-view-pane {
+/* View Transitions API — Fixed-Viewport Cross-Fade (Zero Scroll/Geometry Morph) */
+.caliber-workspace-viewport {
   view-transition-name: workspace-pane;
 }
 
+::view-transition-group(workspace-pane) {
+  animation-duration: 0s;
+}
+
 ::view-transition-old(workspace-pane) {
-  animation: caliber-pane-out 130ms var(--ease-snappy) both;
+  animation: caliber-pane-out 120ms var(--ease-snappy) both;
 }
 
 ::view-transition-new(workspace-pane) {
-  animation: caliber-pane-in 180ms var(--ease-out-expo) both;
+  animation: caliber-pane-in 150ms var(--ease-out-expo) both;
 }
 
 @keyframes caliber-pane-out {
   from {
     opacity: 1;
-    transform: translateY(0);
   }
   to {
     opacity: 0;
-    transform: translateY(-3px);
   }
 }
 
 @keyframes caliber-pane-in {
   from {
     opacity: 0;
-    transform: translateY(5px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
   }
 }
 

@@ -16,6 +16,7 @@ const mockCommands = vi.hoisted(() => ({
   listAuditEntries: vi.fn(),
   toggleWindow: vi.fn(),
   getProcessesSnapshot: vi.fn(),
+  getProcessIcons: vi.fn(),
   scanHygieneCaches: vi.fn(),
   listStartupEntries: vi.fn(),
 }));
@@ -166,6 +167,10 @@ describe("AppShell", () => {
     mockCommands.getProcessesSnapshot.mockResolvedValue({
       status: "ok",
       data: sampleProcessesSnapshot,
+    });
+    mockCommands.getProcessIcons.mockResolvedValue({
+      status: "ok",
+      data: {},
     });
   });
 
@@ -779,6 +784,107 @@ describe("AppShell", () => {
       expect(consoleErrorSpy).not.toHaveBeenCalled();
     } finally {
       consoleErrorSpy.mockRestore();
+    }
+  });
+
+  it("preserves per-section scroll positions synchronously inside View Transitions and scrolls active section to top on re-click", async () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      document,
+      "startViewTransition",
+    );
+    let scrollObservedInsideCallback: number | null = null;
+    let resolveFinished!: () => void;
+
+    Object.defineProperty(document, "startViewTransition", {
+      configurable: true,
+      writable: true,
+      value: vi.fn((cb?: ViewTransitionUpdateCallback) => {
+        if (typeof cb === "function") {
+          void cb();
+        }
+        const mainEl = document.querySelector("main");
+        scrollObservedInsideCallback = mainEl ? mainEl.scrollTop : null;
+        const finished = new Promise<void>((resolve) => {
+          resolveFinished = resolve;
+        });
+        return {
+          finished,
+          ready: Promise.resolve(),
+          updateCallbackDone: Promise.resolve(),
+          types: new Set<string>(),
+          skipTransition: () => {},
+        } as unknown as ViewTransition;
+      }),
+    });
+
+    try {
+      render(<AppShell />);
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        ).toBeInTheDocument();
+      });
+
+      const nav = screen.getByRole("navigation", { name: "Workbench" });
+      const main = screen.getByRole("main");
+      const scrollToSpy = vi.fn((opts?: ScrollToOptions | number) => {
+        if (typeof opts === "object" && opts && typeof opts.top === "number") {
+          main.scrollTop = opts.top;
+        }
+      });
+      main.scrollTo = scrollToSpy as typeof main.scrollTo;
+
+      // Navigate to Audit Log and scroll down to 420px.
+      fireEvent.click(within(nav).getByRole("button", { name: "Audit Log" }));
+      await act(async () => {
+        resolveFinished();
+        await Promise.resolve();
+      });
+      expect(
+        screen.getByRole("heading", { name: "Audit Log" }),
+      ).toBeInTheDocument();
+
+      main.scrollTop = 420;
+
+      // Switch to Settings -> scrollTop must be set to 0 SYNCHRONOUSLY inside startViewTransition callback.
+      fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+      expect(scrollObservedInsideCallback).toBe(0);
+      expect(main.scrollTop).toBe(0);
+      await act(async () => {
+        resolveFinished();
+        await Promise.resolve();
+      });
+
+      // Scroll Settings down to 180px, then switch back to Audit Log -> restores 420px synchronously.
+      main.scrollTop = 180;
+      fireEvent.click(within(nav).getByRole("button", { name: "Audit Log" }));
+      expect(scrollObservedInsideCallback).toBe(420);
+      expect(main.scrollTop).toBe(420);
+      await act(async () => {
+        resolveFinished();
+        await Promise.resolve();
+      });
+
+      // Clicking the already-active Audit Log nav item smoothly scrolls back to top (0).
+      fireEvent.click(within(nav).getByRole("button", { name: "Audit Log" }));
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+      expect(main.scrollTop).toBe(0);
+
+      // Switching back to Settings still remembers its 180px position.
+      fireEvent.click(within(nav).getByRole("button", { name: "Settings" }));
+      expect(scrollObservedInsideCallback).toBe(180);
+      expect(main.scrollTop).toBe(180);
+      await act(async () => {
+        resolveFinished();
+        await Promise.resolve();
+      });
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, "startViewTransition", originalDescriptor);
+      } else {
+        Reflect.deleteProperty(document, "startViewTransition");
+      }
     }
   });
 });
