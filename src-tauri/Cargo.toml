@@ -60,6 +60,7 @@ windows = { version = "0.62", features = [
 ] }
 
 [dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
 tempfile = "3"
 
 [lints.rust]

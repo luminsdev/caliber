@@ -779,4 +779,286 @@ mod tests {
             }
         );
     }
+
+    mod prop_tests {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        #[derive(Debug, Clone)]
+        struct EvalStep {
+            sample: IdleMetricsSample,
+            keep_awake_active: bool,
+            tick_secs: u32,
+            cancel_before_eval: bool,
+        }
+
+        fn config_strategy() -> impl Strategy<Value = SmartIdleConfig> {
+            (
+                prop::bool::weighted(0.9),
+                prop_oneof![
+                    Just(0_u32),
+                    Just(1),
+                    Just(5),
+                    Just(240),
+                    Just(300),
+                    0_u32..=300
+                ],
+                prop_oneof![
+                    Just(0_u8),
+                    Just(1),
+                    Just(15),
+                    Just(90),
+                    Just(120),
+                    0_u8..=120
+                ],
+                prop_oneof![
+                    Just(0_u32),
+                    Just(50),
+                    Just(100_000),
+                    Just(200_000),
+                    0_u32..=150_000
+                ],
+                prop_oneof![
+                    Just(SmartIdleAction::DisplayOff),
+                    Just(SmartIdleAction::Sleep)
+                ],
+            )
+                .prop_map(
+                    |(enabled, idle_minutes, max_cpu_percent, max_net_kbps, action)| {
+                        SmartIdleConfig {
+                            enabled,
+                            idle_minutes,
+                            max_cpu_percent,
+                            max_net_kbps,
+                            action,
+                        }
+                    },
+                )
+        }
+
+        fn step_strategy(sanitized: &SmartIdleConfig) -> impl Strategy<Value = EvalStep> + use<> {
+            let req_idle = u64::from(sanitized.idle_minutes).saturating_mul(60);
+            let max_cpu = sanitized.max_cpu_percent;
+            let max_net = sanitized.max_net_kbps;
+
+            let idle_strat = prop_oneof![
+                2 => 0_u64..req_idle.max(1),
+                5 => req_idle..=req_idle.saturating_add(180),
+                2 => req_idle.saturating_mul(2)..=req_idle.saturating_mul(2).saturating_add(120),
+                1 => any::<u64>(),
+            ];
+            let cpu_strat = prop_oneof![
+                1 => Just(None),
+                7 => (0_u8..=max_cpu).prop_map(Some),
+                1 => (max_cpu.saturating_add(1)..=100_u8).prop_map(Some),
+            ];
+            let net_strat = prop_oneof![
+                1 => Just(None),
+                7 => (0_u32..=max_net).prop_map(Some),
+                1 => (max_net.saturating_add(1)..=max_net.saturating_add(5_000)).prop_map(Some),
+            ];
+            let tick_strat = prop_oneof![
+                1 => Just(0_u32),
+                3 => Just(5_u32),
+                2 => Just(15_u32),
+                2 => Just(30_u32),
+                2 => 1_u32..=45_u32,
+            ];
+
+            (
+                idle_strat,
+                cpu_strat,
+                net_strat,
+                prop::bool::weighted(0.12),
+                tick_strat,
+                prop::bool::weighted(0.10),
+            )
+                .prop_map(
+                    |(
+                        user_idle_seconds,
+                        cpu_percent,
+                        net_kbps,
+                        keep_awake_active,
+                        tick_secs,
+                        cancel_before_eval,
+                    )| EvalStep {
+                        sample: IdleMetricsSample {
+                            user_idle_seconds,
+                            cpu_percent,
+                            net_kbps,
+                        },
+                        keep_awake_active,
+                        tick_secs,
+                        cancel_before_eval,
+                    },
+                )
+        }
+
+        fn scenario_strategy() -> impl Strategy<Value = (SmartIdleConfig, Vec<EvalStep>)> {
+            config_strategy().prop_flat_map(|cfg| {
+                let sanitized = cfg.sanitized();
+                (
+                    Just(cfg),
+                    prop::collection::vec(step_strategy(&sanitized), 1..=60),
+                )
+            })
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                cases: 256,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn prop_smart_idle_trigger_safety_and_single_fire(
+                (raw_cfg, steps) in scenario_strategy(),
+            ) {
+                let mut engine = SmartIdleEngine::new(raw_cfg);
+                let cfg = engine.status().config;
+                let required_idle_secs = u64::from(cfg.idle_minutes).saturating_mul(60);
+
+                prop_assert!((1..=240).contains(&cfg.idle_minutes));
+                prop_assert!((1..=90).contains(&cfg.max_cpu_percent));
+                prop_assert!(cfg.max_net_kbps <= 100_000);
+
+                let mut oracle_latched = false;
+                let mut oracle_consec: u8 = 0;
+                let mut oracle_countdown: Option<u32> = None;
+                let mut oracle_canceled_at: Option<u64> = None;
+                let mut oracle_last_idle: Option<u64> = None;
+
+                for step in steps {
+                    if step.cancel_before_eval {
+                        let was_counting_down =
+                            matches!(engine.status().phase, SmartIdlePhase::CountingDown { .. });
+                        let canceled = engine.cancel_countdown();
+                        prop_assert_eq!(canceled, was_counting_down);
+                        if canceled {
+                            oracle_consec = 0;
+                            oracle_countdown = None;
+                            oracle_canceled_at = oracle_last_idle;
+                        }
+                    }
+
+                    let decision =
+                        engine.evaluate(step.sample, step.keep_awake_active, step.tick_secs);
+                    let phase = engine.status().phase;
+                    oracle_last_idle = Some(step.sample.user_idle_seconds);
+
+                    if !cfg.enabled {
+                        prop_assert!(!matches!(decision, SmartIdleDecision::Trigger(_)));
+                        prop_assert_eq!(phase, SmartIdlePhase::Disabled);
+                        oracle_latched = false;
+                        oracle_consec = 0;
+                        oracle_countdown = None;
+                        oracle_canceled_at = None;
+                        continue;
+                    }
+
+                    let user_idle_ok = step.sample.user_idle_seconds >= required_idle_secs;
+                    let cpu_ok = step
+                        .sample
+                        .cpu_percent
+                        .is_some_and(|cpu| cpu <= cfg.max_cpu_percent);
+                    let net_ok = step
+                        .sample
+                        .net_kbps
+                        .is_some_and(|net| net <= cfg.max_net_kbps);
+                    let qualifies = user_idle_ok && cpu_ok && net_ok;
+
+                    if oracle_latched && !user_idle_ok {
+                        oracle_latched = false;
+                    }
+
+                    if let Some(canceled_at) = oracle_canceled_at
+                        && (step.sample.user_idle_seconds < canceled_at
+                            || step.sample.user_idle_seconds
+                                >= canceled_at.saturating_add(required_idle_secs))
+                    {
+                        oracle_canceled_at = None;
+                    }
+
+                    if step.keep_awake_active {
+                        prop_assert!(
+                            !matches!(decision, SmartIdleDecision::Trigger(_)),
+                            "Smart Idle must never trigger while Keep Awake is active"
+                        );
+                        prop_assert_eq!(phase, SmartIdlePhase::PausedByKeepAwake);
+                        oracle_consec = 0;
+                        oracle_countdown = None;
+                        continue;
+                    }
+
+                    if oracle_latched {
+                        prop_assert!(
+                            !matches!(decision, SmartIdleDecision::Trigger(_)),
+                            "Smart Idle must never trigger a second time before user_idle_seconds < required_idle_seconds"
+                        );
+                        prop_assert_eq!(phase, SmartIdlePhase::Triggered);
+                        oracle_consec = 0;
+                        oracle_countdown = None;
+                        continue;
+                    }
+
+                    if oracle_canceled_at.is_some() || !qualifies {
+                        prop_assert!(!matches!(decision, SmartIdleDecision::Trigger(_)));
+                        prop_assert_eq!(phase, SmartIdlePhase::Monitoring);
+                        oracle_consec = 0;
+                        oracle_countdown = None;
+                        continue;
+                    }
+
+                    if let Some(rem) = oracle_countdown {
+                        if step.tick_secs == 0 {
+                            prop_assert_eq!(decision, SmartIdleDecision::None);
+                            prop_assert_eq!(
+                                phase,
+                                SmartIdlePhase::CountingDown {
+                                    seconds_remaining: rem
+                                }
+                            );
+                        } else {
+                            let next = rem.saturating_sub(step.tick_secs);
+                            if next == 0 {
+                                prop_assert_eq!(decision, SmartIdleDecision::Trigger(cfg.action));
+                                prop_assert_eq!(phase, SmartIdlePhase::Triggered);
+                                oracle_latched = true;
+                                oracle_countdown = None;
+                                oracle_consec = 0;
+                            } else {
+                                prop_assert_eq!(decision, SmartIdleDecision::StateChanged);
+                                prop_assert_eq!(
+                                    phase,
+                                    SmartIdlePhase::CountingDown {
+                                        seconds_remaining: next
+                                    }
+                                );
+                                oracle_countdown = Some(next);
+                            }
+                        }
+                    } else {
+                        oracle_consec = oracle_consec.saturating_add(1);
+                        prop_assert!(
+                            !matches!(decision, SmartIdleDecision::Trigger(_)),
+                            "Smart Idle must satisfy hysteresis and grace countdown before triggering"
+                        );
+                        if oracle_consec >= REQUIRED_CONSECUTIVE_IDLE_SAMPLES {
+                            prop_assert_eq!(
+                                phase,
+                                SmartIdlePhase::CountingDown {
+                                    seconds_remaining: SMART_IDLE_GRACE_SECONDS
+                                }
+                            );
+                            oracle_countdown = Some(SMART_IDLE_GRACE_SECONDS);
+                        } else {
+                            prop_assert_eq!(phase, SmartIdlePhase::Monitoring);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

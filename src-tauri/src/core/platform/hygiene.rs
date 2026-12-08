@@ -1397,4 +1397,79 @@ mod tests {
             user_dir.display()
         );
     }
+
+    mod prop_tests {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        fn non_nul_string_strategy() -> impl Strategy<Value = String> {
+            prop::collection::vec(
+                any::<char>().prop_filter("must not contain NUL", |&ch| ch != '\0'),
+                0..=48,
+            )
+            .prop_map(|chars| chars.into_iter().collect())
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                cases: 256,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn prop_decode_reg_string_stops_at_first_nul(
+                prefix_str in non_nul_string_strategy(),
+                prefix_units in prop::collection::vec(1_u16..=u16::MAX, 0..=48),
+                trailing_garbage in prop::collection::vec(any::<u8>(), 0..=64),
+                raw_arbitrary in prop::collection::vec(any::<u8>(), 0..=97),
+                odd_tail_byte in any::<u8>(),
+            ) {
+                // 1. Valid Unicode string followed by UTF-16 NUL + arbitrary trailing garbage (even/odd).
+                let mut str_bytes: Vec<u8> = prefix_str
+                    .encode_utf16()
+                    .flat_map(u16::to_le_bytes)
+                    .collect();
+                str_bytes.extend_from_slice(&[0x00, 0x00]);
+                str_bytes.extend_from_slice(&trailing_garbage);
+
+                let decoded_str = decode_reg_string(&str_bytes);
+                prop_assert_eq!(decoded_str.as_str(), prefix_str.as_str());
+                prop_assert!(!decoded_str.contains('\0'));
+
+                // 2. Arbitrary non-zero UTF-16 code units (including lone surrogates) + NUL + trailing garbage.
+                let mut unit_bytes: Vec<u8> = prefix_units
+                    .iter()
+                    .copied()
+                    .flat_map(u16::to_le_bytes)
+                    .collect();
+                unit_bytes.extend_from_slice(&[0x00, 0x00]);
+                unit_bytes.extend_from_slice(&trailing_garbage);
+
+                let decoded_units = decode_reg_string(&unit_bytes);
+                let expected_units = String::from_utf16_lossy(&prefix_units);
+                prop_assert_eq!(decoded_units.as_str(), expected_units.as_str());
+                prop_assert!(!decoded_units.contains('\0'));
+
+                // 3. Completely arbitrary raw bytes (including empty and odd lengths) never panic.
+                let decoded_raw = decode_reg_string(&raw_arbitrary);
+                prop_assert!(!decoded_raw.contains('\0'));
+                let expected_raw_units: Vec<u16> = raw_arbitrary
+                    .chunks_exact(2)
+                    .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+                    .take_while(|&u| u != 0)
+                    .collect();
+                let expected_raw = String::from_utf16_lossy(&expected_raw_units);
+                prop_assert_eq!(decoded_raw.as_str(), expected_raw.as_str());
+
+                // 4. Appending a single trailing odd byte to an even-length slice does not alter decoding.
+                if raw_arbitrary.len() % 2 == 0 {
+                    let mut odd_buf = raw_arbitrary.clone();
+                    odd_buf.push(odd_tail_byte);
+                    prop_assert_eq!(decode_reg_string(&odd_buf), decoded_raw);
+                }
+            }
+        }
+    }
 }

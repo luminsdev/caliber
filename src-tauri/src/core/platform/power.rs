@@ -1003,4 +1003,146 @@ mod tests {
         };
         assert_eq!(update_net_baseline_and_compute(&net_slot, n1), Some(10));
     }
+
+    mod prop_tests {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        fn apply_hex_case(input: &str, mask: u64) -> String {
+            input
+                .chars()
+                .enumerate()
+                .map(|(idx, ch)| {
+                    if ch.is_ascii_alphabetic() {
+                        if ((mask >> (idx % 64)) & 1) == 1 {
+                            ch.to_ascii_uppercase()
+                        } else {
+                            ch.to_ascii_lowercase()
+                        }
+                    } else {
+                        ch
+                    }
+                })
+                .collect()
+        }
+
+        fn non_hex_char_strategy() -> impl Strategy<Value = char> {
+            prop_oneof![
+                prop::char::range('g', 'z'),
+                prop::char::range('G', 'Z'),
+                prop::sample::select(vec!['+', '-', '_', '/', '{', '}', ' ', '!', 'é']),
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                cases: 256,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn prop_guid_roundtrip_and_strict_hex_rejection(
+                bytes in any::<[u8; 16]>(),
+                case_mask in any::<u64>(),
+                braced in any::<bool>(),
+                pad_left in 0_usize..=3,
+                pad_right in 0_usize..=3,
+                plus_segment in 0_usize..5,
+                hex_slot in 0_usize..32,
+                non_hex in non_hex_char_strategy(),
+                brace_corrupt in 0_u8..5,
+                len_corrupt in 0_u8..4,
+                arbitrary_raw in any::<String>(),
+            ) {
+                let expected = ParsedGuid {
+                    data1: u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+                    data2: u16::from_be_bytes([bytes[4], bytes[5]]),
+                    data3: u16::from_be_bytes([bytes[6], bytes[7]]),
+                    data4: [
+                        bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14],
+                        bytes[15],
+                    ],
+                };
+                let canonical = expected.to_canonical_string();
+                let cased = apply_hex_case(&canonical, case_mask);
+                let wrapped = if braced {
+                    format!("{{{cased}}}")
+                } else {
+                    cased
+                };
+                let padded = format!("{}{}{}", " ".repeat(pad_left), wrapped, " ".repeat(pad_right));
+
+                let parsed = parse_guid(&padded).expect("valid GUID must parse losslessly");
+                prop_assert_eq!(parsed, expected);
+                prop_assert_eq!(parsed.to_canonical_string(), canonical.as_str());
+                prop_assert_eq!(normalize_guid(&padded).unwrap(), canonical.as_str());
+
+                // 1. Inject '+' at start of any segment -> must fail with InvalidInput.
+                let mut parts: Vec<String> = canonical.split('-').map(ToString::to_string).collect();
+                parts[plus_segment].replace_range(0..1, "+");
+                let with_plus = parts.join("-");
+                let plus_err = parse_guid(&with_plus).expect_err("GUID containing '+' must be rejected");
+                prop_assert_eq!(plus_err.code, ErrorCode::InvalidInput);
+                prop_assert_eq!(normalize_guid(&with_plus).unwrap_err().code, ErrorCode::InvalidInput);
+
+                // 2. Replace any hex position with a non-hex character -> InvalidInput.
+                let mut hex_positions = Vec::with_capacity(32);
+                for (idx, b) in canonical.bytes().enumerate() {
+                    if b != b'-' {
+                        hex_positions.push(idx);
+                    }
+                }
+                let replace_idx = hex_positions[hex_slot];
+                let mut with_non_hex = canonical.clone();
+                with_non_hex.replace_range(replace_idx..=replace_idx, &non_hex.to_string());
+                let non_hex_err =
+                    parse_guid(&with_non_hex).expect_err("GUID with non-hex char must be rejected");
+                prop_assert_eq!(non_hex_err.code, ErrorCode::InvalidInput);
+
+                // 3. Unbalanced or repeated braces -> InvalidInput.
+                let bad_braces = match brace_corrupt {
+                    0 => format!("{{{canonical}"),
+                    1 => format!("{canonical}}}"),
+                    2 => format!("{{{{{canonical}}}}}"),
+                    3 => format!("{{{{{canonical}}}"),
+                    _ => format!("{{{canonical}}}}}"),
+                };
+                let brace_err =
+                    parse_guid(&bad_braces).expect_err("unbalanced/repeated braces must be rejected");
+                prop_assert_eq!(brace_err.code, ErrorCode::InvalidInput);
+
+                // 4. Wrong length or missing hyphen -> InvalidInput.
+                let wrong_len = match len_corrupt {
+                    0 => canonical[..canonical.len() - 1].to_string(),
+                    1 => format!("{canonical}a"),
+                    2 => canonical.replacen('-', "", 1),
+                    _ => format!("{canonical}-0"),
+                };
+                let len_err =
+                    parse_guid(&wrong_len).expect_err("wrong-length GUID must be rejected");
+                prop_assert_eq!(len_err.code, ErrorCode::InvalidInput);
+
+                // 5. Arbitrary string totality check.
+                match parse_guid(&arbitrary_raw) {
+                    Ok(ok_guid) => {
+                        let trimmed = arbitrary_raw.trim();
+                        let core = trimmed
+                            .strip_prefix('{')
+                            .and_then(|s| s.strip_suffix('}'))
+                            .unwrap_or(trimmed);
+                        prop_assert_eq!(core.len(), 36);
+                        prop_assert_eq!(
+                            normalize_guid(&arbitrary_raw).unwrap(),
+                            ok_guid.to_canonical_string()
+                        );
+                    }
+                    Err(err) => {
+                        prop_assert_eq!(err.code, ErrorCode::InvalidInput);
+                    }
+                }
+            }
+        }
+    }
 }

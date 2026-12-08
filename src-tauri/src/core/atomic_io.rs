@@ -11,9 +11,11 @@ use serde::Serialize;
 use crate::core::error::{AppError, ErrorCode};
 
 static TMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static RENAME_JITTER_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const MAX_TMP_CREATE_ATTEMPTS: usize = 64;
-const RENAME_RETRY_DELAYS_MS: [u64; 3] = [15, 30, 60];
+const RENAME_RETRY_DELAYS_MS: [u64; 5] = [10, 25, 50, 100, 200];
+const RENAME_JITTER_MOD_MS: u64 = 8;
 
 struct TempFileGuard {
     path: PathBuf,
@@ -104,7 +106,8 @@ pub fn rename_with_retry(src: &Path, dst: &Path, err_code: ErrorCode) -> Result<
         if !is_retryable_rename_error(&last_err) {
             break;
         }
-        thread::sleep(Duration::from_millis(delay_ms));
+        let jitter_ms = RENAME_JITTER_SEQ.fetch_add(1, Ordering::Relaxed) % RENAME_JITTER_MOD_MS;
+        thread::sleep(Duration::from_millis(delay_ms.saturating_add(jitter_ms)));
         match fs::rename(src, dst) {
             Ok(()) => return Ok(()),
             Err(err) => last_err = err,

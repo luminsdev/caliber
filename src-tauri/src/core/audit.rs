@@ -790,4 +790,331 @@ mod tests {
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].target, "valid");
     }
+
+    mod prop_tests {
+        use std::collections::HashSet;
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        use proptest::prelude::*;
+
+        use super::*;
+
+        #[derive(Debug, Clone)]
+        struct EntrySpec {
+            module: String,
+            action: String,
+            target: String,
+            dry_run: bool,
+            outcome: AuditOutcome,
+            undo_hint: Option<String>,
+            error_code: Option<ErrorCode>,
+        }
+
+        impl EntrySpec {
+            fn into_entry(self) -> AuditEntry {
+                let mut entry = AuditEntry::new(
+                    self.module,
+                    self.action,
+                    self.target,
+                    self.dry_run,
+                    self.outcome,
+                );
+                if let Some(hint) = self.undo_hint {
+                    entry = entry.with_undo_hint(hint);
+                }
+                if let Some(code) = self.error_code {
+                    entry = entry.with_error_code(code);
+                }
+                entry
+            }
+        }
+
+        #[derive(Debug, Clone)]
+        enum AuditOp {
+            Record(EntrySpec),
+            Recent(usize),
+        }
+
+        fn utf8_payload_strategy() -> impl Strategy<Value = String> {
+            prop_oneof![
+                3 => prop::collection::vec(
+                    prop_oneof![
+                        prop::char::range('a', 'z'),
+                        prop::char::range('0', '9'),
+                        prop::sample::select(vec![
+                            ' ', '"', '\'', '\\', '\n', '\r', '\t', '{', '}', 'é', '日', '本',
+                            '🚀', 'λ', '—',
+                        ]),
+                    ],
+                    0..=48,
+                )
+                .prop_map(|chars| chars.into_iter().collect()),
+                1 => any::<String>(),
+            ]
+        }
+
+        fn outcome_strategy() -> impl Strategy<Value = AuditOutcome> {
+            prop_oneof![
+                Just(AuditOutcome::Success),
+                Just(AuditOutcome::Failed),
+                Just(AuditOutcome::DryRun),
+            ]
+        }
+
+        fn error_code_strategy() -> impl Strategy<Value = Option<ErrorCode>> {
+            prop_oneof![
+                3 => Just(None),
+                1 => prop::sample::select(vec![
+                    ErrorCode::InvalidInput,
+                    ErrorCode::ConfigCorrupt,
+                    ErrorCode::AuditIo,
+                    ErrorCode::ProtectedProcess,
+                    ErrorCode::PathNotAllowed,
+                    ErrorCode::Internal,
+                ])
+                .prop_map(Some),
+            ]
+        }
+
+        fn entry_spec_strategy() -> impl Strategy<Value = EntrySpec> {
+            (
+                prop::sample::select(vec!["shell", "power", "processes", "hygiene"]),
+                utf8_payload_strategy(),
+                utf8_payload_strategy(),
+                any::<bool>(),
+                outcome_strategy(),
+                prop::option::of(utf8_payload_strategy()),
+                error_code_strategy(),
+            )
+                .prop_map(
+                    |(module, action, target, dry_run, outcome, undo_hint, error_code)| EntrySpec {
+                        module: module.to_string(),
+                        action,
+                        target,
+                        dry_run,
+                        outcome,
+                        undo_hint,
+                        error_code,
+                    },
+                )
+        }
+
+        fn audit_op_strategy() -> impl Strategy<Value = AuditOp> {
+            prop_oneof![
+                4 => entry_spec_strategy().prop_map(AuditOp::Record),
+                2 => prop_oneof![Just(0_usize), 1_usize..=16, Just(AUDIT_RING_CAPACITY), Just(600)]
+                    .prop_map(AuditOp::Recent),
+            ]
+        }
+
+        fn parse_all_jsonl_lines(path: &Path) -> Result<Vec<AuditEntry>, TestCaseError> {
+            if !path.exists() {
+                return Ok(Vec::new());
+            }
+            let raw = fs::read_to_string(path).map_err(|e| {
+                TestCaseError::fail(format!(
+                    "audit file '{}' must be valid UTF-8: {e}",
+                    path.display()
+                ))
+            })?;
+            let mut out = Vec::new();
+            for line in raw.lines() {
+                prop_assert!(!line.is_empty(), "audit JSONL must not contain blank lines");
+                let parsed: AuditEntry = serde_json::from_str(line).map_err(|e| {
+                    TestCaseError::fail(format!("invalid JSONL line in '{}': {e}", path.display()))
+                })?;
+                out.push(parsed);
+            }
+            Ok(out)
+        }
+
+        fn has_tmp_files(dir: &Path) -> bool {
+            fs::read_dir(dir)
+                .unwrap()
+                .filter_map(Result::ok)
+                .any(|entry| {
+                    entry
+                        .path()
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+                })
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                cases: 48,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn prop_audit_log_preserves_integrity_across_rotations(
+                max_bytes in prop_oneof![16_u64..=128, 129_u64..=1024, 1025_u64..=4096],
+                ops in prop::collection::vec(audit_op_strategy(), 2..=12),
+                tail_chunk_size in 3_usize..=31,
+            ) {
+                let dir = TempDir::new().unwrap();
+                let path = dir.path().join("audit.jsonl");
+                let rotated = dir.path().join("audit.1.jsonl");
+                let log = AuditLog::with_max_bytes(path.clone(), max_bytes);
+
+                let mut model_active: Vec<AuditEntry> = Vec::new();
+                let mut model_rotated: Vec<AuditEntry> = Vec::new();
+                let mut active_bytes: u64 = 0;
+
+                for op in ops {
+                    match op {
+                        AuditOp::Record(spec) => {
+                            let entry = spec.into_entry();
+                            let serialized_len =
+                                u64::try_from(serde_json::to_string(&entry).unwrap().len() + 1)
+                                    .unwrap();
+                            let recorded = log.record(entry).unwrap();
+
+                            if active_bytes > 0 && active_bytes.saturating_add(serialized_len) > max_bytes {
+                                model_rotated = std::mem::take(&mut model_active);
+                                active_bytes = 0;
+                            }
+                            model_active.push(recorded);
+                            active_bytes = active_bytes.saturating_add(serialized_len);
+                        }
+                        AuditOp::Recent(limit) => {
+                            let got = log.recent(limit).unwrap();
+                            let expected: Vec<AuditEntry> = model_active
+                                .iter()
+                                .rev()
+                                .chain(model_rotated.iter().rev())
+                                .take(limit.min(AUDIT_RING_CAPACITY))
+                                .cloned()
+                                .collect();
+                            prop_assert_eq!(got, expected);
+                        }
+                    }
+                }
+
+                // Every line on disk in active and rotated files must be valid single-line JSONL
+                // matching the model order.
+                let disk_active = parse_all_jsonl_lines(&path)?;
+                let disk_rotated = parse_all_jsonl_lines(&rotated)?;
+                prop_assert_eq!(&disk_active, &model_active);
+                prop_assert_eq!(&disk_rotated, &model_rotated);
+                prop_assert!(!has_tmp_files(dir.path()));
+
+                // Cross-rotation recent() must match a freshly hydrated AuditLog from disk.
+                let in_mem = log.recent(AUDIT_RING_CAPACITY).unwrap();
+                let fresh = AuditLog::with_max_bytes(path.clone(), max_bytes)
+                    .recent(AUDIT_RING_CAPACITY)
+                    .unwrap();
+                prop_assert_eq!(&in_mem, &fresh);
+
+                let expected_all: Vec<AuditEntry> = model_active
+                    .iter()
+                    .rev()
+                    .chain(model_rotated.iter().rev())
+                    .take(AUDIT_RING_CAPACITY)
+                    .cloned()
+                    .collect();
+                prop_assert_eq!(&in_mem, &expected_all);
+
+                // Small-chunk tail reading across multi-byte UTF-8 boundaries must stay lossless.
+                let chunked_active =
+                    read_tail_entries_with_chunk_size(&path, AUDIT_RING_CAPACITY, tail_chunk_size)
+                        .unwrap();
+                let expected_active_rev: Vec<AuditEntry> = model_active.iter().rev().cloned().collect();
+                prop_assert_eq!(chunked_active, expected_active_rev);
+            }
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                cases: 12,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn prop_audit_log_concurrent_linearizability(
+                max_bytes in 180_u64..=900,
+                batches in prop::collection::vec(
+                    prop::collection::vec(entry_spec_strategy(), 2..=4),
+                    2..=3,
+                ),
+                reader_limit in 1_usize..=20,
+            ) {
+                let dir = TempDir::new().unwrap();
+                let path = dir.path().join("audit.jsonl");
+                let rotated = dir.path().join("audit.1.jsonl");
+                let log = Arc::new(AuditLog::with_max_bytes(path.clone(), max_bytes));
+
+                let writer_count = batches.len();
+                let reader_count = 2_usize;
+                let barrier = Arc::new(Barrier::new(writer_count + reader_count));
+
+                let mut writer_handles = Vec::with_capacity(writer_count);
+                for batch in batches {
+                    let log = Arc::clone(&log);
+                    let barrier = Arc::clone(&barrier);
+                    writer_handles.push(thread::spawn(move || {
+                        barrier.wait();
+                        let mut recorded_ids = Vec::with_capacity(batch.len());
+                        for spec in batch {
+                            let recorded = log.record(spec.into_entry())?;
+                            recorded_ids.push(recorded.id);
+                        }
+                        Ok::<Vec<String>, AppError>(recorded_ids)
+                    }));
+                }
+
+                let mut reader_handles = Vec::with_capacity(reader_count);
+                for _ in 0..reader_count {
+                    let log = Arc::clone(&log);
+                    let barrier = Arc::clone(&barrier);
+                    reader_handles.push(thread::spawn(move || {
+                        barrier.wait();
+                        for _ in 0..6 {
+                            let snap = log.recent(reader_limit)?;
+                            let mut seen = HashSet::new();
+                            for entry in &snap {
+                                if !seen.insert(entry.id.clone()) {
+                                    return Err(AppError::internal(
+                                        ErrorCode::AuditIo,
+                                        "Duplicate audit entry ID observed in concurrent recent()",
+                                    ));
+                                }
+                            }
+                        }
+                        Ok::<(), AppError>(())
+                    }));
+                }
+
+                let mut all_written_ids = HashSet::new();
+                for handle in writer_handles {
+                    let ids = handle.join().unwrap().unwrap();
+                    for id in ids {
+                        prop_assert!(all_written_ids.insert(id), "written audit IDs must be unique");
+                    }
+                }
+                for handle in reader_handles {
+                    handle.join().unwrap().unwrap();
+                }
+
+                prop_assert!(!has_tmp_files(dir.path()));
+
+                let disk_active = parse_all_jsonl_lines(&path)?;
+                let disk_rotated = parse_all_jsonl_lines(&rotated)?;
+                for entry in disk_active.iter().chain(disk_rotated.iter()) {
+                    prop_assert!(all_written_ids.contains(&entry.id));
+                }
+
+                let in_mem = log.recent(AUDIT_RING_CAPACITY).unwrap();
+                let disk_hydrated = AuditLog::with_max_bytes(path, max_bytes)
+                    .recent(AUDIT_RING_CAPACITY)
+                    .unwrap();
+                prop_assert!(!in_mem.is_empty());
+                prop_assert_eq!(in_mem, disk_hydrated);
+            }
+        }
+    }
 }

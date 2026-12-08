@@ -517,4 +517,142 @@ mod tests {
             .expect("timed expiry racing with stop deadlocked");
         runner.join().unwrap();
     }
+
+    mod prop_tests {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        #[derive(Debug, Clone)]
+        enum KeepAwakeOp {
+            StartIndefinite { keep_display: bool },
+            StartTimed { millis: u64, keep_display: bool },
+            StartInvalidZero { keep_display: bool },
+            StartPlatformFail { keep_display: bool },
+            Stop,
+            WaitBrief { millis: u64 },
+        }
+
+        fn op_strategy() -> impl Strategy<Value = KeepAwakeOp> {
+            prop_oneof![
+                3 => any::<bool>().prop_map(|keep_display| KeepAwakeOp::StartIndefinite { keep_display }),
+                3 => (2_u64..=12, any::<bool>()).prop_map(|(millis, keep_display)| {
+                    KeepAwakeOp::StartTimed {
+                        millis,
+                        keep_display,
+                    }
+                }),
+                1 => any::<bool>().prop_map(|keep_display| KeepAwakeOp::StartInvalidZero { keep_display }),
+                1 => any::<bool>().prop_map(|keep_display| KeepAwakeOp::StartPlatformFail { keep_display }),
+                2 => Just(KeepAwakeOp::Stop),
+                1 => (1_u64..=8).prop_map(|millis| KeepAwakeOp::WaitBrief { millis }),
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                cases: 24,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn prop_keep_awake_thread_affinity_and_zero_leak(
+                default_display in any::<bool>(),
+                ops in prop::collection::vec(op_strategy(), 1..=7),
+                explicit_stop_before_drop in any::<bool>(),
+            ) {
+                let platform = Arc::new(RecordingPlatform::new());
+                let controller = KeepAwakeController::new(platform.clone(), default_display);
+
+                for op in ops {
+                    match op {
+                        KeepAwakeOp::StartIndefinite { keep_display } => {
+                            let state = controller.start(None, keep_display, || {}).unwrap();
+                            prop_assert!(state.active);
+                            prop_assert_eq!(state.mode, KeepAwakeMode::Indefinite);
+                            prop_assert!(controller.is_active());
+                            prop_assert!(controller.is_worker_running());
+                        }
+                        KeepAwakeOp::StartTimed {
+                            millis,
+                            keep_display,
+                        } => {
+                            let state = controller
+                                .start_with_duration(
+                                    Some(Duration::from_millis(millis)),
+                                    Some(1),
+                                    keep_display,
+                                    || {},
+                                )
+                                .unwrap();
+                            prop_assert!(state.active);
+                            prop_assert_eq!(state.mode, KeepAwakeMode::Timed);
+                        }
+                        KeepAwakeOp::StartInvalidZero { keep_display } => {
+                            let err = controller.start(Some(0), keep_display, || {}).unwrap_err();
+                            prop_assert_eq!(err.code, ErrorCode::InvalidInput);
+                        }
+                        KeepAwakeOp::StartPlatformFail { keep_display } => {
+                            platform.fail_set.store(true, Ordering::SeqCst);
+                            let err = controller.start(None, keep_display, || {}).unwrap_err();
+                            platform.fail_set.store(false, Ordering::SeqCst);
+                            prop_assert_eq!(err.code, ErrorCode::Unavailable);
+                            prop_assert!(!controller.is_active());
+                            prop_assert!(!controller.is_worker_running());
+                            prop_assert_eq!(platform.active_threads.load(Ordering::SeqCst), 0);
+                        }
+                        KeepAwakeOp::Stop => {
+                            let _ = controller.stop();
+                            prop_assert!(!controller.is_active());
+                            prop_assert!(!controller.is_worker_running());
+                            prop_assert_eq!(platform.active_threads.load(Ordering::SeqCst), 0);
+                        }
+                        KeepAwakeOp::WaitBrief { millis } => {
+                            thread::sleep(Duration::from_millis(millis));
+                        }
+                    }
+                }
+
+                if explicit_stop_before_drop {
+                    let _ = controller.stop();
+                    prop_assert!(!controller.is_active());
+                    prop_assert!(!controller.is_worker_running());
+                    prop_assert_eq!(platform.active_threads.load(Ordering::SeqCst), 0);
+                }
+
+                drop(controller);
+
+                prop_assert_eq!(
+                    platform.active_threads.load(Ordering::SeqCst),
+                    0,
+                    "active Keep Awake execution-state thread count must balance to 0 after stop/Drop"
+                );
+
+                let calls = platform.calls.lock().unwrap();
+                let mut per_thread: HashMap<ThreadId, Vec<bool>> = HashMap::new();
+                for &(tid, keep_system, _keep_display) in calls.iter() {
+                    per_thread.entry(tid).or_default().push(keep_system);
+                }
+
+                for (tid, seq) in per_thread {
+                    prop_assert_eq!(
+                        seq.len() % 2,
+                        0,
+                        "Thread {:?} had unbalanced set_thread_execution_state calls: {:?}",
+                        tid,
+                        seq
+                    );
+                    for pair in seq.chunks_exact(2) {
+                        prop_assert!(
+                            pair[0] && !pair[1],
+                            "Thread {:?} did not strictly pair set(true) -> set(false): {:?}",
+                            tid,
+                            seq
+                        );
+                    }
+                }
+            }
+        }
+    }
 }

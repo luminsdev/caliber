@@ -798,4 +798,267 @@ mod tests {
         assert_eq!(fs::read(&backup1).unwrap(), b"{ corrupt first");
         assert_eq!(fs::read(&backup2).unwrap(), b"{ corrupt second");
     }
+
+    mod prop_tests {
+        use std::collections::HashSet;
+
+        use proptest::prelude::*;
+        use serde_json::{Map, json};
+
+        use super::*;
+
+        #[derive(Debug, Clone)]
+        enum ConfigCase {
+            RawBytes(Vec<u8>),
+            GuaranteedInvalidUtf8(Vec<u8>),
+            JsonObject(Value),
+        }
+
+        fn schema_version_value_strategy() -> impl Strategy<Value = Value> {
+            prop_oneof![
+                2 => Just(json!(0)),
+                2 => Just(json!(1)),
+                2 => Just(json!(2)),
+                3 => Just(json!(3)),
+                2 => (4_u32..=100).prop_map(|v| json!(v)),
+                1 => Just(Value::Null),
+                1 => Just(json!("3")),
+                1 => Just(json!(-1)),
+            ]
+        }
+
+        fn scan_root_entry_strategy() -> impl Strategy<Value = String> {
+            prop_oneof![
+                2 => Just("".to_string()),
+                2 => Just("   ".to_string()),
+                2 => Just("///\\\\".to_string()),
+                3 => prop::sample::select(vec![
+                    "C:\\Dev".to_string(),
+                    "c:/dev/".to_string(),
+                    "  C:\\Dev\\  ".to_string(),
+                    "D:/Work/Sub".to_string(),
+                    "d:\\work\\sub\\".to_string(),
+                ]),
+                4 => (0_u32..35, any::<bool>(), any::<bool>()).prop_map(|(i, fwd, pad)| {
+                    let sep = if fwd { "/" } else { "\\" };
+                    let trail = if pad { sep } else { "" };
+                    format!("C:{sep}Root{i:02}{trail}")
+                }),
+            ]
+        }
+
+        fn json_config_strategy() -> impl Strategy<Value = Value> {
+            let theme_strat = prop_oneof![
+                3 => Just(json!("dark")),
+                3 => Just(json!("light")),
+                3 => Just(json!("system")),
+                1 => Just(json!("invalid_theme")),
+            ];
+            let shortcut_strat = prop_oneof![
+                3 => Just(Some(json!("Alt+Space"))),
+                1 => Just(Some(Value::Null)),
+                1 => Just(None),
+            ];
+            let power_strat = prop_oneof![
+                4 => (
+                    any::<bool>(),
+                    any::<bool>(),
+                    prop_oneof![Just(0_u32), Just(1), Just(240), Just(241), Just(u32::MAX), 0_u32..=500],
+                    prop_oneof![Just(0_u8), Just(1), Just(90), Just(91), Just(255), 0_u8..=255],
+                    prop_oneof![Just(0_u32), Just(100_000), Just(100_001), Just(u32::MAX), 0_u32..=250_000],
+                    prop_oneof![Just("display_off"), Just("sleep")],
+                )
+                    .prop_map(|(keep_display, enabled, idle_min, max_cpu, max_net, action)| {
+                        Some(json!({
+                            "keepDisplayOn": keep_display,
+                            "smartIdle": {
+                                "enabled": enabled,
+                                "idleMinutes": idle_min,
+                                "maxCpuPercent": max_cpu,
+                                "maxNetKbps": max_net,
+                                "action": action,
+                            }
+                        }))
+                    }),
+                1 => Just(Some(Value::Null)),
+                1 => Just(None),
+            ];
+            let hygiene_strat = prop_oneof![
+                4 => (
+                    prop::collection::vec(scan_root_entry_strategy(), 0..=35),
+                    prop_oneof![Just(0_u32), Just(1), Just(365), Just(366), Just(u32::MAX), 0_u32..=1000],
+                )
+                    .prop_map(|(roots, stale_days)| {
+                        Some(json!({
+                            "projectScanRoots": roots,
+                            "staleDays": stale_days,
+                        }))
+                    }),
+                1 => Just(Some(Value::Null)),
+                1 => Just(None),
+            ];
+
+            (
+                schema_version_value_strategy(),
+                theme_strat,
+                any::<bool>(),
+                shortcut_strat,
+                (
+                    any::<bool>(),
+                    any::<bool>(),
+                    any::<bool>(),
+                    any::<bool>(),
+                    prop::bool::weighted(0.9),
+                ),
+                power_strat,
+                hygiene_strat,
+            )
+                .prop_map(
+                    |(schema_version, theme, start_min, shortcut, modules, power, hygiene)| {
+                        let mut obj = Map::new();
+                        obj.insert("schemaVersion".to_string(), schema_version);
+                        obj.insert("theme".to_string(), theme);
+                        obj.insert("startMinimized".to_string(), json!(start_min));
+                        if let Some(sc) = shortcut {
+                            obj.insert("paletteShortcut".to_string(), sc);
+                        }
+                        if modules.4 {
+                            obj.insert(
+                                "modules".to_string(),
+                                json!({
+                                    "monitor": modules.0,
+                                    "power": modules.1,
+                                    "processes": modules.2,
+                                    "hygiene": modules.3,
+                                }),
+                            );
+                        }
+                        if let Some(p) = power {
+                            obj.insert("power".to_string(), p);
+                        }
+                        if let Some(h) = hygiene {
+                            obj.insert("hygiene".to_string(), h);
+                        }
+                        Value::Object(obj)
+                    },
+                )
+        }
+
+        fn config_case_strategy() -> impl Strategy<Value = ConfigCase> {
+            prop_oneof![
+                2 => prop::collection::vec(any::<u8>(), 0..=256).prop_map(ConfigCase::RawBytes),
+                2 => (
+                    prop::collection::vec(any::<u8>(), 0..=32),
+                    prop::collection::vec(any::<u8>(), 0..=32),
+                )
+                    .prop_map(|(mut prefix, suffix)| {
+                        prefix.extend_from_slice(&[0xFF, 0xFE, 0x80]);
+                        prefix.extend_from_slice(&suffix);
+                        ConfigCase::GuaranteedInvalidUtf8(prefix)
+                    }),
+                6 => json_config_strategy().prop_map(ConfigCase::JsonObject),
+            ]
+        }
+
+        fn assert_config_sanitized(config: &AppConfig) -> Result<(), TestCaseError> {
+            prop_assert_eq!(config.schema_version, CONFIG_SCHEMA_VERSION);
+            prop_assert!((1..=240).contains(&config.power.smart_idle.idle_minutes));
+            prop_assert!((1..=90).contains(&config.power.smart_idle.max_cpu_percent));
+            prop_assert!(config.power.smart_idle.max_net_kbps <= 100_000);
+            prop_assert!((1..=365).contains(&config.hygiene.stale_days));
+            prop_assert!(config.hygiene.project_scan_roots.len() <= MAX_PROJECT_SCAN_ROOTS);
+
+            let mut seen = HashSet::new();
+            for root in &config.hygiene.project_scan_roots {
+                prop_assert!(!root.is_empty());
+                prop_assert_eq!(root.trim().trim_end_matches(['\\', '/']), root.as_str());
+                let key = root.replace('/', "\\").to_ascii_lowercase();
+                prop_assert!(
+                    seen.insert(key),
+                    "duplicate project scan root survived sanitization"
+                );
+            }
+            Ok(())
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                cases: 48,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn prop_config_load_never_panics_and_always_sanitizes(case in config_case_strategy()) {
+                let dir = TempDir::new().unwrap();
+                let path = dir.path().join("config.json");
+                let raw_bytes: Vec<u8> = match &case {
+                    ConfigCase::RawBytes(bytes) | ConfigCase::GuaranteedInvalidUtf8(bytes) => {
+                        bytes.clone()
+                    }
+                    ConfigCase::JsonObject(val) => serde_json::to_vec(val).unwrap(),
+                };
+                fs::write(&path, &raw_bytes).unwrap();
+
+                let store = ConfigStore::new(path.clone());
+                let result = store.load_or_init();
+
+                let utf8_ok = std::str::from_utf8(&raw_bytes).ok();
+                let parsed_json = utf8_ok.and_then(|s| serde_json::from_str::<Value>(s).ok());
+                let parsed_version = parsed_json.as_ref().and_then(|v| {
+                    v.get("schemaVersion")
+                        .and_then(Value::as_u64)
+                        .and_then(|n| u32::try_from(n).ok())
+                });
+
+                if utf8_ok.is_none() || parsed_json.is_none() || matches!(parsed_version, None | Some(0)) {
+                    let loaded = result.expect("invalid UTF-8, bad JSON, or schemaVersion == 0 must recover cleanly");
+                    let notice = loaded
+                        .notice
+                        .expect("corrupt config recovery must emit a ConfigNotice");
+                    prop_assert_eq!(notice.code, ErrorCode::ConfigCorrupt);
+                    let backup_path = PathBuf::from(
+                        notice
+                            .backup_path
+                            .expect("corrupt config recovery must report backup_path"),
+                    );
+                    prop_assert!(backup_path.exists());
+                    prop_assert_eq!(fs::read(&backup_path).unwrap(), raw_bytes);
+                    prop_assert_eq!(&loaded.config, &AppConfig::default());
+                    assert_config_sanitized(&loaded.config)?;
+                } else if let Some(ver) = parsed_version
+                    && ver > CONFIG_SCHEMA_VERSION
+                {
+                    let err = result.expect_err("future schemaVersion must fail without overwriting");
+                    prop_assert_eq!(err.code, ErrorCode::ConfigUnsupportedVersion);
+                    prop_assert_eq!(fs::read(&path).unwrap(), raw_bytes);
+                } else {
+                    let loaded = result.expect("supported schemaVersion must either load or recover as corrupt");
+                    if let Some(notice) = loaded.notice {
+                        prop_assert_eq!(notice.code, ErrorCode::ConfigCorrupt);
+                        let backup_path = PathBuf::from(
+                            notice
+                                .backup_path
+                                .expect("corrupt recovery must report backup_path"),
+                        );
+                        prop_assert!(backup_path.exists());
+                        prop_assert_eq!(fs::read(&backup_path).unwrap(), raw_bytes);
+                    }
+                    assert_config_sanitized(&loaded.config)?;
+                }
+
+                // Zero leftover .tmp files in config directory.
+                let leftover_tmp = fs::read_dir(dir.path())
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .any(|e| {
+                        e.path()
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+                    });
+                prop_assert!(!leftover_tmp, "no leftover .tmp files allowed after load_or_init");
+            }
+        }
+    }
 }

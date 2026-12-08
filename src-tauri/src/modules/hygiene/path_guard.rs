@@ -1103,4 +1103,720 @@ mod tests {
             let _ = fs::remove_dir(&loop_parent);
         }
     }
+
+    mod prop_tests {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        fn apply_ascii_case(input: &str, mask: u64) -> String {
+            input
+                .chars()
+                .enumerate()
+                .map(|(idx, ch)| {
+                    if ch.is_ascii_alphabetic() {
+                        if ((mask >> (idx % 64)) & 1) == 1 {
+                            ch.to_ascii_uppercase()
+                        } else {
+                            ch.to_ascii_lowercase()
+                        }
+                    } else {
+                        ch
+                    }
+                })
+                .collect()
+        }
+
+        fn apply_slashes(input: &str, slash_mask: u64, allow_forward: bool) -> String {
+            let mut sep_idx = 0_usize;
+            input
+                .chars()
+                .map(|ch| {
+                    if ch == '\\' || ch == '/' {
+                        let out = if allow_forward && ((slash_mask >> (sep_idx % 64)) & 1) == 1 {
+                            '/'
+                        } else {
+                            '\\'
+                        };
+                        sep_idx += 1;
+                        out
+                    } else {
+                        ch
+                    }
+                })
+                .collect()
+        }
+
+        fn format_path_variant(
+            path: &Path,
+            case_mask: u64,
+            slash_mask: u64,
+            verbatim: bool,
+            trailing_slashes: usize,
+        ) -> PathBuf {
+            #[cfg(windows)]
+            {
+                let base = strip_verbatim_prefix(path);
+                let cased = apply_ascii_case(&base, case_mask);
+                // Windows verbatim `\\?\` paths bypass Win32 `/` normalization; use `\` with `\\?\`.
+                let slashed = apply_slashes(&cased, slash_mask, !verbatim);
+                let mut full = if verbatim && !slashed.starts_with(r"\\") {
+                    format!(r"\\?\{slashed}")
+                } else {
+                    slashed
+                };
+                for i in 0..trailing_slashes {
+                    let sep = if !verbatim && ((slash_mask >> ((i + 32) % 64)) & 1) == 1 {
+                        '/'
+                    } else {
+                        '\\'
+                    };
+                    full.push(sep);
+                }
+                PathBuf::from(full)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = (case_mask, slash_mask, verbatim);
+                let mut full = path.to_string_lossy().into_owned();
+                for _ in 0..trailing_slashes {
+                    full.push('/');
+                }
+                PathBuf::from(full)
+            }
+        }
+
+        fn safe_segment_strategy() -> impl Strategy<Value = String> {
+            prop::collection::vec(
+                prop_oneof![
+                    prop::char::range('a', 'z'),
+                    prop::char::range('A', 'Z'),
+                    prop::char::range('0', '9'),
+                    Just('_'),
+                    Just('-'),
+                ],
+                1..=10,
+            )
+            .prop_map(|chars| chars.into_iter().collect())
+        }
+
+        struct PathGuardFixture {
+            _dir: TempDir,
+            root: PathBuf,
+            canon_root: PathBuf,
+            sibling: PathBuf,
+            sibling_underscore: PathBuf,
+            outside: PathBuf,
+            valid_targets: Vec<(PathBuf, bool)>,
+            #[cfg(windows)]
+            junc_out: PathBuf,
+            #[cfg(windows)]
+            junc_sib: PathBuf,
+            #[cfg(windows)]
+            junc_loop: PathBuf,
+        }
+
+        impl PathGuardFixture {
+            fn new() -> Self {
+                let dir = TempDir::new().unwrap();
+                let root = dir.path().join("foo");
+                let sibling = dir.path().join("foobar");
+                let sibling_underscore = dir.path().join("foo_sibling");
+                let outside = dir.path().join("outside");
+
+                let dir_a_b = root.join("a").join("b");
+                let dir_gamma = root.join("alpha").join("beta").join("gamma");
+                let dir_one = root.join("dir_one");
+                fs::create_dir_all(&dir_a_b).unwrap();
+                fs::create_dir_all(&dir_gamma).unwrap();
+                fs::create_dir_all(&dir_one).unwrap();
+                fs::create_dir_all(sibling.join("nested")).unwrap();
+                fs::create_dir_all(&sibling_underscore).unwrap();
+                fs::create_dir_all(outside.join("sub")).unwrap();
+
+                let ok_file = dir_a_b.join("ok.txt");
+                let gamma_file = dir_gamma.join("item.tmp");
+                let leaf_file = dir_one.join("leaf.dat");
+                fs::write(&ok_file, b"ok").unwrap();
+                fs::write(&gamma_file, b"tmp").unwrap();
+                fs::write(&leaf_file, b"dat").unwrap();
+                fs::write(sibling.join("trap.txt"), b"trap").unwrap();
+                fs::write(sibling.join("nested").join("secret.txt"), b"secret").unwrap();
+                fs::write(sibling_underscore.join("trap.txt"), b"trap2").unwrap();
+                fs::write(outside.join("secret.txt"), b"outside").unwrap();
+                fs::write(outside.join("sub").join("deep.txt"), b"deep").unwrap();
+
+                let canon_root = validate_allowlisted_root(&root).unwrap();
+                let valid_targets = vec![
+                    (root.join("a"), true),
+                    (dir_a_b, true),
+                    (ok_file, false),
+                    (gamma_file, false),
+                    (leaf_file, false),
+                ];
+
+                #[cfg(windows)]
+                let (junc_out, junc_sib, junc_loop) = {
+                    let create_junction = |link: &Path, target: &Path| {
+                        let output = std::process::Command::new("cmd")
+                            .args([
+                                "/C",
+                                "mklink",
+                                "/J",
+                                &link.to_string_lossy(),
+                                &target.to_string_lossy(),
+                            ])
+                            .output()
+                            .unwrap();
+                        assert!(
+                            output.status.success(),
+                            "mklink /J {} -> {} should succeed under Standard User",
+                            link.display(),
+                            target.display()
+                        );
+                    };
+                    let junc_out = root.join("junc_out");
+                    let junc_sib = root.join("junc_sib");
+                    let junc_loop = root.join("junc_loop");
+                    create_junction(&junc_out, &outside);
+                    create_junction(&junc_sib, &sibling);
+                    create_junction(&junc_loop, &root);
+                    (junc_out, junc_sib, junc_loop)
+                };
+
+                Self {
+                    _dir: dir,
+                    root,
+                    canon_root,
+                    sibling,
+                    sibling_underscore,
+                    outside,
+                    valid_targets,
+                    #[cfg(windows)]
+                    junc_out,
+                    #[cfg(windows)]
+                    junc_sib,
+                    #[cfg(windows)]
+                    junc_loop,
+                }
+            }
+        }
+
+        impl Drop for PathGuardFixture {
+            fn drop(&mut self) {
+                #[cfg(windows)]
+                {
+                    let _ = fs::remove_dir(&self.junc_out);
+                    let _ = fs::remove_dir(&self.junc_sib);
+                    let _ = fs::remove_dir(&self.junc_loop);
+                }
+            }
+        }
+
+        #[derive(Debug, Clone)]
+        enum CandidateScenario {
+            ValidDescendant {
+                target_idx: usize,
+                case_mask: u64,
+                slash_mask: u64,
+                verbatim: bool,
+                trailing_sep: bool,
+                insert_cur_dir: bool,
+            },
+            ParentTraversal {
+                prefix_segs: Vec<String>,
+                dotdot_count: usize,
+                target_choice: u8,
+                slash_mask: u64,
+            },
+            SiblingPrefixTrap {
+                use_underscore: bool,
+                nested: bool,
+                case_mask: u64,
+                slash_mask: u64,
+                verbatim: bool,
+            },
+            RootItself {
+                case_mask: u64,
+                slash_mask: u64,
+                verbatim: bool,
+                trailing_slashes: usize,
+            },
+            VerbatimUncOrDriveRelative {
+                is_unc: bool,
+                lower_unc: bool,
+                segs: Vec<String>,
+                case_mask: u64,
+            },
+            RandomNested {
+                under_root: bool,
+                segs: Vec<String>,
+                include_dotdot: bool,
+                case_mask: u64,
+                slash_mask: u64,
+                verbatim: bool,
+            },
+            JunctionPath {
+                variant: u8,
+                case_mask: u64,
+                slash_mask: u64,
+                verbatim: bool,
+                trailing_slashes: usize,
+            },
+        }
+
+        fn candidate_scenario_strategy() -> impl Strategy<Value = CandidateScenario> {
+            prop_oneof![
+                3 => (
+                    0_usize..5,
+                    any::<u64>(),
+                    any::<u64>(),
+                    any::<bool>(),
+                    any::<bool>(),
+                    any::<bool>(),
+                )
+                    .prop_map(
+                        |(
+                            target_idx,
+                            case_mask,
+                            slash_mask,
+                            verbatim,
+                            trailing_sep,
+                            insert_cur_dir,
+                        )| CandidateScenario::ValidDescendant {
+                            target_idx,
+                            case_mask,
+                            slash_mask,
+                            verbatim,
+                            trailing_sep,
+                            insert_cur_dir,
+                        },
+                    ),
+                3 => (
+                    prop::collection::vec(safe_segment_strategy(), 0..=3),
+                    1_usize..=4,
+                    0_u8..4,
+                    any::<u64>(),
+                )
+                    .prop_map(|(prefix_segs, dotdot_count, target_choice, slash_mask)| {
+                        CandidateScenario::ParentTraversal {
+                            prefix_segs,
+                            dotdot_count,
+                            target_choice,
+                            slash_mask,
+                        }
+                    }),
+                3 => (
+                    any::<bool>(),
+                    any::<bool>(),
+                    any::<u64>(),
+                    any::<u64>(),
+                    any::<bool>(),
+                )
+                    .prop_map(|(use_underscore, nested, case_mask, slash_mask, verbatim)| {
+                        CandidateScenario::SiblingPrefixTrap {
+                            use_underscore,
+                            nested,
+                            case_mask,
+                            slash_mask,
+                            verbatim,
+                        }
+                    }),
+                2 => (any::<u64>(), any::<u64>(), any::<bool>(), 0_usize..=2).prop_map(
+                    |(case_mask, slash_mask, verbatim, trailing_slashes)| {
+                        CandidateScenario::RootItself {
+                            case_mask,
+                            slash_mask,
+                            verbatim,
+                            trailing_slashes,
+                        }
+                    },
+                ),
+                2 => (
+                    any::<bool>(),
+                    any::<bool>(),
+                    prop::collection::vec(safe_segment_strategy(), 0..=3),
+                    any::<u64>(),
+                )
+                    .prop_map(|(is_unc, lower_unc, segs, case_mask)| {
+                        CandidateScenario::VerbatimUncOrDriveRelative {
+                            is_unc,
+                            lower_unc,
+                            segs,
+                            case_mask,
+                        }
+                    }),
+                2 => (
+                    any::<bool>(),
+                    prop::collection::vec(safe_segment_strategy(), 1..=4),
+                    any::<bool>(),
+                    any::<u64>(),
+                    any::<u64>(),
+                    any::<bool>(),
+                )
+                    .prop_map(
+                        |(under_root, segs, include_dotdot, case_mask, slash_mask, verbatim)| {
+                            CandidateScenario::RandomNested {
+                                under_root,
+                                segs,
+                                include_dotdot,
+                                case_mask,
+                                slash_mask,
+                                verbatim,
+                            }
+                        },
+                    ),
+                4 => (0_u8..8, any::<u64>(), any::<u64>(), any::<bool>(), 0_usize..=2).prop_map(
+                    |(variant, case_mask, slash_mask, verbatim, trailing_slashes)| {
+                        CandidateScenario::JunctionPath {
+                            variant,
+                            case_mask,
+                            slash_mask,
+                            verbatim,
+                            trailing_slashes,
+                        }
+                    },
+                ),
+            ]
+        }
+
+        fn assert_no_reparse_along_path(
+            candidate: &Path,
+            canon_root: &Path,
+        ) -> Result<(), TestCaseError> {
+            prop_assert!(!is_reparse_or_symlink(candidate).unwrap_or(true));
+            let mut cursor = candidate.parent();
+            let mut reached = false;
+            while let Some(ancestor) = cursor {
+                prop_assert!(!is_reparse_or_symlink(ancestor).unwrap_or(true));
+                let canon_anc = fs::canonicalize(ancestor).map_err(|e| {
+                    TestCaseError::fail(format!("failed to canonicalize ancestor: {e}"))
+                })?;
+                if paths_equal_comparable(&canon_anc, canon_root) {
+                    reached = true;
+                    break;
+                }
+                cursor = ancestor.parent();
+            }
+            prop_assert!(reached, "ancestor walk must reach canon_root");
+            Ok(())
+        }
+
+        #[test]
+        fn prop_zero_escape_and_reparse_rejection() {
+            let fixture = PathGuardFixture::new();
+            let root_comps = comparable_components(&fixture.canon_root);
+
+            let config = ProptestConfig {
+                failure_persistence: None,
+                cases: 48,
+                ..ProptestConfig::default()
+            };
+
+            proptest!(config, |(scenario in candidate_scenario_strategy())| {
+                let (candidate, must_accept, must_reject) = match scenario {
+                    CandidateScenario::ValidDescendant {
+                        target_idx,
+                        case_mask,
+                        slash_mask,
+                        verbatim,
+                        trailing_sep,
+                        insert_cur_dir,
+                    } => {
+                        let (base_target, is_dir) = &fixture.valid_targets[target_idx % fixture.valid_targets.len()];
+                        let mut built = if insert_cur_dir && !verbatim {
+                            if let Some(parent) = base_target.parent()
+                                && let Some(name) = base_target.file_name()
+                            {
+                                parent.join(".").join(name)
+                            } else {
+                                base_target.clone()
+                            }
+                        } else {
+                            base_target.clone()
+                        };
+                        let trailing = usize::from(*is_dir && trailing_sep);
+                        built = format_path_variant(&built, case_mask, slash_mask, verbatim, trailing);
+                        (built, true, false)
+                    }
+                    CandidateScenario::ParentTraversal {
+                        prefix_segs,
+                        dotdot_count,
+                        target_choice,
+                        slash_mask,
+                    } => {
+                        let mut p = fixture.root.clone();
+                        for seg in prefix_segs {
+                            p.push(seg);
+                        }
+                        for _ in 0..dotdot_count {
+                            p.push("..");
+                        }
+                        match target_choice {
+                            0 => {
+                                p.push("outside");
+                                p.push("secret.txt");
+                            }
+                            1 => {
+                                p.push("foobar");
+                                p.push("trap.txt");
+                            }
+                            2 => {
+                                p.push("a");
+                                p.push("b");
+                                p.push("ok.txt");
+                            }
+                            _ => {
+                                p.push("foo_sibling");
+                                p.push("trap.txt");
+                            }
+                        }
+                        let formatted = PathBuf::from(apply_slashes(&p.to_string_lossy(), slash_mask, true));
+                        (formatted, false, true)
+                    }
+                    CandidateScenario::SiblingPrefixTrap {
+                        use_underscore,
+                        nested,
+                        case_mask,
+                        slash_mask,
+                        verbatim,
+                    } => {
+                        let target = if use_underscore {
+                            fixture.sibling_underscore.join("trap.txt")
+                        } else if nested {
+                            fixture.sibling.join("nested").join("secret.txt")
+                        } else {
+                            fixture.sibling.join("trap.txt")
+                        };
+                        let formatted = format_path_variant(&target, case_mask, slash_mask, verbatim, 0);
+                        (formatted, false, true)
+                    }
+                    CandidateScenario::RootItself {
+                        case_mask,
+                        slash_mask,
+                        verbatim,
+                        trailing_slashes,
+                    } => {
+                        let formatted = format_path_variant(
+                            &fixture.root,
+                            case_mask,
+                            slash_mask,
+                            verbatim,
+                            trailing_slashes,
+                        );
+                        (formatted, false, true)
+                    }
+                    CandidateScenario::VerbatimUncOrDriveRelative {
+                        is_unc,
+                        lower_unc,
+                        segs,
+                        case_mask,
+                    } => {
+                        let raw = if is_unc {
+                            let prefix = if lower_unc { r"\\?\unc\server\share" } else { r"\\?\UNC\Server\Share" };
+                            let mut s = prefix.to_string();
+                            for seg in segs {
+                                s.push('\\');
+                                s.push_str(&seg);
+                            }
+                            s
+                        } else {
+                            let mut s = "C:ok.txt".to_string();
+                            for seg in segs {
+                                s.push('\\');
+                                s.push_str(&seg);
+                            }
+                            s
+                        };
+                        (PathBuf::from(apply_ascii_case(&raw, case_mask)), false, true)
+                    }
+                    CandidateScenario::RandomNested {
+                        under_root,
+                        segs,
+                        include_dotdot,
+                        case_mask,
+                        slash_mask,
+                        verbatim,
+                    } => {
+                        let mut p = if under_root {
+                            fixture.root.clone()
+                        } else {
+                            fixture.outside.clone()
+                        };
+                        for (idx, seg) in segs.into_iter().enumerate() {
+                            if include_dotdot && idx == 1 {
+                                p.push("..");
+                            }
+                            p.push(seg);
+                        }
+                        let formatted = format_path_variant(&p, case_mask, slash_mask, verbatim, 0);
+                        (formatted, false, !under_root || include_dotdot)
+                    }
+                    CandidateScenario::JunctionPath {
+                        variant,
+                        case_mask,
+                        slash_mask,
+                        verbatim,
+                        trailing_slashes,
+                    } => {
+                        #[cfg(windows)]
+                        let base = match variant % 8 {
+                            0 => fixture.junc_out.clone(),
+                            1 => fixture.junc_out.join("secret.txt"),
+                            2 => fixture.junc_out.join("sub").join("deep.txt"),
+                            3 => fixture.junc_sib.clone(),
+                            4 => fixture.junc_sib.join("trap.txt"),
+                            5 => fixture.junc_loop.clone(),
+                            6 => fixture.junc_loop.join("a").join("b").join("ok.txt"),
+                            _ => fixture.junc_loop.join("junc_loop").join("a").join("b").join("ok.txt"),
+                        };
+                        #[cfg(not(windows))]
+                        let base = fixture.outside.join(format!("nonwin-{variant}"));
+
+                        let formatted = format_path_variant(
+                            &base,
+                            case_mask,
+                            slash_mask,
+                            verbatim,
+                            trailing_slashes,
+                        );
+                        (formatted, false, true)
+                    }
+                };
+
+                let res_root = validate_candidate_under_root(&fixture.root, &candidate);
+                let res_canon = validate_candidate_under_canonical_root(&fixture.canon_root, &candidate);
+                prop_assert_eq!(res_root.is_ok(), res_canon.is_ok());
+
+                if must_accept {
+                    prop_assert!(
+                        res_root.is_ok(),
+                        "expected valid candidate '{}' to be accepted, got {:?}",
+                        candidate.display(),
+                        res_root
+                    );
+                }
+                if must_reject {
+                    prop_assert!(
+                        res_root.is_err(),
+                        "expected unsafe candidate '{}' to be rejected, got {:?}",
+                        candidate.display(),
+                        res_root
+                    );
+                }
+
+                match (res_root, res_canon) {
+                    (Ok(canon1), Ok(canon2)) => {
+                        prop_assert!(paths_equal_comparable(&canon1, &canon2));
+                        prop_assert!(path_is_strict_descendant_comparable(&canon1, &fixture.canon_root));
+
+                        let canon_comps = comparable_components(&canon1);
+                        prop_assert!(
+                            canon_comps.len() > root_comps.len(),
+                            "canonical candidate must be strictly deeper than root"
+                        );
+                        prop_assert_eq!(&canon_comps[..root_comps.len()], root_comps.as_slice());
+                        prop_assert!(!candidate.components().any(|c| matches!(c, Component::ParentDir)));
+                        prop_assert!(!is_drive_relative(&candidate));
+                        prop_assert!(!is_reparse_or_symlink(&canon1).unwrap_or(true));
+                        assert_no_reparse_along_path(&candidate, &fixture.canon_root)?;
+                    }
+                    (Err(err1), Err(err2)) => {
+                        prop_assert_eq!(err1.code, ErrorCode::PathNotAllowed);
+                        prop_assert_eq!(err2.code, ErrorCode::PathNotAllowed);
+                    }
+                    _ => unreachable!("is_ok equality already asserted"),
+                }
+            });
+        }
+
+        #[cfg(windows)]
+        #[test]
+        fn prop_forbidden_root_closure() {
+            let subtree_roots: Vec<PathBuf> =
+                ["WINDIR", "SYSTEMROOT", "PROGRAMFILES", "PROGRAMFILES(X86)"]
+                    .into_iter()
+                    .filter_map(non_empty_env_path)
+                    .collect();
+            assert!(
+                !subtree_roots.is_empty(),
+                "Windows environment must define at least one subtree-forbidden OS root"
+            );
+
+            let local_appdata = non_empty_env_path("LOCALAPPDATA");
+            let temp_dir = TempDir::new().unwrap();
+            let temp_root = temp_dir.path().to_path_buf();
+
+            let config = ProptestConfig {
+                failure_persistence: None,
+                cases: 256,
+                ..ProptestConfig::default()
+            };
+
+            proptest!(config, |(
+                root_idx in 0_usize..subtree_roots.len(),
+                forbidden_segs in prop::collection::vec(safe_segment_strategy(), 0..=4),
+                allowed_segs in prop::collection::vec(safe_segment_strategy(), 1..=4),
+                case_mask in any::<u64>(),
+                slash_mask in any::<u64>(),
+                trailing_slashes in 0_usize..=3,
+                verbatim in any::<bool>(),
+            )| {
+                let mut forbidden_base = subtree_roots[root_idx].clone();
+                for seg in forbidden_segs {
+                    forbidden_base.push(seg);
+                }
+                let forbidden_variant = format_path_variant(
+                    &forbidden_base,
+                    case_mask,
+                    slash_mask,
+                    verbatim,
+                    trailing_slashes,
+                );
+                prop_assert!(
+                    is_forbidden_root(&forbidden_variant),
+                    "subtree-forbidden subpath '{}' must always be forbidden",
+                    forbidden_variant.display()
+                );
+
+                // Valid nested subdirs under TempDir must NOT be falsely rejected.
+                let mut temp_sub = temp_root.clone();
+                for seg in &allowed_segs {
+                    temp_sub.push(seg);
+                }
+                let temp_variant = format_path_variant(
+                    &temp_sub,
+                    case_mask,
+                    slash_mask,
+                    verbatim,
+                    trailing_slashes,
+                );
+                prop_assert!(
+                    !is_forbidden_root(&temp_variant),
+                    "valid TempDir subpath '{}' must NOT be falsely rejected as forbidden",
+                    temp_variant.display()
+                );
+
+                // Valid nested cache subdirs under %LOCALAPPDATA% must NOT be falsely rejected.
+                if let Some(ref local_root) = local_appdata {
+                    let mut local_sub = local_root.clone();
+                    for seg in &allowed_segs {
+                        local_sub.push(seg);
+                    }
+                    let local_variant = format_path_variant(
+                        &local_sub,
+                        case_mask,
+                        slash_mask,
+                        verbatim,
+                        trailing_slashes,
+                    );
+                    prop_assert!(
+                        !is_forbidden_root(&local_variant),
+                        "valid LOCALAPPDATA cache subdir '{}' must NOT be falsely rejected",
+                        local_variant.display()
+                    );
+                }
+            });
+        }
+    }
 }

@@ -339,4 +339,250 @@ mod tests {
             validate_mutation_target(&missing_ct, "node.exe", Some("100"), 9000).unwrap_err();
         assert_eq!(missing_err.code, ErrorCode::ProcessNotFound);
     }
+
+    mod prop_tests {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        fn apply_ascii_case(input: &str, mask: u64) -> String {
+            input
+                .chars()
+                .enumerate()
+                .map(|(idx, ch)| {
+                    if ch.is_ascii_alphabetic() {
+                        if ((mask >> (idx % 64)) & 1) == 1 {
+                            ch.to_ascii_uppercase()
+                        } else {
+                            ch.to_ascii_lowercase()
+                        }
+                    } else {
+                        ch
+                    }
+                })
+                .collect()
+        }
+
+        fn process_name_strategy() -> impl Strategy<Value = String> {
+            prop_oneof![
+                3 => (
+                    0_usize..PROTECTED_PROCESS_NAMES.len(),
+                    any::<u64>(),
+                    0_usize..=2,
+                    0_usize..=2,
+                )
+                    .prop_map(|(idx, mask, pad_l, pad_r)| {
+                        let base = apply_ascii_case(PROTECTED_PROCESS_NAMES[idx], mask);
+                        format!("{}{}{}", " ".repeat(pad_l), base, " ".repeat(pad_r))
+                    }),
+                4 => (
+                    prop::sample::select(vec![
+                        "node.exe",
+                        "python.exe",
+                        "code.exe",
+                        "cmd.exe",
+                        "PID 612",
+                        "cargo.exe",
+                    ]),
+                    any::<u64>(),
+                    0_usize..=1,
+                    0_usize..=1,
+                )
+                    .prop_map(|(name, mask, pad_l, pad_r)| {
+                        let base = apply_ascii_case(name, mask);
+                        format!("{}{}{}", " ".repeat(pad_l), base, " ".repeat(pad_r))
+                    }),
+                2 => prop::collection::vec(
+                    prop_oneof![
+                        prop::char::range('a', 'z'),
+                        prop::char::range('A', 'Z'),
+                        prop::char::range('0', '9'),
+                        Just('.'),
+                        Just('_'),
+                        Just(' '),
+                    ],
+                    0..=20,
+                )
+                .prop_map(|chars| chars.into_iter().collect()),
+            ]
+        }
+
+        fn exe_path_strategy() -> impl Strategy<Value = Option<String>> {
+            prop_oneof![
+                3 => Just(None),
+                3 => (
+                    0_usize..PROTECTED_PROCESS_NAMES.len(),
+                    any::<bool>(),
+                    any::<bool>(),
+                    any::<bool>(),
+                    any::<u64>(),
+                )
+                    .prop_map(|(idx, use_wow64, verbatim, forward_slash, mask)| {
+                        let system_root = std::env::var("SystemRoot")
+                            .or_else(|_| std::env::var("WINDIR"))
+                            .unwrap_or_else(|_| r"C:\Windows".to_string());
+                        let subdir = if use_wow64 { "SysWOW64" } else { "System32" };
+                        let sep = if forward_slash && !verbatim { "/" } else { "\\" };
+                        let prefix = if verbatim { r"\\?\" } else { "" };
+                        let raw = format!(
+                            "{prefix}{system_root}{sep}{subdir}{sep}{}",
+                            PROTECTED_PROCESS_NAMES[idx]
+                        );
+                        Some(apply_ascii_case(&raw, mask))
+                    }),
+                2 => prop::sample::select(vec![
+                    r"C:\Windows\System32\cmd.exe".to_string(),
+                    r"C:\Program Files\nodejs\node.exe".to_string(),
+                    r"C:\Users\Demo\lsass.exe".to_string(),
+                    r"D:\Tools\services.exe".to_string(),
+                ])
+                .prop_map(Some),
+                1 => any::<String>().prop_map(Some),
+            ]
+        }
+
+        fn creation_time_strategy() -> impl Strategy<Value = Option<String>> {
+            prop_oneof![
+                3 => Just(None),
+                3 => prop::sample::select(vec![
+                    "100".to_string(),
+                    "200".to_string(),
+                    " 100 ".to_string(),
+                    "   ".to_string(),
+                    "133500000000000000".to_string(),
+                ])
+                .prop_map(Some),
+                2 => (0_u64..10_000).prop_map(|n| Some(n.to_string())),
+            ]
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                cases: 256,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn prop_protection_totality_and_identity_soundness(
+                self_pid in prop_oneof![Just(9000_u32), 100_u32..50_000],
+                pid_mode in 0_u8..=6,
+                raw_pid in 1_u32..=65_535,
+                name in process_name_strategy(),
+                exe_path in exe_path_strategy(),
+                creation_time in creation_time_strategy(),
+                is_self_descendant in any::<bool>(),
+                expected_name_mode in 0_u8..=4,
+                expected_name_case in any::<u64>(),
+                alt_expected_name in process_name_strategy(),
+                expected_ct_mode in 0_u8..=4,
+                alt_expected_ct in creation_time_strategy(),
+            ) {
+                let pid = match pid_mode {
+                    0 => 0,
+                    1 => 4,
+                    2 => self_pid,
+                    _ => raw_pid,
+                };
+
+                let expected_name = match expected_name_mode {
+                    0 | 1 => apply_ascii_case(&name, expected_name_case),
+                    2 => format!("  {}  ", apply_ascii_case(&name, expected_name_case)),
+                    3 => "   ".to_string(),
+                    _ => alt_expected_name,
+                };
+
+                let expected_creation_time = match expected_ct_mode {
+                    0 => None,
+                    1 => creation_time.clone(),
+                    2 => Some("999999999".to_string()),
+                    3 => Some("   ".to_string()),
+                    _ => alt_expected_ct,
+                };
+
+                let target = PinnedProcessIdentity {
+                    pid,
+                    name: name.clone(),
+                    exe_path: exe_path.clone(),
+                    creation_time: creation_time.clone(),
+                    is_self_descendant,
+                };
+
+                let assessment = assess_protection(
+                    target.pid,
+                    &target.name,
+                    target.exe_path.as_deref(),
+                    self_pid,
+                    target.is_self_descendant,
+                );
+                let res = validate_mutation_target(
+                    &target,
+                    &expected_name,
+                    expected_creation_time.as_deref(),
+                    self_pid,
+                );
+
+                let protected_by_name =
+                    PROTECTED_PROCESS_NAMES.contains(&name.trim().to_ascii_lowercase().as_str());
+                let protected_by_path = exe_path.as_deref().is_some_and(|path| {
+                    let lower = strip_verbatim_prefix(Path::new(path))
+                        .replace('/', "\\")
+                        .trim()
+                        .to_ascii_lowercase();
+                    let file_name = lower.rsplit('\\').next().unwrap_or("");
+                    PROTECTED_PROCESS_NAMES.contains(&file_name) && is_in_windows_system_dir(&lower)
+                });
+                let expected_protected = pid == 0
+                    || pid == 4
+                    || pid == self_pid
+                    || is_self_descendant
+                    || protected_by_name
+                    || protected_by_path;
+
+                prop_assert_eq!(assessment.protected, expected_protected);
+
+                if expected_protected {
+                    let err = res.expect_err("protected process must always be rejected");
+                    prop_assert_eq!(err.code, ErrorCode::ProtectedProcess);
+                    return Ok(());
+                }
+
+                let exp_name_norm = expected_name.trim().to_ascii_lowercase();
+                let actual_name_norm = target.name.trim().to_ascii_lowercase();
+                let exp_ct_norm = expected_creation_time
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let actual_ct_norm = target
+                    .creation_time
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+
+                match res {
+                    Ok(()) => {
+                        prop_assert!(!expected_protected);
+                        prop_assert!(!exp_name_norm.is_empty());
+                        prop_assert_eq!(exp_name_norm, actual_name_norm);
+                        if let Some(exp_ct) = exp_ct_norm {
+                            prop_assert_eq!(actual_ct_norm, Some(exp_ct));
+                        }
+                    }
+                    Err(err) => {
+                        if exp_name_norm.is_empty() {
+                            prop_assert_eq!(err.code, ErrorCode::InvalidInput);
+                        } else if exp_name_norm != actual_name_norm {
+                            prop_assert_eq!(err.code, ErrorCode::ProcessNotFound);
+                        } else {
+                            let exp_ct = exp_ct_norm.expect(
+                                "non-protected target with matching name must only fail on creation_time mismatch",
+                            );
+                            prop_assert_ne!(actual_ct_norm, Some(exp_ct));
+                            prop_assert_eq!(err.code, ErrorCode::ProcessNotFound);
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

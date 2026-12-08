@@ -1412,4 +1412,262 @@ mod tests {
 
         let _ = fs::remove_dir(&broken_link);
     }
+
+    mod prop_tests {
+        use std::collections::HashSet;
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+        use proptest::prelude::*;
+
+        use super::*;
+
+        struct FaultMockPlatform {
+            hkcu_entries: Mutex<Vec<(String, String, bool)>>,
+            fail_delete: AtomicBool,
+            fail_set: AtomicBool,
+            sabotage_dir_on_set: Mutex<Option<(PathBuf, PathBuf)>>,
+        }
+
+        impl FaultMockPlatform {
+            fn new(entries: Vec<(String, String, bool)>) -> Self {
+                Self {
+                    hkcu_entries: Mutex::new(entries),
+                    fail_delete: AtomicBool::new(false),
+                    fail_set: AtomicBool::new(false),
+                    sabotage_dir_on_set: Mutex::new(None),
+                }
+            }
+
+            fn sorted_entries(&self) -> Vec<(String, String, bool)> {
+                let mut rows = self.hkcu_entries.lock().unwrap().clone();
+                rows.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+                rows
+            }
+        }
+
+        impl HygienePlatform for FaultMockPlatform {
+            fn resolve_known_cache_targets(&self) -> Vec<KnownCacheSpec> {
+                Vec::new()
+            }
+
+            fn delete_to_recycle_bin(&self, _path: &Path) -> DeleteStatus {
+                DeleteStatus::Deleted
+            }
+
+            fn delete_batch_to_recycle_bin(&self, paths: &[PathBuf]) -> Vec<DeleteStatus> {
+                vec![DeleteStatus::Deleted; paths.len()]
+            }
+
+            fn delete_permanently(&self, _path: &Path) -> DeleteStatus {
+                DeleteStatus::Deleted
+            }
+
+            fn list_registry_run_entries(&self) -> Result<Vec<RawRegistryStartupEntry>, AppError> {
+                let entries = self.hkcu_entries.lock().unwrap();
+                Ok(entries
+                    .iter()
+                    .map(|(name, command, expand_env)| RawRegistryStartupEntry {
+                        source: StartupSource::HkcuRun,
+                        name: name.clone(),
+                        command: command.clone(),
+                        location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
+                        expand_env: *expand_env,
+                    })
+                    .collect())
+            }
+
+            fn set_hkcu_run_value(
+                &self,
+                name: &str,
+                command: &str,
+                expand_env: bool,
+            ) -> Result<(), AppError> {
+                if self.fail_set.load(AtomicOrdering::SeqCst) {
+                    return Err(AppError::internal(
+                        ErrorCode::RegistryError,
+                        "Injected HKCU registry write failure",
+                    ));
+                }
+
+                {
+                    let mut entries = self.hkcu_entries.lock().unwrap();
+                    entries.retain(|(existing, _, _)| !existing.eq_ignore_ascii_case(name));
+                    entries.push((name.to_string(), command.to_string(), expand_env));
+                }
+
+                // Inject an immediate (non-retryable) filesystem failure for `save_backup_store`
+                // by moving `data_dir` aside and occupying its path with a regular file.
+                if let Some((data_dir, saved_dir)) = self.sabotage_dir_on_set.lock().unwrap().take()
+                {
+                    fs::rename(&data_dir, &saved_dir).unwrap();
+                    fs::write(&data_dir, b"blocking-file").unwrap();
+                }
+
+                Ok(())
+            }
+
+            fn delete_hkcu_run_value(&self, name: &str) -> Result<(), AppError> {
+                if self.fail_delete.load(AtomicOrdering::SeqCst) {
+                    return Err(AppError::internal(
+                        ErrorCode::RegistryError,
+                        "Injected HKCU registry delete failure",
+                    ));
+                }
+
+                let mut entries = self.hkcu_entries.lock().unwrap();
+                let before = entries.len();
+                entries.retain(|(existing, _, _)| !existing.eq_ignore_ascii_case(name));
+                if entries.len() == before {
+                    return Err(AppError::user(
+                        ErrorCode::RegistryError,
+                        format!("Startup entry '{name}' was not found."),
+                    ));
+                }
+                Ok(())
+            }
+
+            fn startup_folders(&self) -> StartupFolders {
+                StartupFolders {
+                    user_folder: None,
+                    common_folder: None,
+                }
+            }
+        }
+
+        fn entry_name_strategy() -> impl Strategy<Value = String> {
+            prop::collection::vec(
+                prop_oneof![
+                    prop::char::range('a', 'z'),
+                    prop::char::range('A', 'Z'),
+                    prop::char::range('0', '9'),
+                    prop::sample::select(vec![' ', '_', '-', '.', 'é', '日']),
+                ],
+                1..=24,
+            )
+            .prop_map(|chars| chars.into_iter().collect())
+        }
+
+        fn command_strategy() -> impl Strategy<Value = String> {
+            prop_oneof![
+                3 => prop::collection::vec(
+                    prop_oneof![
+                        prop::char::range('a', 'z'),
+                        prop::char::range('A', 'Z'),
+                        prop::char::range('0', '9'),
+                        prop::sample::select(vec!['\\', '/', ':', '%', '"', ' ', '-', '_', '.', 'é', '🚀']),
+                    ],
+                    0..=64,
+                )
+                .prop_map(|chars| chars.into_iter().collect()),
+                1 => any::<String>(),
+            ]
+        }
+
+        fn unique_entries_strategy() -> impl Strategy<Value = Vec<(String, String, bool)>> {
+            prop::collection::vec(
+                (entry_name_strategy(), command_strategy(), any::<bool>()),
+                1..=4,
+            )
+            .prop_map(|raw| {
+                let mut seen = HashSet::new();
+                let mut deduped = Vec::new();
+                for (name, command, expand_env) in raw {
+                    let key = name.to_ascii_lowercase();
+                    if !name.is_empty() && seen.insert(key) {
+                        deduped.push((name, command, expand_env));
+                    }
+                }
+                deduped
+            })
+            .prop_filter("must contain at least one entry", |v| !v.is_empty())
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                cases: 32,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn prop_startup_disable_restore_roundtrip(
+                initial in unique_entries_strategy(),
+                reverse_restore_order in any::<bool>(),
+            ) {
+                let dir = TempDir::new().unwrap();
+                let data_dir = dir.path().join("data");
+                let saved_dir = dir.path().join("data-saved");
+                fs::create_dir_all(&data_dir).unwrap();
+
+                let mut expected_sorted = initial.clone();
+                expected_sorted.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+
+                let platform = FaultMockPlatform::new(initial.clone());
+
+                // 1. Injected registry delete fault during disable: backup store must roll back cleanly.
+                let first_id = make_entry_id(StartupSource::HkcuRun, &initial[0].0);
+                platform.fail_delete.store(true, AtomicOrdering::SeqCst);
+                let del_err = set_startup_entry_enabled(&platform, &data_dir, &first_id, false)
+                    .expect_err("injected delete failure must propagate");
+                prop_assert_eq!(del_err.code, ErrorCode::RegistryError);
+                prop_assert_eq!(&platform.sorted_entries(), &expected_sorted);
+                prop_assert!(load_backup_store(&data_dir).unwrap().entries.is_empty());
+                platform.fail_delete.store(false, AtomicOrdering::SeqCst);
+
+                // 2. Disable all entries and verify backup store captures exact metadata.
+                let ids: Vec<String> = initial
+                    .iter()
+                    .map(|(name, _, _)| make_entry_id(StartupSource::HkcuRun, name))
+                    .collect();
+                for id in &ids {
+                    let disabled = set_startup_entry_enabled(&platform, &data_dir, id, false).unwrap();
+                    prop_assert!(!disabled.enabled);
+                }
+                prop_assert!(platform.hkcu_entries.lock().unwrap().is_empty());
+                let backed_up = load_backup_store(&data_dir).unwrap();
+                prop_assert_eq!(backed_up.entries.len(), initial.len());
+
+                // 3. Injected registry write fault during restore: backup store remains intact, registry untouched.
+                platform.fail_set.store(true, AtomicOrdering::SeqCst);
+                let set_err = set_startup_entry_enabled(&platform, &data_dir, &first_id, true)
+                    .expect_err("injected set failure must propagate");
+                prop_assert_eq!(set_err.code, ErrorCode::RegistryError);
+                prop_assert!(platform.hkcu_entries.lock().unwrap().is_empty());
+                prop_assert_eq!(load_backup_store(&data_dir).unwrap().entries.len(), initial.len());
+                platform.fail_set.store(false, AtomicOrdering::SeqCst);
+
+                // 4. Injected backup save I/O fault during restore: restored HKCU key must roll back
+                //    and backup store must remain completely intact once storage recovers.
+                *platform.sabotage_dir_on_set.lock().unwrap() = Some((data_dir.clone(), saved_dir.clone()));
+                let save_err = set_startup_entry_enabled(&platform, &data_dir, &first_id, true)
+                    .expect_err("injected save_backup_store I/O failure must propagate");
+                prop_assert_eq!(save_err.code, ErrorCode::Internal);
+                prop_assert!(
+                    platform.hkcu_entries.lock().unwrap().is_empty(),
+                    "restored HKCU registry entry must be rolled back on backup save failure"
+                );
+                // Recover data_dir and verify zero silent backup loss.
+                fs::remove_file(&data_dir).unwrap();
+                fs::rename(&saved_dir, &data_dir).unwrap();
+                prop_assert_eq!(load_backup_store(&data_dir).unwrap().entries.len(), initial.len());
+
+                // 5. Restore all entries and verify lossless roundtrip + empty backup store.
+                let mut restore_ids = ids;
+                if reverse_restore_order {
+                    restore_ids.reverse();
+                }
+                for id in &restore_ids {
+                    let restored = set_startup_entry_enabled(&platform, &data_dir, id, true).unwrap();
+                    prop_assert!(restored.enabled);
+                }
+
+                prop_assert_eq!(&platform.sorted_entries(), &expected_sorted);
+                prop_assert!(load_backup_store(&data_dir).unwrap().entries.is_empty());
+
+                let snapshot = list_startup_entries(&platform, &data_dir).unwrap();
+                prop_assert_eq!(snapshot.entries.len(), initial.len());
+                prop_assert!(snapshot.entries.iter().all(|e| e.enabled));
+            }
+        }
+    }
 }
