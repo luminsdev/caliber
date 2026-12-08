@@ -1,3 +1,4 @@
+pub mod atomic_io;
 pub mod audit;
 pub mod config;
 pub mod error;

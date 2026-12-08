@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use tauri::{Manager, RunEvent};
 use tauri_plugin_global_shortcut::ShortcutState;
 use tauri_specta::Event;
@@ -23,7 +25,16 @@ use crate::runtime::windows::{
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let data_dir = caliber_data_dir()?;
     let _log_guard = init_logging(&data_dir);
-    let app_runtime = AppRuntime::initialize(&data_dir)?;
+
+    let result = run_with_logging(&data_dir);
+    if let Err(ref err) = result {
+        tracing::error!(error = %err, "Caliber exited with a fatal startup error");
+    }
+    result
+}
+
+fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let app_runtime = AppRuntime::initialize(data_dir)?;
     let event_bus = app_runtime.event_bus();
     let start_minimized = app_runtime.should_start_minimized();
     let initial_shortcut = app_runtime.palette_shortcut();

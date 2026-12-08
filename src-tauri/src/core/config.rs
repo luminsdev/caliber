@@ -1,12 +1,14 @@
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
 
+use crate::core::atomic_io::atomic_write_json;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::ModuleId;
 
@@ -14,6 +16,9 @@ pub const CONFIG_SCHEMA_VERSION: u32 = 3;
 pub const DEFAULT_PALETTE_SHORTCUT: &str = "Alt+Space";
 pub const DEFAULT_HYGIENE_STALE_DAYS: u32 = 14;
 pub const MAX_PROJECT_SCAN_ROOTS: usize = 20;
+
+static CORRUPT_BACKUP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+const MAX_BACKUP_CREATE_ATTEMPTS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
 #[serde(rename_all = "snake_case")]
@@ -107,7 +112,7 @@ impl HygieneConfig {
             if trimmed.is_empty() {
                 continue;
             }
-            let normalized_key = trimmed.to_ascii_lowercase();
+            let normalized_key = trimmed.replace('/', "\\").to_ascii_lowercase();
             if seen.insert(normalized_key) {
                 roots.push(trimmed.to_string());
                 if roots.len() >= MAX_PROJECT_SCAN_ROOTS {
@@ -211,10 +216,6 @@ impl ConfigStore {
         Self { path }
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     pub fn load_or_init(&self) -> Result<ConfigLoadResult, AppError> {
         if !self.path.exists() {
             let defaults = AppConfig::default();
@@ -225,16 +226,28 @@ impl ConfigStore {
             });
         }
 
-        let raw = fs::read_to_string(&self.path).map_err(|err| {
+        let raw_bytes = fs::read(&self.path).map_err(|err| {
             AppError::internal(ErrorCode::ConfigIo, "Failed to read config.json")
                 .with_detail(err.to_string())
         })?;
 
-        let value: Value = match serde_json::from_str(&raw) {
+        let raw = match std::str::from_utf8(&raw_bytes) {
+            Ok(text) => text,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    path = %self.path.display(),
+                    "Non-UTF-8 config.json detected; preserving backup and restoring defaults"
+                );
+                return self.recover_corrupt_config(&raw_bytes, &err.to_string());
+            }
+        };
+
+        let value: Value = match serde_json::from_str(raw) {
             Ok(v) => v,
             Err(err) => {
                 tracing::warn!(error = %err, path = %self.path.display(), "Corrupt config.json detected; preserving backup and restoring defaults");
-                return self.recover_corrupt_config(&err.to_string());
+                return self.recover_corrupt_config(&raw_bytes, &err.to_string());
             }
         };
 
@@ -242,11 +255,13 @@ impl ConfigStore {
             .get("schemaVersion")
             .and_then(Value::as_u64)
             .and_then(|v| u32::try_from(v).ok())
+            .filter(|&v| v > 0)
         {
             Some(v) => v,
             None => {
                 tracing::warn!(path = %self.path.display(), "config.json missing valid schemaVersion; preserving backup and restoring defaults");
-                return self.recover_corrupt_config("Missing or invalid schemaVersion field");
+                return self
+                    .recover_corrupt_config(&raw_bytes, "Missing or invalid schemaVersion field");
             }
         };
 
@@ -265,6 +280,7 @@ impl ConfigStore {
         match serde_json::from_value::<AppConfig>(migrated_value) {
             Ok(mut config) => {
                 config.schema_version = CONFIG_SCHEMA_VERSION;
+                sanitize_app_config(&mut config);
                 if version < CONFIG_SCHEMA_VERSION {
                     self.save(&config)?;
                 }
@@ -275,69 +291,21 @@ impl ConfigStore {
             }
             Err(err) => {
                 tracing::warn!(error = %err, path = %self.path.display(), "Invalid config.json structure; preserving backup and restoring defaults");
-                self.recover_corrupt_config(&err.to_string())
+                self.recover_corrupt_config(&raw_bytes, &err.to_string())
             }
         }
     }
 
     pub fn save(&self, config: &AppConfig) -> Result<(), AppError> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent).map_err(|err| {
-                AppError::internal(ErrorCode::ConfigIo, "Failed to create config directory")
-                    .with_detail(err.to_string())
-            })?;
-        }
-
-        let payload = serde_json::to_string_pretty(config).map_err(|err| {
-            AppError::internal(ErrorCode::ConfigIo, "Failed to serialize config.json")
-                .with_detail(err.to_string())
-        })?;
-
-        let tmp_path = temp_config_path(&self.path);
-        {
-            let mut file = File::create(&tmp_path).map_err(|err| {
-                AppError::internal(
-                    ErrorCode::ConfigIo,
-                    "Failed to create temporary config file",
-                )
-                .with_detail(err.to_string())
-            })?;
-
-            file.write_all(payload.as_bytes()).map_err(|err| {
-                AppError::internal(ErrorCode::ConfigIo, "Failed to write temporary config file")
-                    .with_detail(err.to_string())
-            })?;
-
-            file.sync_all().map_err(|err| {
-                AppError::internal(ErrorCode::ConfigIo, "Failed to flush temporary config file")
-                    .with_detail(err.to_string())
-            })?;
-        }
-
-        if let Err(err) = fs::rename(&tmp_path, &self.path) {
-            let _ = fs::remove_file(&tmp_path);
-            return Err(AppError::internal(
-                ErrorCode::ConfigIo,
-                "Failed to atomically replace config.json",
-            )
-            .with_detail(err.to_string()));
-        }
-
-        Ok(())
+        atomic_write_json(&self.path, config, ErrorCode::ConfigIo)
     }
 
-    fn recover_corrupt_config(&self, reason: &str) -> Result<ConfigLoadResult, AppError> {
-        let stamp = Utc::now().format("%Y%m%dT%H%M%SZ");
-        let backup_name = format!("config.json.corrupt.{stamp}");
-        let backup_path = self.path.with_file_name(backup_name);
-
-        fs::rename(&self.path, &backup_path).map_err(|err| {
-            AppError::internal(
-                ErrorCode::ConfigIo,
-                "Failed to preserve corrupt config.json",
-            )
-            .with_detail(err.to_string())
-        })?;
+    fn recover_corrupt_config(
+        &self,
+        raw_bytes: &[u8],
+        reason: &str,
+    ) -> Result<ConfigLoadResult, AppError> {
+        let backup_path = write_corrupt_backup(&self.path, raw_bytes)?;
 
         let defaults = AppConfig::default();
         self.save(&defaults)?;
@@ -355,12 +323,52 @@ impl ConfigStore {
     }
 }
 
-fn temp_config_path(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("config.json");
-    path.with_file_name(format!("{name}.tmp"))
+fn sanitize_app_config(config: &mut AppConfig) {
+    config.power.smart_idle = config.power.smart_idle.sanitized();
+    config.hygiene = config.hygiene.sanitized();
+}
+
+fn write_corrupt_backup(config_path: &Path, raw_bytes: &[u8]) -> Result<PathBuf, AppError> {
+    let stamp = Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string();
+
+    for _ in 0..MAX_BACKUP_CREATE_ATTEMPTS {
+        let seq = CORRUPT_BACKUP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let backup_name = format!("config.json.corrupt.{stamp}-{seq}");
+        let backup_path = config_path.with_file_name(backup_name);
+
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&backup_path)
+        {
+            Ok(mut file) => {
+                let write_result = file.write_all(raw_bytes).and_then(|()| file.sync_all());
+                drop(file);
+                if let Err(err) = write_result {
+                    let _ = fs::remove_file(&backup_path);
+                    return Err(AppError::internal(
+                        ErrorCode::ConfigIo,
+                        "Failed to write corrupt config.json backup",
+                    )
+                    .with_detail(err.to_string()));
+                }
+                return Ok(backup_path);
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(AppError::internal(
+                    ErrorCode::ConfigIo,
+                    "Failed to preserve corrupt config.json",
+                )
+                .with_detail(err.to_string()));
+            }
+        }
+    }
+
+    Err(AppError::internal(
+        ErrorCode::ConfigIo,
+        "Failed to allocate unique backup path for corrupt config.json",
+    ))
 }
 
 fn migrate_value(mut value: Value, from_version: u32) -> Result<Value, AppError> {
@@ -370,9 +378,13 @@ fn migrate_value(mut value: Value, from_version: u32) -> Result<Value, AppError>
         match current {
             1 => {
                 if let Some(obj) = value.as_object_mut() {
-                    obj.entry("paletteShortcut".to_string())
-                        .or_insert_with(|| Value::String(DEFAULT_PALETTE_SHORTCUT.to_string()));
-                    if !obj.contains_key("power") {
+                    if obj.get("paletteShortcut").is_none_or(Value::is_null) {
+                        obj.insert(
+                            "paletteShortcut".to_string(),
+                            Value::String(DEFAULT_PALETTE_SHORTCUT.to_string()),
+                        );
+                    }
+                    if obj.get("power").is_none_or(Value::is_null) {
                         let default_power =
                             serde_json::to_value(PowerConfig::default()).map_err(|err| {
                                 AppError::internal(
@@ -389,7 +401,7 @@ fn migrate_value(mut value: Value, from_version: u32) -> Result<Value, AppError>
             }
             2 => {
                 if let Some(obj) = value.as_object_mut() {
-                    if !obj.contains_key("hygiene") {
+                    if obj.get("hygiene").is_none_or(Value::is_null) {
                         let default_hygiene = serde_json::to_value(HygieneConfig::default())
                             .map_err(|err| {
                                 AppError::internal(
@@ -413,14 +425,7 @@ fn migrate_value(mut value: Value, from_version: u32) -> Result<Value, AppError>
         }
     }
 
-    if current == CONFIG_SCHEMA_VERSION {
-        Ok(value)
-    } else {
-        Err(AppError::user(
-            ErrorCode::ConfigUnsupportedVersion,
-            format!("Unsupported configuration schema version {from_version}"),
-        ))
-    }
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -618,5 +623,179 @@ mod tests {
         }
         .sanitized();
         assert_eq!(clamped_max.stale_days, 365);
+    }
+
+    #[test]
+    fn hygiene_config_deduplicates_forward_and_backslash_roots() {
+        let cleaned = HygieneConfig {
+            project_scan_roots: vec![
+                "C:/Dev".to_string(),
+                "C:\\Dev".to_string(),
+                "c:/dev/".to_string(),
+                "D:\\Work/Sub".to_string(),
+                "d:/work\\sub/".to_string(),
+            ],
+            stale_days: 14,
+        }
+        .sanitized();
+
+        assert_eq!(
+            cleaned.project_scan_roots,
+            vec!["C:/Dev".to_string(), "D:\\Work/Sub".to_string()]
+        );
+    }
+
+    #[test]
+    fn schema_version_zero_recovers_as_corrupt_instead_of_failing_startup() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let raw = br#"{"schemaVersion": 0}"#;
+        fs::write(&path, raw).unwrap();
+
+        let store = ConfigStore::new(path);
+        let loaded = store.load_or_init().unwrap();
+
+        assert_eq!(loaded.config, AppConfig::default());
+        let notice = loaded.notice.expect("expected corrupt recovery notice");
+        assert_eq!(notice.code, ErrorCode::ConfigCorrupt);
+        let backup = PathBuf::from(notice.backup_path.expect("expected backup path"));
+        assert!(backup.exists());
+        assert_eq!(fs::read(&backup).unwrap(), raw);
+    }
+
+    #[test]
+    fn non_utf8_bytes_recover_as_corrupt_preserving_exact_bytes() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let raw_bytes: [u8; 4] = [0xFF, 0xFE, 0x00, 0x80];
+        fs::write(&path, raw_bytes).unwrap();
+
+        let store = ConfigStore::new(path);
+        let loaded = store.load_or_init().unwrap();
+
+        assert_eq!(loaded.config, AppConfig::default());
+        let notice = loaded.notice.expect("expected corrupt recovery notice");
+        assert_eq!(notice.code, ErrorCode::ConfigCorrupt);
+        let backup = PathBuf::from(notice.backup_path.expect("expected backup path"));
+        assert!(backup.exists());
+        assert_eq!(fs::read(&backup).unwrap(), raw_bytes);
+
+        let second_load = store.load_or_init().unwrap();
+        assert!(second_load.notice.is_none());
+        assert_eq!(second_load.config, AppConfig::default());
+    }
+
+    #[test]
+    fn migration_replaces_explicit_null_fields_with_defaults() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let v1_with_nulls = r#"{
+            "schemaVersion": 1,
+            "theme": "light",
+            "startMinimized": true,
+            "paletteShortcut": null,
+            "modules": {
+                "monitor": true,
+                "power": false,
+                "processes": true,
+                "hygiene": true
+            },
+            "power": null,
+            "hygiene": null
+        }"#;
+        fs::write(&path, v1_with_nulls).unwrap();
+
+        let store = ConfigStore::new(path);
+        let loaded = store.load_or_init().unwrap();
+
+        assert!(loaded.notice.is_none());
+        assert_eq!(loaded.config.schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(loaded.config.theme, ThemeMode::Light);
+        assert!(loaded.config.start_minimized);
+        assert!(!loaded.config.modules.power);
+        assert_eq!(loaded.config.palette_shortcut, DEFAULT_PALETTE_SHORTCUT);
+        assert_eq!(loaded.config.power, PowerConfig::default());
+        assert_eq!(loaded.config.hygiene, HygieneConfig::default());
+    }
+
+    #[test]
+    fn loaded_config_is_sanitized_before_returning() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let roots: Vec<String> = (0..25).map(|i| format!("C:\\Root{i:02}")).collect();
+        let v3_unsanitized = serde_json::json!({
+            "schemaVersion": 3,
+            "theme": "dark",
+            "startMinimized": false,
+            "paletteShortcut": "Alt+Space",
+            "modules": {
+                "monitor": true,
+                "power": true,
+                "processes": true,
+                "hygiene": true
+            },
+            "power": {
+                "keepDisplayOn": true,
+                "smartIdle": {
+                    "enabled": true,
+                    "idleMinutes": 0,
+                    "maxCpuPercent": 200,
+                    "maxNetKbps": 500000,
+                    "action": "display_off"
+                }
+            },
+            "hygiene": {
+                "projectScanRoots": roots,
+                "staleDays": 9999
+            }
+        });
+        fs::write(
+            &path,
+            serde_json::to_string_pretty(&v3_unsanitized).unwrap(),
+        )
+        .unwrap();
+
+        let store = ConfigStore::new(path);
+        let loaded = store.load_or_init().unwrap();
+
+        assert!(loaded.notice.is_none());
+        assert_eq!(loaded.config.power.smart_idle.idle_minutes, 1);
+        assert_eq!(loaded.config.power.smart_idle.max_cpu_percent, 90);
+        assert_eq!(loaded.config.power.smart_idle.max_net_kbps, 100_000);
+        assert_eq!(loaded.config.hygiene.stale_days, 365);
+        assert_eq!(loaded.config.hygiene.project_scan_roots.len(), 20);
+    }
+
+    #[test]
+    fn consecutive_corrupt_recoveries_within_same_second_produce_distinct_backups() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let store = ConfigStore::new(path.clone());
+
+        fs::write(&path, b"{ corrupt first").unwrap();
+        let first = store.load_or_init().unwrap();
+        let backup1 = PathBuf::from(
+            first
+                .notice
+                .expect("expected first corrupt notice")
+                .backup_path
+                .expect("expected first backup path"),
+        );
+
+        fs::write(&path, b"{ corrupt second").unwrap();
+        let second = store.load_or_init().unwrap();
+        let backup2 = PathBuf::from(
+            second
+                .notice
+                .expect("expected second corrupt notice")
+                .backup_path
+                .expect("expected second backup path"),
+        );
+
+        assert_ne!(backup1, backup2);
+        assert!(backup1.exists());
+        assert!(backup2.exists());
+        assert_eq!(fs::read(&backup1).unwrap(), b"{ corrupt first");
+        assert_eq!(fs::read(&backup2).unwrap(), b"{ corrupt second");
     }
 }

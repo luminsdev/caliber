@@ -1,0 +1,299 @@
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::Duration;
+
+use serde::Serialize;
+
+use crate::core::error::{AppError, ErrorCode};
+
+static TMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+
+const MAX_TMP_CREATE_ATTEMPTS: usize = 64;
+const RENAME_RETRY_DELAYS_MS: [u64; 3] = [15, 30, 60];
+
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
+pub fn atomic_write_json<T: Serialize>(
+    path: &Path,
+    value: &T,
+    err_code: ErrorCode,
+) -> Result<(), AppError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|err| {
+            AppError::internal(
+                err_code,
+                format!("Failed to create parent directory for {}", path.display()),
+            )
+            .with_detail(err.to_string())
+        })?;
+    }
+
+    let payload = serde_json::to_string_pretty(value).map_err(|err| {
+        AppError::internal(
+            err_code,
+            format!("Failed to serialize JSON for {}", path.display()),
+        )
+        .with_detail(err.to_string())
+    })?;
+
+    let (tmp_path, file) = create_unique_temp_file(path, err_code)?;
+    let mut guard = TempFileGuard::new(tmp_path.clone());
+
+    // Keep the file handle in an inner scope so it is always closed before
+    // renaming (or before TempFileGuard cleans up on error). Windows returns
+    // ERROR_SHARING_VIOLATION if the source file handle is still open.
+    {
+        let mut file = file;
+        file.write_all(payload.as_bytes()).map_err(|err| {
+            AppError::internal(
+                err_code,
+                format!("Failed to write temporary file for {}", path.display()),
+            )
+            .with_detail(err.to_string())
+        })?;
+
+        file.sync_all().map_err(|err| {
+            AppError::internal(
+                err_code,
+                format!("Failed to flush temporary file for {}", path.display()),
+            )
+            .with_detail(err.to_string())
+        })?;
+    }
+
+    rename_with_retry(&tmp_path, path, err_code)?;
+    guard.disarm();
+
+    Ok(())
+}
+
+pub fn rename_with_retry(src: &Path, dst: &Path, err_code: ErrorCode) -> Result<(), AppError> {
+    let mut last_err = match fs::rename(src, dst) {
+        Ok(()) => return Ok(()),
+        Err(err) => err,
+    };
+
+    for delay_ms in RENAME_RETRY_DELAYS_MS {
+        if !is_retryable_rename_error(&last_err) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(delay_ms));
+        match fs::rename(src, dst) {
+            Ok(()) => return Ok(()),
+            Err(err) => last_err = err,
+        }
+    }
+
+    Err(AppError::internal(
+        err_code,
+        format!("Failed to atomically replace {}", dst.display()),
+    )
+    .with_detail(last_err.to_string()))
+}
+
+fn create_unique_temp_file(path: &Path, err_code: ErrorCode) -> Result<(PathBuf, File), AppError> {
+    let pid = std::process::id();
+    let base_name = path.file_name().unwrap_or_else(|| OsStr::new("file"));
+
+    for _ in 0..MAX_TMP_CREATE_ATTEMPTS {
+        let seq = TMP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+        let mut tmp_name = base_name.to_os_string();
+        tmp_name.push(format!(".{pid}.{seq}.tmp"));
+        let tmp_path = path.with_file_name(tmp_name);
+
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+        {
+            Ok(file) => return Ok((tmp_path, file)),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => {
+                return Err(AppError::internal(
+                    err_code,
+                    format!("Failed to create temporary file for {}", path.display()),
+                )
+                .with_detail(err.to_string()));
+            }
+        }
+    }
+
+    Err(AppError::internal(
+        err_code,
+        format!(
+            "Failed to allocate unique temporary file for {} after {MAX_TMP_CREATE_ATTEMPTS} attempts",
+            path.display()
+        ),
+    ))
+}
+
+fn is_retryable_rename_error(err: &io::Error) -> bool {
+    if err.kind() == io::ErrorKind::PermissionDenied {
+        return true;
+    }
+
+    #[cfg(windows)]
+    {
+        // ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33)
+        matches!(err.raw_os_error(), Some(5 | 32 | 33))
+    }
+
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::sync::Arc;
+    use std::thread;
+
+    use serde::{Deserialize, Serialize};
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct SamplePayload {
+        version: u32,
+        label: String,
+    }
+
+    fn count_tmp_files(dir: &Path) -> usize {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .path()
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+            })
+            .count()
+    }
+
+    #[test]
+    fn atomic_write_json_creates_and_replaces_without_leaving_tmp_files() {
+        let dir = TempDir::new().unwrap();
+        let target_dir = dir.path().join("nested");
+        let path = target_dir.join("state.json");
+
+        let first = SamplePayload {
+            version: 1,
+            label: "initial".to_string(),
+        };
+        atomic_write_json(&path, &first, ErrorCode::ConfigIo).unwrap();
+
+        let parsed_first: SamplePayload =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed_first, first);
+        assert_eq!(count_tmp_files(&target_dir), 0);
+
+        let second = SamplePayload {
+            version: 2,
+            label: "replaced".to_string(),
+        };
+        atomic_write_json(&path, &second, ErrorCode::ConfigIo).unwrap();
+
+        let parsed_second: SamplePayload =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(parsed_second, second);
+        assert_eq!(count_tmp_files(&target_dir), 0);
+    }
+
+    #[test]
+    fn concurrent_atomic_write_json_never_collides_on_tmp_path() {
+        let dir = TempDir::new().unwrap();
+        let target = Arc::new(dir.path().join("concurrent.json"));
+
+        let handles: Vec<_> = (0..8_u32)
+            .map(|thread_id| {
+                let target = Arc::clone(&target);
+                thread::spawn(move || {
+                    for iter in 0..20_u32 {
+                        let payload = json!({
+                            "thread": thread_id,
+                            "iter": iter,
+                        });
+                        atomic_write_json(&target, &payload, ErrorCode::ConfigIo).unwrap_or_else(
+                            |err| panic!("thread {thread_id} iter {iter} failed: {err:?}"),
+                        );
+                    }
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let final_raw = fs::read_to_string(target.as_ref()).unwrap();
+        let final_json: Value = serde_json::from_str(&final_raw).unwrap();
+        assert!(final_json.get("thread").and_then(Value::as_u64).is_some());
+        assert!(final_json.get("iter").and_then(Value::as_u64).is_some());
+        assert_eq!(count_tmp_files(dir.path()), 0);
+    }
+
+    #[test]
+    fn rename_with_retry_moves_file_and_maps_missing_source_error_code() {
+        let dir = TempDir::new().unwrap();
+        let src = dir.path().join("src.json");
+        let dst = dir.path().join("dst.json");
+
+        fs::write(&src, b"{\"ok\":true}").unwrap();
+        rename_with_retry(&src, &dst, ErrorCode::AuditIo).unwrap();
+        assert!(!src.exists());
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "{\"ok\":true}");
+
+        let missing_err =
+            rename_with_retry(&dir.path().join("missing.json"), &dst, ErrorCode::AuditIo)
+                .unwrap_err();
+        assert_eq!(missing_err.code, ErrorCode::AuditIo);
+    }
+
+    #[test]
+    fn atomic_write_json_cleans_up_temp_file_when_rename_fails() {
+        let dir = TempDir::new().unwrap();
+        let target_is_dir = dir.path().join("occupied_dir");
+        fs::create_dir(&target_is_dir).unwrap();
+
+        let payload = SamplePayload {
+            version: 1,
+            label: "should-fail".to_string(),
+        };
+        let err = atomic_write_json(&target_is_dir, &payload, ErrorCode::ConfigIo).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigIo);
+        assert_eq!(count_tmp_files(dir.path()), 0);
+    }
+}
