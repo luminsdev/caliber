@@ -144,6 +144,79 @@ pub fn update_registered_hotkey(
     update_registered_hotkey_with(&backend, previous_configured, next_input)
 }
 
+/// Rolls back an already-registered shortcut after config persistence fails.
+///
+/// Unregisters `failed_canonical` (unless it matches `previous_configured` and is already
+/// registered) and attempts to restore `previous_configured` without ever re-registering
+/// `failed_canonical` on conflict. Returns the truthful live [`HotkeyStatus`].
+pub fn rollback_registered_hotkey(
+    app: &AppHandle,
+    failed_canonical: &str,
+    previous_configured: &str,
+) -> HotkeyStatus {
+    let backend = TauriShortcutBackend(app.global_shortcut());
+    rollback_registered_hotkey_with(&backend, failed_canonical, previous_configured)
+}
+
+fn rollback_registered_hotkey_with(
+    backend: &dyn ShortcutBackend,
+    failed_canonical: &str,
+    previous_configured: &str,
+) -> HotkeyStatus {
+    let failed_parsed = parse_and_validate_shortcut(failed_canonical).ok().flatten();
+    let prev_result = parse_and_validate_shortcut(previous_configured);
+
+    if let (Some((_, failed_sc)), Ok(Some((prev_canonical, prev_sc)))) =
+        (&failed_parsed, &prev_result)
+        && *failed_sc == *prev_sc
+        && backend.is_registered(*prev_sc)
+    {
+        return HotkeyStatus::Registered {
+            shortcut: prev_canonical.clone(),
+        };
+    }
+
+    if let Some((failed_display, failed_sc)) = &failed_parsed
+        && backend.is_registered(*failed_sc)
+        && let Err(err) = backend.unregister(*failed_sc)
+    {
+        tracing::warn!(
+            shortcut = %failed_display,
+            error = %err,
+            "Failed to unregister unpersisted global shortcut during rollback"
+        );
+        return HotkeyStatus::Registered {
+            shortcut: failed_display.clone(),
+        };
+    }
+
+    match prev_result {
+        Ok(None) => HotkeyStatus::Disabled,
+        Ok(Some((prev_canonical, prev_sc))) => match backend.register(prev_sc) {
+            Ok(()) => HotkeyStatus::Registered {
+                shortcut: prev_canonical,
+            },
+            Err(err) => {
+                tracing::warn!(
+                    shortcut = %prev_canonical,
+                    error = %err,
+                    "Failed to restore previous global shortcut after config persistence error"
+                );
+                HotkeyStatus::Conflict {
+                    shortcut: prev_canonical.clone(),
+                    reason: format!(
+                        "Could not restore previous shortcut '{prev_canonical}' after configuration save failed"
+                    ),
+                }
+            }
+        },
+        Err(err) => HotkeyStatus::Conflict {
+            shortcut: previous_configured.to_string(),
+            reason: err.message,
+        },
+    }
+}
+
 fn update_registered_hotkey_with(
     backend: &dyn ShortcutBackend,
     previous_configured: &str,
@@ -397,5 +470,110 @@ mod tests {
         ));
         assert!(!backend.is_registered(alt_space));
         assert!(!backend.is_registered(ctrl_alt_p));
+    }
+
+    #[test]
+    fn rollback_registered_hotkey_restores_previous_shortcut_on_success() {
+        let backend = MockShortcutBackend::new();
+        let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
+        let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
+        backend.registered.lock().unwrap().insert(ctrl_alt_p);
+
+        let status = rollback_registered_hotkey_with(&backend, "Ctrl+Alt+P", "Alt+Space");
+        assert_eq!(
+            status,
+            HotkeyStatus::Registered {
+                shortcut: "Alt+Space".to_string()
+            }
+        );
+        assert!(!backend.is_registered(ctrl_alt_p));
+        assert!(backend.is_registered(alt_space));
+        assert_eq!(*backend.unregister_calls.lock().unwrap(), vec![ctrl_alt_p]);
+        assert_eq!(*backend.register_calls.lock().unwrap(), vec![alt_space]);
+    }
+
+    #[test]
+    fn rollback_registered_hotkey_never_reregisters_failed_shortcut_when_restore_conflicts() {
+        let backend = MockShortcutBackend::new();
+        let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
+        let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
+        backend.registered.lock().unwrap().insert(ctrl_alt_p);
+        backend.fail_register.lock().unwrap().insert(alt_space);
+
+        let status = rollback_registered_hotkey_with(&backend, "Ctrl+Alt+P", "Alt+Space");
+        assert!(matches!(
+            status,
+            HotkeyStatus::Conflict { ref shortcut, .. } if shortcut == "Alt+Space"
+        ));
+        assert!(!backend.is_registered(ctrl_alt_p));
+        assert!(!backend.is_registered(alt_space));
+        assert_eq!(*backend.unregister_calls.lock().unwrap(), vec![ctrl_alt_p]);
+        assert_eq!(*backend.register_calls.lock().unwrap(), vec![alt_space]);
+    }
+
+    #[test]
+    fn rollback_registered_hotkey_handles_empty_and_invalid_previous_shortcuts() {
+        let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
+
+        let empty_backend = MockShortcutBackend::new();
+        empty_backend.registered.lock().unwrap().insert(ctrl_alt_p);
+        let disabled_status = rollback_registered_hotkey_with(&empty_backend, "Ctrl+Alt+P", "   ");
+        assert_eq!(disabled_status, HotkeyStatus::Disabled);
+        assert!(!empty_backend.is_registered(ctrl_alt_p));
+        assert!(empty_backend.register_calls.lock().unwrap().is_empty());
+
+        let invalid_backend = MockShortcutBackend::new();
+        invalid_backend
+            .registered
+            .lock()
+            .unwrap()
+            .insert(ctrl_alt_p);
+        let conflict_status =
+            rollback_registered_hotkey_with(&invalid_backend, "Ctrl+Alt+P", "Space");
+        assert!(matches!(
+            conflict_status,
+            HotkeyStatus::Conflict { ref shortcut, .. } if shortcut == "Space"
+        ));
+        assert!(!invalid_backend.is_registered(ctrl_alt_p));
+        assert!(invalid_backend.register_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rollback_registered_hotkey_keeps_registered_status_when_unregister_fails() {
+        let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
+
+        for previous in ["Alt+Space", "", "Space"] {
+            let backend = MockShortcutBackend::new();
+            backend.registered.lock().unwrap().insert(ctrl_alt_p);
+            backend.fail_unregister.lock().unwrap().insert(ctrl_alt_p);
+
+            let status = rollback_registered_hotkey_with(&backend, "Ctrl+Alt+P", previous);
+            assert_eq!(
+                status,
+                HotkeyStatus::Registered {
+                    shortcut: "Ctrl+Alt+P".to_string()
+                },
+                "previous='{previous}'"
+            );
+            assert!(backend.is_registered(ctrl_alt_p));
+            assert!(backend.register_calls.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn rollback_registered_hotkey_short_circuits_when_same_shortcut_still_registered() {
+        let backend = MockShortcutBackend::new();
+        let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
+        backend.registered.lock().unwrap().insert(alt_space);
+
+        let status = rollback_registered_hotkey_with(&backend, "Alt+Space", "  alt+space  ");
+        assert_eq!(
+            status,
+            HotkeyStatus::Registered {
+                shortcut: "Alt+Space".to_string()
+            }
+        );
+        assert!(backend.unregister_calls.lock().unwrap().is_empty());
+        assert!(backend.register_calls.lock().unwrap().is_empty());
     }
 }

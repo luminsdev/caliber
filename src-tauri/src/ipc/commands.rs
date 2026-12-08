@@ -11,9 +11,7 @@ use crate::modules::power::types::{PowerSnapshot, SmartIdleDryRunResult};
 use crate::modules::processes::types::{
     PortBinding, ProcessPriority, ProcessesSnapshot, TerminateResult,
 };
-use crate::runtime::hotkeys::{
-    HotkeyStatus, parse_and_validate_shortcut, update_registered_hotkey,
-};
+use crate::runtime::hotkeys::{HotkeyStatus, rollback_registered_hotkey, update_registered_hotkey};
 use crate::runtime::state::{AppBootstrap, AppRuntime};
 use crate::runtime::windows::{
     WindowLabel, navigate_main_view as runtime_navigate_main_view,
@@ -91,33 +89,9 @@ pub fn update_palette_shortcut(
             match state.persist_palette_shortcut(&previous, canonical.clone(), status) {
                 Ok(saved_status) => Ok(saved_status),
                 Err(save_err) => {
-                    match parse_and_validate_shortcut(&previous) {
-                        Ok(_) => match update_registered_hotkey(&app, &canonical, &previous) {
-                            Ok((_, restored_status)) => {
-                                state.set_hotkey_status(restored_status);
-                            }
-                            Err(rollback_err) => {
-                                let fallback = rollback_err.updated_status.unwrap_or_else(|| {
-                                    if previous.trim().is_empty() {
-                                        HotkeyStatus::Disabled
-                                    } else {
-                                        HotkeyStatus::Conflict {
-                                            shortcut: previous.clone(),
-                                            reason: rollback_err.error.message.clone(),
-                                        }
-                                    }
-                                });
-                                state.set_hotkey_status(fallback);
-                            }
-                        },
-                        Err(prev_err) => {
-                            let _ = update_registered_hotkey(&app, &canonical, "");
-                            state.set_hotkey_status(HotkeyStatus::Conflict {
-                                shortcut: previous.clone(),
-                                reason: prev_err.message,
-                            });
-                        }
-                    }
+                    let rolled_back_status =
+                        rollback_registered_hotkey(&app, &canonical, &previous);
+                    state.set_hotkey_status(rolled_back_status);
                     state.record_hotkey_failure(&shortcut, save_err.code);
                     Err(save_err)
                 }
