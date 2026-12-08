@@ -143,8 +143,8 @@ impl HygieneModule {
     }
 
     pub fn list_startup_entries(&self) -> Result<StartupSnapshot, AppError> {
-        self.lifecycle.ensure_active("Hygiene")?;
         let _guard = self.lock_startup();
+        self.lifecycle.ensure_active("Hygiene")?;
         startup::list_startup_entries(self.platform.as_ref(), &self.data_dir)
     }
 
@@ -153,21 +153,22 @@ impl HygieneModule {
         entry_id: &str,
         enabled: bool,
     ) -> Result<StartupEntry, AppError> {
-        let ctx = self.lifecycle.ensure_active("Hygiene")?;
         let action = if enabled {
             "startup.restore"
         } else {
             "startup.disable"
         };
 
-        let outcome = {
+        let (ctx, outcome) = {
             let _guard = self.lock_startup();
-            startup::set_startup_entry_enabled(
+            let ctx = self.lifecycle.ensure_active("Hygiene")?;
+            let outcome = startup::set_startup_entry_enabled(
                 self.platform.as_ref(),
                 &self.data_dir,
                 entry_id,
                 enabled,
-            )
+            );
+            (ctx, outcome)
         };
 
         match outcome {
@@ -213,13 +214,14 @@ impl Module for HygieneModule {
     }
 
     fn start(&self, ctx: &ModuleContext) -> Result<(), AppError> {
+        let _guard = self.lock_startup();
         self.lifecycle.start(ctx);
         Ok(())
     }
 
     fn stop(&self) -> Result<(), AppError> {
-        self.lifecycle.stop();
         let _guard = self.lock_startup();
+        self.lifecycle.stop();
         Ok(())
     }
 
@@ -640,5 +642,156 @@ mod tests {
             "all 6 concurrently disabled entries must survive in startup-backup.json"
         );
         assert_eq!(audit_log.recent(10).unwrap().len(), 6);
+    }
+
+    #[test]
+    fn stop_serializes_with_in_flight_startup_mutation_and_rejects_post_stop_mutations() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        struct BlockingDeletePlatform {
+            hkcu_entries: Mutex<Vec<(String, String, bool)>>,
+            entered_tx: Mutex<Option<mpsc::Sender<()>>>,
+            release_rx: Mutex<Option<mpsc::Receiver<()>>>,
+            mutation_calls: AtomicUsize,
+        }
+
+        impl HygienePlatform for BlockingDeletePlatform {
+            fn resolve_known_cache_targets(&self) -> Vec<KnownCacheSpec> {
+                Vec::new()
+            }
+            fn delete_to_recycle_bin(&self, _path: &Path) -> DeleteStatus {
+                DeleteStatus::Deleted
+            }
+            fn delete_batch_to_recycle_bin(&self, paths: &[PathBuf]) -> Vec<DeleteStatus> {
+                vec![DeleteStatus::Deleted; paths.len()]
+            }
+            fn delete_permanently(&self, _path: &Path) -> DeleteStatus {
+                DeleteStatus::Deleted
+            }
+            fn list_registry_run_entries(&self) -> Result<Vec<RawRegistryStartupEntry>, AppError> {
+                Ok(self
+                    .hkcu_entries
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(name, cmd, expand_env)| RawRegistryStartupEntry {
+                        source: StartupSource::HkcuRun,
+                        name: name.clone(),
+                        command: cmd.clone(),
+                        location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
+                        expand_env: *expand_env,
+                    })
+                    .collect())
+            }
+            fn set_hkcu_run_value(
+                &self,
+                name: &str,
+                command: &str,
+                expand_env: bool,
+            ) -> Result<(), AppError> {
+                self.mutation_calls.fetch_add(1, Ordering::SeqCst);
+                let mut list = self.hkcu_entries.lock().unwrap();
+                list.retain(|(n, _, _)| !n.eq_ignore_ascii_case(name));
+                list.push((name.to_string(), command.to_string(), expand_env));
+                Ok(())
+            }
+            fn delete_hkcu_run_value(&self, name: &str) -> Result<(), AppError> {
+                self.mutation_calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.release_rx.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+                let mut list = self.hkcu_entries.lock().unwrap();
+                list.retain(|(n, _, _)| !n.eq_ignore_ascii_case(name));
+                Ok(())
+            }
+            fn startup_folders(&self) -> StartupFolders {
+                StartupFolders {
+                    user_folder: None,
+                    common_folder: None,
+                }
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let platform = Arc::new(BlockingDeletePlatform {
+            hkcu_entries: Mutex::new(vec![(
+                "GateApp".to_string(),
+                r"C:\Apps\GateApp.exe".to_string(),
+                false,
+            )]),
+            entered_tx: Mutex::new(Some(entered_tx)),
+            release_rx: Mutex::new(Some(release_rx)),
+            mutation_calls: AtomicUsize::new(0),
+        });
+
+        let audit_log = Arc::new(AuditLog::new(data_dir.join("audit.jsonl")));
+        let ctx = ModuleContext {
+            event_bus: EventBus::default(),
+            audit_log,
+        };
+        let module = Arc::new(HygieneModule::with_platform(
+            Arc::clone(&platform) as Arc<dyn HygienePlatform>,
+            HygieneConfig::default(),
+            data_dir,
+        ));
+        module.start(&ctx).unwrap();
+
+        let id = startup::make_entry_id(StartupSource::HkcuRun, "GateApp");
+        let mod_mut = Arc::clone(&module);
+        let id_mut = id.clone();
+        let mut_handle = thread::spawn(move || mod_mut.set_startup_entry_enabled(&id_mut, false));
+
+        // Wait until the startup mutation holds `startup_lock`.
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // Launch `stop()` concurrently; it must block behind `startup_lock` until the in-flight
+        // mutation completes.
+        let (stop_done_tx, stop_done_rx) = mpsc::channel();
+        let mod_stop = Arc::clone(&module);
+        let stop_handle = thread::spawn(move || {
+            mod_stop.stop().unwrap();
+            let _ = stop_done_tx.send(());
+        });
+
+        assert!(
+            stop_done_rx
+                .recv_timeout(Duration::from_millis(40))
+                .is_err(),
+            "HygieneModule::stop() must wait for in-flight startup mutation holding startup_lock"
+        );
+
+        // Release the in-flight mutation and wait for both threads to finish.
+        release_tx.send(()).unwrap();
+        let updated = mut_handle.join().unwrap().unwrap();
+        assert!(!updated.enabled);
+        stop_done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        stop_handle.join().unwrap();
+
+        assert_eq!(module.health(), ModuleHealth::Disabled);
+        assert_eq!(platform.mutation_calls.load(Ordering::SeqCst), 1);
+
+        // Post-stop startup read and write calls must reject immediately with ModuleDisabled
+        // without touching the platform.
+        assert_eq!(
+            module.list_startup_entries().unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+        assert_eq!(
+            module
+                .set_startup_entry_enabled(&id, true)
+                .unwrap_err()
+                .code,
+            ErrorCode::ModuleDisabled
+        );
+        assert_eq!(platform.mutation_calls.load(Ordering::SeqCst), 1);
     }
 }

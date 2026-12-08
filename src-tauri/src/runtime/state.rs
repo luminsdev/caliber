@@ -32,7 +32,12 @@ pub struct AppBootstrap {
 ///
 /// Lock acquisition order is strictly acyclic across the entire runtime:
 /// `hotkey_update_lock` -> `config_write_lock` -> `ModuleRegistry.transition_lock`
-/// -> `{states, config, hotkey_status}` -> `AuditLog` / `EventBus`.
+/// -> `PowerModule.smart_idle_update_lock` -> `PowerModule.op_gate` / `HygieneModule.startup_lock`
+/// -> `{states, config, hotkey_status, module inner locks}` -> `AuditLog` / `EventBus`.
+///
+/// Note: `PowerModule::stop()` never acquires `smart_idle_update_lock` (only `op_gate.write()`),
+/// keeping `shutdown()` (`transition_lock -> op_gate.write()`) strictly acyclic with
+/// `AppRuntime::update_smart_idle()` (`config_write_lock -> smart_idle_update_lock -> op_gate.read()`).
 struct AppRuntimeInner {
     config_store: ConfigStore,
     config: RwLock<AppConfig>,
@@ -293,19 +298,27 @@ impl AppRuntime {
         Ok(())
     }
 
-    pub fn persist_smart_idle_config(
-        &self,
-        smart_idle: SmartIdleConfig,
-    ) -> Result<AppConfig, AppError> {
-        let sanitized = smart_idle.sanitized();
-        let updated_config = self.mutate_config(|cfg| {
-            cfg.power.smart_idle = sanitized.clone();
-        })?;
+    pub fn update_smart_idle(&self, config: SmartIdleConfig) -> Result<PowerSnapshot, AppError> {
+        let mut persisted_config: Option<AppConfig> = None;
+        let snapshot = {
+            let config_guard = self.lock_config_write();
+            self.0
+                .power
+                .update_smart_idle_with_persist(config, |next| {
+                    let updated = self.mutate_config_locked(&config_guard, |cfg| {
+                        cfg.power.smart_idle = next;
+                    })?;
+                    persisted_config = Some(updated);
+                    Ok(())
+                })?
+        };
 
-        self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
-            config: updated_config.clone(),
-        });
-        Ok(updated_config)
+        if let Some(updated_config) = persisted_config {
+            self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
+                config: updated_config,
+            });
+        }
+        Ok(snapshot)
     }
 
     pub fn persist_hygiene_config(
@@ -543,8 +556,8 @@ mod tests {
         assert_eq!(updated.theme, ThemeMode::Light);
         assert!(updated.start_minimized);
 
-        let cfg = runtime
-            .persist_smart_idle_config(SmartIdleConfig {
+        let snap = runtime
+            .update_smart_idle(SmartIdleConfig {
                 enabled: true,
                 idle_minutes: 20,
                 max_cpu_percent: 12,
@@ -552,12 +565,19 @@ mod tests {
                 action: SmartIdleAction::DisplayOff,
             })
             .unwrap();
-        assert!(cfg.power.smart_idle.enabled);
-        assert_eq!(cfg.power.smart_idle.idle_minutes, 20);
+        assert!(snap.smart_idle.config.enabled);
+        assert_eq!(snap.smart_idle.config.idle_minutes, 20);
+        let persisted = runtime.bootstrap().unwrap().config.power.smart_idle;
+        assert_eq!(persisted, snap.smart_idle.config);
+        assert!(runtime.power().is_smart_idle_watcher_running());
 
         let entries = runtime.list_audit_entries(5).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].action, "settings.update");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].action, "smart_idle.update");
+        assert_eq!(entries[1].action, "settings.update");
+
+        runtime.shutdown();
+        assert!(!runtime.power().has_active_workers());
     }
 
     #[test]
@@ -749,6 +769,92 @@ mod tests {
         assert_eq!(
             rx.try_recv().unwrap(),
             CoreEvent::HotkeyStatusChanged { status }
+        );
+    }
+
+    #[test]
+    fn concurrent_update_smart_idle_keeps_persisted_config_live_status_and_watcher_in_sync() {
+        let dir = TempDir::new().unwrap();
+        let runtime = Arc::new(AppRuntime::initialize(dir.path()).unwrap());
+        let config_path = dir.path().join("config.json");
+
+        for round in 0..6_u32 {
+            let candidates = [
+                SmartIdleConfig {
+                    enabled: true,
+                    idle_minutes: 10 + round,
+                    max_cpu_percent: 10,
+                    max_net_kbps: 40,
+                    action: SmartIdleAction::DisplayOff,
+                },
+                SmartIdleConfig {
+                    enabled: false,
+                    idle_minutes: 20 + round,
+                    max_cpu_percent: 15,
+                    max_net_kbps: 80,
+                    action: SmartIdleAction::Sleep,
+                },
+                SmartIdleConfig {
+                    enabled: true,
+                    idle_minutes: 30 + round,
+                    max_cpu_percent: 25,
+                    max_net_kbps: 120,
+                    action: SmartIdleAction::Sleep,
+                },
+                SmartIdleConfig {
+                    enabled: false,
+                    idle_minutes: 40 + round,
+                    max_cpu_percent: 5,
+                    max_net_kbps: 20,
+                    action: SmartIdleAction::DisplayOff,
+                },
+            ];
+
+            let barrier = Arc::new(Barrier::new(candidates.len()));
+            let handles: Vec<_> = candidates
+                .into_iter()
+                .map(|cfg| {
+                    let rt = Arc::clone(&runtime);
+                    let b = Arc::clone(&barrier);
+                    thread::spawn(move || {
+                        b.wait();
+                        rt.update_smart_idle(cfg).unwrap();
+                    })
+                })
+                .collect();
+
+            for handle in handles {
+                handle.join().unwrap();
+            }
+
+            let in_memory = runtime.bootstrap().unwrap().config.power.smart_idle;
+            let on_disk = ConfigStore::new(config_path.clone())
+                .load_or_init()
+                .unwrap()
+                .config
+                .power
+                .smart_idle;
+            let live = runtime.power().snapshot().unwrap().smart_idle;
+
+            assert_eq!(
+                in_memory, on_disk,
+                "round {round}: in-memory Smart Idle config diverged from config.json"
+            );
+            assert_eq!(
+                in_memory, live.config,
+                "round {round}: persisted Smart Idle config diverged from live PowerModule engine"
+            );
+            assert_eq!(
+                runtime.power().is_smart_idle_watcher_running(),
+                live.config.enabled,
+                "round {round}: Smart Idle watcher thread state diverged from live config.enabled"
+            );
+        }
+
+        runtime.shutdown();
+        assert!(
+            !runtime.power().has_active_workers(),
+            "zero PowerModule worker threads may remain active after shutdown()"
         );
     }
 }

@@ -74,13 +74,20 @@ fn backup_store_path(data_dir: &Path) -> PathBuf {
     data_dir.join(BACKUP_FILE_NAME)
 }
 
+fn path_slot_occupied(path: &Path) -> bool {
+    !matches!(
+        fs::symlink_metadata(path),
+        Err(err) if err.kind() == io::ErrorKind::NotFound
+    )
+}
+
 fn preserve_corrupt_backup_file(path: &Path) -> Result<PathBuf, AppError> {
     let stamp = Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string();
     for _ in 0..MAX_CORRUPT_RENAME_ATTEMPTS {
         let seq = CORRUPT_BACKUP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let backup_name = format!("{BACKUP_FILE_NAME}.corrupt.{stamp}-{seq}");
         let backup_path = path.with_file_name(backup_name);
-        if backup_path.exists() {
+        if path_slot_occupied(&backup_path) {
             continue;
         }
         rename_with_retry(path, &backup_path, ErrorCode::Internal)?;
@@ -591,11 +598,76 @@ fn disable_folder_entry(
     Ok(entry)
 }
 
+fn is_direct_child_of_missing_dir(backup_dir: &Path, stored: &Path) -> bool {
+    if stored.as_os_str().is_empty() || path_guard::is_drive_relative(stored) {
+        return false;
+    }
+    if stored
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    let Some(std::path::Component::Normal(file_name)) = stored.components().next_back() else {
+        return false;
+    };
+    let name_str = file_name.to_string_lossy();
+    if name_str.trim().is_empty() || name_str.eq_ignore_ascii_case("desktop.ini") {
+        return false;
+    }
+    let Some(stored_parent) = stored.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return false;
+    };
+
+    if path_guard::paths_equal_comparable(stored_parent, backup_dir) {
+        return true;
+    }
+
+    // Handle 8.3 short-path vs long-path differences in the existing parent directory
+    // while still rejecting reparse parents and paths outside `backup_dir`.
+    if let (Some(backup_root), Some(backup_leaf), Some(stored_root), Some(stored_leaf)) = (
+        backup_dir.parent(),
+        backup_dir.file_name(),
+        stored_parent.parent(),
+        stored_parent.file_name(),
+    ) && backup_leaf
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&stored_leaf.to_string_lossy())
+        && !path_guard::is_reparse_or_symlink(backup_root).unwrap_or(true)
+        && !path_guard::is_reparse_or_symlink(stored_root).unwrap_or(true)
+        && let (Ok(canon_backup_root), Ok(canon_stored_root)) =
+            (fs::canonicalize(backup_root), fs::canonicalize(stored_root))
+    {
+        return path_guard::paths_equal_comparable(&canon_backup_root, &canon_stored_root);
+    }
+
+    false
+}
+
 fn validate_stored_backup_file(
     backup_dir: &Path,
     stored: &Path,
     entry_name: &str,
 ) -> Result<PathBuf, AppError> {
+    let normalized_backup_dir: PathBuf = backup_dir.components().collect();
+    if matches!(
+        fs::symlink_metadata(&normalized_backup_dir),
+        Err(err) if err.kind() == io::ErrorKind::NotFound
+    ) {
+        if is_direct_child_of_missing_dir(&normalized_backup_dir, stored) {
+            return Err(AppError::unavailable(
+                "Stored disabled startup backup file is missing.",
+            ));
+        }
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused backup path '{}': must be a direct child of disabled startup storage.",
+                stored.display()
+            ),
+        ));
+    }
+
     match path_guard::validate_candidate_under_root(backup_dir, stored) {
         Ok(canon_stored) => {
             ensure_regular_non_reparse_file(&canon_stored, "restore")?;
@@ -1222,5 +1294,122 @@ mod tests {
             !backup_v1.exists(),
             "superseded disabled-startup backup must be removed after save succeeds"
         );
+    }
+
+    #[test]
+    fn restore_folder_entry_when_disabled_startup_dir_deleted_returns_unavailable_for_direct_child_and_path_not_allowed_for_escape()
+     {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let backup_dir = data_dir.join(DISABLED_STARTUP_DIR);
+        let user_startup = dir.path().join("user-startup");
+        let outside_dir = dir.path().join("outside");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&user_startup).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let platform = MockStartupPlatform {
+            hkcu_entries: Mutex::new(Vec::new()),
+            user_startup_dir: Some(user_startup.clone()),
+            common_startup_dir: None,
+        };
+
+        // Case (a): Legitimate direct child inside a deleted `disabled-startup` dir -> Unavailable.
+        let shortcut = user_startup.join("VanishedApp.lnk");
+        fs::write(&shortcut, b"lnk-bytes").unwrap();
+        let id = make_entry_id(StartupSource::UserStartupFolder, "VanishedApp.lnk");
+        set_startup_entry_enabled(&platform, &data_dir, &id, false).unwrap();
+        assert!(backup_dir.exists());
+
+        // Externally delete the entire `disabled-startup` directory.
+        fs::remove_dir_all(&backup_dir).unwrap();
+        assert!(!backup_dir.exists());
+
+        let missing_err = set_startup_entry_enabled(&platform, &data_dir, &id, true).unwrap_err();
+        assert_eq!(missing_err.code, ErrorCode::Unavailable);
+
+        // Case (b): With `disabled-startup` still missing, tampered/escaped backup paths MUST
+        // still return `PathNotAllowed` and never touch outside files.
+        let outside_victim = outside_dir.join("Victim.lnk");
+        fs::write(&outside_victim, b"keep-untouched").unwrap();
+        let restore_dest = user_startup.join("Victim.lnk");
+        let victim_id = make_entry_id(StartupSource::UserStartupFolder, "Victim.lnk");
+
+        let mut bad_paths = vec![
+            outside_victim.clone(),
+            backup_dir.join("..").join("Victim.lnk"),
+            backup_dir.join("nested").join("Victim.lnk"),
+            backup_dir.join("desktop.ini"),
+        ];
+        #[cfg(windows)]
+        bad_paths.push(PathBuf::from("C:Victim.lnk"));
+
+        for bad_path in bad_paths {
+            let store = StartupBackupStore {
+                entries: vec![DisabledStartupBackup {
+                    id: victim_id.clone(),
+                    name: "Victim".to_string(),
+                    command: restore_dest.to_string_lossy().into_owned(),
+                    location: user_startup.to_string_lossy().into_owned(),
+                    source: StartupSource::UserStartupFolder,
+                    disabled_at: Utc::now().to_rfc3339(),
+                    expand_env: false,
+                    original_file_path: Some(restore_dest.to_string_lossy().into_owned()),
+                    backup_file_path: Some(bad_path.to_string_lossy().into_owned()),
+                }],
+            };
+            fs::write(
+                data_dir.join(BACKUP_FILE_NAME),
+                serde_json::to_string_pretty(&store).unwrap(),
+            )
+            .unwrap();
+
+            let err =
+                set_startup_entry_enabled(&platform, &data_dir, &victim_id, true).unwrap_err();
+            assert_eq!(
+                err.code,
+                ErrorCode::PathNotAllowed,
+                "escaped/tampered path '{}' must return PathNotAllowed even when disabled-startup is missing",
+                bad_path.display()
+            );
+        }
+
+        assert!(outside_victim.exists());
+        assert!(!restore_dest.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_slot_occupied_detects_broken_junction_where_exists_returns_false() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("vanishing-target");
+        let broken_link = dir.path().join("startup-backup.json.corrupt.slot");
+        let unused_slot = dir.path().join("startup-backup.json.corrupt.free");
+        fs::create_dir_all(&target).unwrap();
+
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &broken_link.to_string_lossy(),
+                &target.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J should succeed");
+        fs::remove_dir(&target).unwrap();
+
+        assert!(
+            !broken_link.exists(),
+            "Path::exists() returns false on a broken junction"
+        );
+        assert!(
+            path_slot_occupied(&broken_link),
+            "symlink_metadata-based check must treat a broken junction as occupied"
+        );
+        assert!(!path_slot_occupied(&unused_slot));
+
+        let _ = fs::remove_dir(&broken_link);
     }
 }

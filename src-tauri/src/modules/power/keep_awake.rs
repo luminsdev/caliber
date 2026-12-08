@@ -86,6 +86,11 @@ impl KeepAwakeController {
             .active
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_worker_running(&self) -> bool {
+        self.worker.is_running()
+    }
+
     pub fn start(
         &self,
         duration_minutes: Option<u32>,

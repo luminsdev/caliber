@@ -2,7 +2,7 @@ pub mod keep_awake;
 pub mod smart_idle;
 pub mod types;
 
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::core::audit::{AuditEntry, AuditOutcome};
 use crate::core::config::{PowerConfig, SmartIdleAction, SmartIdleConfig};
@@ -21,9 +21,28 @@ fn guids_match(left: &str, right: &str) -> bool {
     }
 }
 
+enum SmartIdleUpdateOutcome {
+    Updated(ModuleContext, PowerSnapshot),
+    DisabledAfterPersist(AppError),
+    Failed(ModuleContext, AppError),
+}
+
+/// Power management module (`Keep Awake`, `Power Plan`, and `Smart Idle`).
+///
+/// Lock hierarchy (strictly acyclic with `AppRuntime` and `ModuleRegistry`):
+/// `config_write_lock` -> `transition_lock` / `smart_idle_update_lock` -> `op_gate`
+/// -> `{keep_awake, smart_idle, lifecycle, previous_plan, cached_snapshot, degraded_reason}`
+/// -> `AuditLog` / `EventBus`.
+///
+/// Invariants:
+/// - `PowerModule::stop()` never acquires `smart_idle_update_lock` (only `op_gate.write()`).
+/// - `update_smart_idle_with_hooks()` never holds `op_gate` across `persist(...)`.
+/// - `cached_snapshot()` stays strictly free of `op_gate` so the `EventBus` bridge never stalls.
 pub struct PowerModule {
     platform: Arc<dyn PowerPlatform>,
     lifecycle: ModuleLifecycle,
+    op_gate: RwLock<()>,
+    smart_idle_update_lock: Mutex<()>,
     keep_awake: Arc<KeepAwakeController>,
     smart_idle: Arc<SmartIdleController>,
     previous_plan: RwLock<Option<(String, String)>>,
@@ -53,6 +72,8 @@ impl PowerModule {
         Self {
             platform,
             lifecycle: ModuleLifecycle::new(),
+            op_gate: RwLock::new(()),
+            smart_idle_update_lock: Mutex::new(()),
             keep_awake,
             smart_idle,
             previous_plan: RwLock::new(None),
@@ -61,7 +82,41 @@ impl PowerModule {
         }
     }
 
+    fn read_op_gate(&self) -> RwLockReadGuard<'_, ()> {
+        self.op_gate.read().unwrap_or_else(|poisoned| {
+            tracing::error!("PowerModule op_gate read lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    fn write_op_gate(&self) -> RwLockWriteGuard<'_, ()> {
+        self.op_gate.write().unwrap_or_else(|poisoned| {
+            tracing::error!("PowerModule op_gate write lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    fn lock_smart_idle_update(&self) -> MutexGuard<'_, ()> {
+        self.smart_idle_update_lock
+            .lock()
+            .unwrap_or_else(|poisoned| {
+                tracing::error!("PowerModule smart_idle_update_lock poisoned; recovering");
+                poisoned.into_inner()
+            })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_active_workers(&self) -> bool {
+        self.keep_awake.is_worker_running() || self.smart_idle.is_watcher_running()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_smart_idle_watcher_running(&self) -> bool {
+        self.smart_idle.is_watcher_running()
+    }
+
     pub fn snapshot(&self) -> Result<PowerSnapshot, AppError> {
+        let _op = self.read_op_gate();
         self.lifecycle.ensure_active("Power")?;
         Ok(self.refresh_snapshot())
     }
@@ -81,31 +136,37 @@ impl PowerModule {
         duration_minutes: Option<u32>,
         keep_display_on: bool,
     ) -> Result<PowerSnapshot, AppError> {
-        let ctx = self.lifecycle.ensure_active("Power")?;
-
         let target_label = match duration_minutes {
             Some(mins) => format!("{mins}m (display={keep_display_on})"),
             None => format!("indefinite (display={keep_display_on})"),
         };
 
-        let ctx_for_expiry = ctx.clone();
-        let start_result = self
-            .keep_awake
-            .start(duration_minutes, keep_display_on, move || {
-                ctx_for_expiry.record_audit(AuditEntry::new(
-                    "power",
-                    "keep_awake.stop",
-                    "expired",
-                    false,
-                    AuditOutcome::Success,
-                ));
-                ctx_for_expiry
-                    .event_bus
-                    .publish(CoreEvent::PowerStateChanged);
-            });
+        let (ctx, result) = {
+            let _op = self.read_op_gate();
+            let ctx = self.lifecycle.ensure_active("Power")?;
 
-        match start_result {
-            Ok(_) => {
+            let ctx_for_expiry = ctx.clone();
+            let start_result =
+                self.keep_awake
+                    .start(duration_minutes, keep_display_on, move || {
+                        ctx_for_expiry.record_audit(AuditEntry::new(
+                            "power",
+                            "keep_awake.stop",
+                            "expired",
+                            false,
+                            AuditOutcome::Success,
+                        ));
+                        ctx_for_expiry
+                            .event_bus
+                            .publish(CoreEvent::PowerStateChanged);
+                    });
+
+            let outcome = start_result.map(|_| self.snapshot_with_cached_plans());
+            (ctx, outcome)
+        };
+
+        match result {
+            Ok(snapshot) => {
                 ctx.record_audit(
                     AuditEntry::new(
                         "power",
@@ -116,7 +177,6 @@ impl PowerModule {
                     )
                     .with_undo_hint("Stop Keep Awake in Power or run 'awake off'"),
                 );
-                let snapshot = self.snapshot_with_cached_plans();
                 ctx.event_bus.publish(CoreEvent::PowerStateChanged);
                 Ok(snapshot)
             }
@@ -137,8 +197,14 @@ impl PowerModule {
     }
 
     pub fn stop_keep_awake(&self) -> Result<PowerSnapshot, AppError> {
-        let ctx = self.lifecycle.ensure_active("Power")?;
-        let was_active = self.keep_awake.stop();
+        let (ctx, was_active, snapshot) = {
+            let _op = self.read_op_gate();
+            let ctx = self.lifecycle.ensure_active("Power")?;
+            let was_active = self.keep_awake.stop();
+            let snapshot = self.snapshot_with_cached_plans();
+            (ctx, was_active, snapshot)
+        };
+
         if was_active {
             ctx.record_audit(AuditEntry::new(
                 "power",
@@ -148,88 +214,103 @@ impl PowerModule {
                 AuditOutcome::Success,
             ));
         }
-        let snapshot = self.snapshot_with_cached_plans();
         ctx.event_bus.publish(CoreEvent::PowerStateChanged);
         Ok(snapshot)
     }
 
     pub fn switch_power_plan(&self, plan_guid: &str) -> Result<PowerSnapshot, AppError> {
-        let ctx = self.lifecycle.ensure_active("Power")?;
-
         let normalized_target = normalize_guid(plan_guid).ok();
         let effective_guid = normalized_target.as_deref().unwrap_or(plan_guid);
 
-        let cached_plans = self
-            .cached_snapshot
-            .read()
-            .ok()
-            .and_then(|g| g.as_ref().map(|s| s.plans.clone()))
-            .filter(|plans| !plans.is_empty());
+        let (ctx, target_name, outcome) = {
+            let _op = self.read_op_gate();
+            let ctx = self.lifecycle.ensure_active("Power")?;
 
-        let (prev_active, target_name) = if let Some(plans) = cached_plans {
-            let prev = plans
-                .iter()
-                .find(|p| p.is_active)
-                .map(|p| (p.guid.clone(), p.name.clone()));
-            let target = plans
-                .iter()
-                .find(|p| guids_match(&p.guid, effective_guid))
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| effective_guid.to_string());
-            (prev, target)
-        } else {
-            let before_plans = self.platform.list_power_plans().unwrap_or_default();
-            let prev = before_plans
-                .iter()
-                .find(|p| p.is_active)
-                .map(|p| (p.guid.clone(), p.name.clone()));
-            let target = before_plans
-                .iter()
-                .find(|p| guids_match(&p.guid, effective_guid))
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| effective_guid.to_string());
-            (prev, target)
+            let cached_plans = self
+                .cached_snapshot
+                .read()
+                .ok()
+                .and_then(|g| g.as_ref().map(|s| s.plans.clone()))
+                .filter(|plans| !plans.is_empty());
+
+            let (prev_active, target_name) = if let Some(plans) = cached_plans {
+                let prev = plans
+                    .iter()
+                    .find(|p| p.is_active)
+                    .map(|p| (p.guid.clone(), p.name.clone()));
+                let target = plans
+                    .iter()
+                    .find(|p| guids_match(&p.guid, effective_guid))
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| effective_guid.to_string());
+                (prev, target)
+            } else {
+                let before_plans = self.platform.list_power_plans().unwrap_or_default();
+                let prev = before_plans
+                    .iter()
+                    .find(|p| p.is_active)
+                    .map(|p| (p.guid.clone(), p.name.clone()));
+                let target = before_plans
+                    .iter()
+                    .find(|p| guids_match(&p.guid, effective_guid))
+                    .map(|p| p.name.clone())
+                    .unwrap_or_else(|| effective_guid.to_string());
+                (prev, target)
+            };
+
+            match self.platform.set_active_power_plan(effective_guid) {
+                Ok(()) => {
+                    let changed_plan = prev_active
+                        .as_ref()
+                        .is_some_and(|(prev_guid, _)| !guids_match(prev_guid, effective_guid));
+                    if changed_plan
+                        && let Some((prev_guid, prev_name)) = &prev_active
+                        && let Ok(mut slot) = self.previous_plan.write()
+                    {
+                        *slot = Some((prev_guid.clone(), prev_name.clone()));
+                    }
+                    let undo_name = if changed_plan {
+                        prev_active.map(|(_, prev_name)| prev_name)
+                    } else {
+                        None
+                    };
+                    let snapshot = self.refresh_snapshot();
+                    (ctx, target_name, Ok((snapshot, undo_name)))
+                }
+                Err(err) => (ctx, target_name, Err(err)),
+            }
         };
 
-        if let Err(err) = self.platform.set_active_power_plan(effective_guid) {
-            ctx.record_audit(
-                AuditEntry::new(
+        match outcome {
+            Ok((snapshot, undo_name)) => {
+                let mut entry = AuditEntry::new(
                     "power",
                     "plan.switch",
                     format!("{target_name} ({effective_guid})"),
                     false,
-                    AuditOutcome::Failed,
-                )
-                .with_error_code(err.code),
-            );
-            return Err(err);
+                    AuditOutcome::Success,
+                );
+                if let Some(prev_name) = undo_name {
+                    entry = entry.with_undo_hint(format!("Switch back to {prev_name}"));
+                }
+                ctx.record_audit(entry);
+                ctx.event_bus.publish(CoreEvent::PowerStateChanged);
+                Ok(snapshot)
+            }
+            Err(err) => {
+                ctx.record_audit(
+                    AuditEntry::new(
+                        "power",
+                        "plan.switch",
+                        format!("{target_name} ({effective_guid})"),
+                        false,
+                        AuditOutcome::Failed,
+                    )
+                    .with_error_code(err.code),
+                );
+                Err(err)
+            }
         }
-
-        let changed_plan = prev_active
-            .as_ref()
-            .is_some_and(|(prev_guid, _)| !guids_match(prev_guid, effective_guid));
-        if changed_plan
-            && let Some((prev_guid, prev_name)) = &prev_active
-            && let Ok(mut slot) = self.previous_plan.write()
-        {
-            *slot = Some((prev_guid.clone(), prev_name.clone()));
-        }
-
-        let mut entry = AuditEntry::new(
-            "power",
-            "plan.switch",
-            format!("{target_name} ({effective_guid})"),
-            false,
-            AuditOutcome::Success,
-        );
-        if changed_plan && let Some((_, prev_name)) = prev_active {
-            entry = entry.with_undo_hint(format!("Switch back to {prev_name}"));
-        }
-        ctx.record_audit(entry);
-
-        let snapshot = self.refresh_snapshot();
-        ctx.event_bus.publish(CoreEvent::PowerStateChanged);
-        Ok(snapshot)
     }
 
     pub fn update_smart_idle(&self, config: SmartIdleConfig) -> Result<PowerSnapshot, AppError> {
@@ -264,10 +345,7 @@ impl PowerModule {
         FPersist: FnMut(SmartIdleConfig) -> Result<(), AppError>,
         FWatcher: FnMut(&ModuleContext, bool) -> Result<(), AppError>,
     {
-        let ctx = self.lifecycle.ensure_active("Power")?;
-
         let sanitized = config.sanitized();
-        let previous = self.smart_idle.status().config;
         let target = format!(
             "enabled={}, idle={}m, cpu<={}%, net<={}KB/s, action={:?}",
             sanitized.enabled,
@@ -277,60 +355,101 @@ impl PowerModule {
             sanitized.action
         );
 
-        if let Err(persist_err) = persist(sanitized.clone()) {
-            ctx.record_audit(
-                AuditEntry::new(
-                    "power",
-                    "smart_idle.update",
-                    target,
-                    false,
-                    AuditOutcome::Failed,
-                )
-                .with_error_code(persist_err.code),
-            );
-            return Err(persist_err);
-        }
+        let outcome = {
+            let _update_guard = self.lock_smart_idle_update();
 
-        let _status = self.smart_idle.update_config(sanitized.clone());
+            // Pre-check active state and read previous config under a brief `op_gate.read()`
+            // that drops BEFORE `persist(...)` so `op_gate` is never held across persistence.
+            let (initial_ctx, previous) = {
+                let _op = self.read_op_gate();
+                let ctx = self.lifecycle.ensure_active("Power")?;
+                let previous = self.smart_idle.status().config;
+                (ctx, previous)
+            };
 
-        if let Err(watcher_err) = sync_watcher(&ctx, sanitized.enabled) {
-            self.smart_idle.update_config(previous.clone());
-            let _ = sync_watcher(&ctx, previous.enabled);
-            if let Err(rollback_err) = persist(previous) {
-                tracing::error!(
-                    error = %rollback_err,
-                    "Failed to roll back Smart Idle config after watcher startup error"
-                );
+            if let Err(persist_err) = persist(sanitized.clone()) {
+                SmartIdleUpdateOutcome::Failed(initial_ctx, persist_err)
+            } else {
+                // Re-acquire `op_gate.read()` and re-verify active state against concurrent
+                // `stop()`/`shutdown()` before mutating live Smart Idle state or spawning threads.
+                let apply_result = {
+                    let _op = self.read_op_gate();
+                    match self.lifecycle.ensure_active("Power") {
+                        Ok(ctx) => {
+                            let _status = self.smart_idle.update_config(sanitized.clone());
+                            match sync_watcher(&ctx, sanitized.enabled) {
+                                Ok(()) => {
+                                    let snapshot = self.snapshot_with_cached_plans();
+                                    SmartIdleUpdateOutcome::Updated(ctx, snapshot)
+                                }
+                                Err(watcher_err) => {
+                                    self.smart_idle.update_config(previous.clone());
+                                    let _ = sync_watcher(&ctx, previous.enabled);
+                                    SmartIdleUpdateOutcome::Failed(ctx, watcher_err)
+                                }
+                            }
+                        }
+                        Err(disabled_err) => {
+                            SmartIdleUpdateOutcome::DisabledAfterPersist(disabled_err)
+                        }
+                    }
+                };
+
+                // `op_gate.read()` is dropped before any rollback `persist(previous)`.
+                match &apply_result {
+                    SmartIdleUpdateOutcome::Updated(_, _) => apply_result,
+                    SmartIdleUpdateOutcome::DisabledAfterPersist(_)
+                    | SmartIdleUpdateOutcome::Failed(_, _) => {
+                        if let Err(rollback_err) = persist(previous) {
+                            tracing::error!(
+                                error = %rollback_err,
+                                "Failed to roll back Smart Idle config after update failure"
+                            );
+                        }
+                        apply_result
+                    }
+                }
             }
-            ctx.record_audit(
-                AuditEntry::new(
+        };
+
+        match outcome {
+            SmartIdleUpdateOutcome::Updated(ctx, snapshot) => {
+                ctx.record_audit(AuditEntry::new(
                     "power",
                     "smart_idle.update",
                     target,
                     false,
-                    AuditOutcome::Failed,
-                )
-                .with_error_code(watcher_err.code),
-            );
-            return Err(watcher_err);
+                    AuditOutcome::Success,
+                ));
+                ctx.event_bus.publish(CoreEvent::PowerStateChanged);
+                Ok(snapshot)
+            }
+            SmartIdleUpdateOutcome::Failed(ctx, err) => {
+                ctx.record_audit(
+                    AuditEntry::new(
+                        "power",
+                        "smart_idle.update",
+                        target,
+                        false,
+                        AuditOutcome::Failed,
+                    )
+                    .with_error_code(err.code),
+                );
+                Err(err)
+            }
+            SmartIdleUpdateOutcome::DisabledAfterPersist(err) => Err(err),
         }
-
-        ctx.record_audit(AuditEntry::new(
-            "power",
-            "smart_idle.update",
-            target,
-            false,
-            AuditOutcome::Success,
-        ));
-
-        let snapshot = self.snapshot_with_cached_plans();
-        ctx.event_bus.publish(CoreEvent::PowerStateChanged);
-        Ok(snapshot)
     }
 
     pub fn cancel_smart_idle_countdown(&self) -> Result<PowerSnapshot, AppError> {
-        let ctx = self.lifecycle.ensure_active("Power")?;
-        let cancelled = self.smart_idle.cancel_countdown();
+        let (ctx, cancelled, snapshot) = {
+            let _op = self.read_op_gate();
+            let ctx = self.lifecycle.ensure_active("Power")?;
+            let cancelled = self.smart_idle.cancel_countdown();
+            let snapshot = self.snapshot_with_cached_plans();
+            (ctx, cancelled, snapshot)
+        };
+
         if cancelled {
             ctx.record_audit(AuditEntry::new(
                 "power",
@@ -340,14 +459,17 @@ impl PowerModule {
                 AuditOutcome::Success,
             ));
         }
-        let snapshot = self.snapshot_with_cached_plans();
         ctx.event_bus.publish(CoreEvent::PowerStateChanged);
         Ok(snapshot)
     }
 
     pub fn run_smart_idle_dry_run(&self) -> Result<SmartIdleDryRunResult, AppError> {
-        let ctx = self.lifecycle.ensure_active("Power")?;
-        let result = self.smart_idle.dry_run(self.keep_awake.is_active())?;
+        let (ctx, result) = {
+            let _op = self.read_op_gate();
+            let ctx = self.lifecycle.ensure_active("Power")?;
+            let result = self.smart_idle.dry_run(self.keep_awake.is_active())?;
+            (ctx, result)
+        };
         ctx.record_audit(AuditEntry::new(
             "power",
             "smart_idle.dry_run",
@@ -464,6 +586,7 @@ impl Module for PowerModule {
     }
 
     fn start(&self, ctx: &ModuleContext) -> Result<(), AppError> {
+        let _op = self.write_op_gate();
         if self.smart_idle.status().config.enabled {
             self.start_smart_idle_watcher(ctx)?;
         }
@@ -473,9 +596,24 @@ impl Module for PowerModule {
     }
 
     fn stop(&self) -> Result<(), AppError> {
-        let ctx = self.lifecycle.context();
-        self.smart_idle.stop_watcher();
-        let was_awake = self.keep_awake.stop();
+        // Intentionally acquires only `op_gate.write()` (never `smart_idle_update_lock`)
+        // so the lock hierarchy remains strictly acyclic even when `shutdown()` races with
+        // `AppRuntime::update_smart_idle()`.
+        let (ctx, was_awake) = {
+            let _op = self.write_op_gate();
+            let ctx = self.lifecycle.context();
+            self.smart_idle.stop_watcher();
+            let was_awake = self.keep_awake.stop();
+            self.platform.reset_baselines();
+            self.lifecycle.stop();
+            if let Ok(mut cache) = self.cached_snapshot.write() {
+                *cache = None;
+            }
+            if let Ok(mut degraded) = self.degraded_reason.write() {
+                *degraded = None;
+            }
+            (ctx, was_awake)
+        };
         if was_awake && let Some(ctx) = ctx {
             ctx.record_audit(AuditEntry::new(
                 "power",
@@ -484,14 +622,6 @@ impl Module for PowerModule {
                 false,
                 AuditOutcome::Success,
             ));
-        }
-        self.platform.reset_baselines();
-        self.lifecycle.stop();
-        if let Ok(mut cache) = self.cached_snapshot.write() {
-            *cache = None;
-        }
-        if let Ok(mut degraded) = self.degraded_reason.write() {
-            *degraded = None;
         }
         Ok(())
     }
@@ -936,5 +1066,175 @@ mod tests {
             "Expected friendly plan name resolved from cache, got: {}",
             audit[0].target
         );
+    }
+
+    #[test]
+    fn stop_serializes_with_in_flight_start_keep_awake_leaving_zero_workers_and_empty_cache() {
+        use std::sync::mpsc;
+        use std::thread;
+        use std::time::Duration;
+
+        struct BlockingKeepAwakePlatform {
+            entered_tx: Mutex<Option<mpsc::Sender<()>>>,
+            release_rx: Mutex<Option<mpsc::Receiver<()>>>,
+            active_exec_states: AtomicUsize,
+        }
+
+        impl PowerPlatform for BlockingKeepAwakePlatform {
+            fn set_thread_execution_state(
+                &self,
+                keep_system: bool,
+                _keep_display: bool,
+            ) -> Result<(), AppError> {
+                if keep_system {
+                    if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = self.release_rx.lock().unwrap().take() {
+                        let _ = rx.recv_timeout(Duration::from_secs(5));
+                    }
+                    self.active_exec_states.fetch_add(1, Ordering::SeqCst);
+                } else {
+                    self.active_exec_states.fetch_sub(1, Ordering::SeqCst);
+                }
+                Ok(())
+            }
+
+            fn list_power_plans(&self) -> Result<Vec<RawPowerPlan>, AppError> {
+                Ok(vec![RawPowerPlan {
+                    guid: GUID_BALANCED.into(),
+                    name: "Balanced".into(),
+                    is_active: true,
+                }])
+            }
+
+            fn set_active_power_plan(&self, _guid: &str) -> Result<(), AppError> {
+                Ok(())
+            }
+
+            fn sample_idle_metrics(&self) -> Result<IdleMetricsSample, AppError> {
+                Ok(IdleMetricsSample {
+                    user_idle_seconds: 0,
+                    cpu_percent: Some(0),
+                    net_kbps: Some(0),
+                })
+            }
+
+            fn execute_idle_action(&self, _action: SmartIdleAction) -> Result<(), AppError> {
+                Ok(())
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let platform = Arc::new(BlockingKeepAwakePlatform {
+            entered_tx: Mutex::new(Some(entered_tx)),
+            release_rx: Mutex::new(Some(release_rx)),
+            active_exec_states: AtomicUsize::new(0),
+        });
+        let module = Arc::new(PowerModule::with_platform_and_config(
+            Arc::clone(&platform) as Arc<dyn PowerPlatform>,
+            PowerConfig::default(),
+        ));
+        module.start(&ctx).unwrap();
+
+        // Start Keep Awake in a background thread; pause it inside `set_thread_execution_state`
+        // while `start_keep_awake` holds `op_gate.read()`.
+        let mod_start = Arc::clone(&module);
+        let start_handle = thread::spawn(move || mod_start.start_keep_awake(Some(30), true));
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // Race `stop()` while `start_keep_awake` is in flight: `stop()` must block on
+        // `op_gate.write()` until `start_keep_awake` finishes, then tear down its worker thread.
+        let (stop_done_tx, stop_done_rx) = mpsc::channel();
+        let mod_stop = Arc::clone(&module);
+        let stop_handle = thread::spawn(move || {
+            mod_stop.stop().unwrap();
+            let _ = stop_done_tx.send(());
+        });
+
+        assert!(
+            stop_done_rx
+                .recv_timeout(Duration::from_millis(40))
+                .is_err(),
+            "PowerModule::stop() must wait for in-flight start_keep_awake holding op_gate.read()"
+        );
+
+        // Unblock `start_keep_awake` and let both complete.
+        release_tx.send(()).unwrap();
+        let started_snap = start_handle.join().unwrap().unwrap();
+        assert!(started_snap.keep_awake.active);
+
+        stop_done_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        stop_handle.join().unwrap();
+
+        assert_eq!(module.health(), ModuleHealth::Disabled);
+        assert!(
+            !module.has_active_workers(),
+            "zero keep-awake or smart-idle threads may remain running after stop()"
+        );
+        assert!(!module.keep_awake.is_active());
+        assert_eq!(platform.active_exec_states.load(Ordering::SeqCst), 0);
+        assert!(
+            module.cached_snapshot().is_none(),
+            "cached_snapshot must remain cleared after stop()"
+        );
+
+        // Post-stop commands must be rejected with ModuleDisabled without spawning workers.
+        assert_eq!(
+            module.start_keep_awake(Some(15), true).unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+        assert!(!module.has_active_workers());
+    }
+
+    #[test]
+    fn update_smart_idle_rolls_back_persist_when_stop_races_during_persist() {
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        let initial = PowerConfig::default();
+        let module = PowerModule::with_platform_and_config(platform, initial.clone());
+        module.start(&ctx).unwrap();
+
+        let next_cfg = SmartIdleConfig {
+            enabled: true,
+            idle_minutes: 15,
+            max_cpu_percent: 10,
+            max_net_kbps: 50,
+            action: SmartIdleAction::Sleep,
+        };
+        let expected_sanitized = next_cfg.clone().sanitized();
+        let mut persisted_history = Vec::new();
+        let mut stopped_once = false;
+
+        let err = module
+            .update_smart_idle_with_persist(next_cfg, |cfg| {
+                persisted_history.push(cfg);
+                // Simulate concurrent `shutdown()` stopping `PowerModule` while `persist` runs.
+                // Because `op_gate` is NEVER held across `persist(...)`, calling `stop()` here
+                // must succeed without deadlocking!
+                if !stopped_once {
+                    stopped_once = true;
+                    module.stop().unwrap();
+                }
+                Ok(())
+            })
+            .unwrap_err();
+
+        assert_eq!(err.code, ErrorCode::ModuleDisabled);
+        assert_eq!(
+            persisted_history,
+            vec![expected_sanitized, initial.smart_idle.clone()],
+            "persisted config must be rolled back to previous when PowerModule stops mid-persist"
+        );
+        assert!(
+            !module.has_active_workers(),
+            "Smart Idle watcher thread must NOT be spawned after stop()"
+        );
+        assert_eq!(module.smart_idle.status().config, initial.smart_idle);
+        assert!(module.cached_snapshot().is_none());
     }
 }

@@ -22,6 +22,16 @@ const DEFAULT_DATA_BUF_BYTES: usize = 2048;
 const MAX_REG_DATA_BUF_BYTES: usize = 1024 * 1024;
 
 #[cfg(any(windows, test))]
+fn metadata_result_may_exist<T>(res: &std::io::Result<T>) -> bool {
+    !matches!(res, Err(err) if err.kind() == std::io::ErrorKind::NotFound)
+}
+
+#[cfg(any(windows, test))]
+fn path_may_still_exist(path: &Path) -> bool {
+    metadata_result_may_exist(&std::fs::symlink_metadata(path))
+}
+
+#[cfg(any(windows, test))]
 fn decode_reg_string(bytes: &[u8]) -> String {
     let mut units = Vec::with_capacity(bytes.len() / 2);
     for chunk in bytes.chunks_exact(2) {
@@ -325,7 +335,7 @@ mod win32_impl {
         let survivors: Vec<usize> = chunk
             .iter()
             .enumerate()
-            .filter(|(_, (orig, _))| std::fs::symlink_metadata(orig).is_ok())
+            .filter(|(_, (orig, _))| path_may_still_exist(orig))
             .map(|(idx, _)| idx)
             .collect();
 
@@ -346,14 +356,14 @@ mod win32_impl {
                 Err(retry_err) => {
                     if survivors.len() == 1 {
                         let idx = survivors[0];
-                        if std::fs::symlink_metadata(&chunk[idx].0).is_ok() {
+                        if path_may_still_exist(&chunk[idx].0) {
                             statuses[idx] = classify_trash_err(&retry_err);
                         }
                         return statuses;
                     }
                     survivors
                         .into_iter()
-                        .filter(|&idx| std::fs::symlink_metadata(&chunk[idx].0).is_ok())
+                        .filter(|&idx| path_may_still_exist(&chunk[idx].0))
                         .collect()
                 }
             }
@@ -365,10 +375,7 @@ mod win32_impl {
         // every locked/inaccessible item gets its exact per-item HRESULT classification.
         for idx in remaining {
             if let Err(err) = trash::delete(&chunk[idx].1)
-                && !matches!(
-                    std::fs::symlink_metadata(&chunk[idx].0),
-                    Err(meta_err) if meta_err.kind() == std::io::ErrorKind::NotFound
-                )
+                && path_may_still_exist(&chunk[idx].0)
             {
                 statuses[idx] = classify_trash_err(&err);
             }
@@ -598,7 +605,7 @@ mod win32_impl {
                     if let Some(parent) = frame.parent_idx.and_then(|idx| stack.get_mut(idx)) {
                         parent.child_locked |= frame_locked;
                         parent.child_other_failure |= frame_other;
-                    } else if std::fs::symlink_metadata(&frame.path).is_ok() {
+                    } else if path_may_still_exist(&frame.path) {
                         if frame_other {
                             return DeleteStatus::Failed(first_failure.unwrap_or_else(|| {
                                 "Failed to permanently delete directory".to_string()
@@ -1298,6 +1305,29 @@ mod tests {
             classify_io_delete_err(&std::io::Error::from_raw_os_error(5)),
             DeleteStatus::Failed(_)
         ));
+    }
+
+    #[test]
+    fn path_may_still_exist_treats_only_not_found_as_vanished() {
+        use tempfile::TempDir;
+
+        assert!(metadata_result_may_exist(&Ok(())));
+        assert!(metadata_result_may_exist::<()>(&Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "access denied",
+        ))));
+        assert!(!metadata_result_may_exist::<()>(&Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "missing",
+        ))));
+
+        let dir = TempDir::new().unwrap();
+        let existing = dir.path().join("present.tmp");
+        std::fs::write(&existing, b"data").unwrap();
+        let missing = dir.path().join("vanished.tmp");
+
+        assert!(path_may_still_exist(&existing));
+        assert!(!path_may_still_exist(&missing));
     }
 
     #[test]

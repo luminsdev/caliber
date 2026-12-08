@@ -51,16 +51,6 @@ fn start_keep_awake_blocking(
     Ok(snapshot)
 }
 
-fn update_smart_idle_blocking(
-    runtime: &AppRuntime,
-    config: SmartIdleConfig,
-) -> Result<PowerSnapshot, AppError> {
-    let power = runtime.power();
-    power.update_smart_idle_with_persist(config, |next_cfg| {
-        runtime.persist_smart_idle_config(next_cfg).map(|_| ())
-    })
-}
-
 #[tauri::command]
 #[specta::specta]
 pub fn get_app_bootstrap(state: State<'_, AppRuntime>) -> Result<AppBootstrap, AppError> {
@@ -216,7 +206,7 @@ pub async fn update_smart_idle(
 ) -> Result<PowerSnapshot, AppError> {
     let runtime = state.inner().clone();
     run_blocking("Smart Idle update", move || {
-        update_smart_idle_blocking(&runtime, config)
+        runtime.update_smart_idle(config)
     })
     .await
 }
@@ -430,17 +420,15 @@ mod tests {
         let config_path = dir.path().join("config.json");
 
         // Active update persists sanitized config and writes exactly one AuditEntry.
-        let snapshot = update_smart_idle_blocking(
-            &runtime,
-            SmartIdleConfig {
+        let snapshot = runtime
+            .update_smart_idle(SmartIdleConfig {
                 enabled: false,
                 idle_minutes: 25,
                 max_cpu_percent: 15,
                 max_net_kbps: 100,
                 action: SmartIdleAction::Sleep,
-            },
-        )
-        .unwrap();
+            })
+            .unwrap();
         assert_eq!(snapshot.smart_idle.config.idle_minutes, 25);
         let on_disk = ConfigStore::new(config_path).load_or_init().unwrap().config;
         assert_eq!(on_disk.power.smart_idle.idle_minutes, 25);
@@ -453,17 +441,15 @@ mod tests {
         // Disabled Power module rejects Smart Idle update without mutating config.
         runtime.set_module_enabled(ModuleId::Power, false).unwrap();
         let before_count = runtime.list_audit_entries(10).unwrap().len();
-        let err = update_smart_idle_blocking(
-            &runtime,
-            SmartIdleConfig {
+        let err = runtime
+            .update_smart_idle(SmartIdleConfig {
                 enabled: true,
                 idle_minutes: 45,
                 max_cpu_percent: 5,
                 max_net_kbps: 20,
                 action: SmartIdleAction::DisplayOff,
-            },
-        )
-        .unwrap_err();
+            })
+            .unwrap_err();
         assert_eq!(err.code, ErrorCode::ModuleDisabled);
         assert_eq!(
             runtime

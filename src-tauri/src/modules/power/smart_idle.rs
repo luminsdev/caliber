@@ -435,6 +435,11 @@ impl SmartIdleController {
     pub fn stop_watcher(&self) {
         self.watcher.stop();
     }
+
+    #[cfg(test)]
+    pub(crate) fn is_watcher_running(&self) -> bool {
+        self.watcher.is_running()
+    }
 }
 
 impl Drop for SmartIdleController {

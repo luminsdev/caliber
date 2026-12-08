@@ -59,7 +59,7 @@ pub fn is_reparse_or_symlink(path: &Path) -> Result<bool, AppError> {
 
 /// Returns `true` for Windows drive-relative paths such as `C:` or `C:foo`
 /// (a disk prefix without an immediately following root separator).
-fn is_drive_relative(path: &Path) -> bool {
+pub(crate) fn is_drive_relative(path: &Path) -> bool {
     let mut components = path.components();
     match (components.next(), components.next()) {
         (Some(Component::Prefix(prefix)), next) => {
@@ -530,18 +530,6 @@ pub fn validate_destination_under_root(root: &Path, dest: &Path) -> Result<PathB
     Ok(canon_dest)
 }
 
-fn strip_verbatim_any_case(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    if raw
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\unc\"))
-    {
-        format!(r"\\{}", &raw[8..])
-    } else {
-        strip_verbatim_prefix(path)
-    }
-}
-
 fn normalize_segment(segment: &str) -> String {
     #[cfg(windows)]
     {
@@ -554,7 +542,7 @@ fn normalize_segment(segment: &str) -> String {
 }
 
 fn comparable_components(path: &Path) -> Vec<String> {
-    let stripped = strip_verbatim_any_case(path);
+    let stripped = strip_verbatim_prefix(path);
     let mut out = Vec::new();
     let mut is_unc_prefix = false;
 
@@ -601,7 +589,7 @@ fn comparable_components(path: &Path) -> Vec<String> {
     out
 }
 
-fn paths_equal_comparable(a: &Path, b: &Path) -> bool {
+pub(crate) fn paths_equal_comparable(a: &Path, b: &Path) -> bool {
     let na = normalize_comparable(a);
     let nb = normalize_comparable(b);
     !na.is_empty() && na == nb

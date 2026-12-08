@@ -142,6 +142,14 @@ impl StoppableThread {
         Self::stop_slot(&mut slot);
     }
 
+    #[cfg(test)]
+    pub fn is_running(&self) -> bool {
+        self.slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_some()
+    }
+
     fn stop_slot(slot: &mut Option<(StopSignal, JoinHandle<()>)>) {
         if let Some((signal, handle)) = slot.take() {
             signal.signal();

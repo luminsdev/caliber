@@ -192,6 +192,43 @@ impl CpuDeltaTracker {
     }
 }
 
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+enum InspectionOpenResult<H> {
+    Opened(H, bool),
+    AccessDenied,
+    Exited,
+}
+
+#[cfg(any(windows, test))]
+const HRESULT_ERROR_INVALID_PARAMETER: i32 = 0x8007_0057_u32 as i32;
+
+/// Resolves the two-step inspection `OpenProcess` sequence (`full_access`, then read-only fallback).
+///
+/// If the initial open fails with `ERROR_INVALID_PARAMETER` (process exited between ToolHelp
+/// snapshot and `OpenProcess`), immediately returns [`InspectionOpenResult::Exited`] without
+/// invoking the read-only fallback. If the fallback fails with `ERROR_INVALID_PARAMETER`, returns
+/// `Exited`; otherwise returns [`InspectionOpenResult::AccessDenied`].
+#[cfg(any(windows, test))]
+fn resolve_inspection_open<H, FFull, FReadOnly>(
+    open_full: FFull,
+    open_read_only: FReadOnly,
+) -> InspectionOpenResult<H>
+where
+    FFull: FnOnce() -> Result<H, i32>,
+    FReadOnly: FnOnce() -> Result<H, i32>,
+{
+    match open_full() {
+        Ok(handle) => InspectionOpenResult::Opened(handle, true),
+        Err(code) if code == HRESULT_ERROR_INVALID_PARAMETER => InspectionOpenResult::Exited,
+        Err(_) => match open_read_only() {
+            Ok(handle) => InspectionOpenResult::Opened(handle, false),
+            Err(code) if code == HRESULT_ERROR_INVALID_PARAMETER => InspectionOpenResult::Exited,
+            Err(_) => InspectionOpenResult::AccessDenied,
+        },
+    }
+}
+
 #[cfg(windows)]
 mod win32_impl {
     use std::ffi::c_void;
@@ -384,23 +421,30 @@ mod win32_impl {
                     continue;
                 }
 
-                let opened = open_single_inspection_handle(pid);
-                let Some((handle, can_modify)) = opened else {
-                    // Elevated or PPL process (or transient open failure): degrade cleanly
-                    // without failing or omitting the entry.
-                    results.push(RawProcessInfo {
-                        pid,
-                        parent_pid: entry.parent_pid,
-                        name: entry.name,
-                        exe_path: None,
-                        command_line: None,
-                        creation_time: None,
-                        cpu_tenths: 0,
-                        memory_kb: 0,
-                        priority: None,
-                        access_limited: true,
-                    });
-                    continue;
+                let (handle, can_modify) = match open_single_inspection_handle(pid) {
+                    InspectionOpenResult::Opened(handle, can_modify) => (handle, can_modify),
+                    InspectionOpenResult::Exited => {
+                        // Process exited between ToolHelp snapshot and OpenProcess; skip it
+                        // rather than emitting a phantom `access_limited: true` row.
+                        continue;
+                    }
+                    InspectionOpenResult::AccessDenied => {
+                        // Elevated or PPL process (or transient open failure): degrade cleanly
+                        // without failing or omitting the entry.
+                        results.push(RawProcessInfo {
+                            pid,
+                            parent_pid: entry.parent_pid,
+                            name: entry.name,
+                            exe_path: None,
+                            command_line: None,
+                            creation_time: None,
+                            cpu_tenths: 0,
+                            memory_kb: 0,
+                            priority: None,
+                            access_limited: true,
+                        });
+                        continue;
+                    }
                 };
 
                 let times = query_process_times(handle.0);
@@ -886,18 +930,23 @@ mod win32_impl {
         Ok(Some((handle, identity)))
     }
 
-    fn open_single_inspection_handle(pid: u32) -> Option<(HandleGuard, bool)> {
+    fn open_single_inspection_handle(pid: u32) -> InspectionOpenResult<HandleGuard> {
         let full_access =
             PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION | PROCESS_TERMINATE;
-        // SAFETY: `OpenProcess` takes plain integer arguments and returns an owned HANDLE on success.
-        if let Ok(h) = unsafe { OpenProcess(full_access, false, pid) } {
-            return Some((HandleGuard(h), true));
-        }
-
-        // SAFETY: Read-only fallback handle open for Standard User inspection.
-        unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
-            .ok()
-            .map(|h| (HandleGuard(h), false))
+        resolve_inspection_open(
+            || {
+                // SAFETY: `OpenProcess` takes plain integer arguments and returns an owned HANDLE on success.
+                unsafe { OpenProcess(full_access, false, pid) }
+                    .map(HandleGuard)
+                    .map_err(|err| err.code().0)
+            },
+            || {
+                // SAFETY: Read-only fallback handle open for Standard User inspection.
+                unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
+                    .map(HandleGuard)
+                    .map_err(|err| err.code().0)
+            },
+        )
     }
 
     fn enumerate_toolhelp_processes() -> Result<Vec<ToolhelpEntry>, AppError> {
@@ -1568,6 +1617,79 @@ mod tests {
         // Tick 4: subsequent 250ms proc / 1000ms sys proves baseline was not wiped by zero-delta tick.
         let tick4 = tracker.begin_tick(30_000_000);
         assert_eq!(tracker.sample_process(&tick4, key, 8_500_000), 250);
+    }
+
+    #[test]
+    fn resolve_inspection_open_distinguishes_exited_from_access_denied_and_short_circuits_fallback()
+    {
+        use std::cell::Cell;
+
+        const HRESULT_ACCESS_DENIED: i32 = 0x8007_0005_u32 as i32;
+
+        #[cfg(windows)]
+        {
+            use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER};
+            assert_eq!(
+                HRESULT_ERROR_INVALID_PARAMETER,
+                ERROR_INVALID_PARAMETER.to_hresult().0
+            );
+            assert_eq!(HRESULT_ACCESS_DENIED, ERROR_ACCESS_DENIED.to_hresult().0);
+        }
+
+        // 1. Full open succeeds -> Opened(handle, true) without invoking fallback.
+        let fallback_called = Cell::new(false);
+        assert_eq!(
+            resolve_inspection_open(
+                || Ok(1_u32),
+                || {
+                    fallback_called.set(true);
+                    Ok(2_u32)
+                }
+            ),
+            InspectionOpenResult::Opened(1, true)
+        );
+        assert!(!fallback_called.get());
+
+        // 2. Full open returns ERROR_INVALID_PARAMETER -> Exited immediately without fallback.
+        let fallback_called = Cell::new(false);
+        assert_eq!(
+            resolve_inspection_open::<u32, _, _>(
+                || Err(HRESULT_ERROR_INVALID_PARAMETER),
+                || {
+                    fallback_called.set(true);
+                    Err(HRESULT_ACCESS_DENIED)
+                }
+            ),
+            InspectionOpenResult::Exited
+        );
+        assert!(
+            !fallback_called.get(),
+            "fallback OpenProcess must not run when initial open reports ERROR_INVALID_PARAMETER"
+        );
+
+        // 3. Full open denied, read-only fallback succeeds -> Opened(handle, false).
+        assert_eq!(
+            resolve_inspection_open(|| Err(HRESULT_ACCESS_DENIED), || Ok(9_u32)),
+            InspectionOpenResult::Opened(9, false)
+        );
+
+        // 4. Full open denied, read-only fallback returns ERROR_INVALID_PARAMETER -> Exited.
+        assert_eq!(
+            resolve_inspection_open::<u32, _, _>(
+                || Err(HRESULT_ACCESS_DENIED),
+                || Err(HRESULT_ERROR_INVALID_PARAMETER)
+            ),
+            InspectionOpenResult::Exited
+        );
+
+        // 5. Both opens denied -> AccessDenied.
+        assert_eq!(
+            resolve_inspection_open::<u32, _, _>(
+                || Err(HRESULT_ACCESS_DENIED),
+                || Err(HRESULT_ACCESS_DENIED)
+            ),
+            InspectionOpenResult::AccessDenied
+        );
     }
 
     #[cfg(windows)]

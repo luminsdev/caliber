@@ -14,8 +14,11 @@ use crate::core::error::{AppError, ErrorCode};
 /// Strips Windows extended-length verbatim path prefixes (`\\?\` and `\\?\UNC\`).
 pub fn strip_verbatim_prefix(path: &Path) -> String {
     let raw = path.to_string_lossy();
-    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc}")
+    if raw
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\unc\"))
+    {
+        format!(r"\\{}", &raw[8..])
     } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
         stripped.to_string()
     } else {
@@ -63,5 +66,30 @@ mod tests {
         let wide = to_wide_null("Caliber");
         assert_eq!(wide.last(), Some(&0));
         assert_eq!(String::from_utf16_lossy(&wide[..wide.len() - 1]), "Caliber");
+    }
+
+    #[test]
+    fn strip_verbatim_prefix_handles_mixed_case_unc_and_drive_paths() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\C:\Dev\app.exe")),
+            r"C:\Dev\app.exe"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\UNC\server\share\file.txt")),
+            r"\\server\share\file.txt"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\unc\server\share\file.txt")),
+            r"\\server\share\file.txt"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\uNc\server\share")),
+            r"\\server\share"
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"C:\Normal\path.txt")),
+            r"C:\Normal\path.txt"
+        );
+        assert_eq!(strip_verbatim_prefix(Path::new("éé")), "éé");
     }
 }
