@@ -420,8 +420,9 @@ const arbDirectedPidGraph: fc.Arbitrary<ProcessInfo[]> = fc
   });
 
 /**
- * Generates guaranteed deep chains (12-24 nodes, well past MAX_VISUAL_DEPTH=8),
- * optionally closing the chain into a cycle or attaching side branches.
+ * Generates guaranteed deep chains (spineLen >= 21, real depth >= 20, well past
+ * MAX_VISUAL_DEPTH=8), optionally closing the chain into a cycle or attaching
+ * side branches.
  */
 const arbDeepChainGraph: fc.Arbitrary<ProcessInfo[]> = fc
   .record({
@@ -432,8 +433,8 @@ const arbDeepChainGraph: fc.Arbitrary<ProcessInfo[]> = fc
         branchSelector: fc.nat({ max: 10_000 }),
       }),
       {
-        minLength: 12,
-        maxLength: 24,
+        minLength: 24,
+        maxLength: 28,
         selector: (entry) => entry.pid,
       },
     ),
@@ -445,7 +446,7 @@ const arbDeepChainGraph: fc.Arbitrary<ProcessInfo[]> = fc
     }),
   })
   .map(({ nodes, closeCycle, cycleBackSelector, dupSelectors }) => {
-    const spineLen = Math.min(nodes.length, Math.max(12, nodes.length - 3));
+    const spineLen = Math.min(nodes.length, Math.max(21, nodes.length - 3));
     const base = nodes.map((entry, idx) => {
       let parentPid: number | null;
       if (idx === 0) {

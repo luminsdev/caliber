@@ -309,10 +309,18 @@ mod tests {
             .or_else(|_| std::env::var("WINDIR"))
             .unwrap_or_else(|_| r"C:\Windows".to_string());
         let lsass_path = format!(r"\\?\{system_root}\System32\lsass.exe");
+        let syswow64_services_path = format!(r"{system_root}\SysWOW64\services.exe");
         let cmd_path = format!(r"{system_root}\System32\cmd.exe");
+        let syswow64_cmd_path = format!(r"{system_root}\SysWOW64\cmd.exe");
 
         assert!(assess_protection(612, "PID 612", Some(&lsass_path), 9000, false).protected);
+        assert!(
+            assess_protection(614, "PID 614", Some(&syswow64_services_path), 9000, false).protected
+        );
         assert!(!assess_protection(613, "cmd.exe", Some(&cmd_path), 9000, false).protected);
+        assert!(
+            !assess_protection(615, "cmd.exe", Some(&syswow64_cmd_path), 9000, false).protected
+        );
     }
 
     #[test]
@@ -344,6 +352,53 @@ mod tests {
         use proptest::prelude::*;
 
         use super::*;
+
+        fn normalize_oracle_path(raw: &str) -> String {
+            let without_verbatim = if raw
+                .get(..8)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\unc\"))
+            {
+                format!(r"\\{}", &raw[8..])
+            } else {
+                raw.strip_prefix(r"\\?\").unwrap_or(raw).to_string()
+            };
+            without_verbatim
+                .replace('/', "\\")
+                .trim()
+                .to_ascii_lowercase()
+        }
+
+        fn oracle_is_windows_system_dir(normalized_lower_path: &str) -> bool {
+            let matches_env_root = std::env::var_os("SystemRoot")
+                .or_else(|| std::env::var_os("WINDIR"))
+                .filter(|v| !v.is_empty())
+                .is_some_and(|root| {
+                    let root_raw = root.to_string_lossy();
+                    let root_no_verbatim = if root_raw
+                        .get(..8)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\unc\"))
+                    {
+                        format!(r"\\{}", &root_raw[8..])
+                    } else {
+                        root_raw
+                            .strip_prefix(r"\\?\")
+                            .unwrap_or(&root_raw)
+                            .to_string()
+                    };
+                    let root_norm = root_no_verbatim
+                        .replace('/', "\\")
+                        .trim_end_matches('\\')
+                        .to_ascii_lowercase();
+                    !root_norm.is_empty()
+                        && (normalized_lower_path.starts_with(&format!("{root_norm}\\system32\\"))
+                            || normalized_lower_path
+                                .starts_with(&format!("{root_norm}\\syswow64\\")))
+                });
+
+            matches_env_root
+                || normalized_lower_path.contains("\\windows\\system32\\")
+                || normalized_lower_path.contains("\\windows\\syswow64\\")
+        }
 
         fn apply_ascii_case(input: &str, mask: u64) -> String {
             input
@@ -525,12 +580,10 @@ mod tests {
                 let protected_by_name =
                     PROTECTED_PROCESS_NAMES.contains(&name.trim().to_ascii_lowercase().as_str());
                 let protected_by_path = exe_path.as_deref().is_some_and(|path| {
-                    let lower = strip_verbatim_prefix(Path::new(path))
-                        .replace('/', "\\")
-                        .trim()
-                        .to_ascii_lowercase();
+                    let lower = normalize_oracle_path(path);
                     let file_name = lower.rsplit('\\').next().unwrap_or("");
-                    PROTECTED_PROCESS_NAMES.contains(&file_name) && is_in_windows_system_dir(&lower)
+                    PROTECTED_PROCESS_NAMES.contains(&file_name)
+                        && oracle_is_windows_system_dir(&lower)
                 });
                 let expected_protected = pid == 0
                     || pid == 4

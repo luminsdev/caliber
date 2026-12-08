@@ -960,6 +960,105 @@ mod tests {
             ]
         }
 
+        struct ExpectedValidFields {
+            theme: ThemeMode,
+            start_minimized: bool,
+            palette_shortcut: String,
+            modules: ModulesConfig,
+            expect_default_power: bool,
+            expect_default_hygiene: bool,
+        }
+
+        fn is_valid_power_json(val: &Value) -> bool {
+            let Some(obj) = val.as_object() else {
+                return false;
+            };
+            if !obj.get("keepDisplayOn").is_some_and(Value::is_boolean) {
+                return false;
+            }
+            let Some(idle) = obj.get("smartIdle").and_then(Value::as_object) else {
+                return false;
+            };
+            idle.get("enabled").is_some_and(Value::is_boolean)
+                && idle
+                    .get("idleMinutes")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| u32::try_from(n).is_ok())
+                && idle
+                    .get("maxCpuPercent")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| u8::try_from(n).is_ok())
+                && idle
+                    .get("maxNetKbps")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| u32::try_from(n).is_ok())
+                && idle
+                    .get("action")
+                    .and_then(Value::as_str)
+                    .is_some_and(|a| matches!(a, "display_off" | "sleep"))
+        }
+
+        fn is_valid_hygiene_json(val: &Value) -> bool {
+            let Some(obj) = val.as_object() else {
+                return false;
+            };
+            let Some(roots) = obj.get("projectScanRoots").and_then(Value::as_array) else {
+                return false;
+            };
+            roots.iter().all(Value::is_string)
+                && obj
+                    .get("staleDays")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|n| u32::try_from(n).is_ok())
+        }
+
+        fn expected_valid_config_fields(value: &Value, ver: u32) -> Option<ExpectedValidFields> {
+            let obj = value.as_object()?;
+
+            let theme = match obj.get("theme").and_then(Value::as_str)? {
+                "dark" => ThemeMode::Dark,
+                "light" => ThemeMode::Light,
+                "system" => ThemeMode::System,
+                _ => return None,
+            };
+            let start_minimized = obj.get("startMinimized").and_then(Value::as_bool)?;
+
+            let modules_obj = obj.get("modules").and_then(Value::as_object)?;
+            let modules = ModulesConfig {
+                monitor: modules_obj.get("monitor").and_then(Value::as_bool)?,
+                power: modules_obj.get("power").and_then(Value::as_bool)?,
+                processes: modules_obj.get("processes").and_then(Value::as_bool)?,
+                hygiene: modules_obj.get("hygiene").and_then(Value::as_bool)?,
+            };
+
+            let palette_shortcut = match obj.get("paletteShortcut") {
+                None | Some(Value::Null) if ver == 1 => DEFAULT_PALETTE_SHORTCUT.to_string(),
+                Some(Value::String(s)) => s.clone(),
+                _ => return None,
+            };
+
+            let expect_default_power = match obj.get("power") {
+                None | Some(Value::Null) if ver == 1 => true,
+                Some(p) if is_valid_power_json(p) => false,
+                _ => return None,
+            };
+
+            let expect_default_hygiene = match obj.get("hygiene") {
+                None | Some(Value::Null) if ver <= 2 => true,
+                Some(h) if is_valid_hygiene_json(h) => false,
+                _ => return None,
+            };
+
+            Some(ExpectedValidFields {
+                theme,
+                start_minimized,
+                palette_shortcut,
+                modules,
+                expect_default_power,
+                expect_default_hygiene,
+            })
+        }
+
         fn assert_config_sanitized(config: &AppConfig) -> Result<(), TestCaseError> {
             prop_assert_eq!(config.schema_version, CONFIG_SCHEMA_VERSION);
             prop_assert!((1..=240).contains(&config.power.smart_idle.idle_minutes));
@@ -1033,9 +1132,40 @@ mod tests {
                     prop_assert_eq!(err.code, ErrorCode::ConfigUnsupportedVersion);
                     prop_assert_eq!(fs::read(&path).unwrap(), raw_bytes);
                 } else {
+                    let ver = parsed_version
+                        .expect("non-corrupt, non-future branch must have schemaVersion in 1..=3");
                     let loaded = result.expect("supported schemaVersion must either load or recover as corrupt");
-                    if let Some(notice) = loaded.notice {
-                        prop_assert_eq!(notice.code, ErrorCode::ConfigCorrupt);
+                    let json_val = parsed_json
+                        .as_ref()
+                        .expect("supported schemaVersion requires parsed JSON value");
+                    if let Some(expected) = expected_valid_config_fields(json_val, ver) {
+                        prop_assert!(
+                            loaded.notice.is_none(),
+                            "structurally valid v{ver} config must load without ConfigCorrupt notice; got {:?}",
+                            loaded.notice
+                        );
+                        prop_assert_eq!(loaded.config.theme, expected.theme);
+                        prop_assert_eq!(loaded.config.start_minimized, expected.start_minimized);
+                        prop_assert_eq!(
+                            loaded.config.palette_shortcut.as_str(),
+                            expected.palette_shortcut.as_str()
+                        );
+                        prop_assert_eq!(&loaded.config.modules, &expected.modules);
+                        if expected.expect_default_power {
+                            prop_assert_eq!(&loaded.config.power, &PowerConfig::default());
+                        }
+                        if expected.expect_default_hygiene {
+                            prop_assert_eq!(&loaded.config.hygiene, &HygieneConfig::default());
+                        }
+                    } else {
+                        prop_assert!(
+                            loaded
+                                .notice
+                                .as_ref()
+                                .is_some_and(|n| n.code == ErrorCode::ConfigCorrupt),
+                            "structurally invalid v{ver} config must emit ConfigCorrupt notice"
+                        );
+                        let notice = loaded.notice.expect("checked Some above");
                         let backup_path = PathBuf::from(
                             notice
                                 .backup_path
@@ -1043,6 +1173,7 @@ mod tests {
                         );
                         prop_assert!(backup_path.exists());
                         prop_assert_eq!(fs::read(&backup_path).unwrap(), raw_bytes);
+                        prop_assert_eq!(&loaded.config, &AppConfig::default());
                     }
                     assert_config_sanitized(&loaded.config)?;
                 }

@@ -857,4 +857,280 @@ mod tests {
             "zero PowerModule worker threads may remain active after shutdown()"
         );
     }
+
+    mod prop_tests {
+        use std::collections::HashSet;
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        use proptest::prelude::*;
+        use tempfile::TempDir;
+
+        use super::*;
+
+        #[derive(Debug, Clone)]
+        enum ConfigMutation {
+            Theme(ThemeMode),
+            StartMinimized(bool),
+            PaletteShortcut(String),
+            KeepDisplayOn(bool),
+            HygieneStaleDays(u32),
+            ModuleEnabled(ModuleId, bool),
+        }
+
+        impl ConfigMutation {
+            fn apply(&self, cfg: &mut AppConfig) {
+                match self {
+                    Self::Theme(theme) => cfg.theme = *theme,
+                    Self::StartMinimized(val) => cfg.start_minimized = *val,
+                    Self::PaletteShortcut(sc) => cfg.palette_shortcut = sc.clone(),
+                    Self::KeepDisplayOn(val) => cfg.power.keep_display_on = *val,
+                    Self::HygieneStaleDays(days) => cfg.hygiene.stale_days = *days,
+                    Self::ModuleEnabled(id, enabled) => cfg.modules.set_enabled(*id, *enabled),
+                }
+            }
+        }
+
+        fn config_mutation_strategy() -> impl Strategy<Value = ConfigMutation> {
+            prop_oneof![
+                prop::sample::select(vec![ThemeMode::Dark, ThemeMode::Light, ThemeMode::System])
+                    .prop_map(ConfigMutation::Theme),
+                any::<bool>().prop_map(ConfigMutation::StartMinimized),
+                prop::sample::select(vec![
+                    "Alt+Space".to_string(),
+                    "Ctrl+Alt+Space".to_string(),
+                    "Ctrl+Shift+K".to_string(),
+                ])
+                .prop_map(ConfigMutation::PaletteShortcut),
+                any::<bool>().prop_map(ConfigMutation::KeepDisplayOn),
+                (1_u32..=365).prop_map(ConfigMutation::HygieneStaleDays),
+                (
+                    prop::sample::select(vec![
+                        ModuleId::Monitor,
+                        ModuleId::Power,
+                        ModuleId::Processes,
+                        ModuleId::Hygiene,
+                    ]),
+                    any::<bool>(),
+                )
+                    .prop_map(|(id, enabled)| ConfigMutation::ModuleEnabled(id, enabled)),
+            ]
+        }
+
+        fn assert_field_linearizable<T: Eq + std::fmt::Debug>(
+            field_name: &str,
+            actual: &T,
+            initial: &T,
+            per_thread_last_writes: &[Option<T>],
+        ) -> Result<(), TestCaseError> {
+            let writers: Vec<&T> = per_thread_last_writes
+                .iter()
+                .filter_map(Option::as_ref)
+                .collect();
+            match writers.as_slice() {
+                [] => prop_assert_eq!(
+                    actual,
+                    initial,
+                    "unmodified field '{}' unexpectedly changed",
+                    field_name
+                ),
+                [only] => prop_assert_eq!(
+                    actual,
+                    *only,
+                    "single-writer field '{}' suffered a lost update",
+                    field_name
+                ),
+                many => prop_assert!(
+                    many.contains(&actual),
+                    "multi-writer field '{}' final value {:?} did not match any thread's last write {:?}",
+                    field_name,
+                    actual,
+                    many
+                ),
+            }
+            Ok(())
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig {
+                failure_persistence: None,
+                cases: 12,
+                ..ProptestConfig::default()
+            })]
+
+            #[test]
+            fn prop_concurrent_mutate_config_is_linearizable(
+                thread_ops in prop::collection::vec(
+                    prop::collection::vec(config_mutation_strategy(), 1..=2),
+                    2..=4,
+                )
+            ) {
+                let dir = TempDir::new().unwrap();
+                let runtime = Arc::new(AppRuntime::initialize(dir.path()).unwrap());
+                let initial = runtime.bootstrap().unwrap().config;
+                let config_path = dir.path().join("config.json");
+
+                let barrier = Arc::new(Barrier::new(thread_ops.len()));
+                let mut handles = Vec::with_capacity(thread_ops.len());
+                for ops in &thread_ops {
+                    let rt = Arc::clone(&runtime);
+                    let b = Arc::clone(&barrier);
+                    let owned_ops = ops.clone();
+                    handles.push(thread::spawn(move || {
+                        b.wait();
+                        let mut last_snapshot = None;
+                        for op in &owned_ops {
+                            let updated = rt.mutate_config(|cfg| op.apply(cfg))?;
+                            last_snapshot = Some(updated);
+                        }
+                        Ok::<Option<AppConfig>, AppError>(last_snapshot)
+                    }));
+                }
+
+                let mut thread_last_snapshots = Vec::with_capacity(handles.len());
+                for handle in handles {
+                    let result = handle
+                        .join()
+                        .expect("concurrent mutate_config worker thread must not panic");
+                    let snapshot = result.expect("concurrent mutate_config must return zero errors");
+                    if let Some(cfg) = snapshot {
+                        thread_last_snapshots.push(cfg);
+                    }
+                }
+
+                let in_memory = runtime.bootstrap().unwrap().config;
+                let loaded = ConfigStore::new(config_path)
+                    .load_or_init()
+                    .expect("config.json must reload cleanly after concurrent mutations");
+
+                prop_assert!(loaded.notice.is_none());
+                prop_assert_eq!(&in_memory, &loaded.config);
+                prop_assert!(
+                    thread_last_snapshots.contains(&in_memory),
+                    "final config must equal the last linearized thread snapshot"
+                );
+
+                let last_themes: Vec<_> = thread_ops
+                    .iter()
+                    .map(|ops| {
+                        ops.iter().rev().find_map(|op| match op {
+                            ConfigMutation::Theme(v) => Some(*v),
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                assert_field_linearizable("theme", &in_memory.theme, &initial.theme, &last_themes)?;
+
+                let last_start_min: Vec<_> = thread_ops
+                    .iter()
+                    .map(|ops| {
+                        ops.iter().rev().find_map(|op| match op {
+                            ConfigMutation::StartMinimized(v) => Some(*v),
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                assert_field_linearizable(
+                    "start_minimized",
+                    &in_memory.start_minimized,
+                    &initial.start_minimized,
+                    &last_start_min,
+                )?;
+
+                let last_shortcuts: Vec<_> = thread_ops
+                    .iter()
+                    .map(|ops| {
+                        ops.iter().rev().find_map(|op| match op {
+                            ConfigMutation::PaletteShortcut(v) => Some(v.clone()),
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                assert_field_linearizable(
+                    "palette_shortcut",
+                    &in_memory.palette_shortcut,
+                    &initial.palette_shortcut,
+                    &last_shortcuts,
+                )?;
+
+                let last_keep_display: Vec<_> = thread_ops
+                    .iter()
+                    .map(|ops| {
+                        ops.iter().rev().find_map(|op| match op {
+                            ConfigMutation::KeepDisplayOn(v) => Some(*v),
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                assert_field_linearizable(
+                    "power.keep_display_on",
+                    &in_memory.power.keep_display_on,
+                    &initial.power.keep_display_on,
+                    &last_keep_display,
+                )?;
+
+                let last_stale_days: Vec<_> = thread_ops
+                    .iter()
+                    .map(|ops| {
+                        ops.iter().rev().find_map(|op| match op {
+                            ConfigMutation::HygieneStaleDays(v) => Some(*v),
+                            _ => None,
+                        })
+                    })
+                    .collect();
+                assert_field_linearizable(
+                    "hygiene.stale_days",
+                    &in_memory.hygiene.stale_days,
+                    &initial.hygiene.stale_days,
+                    &last_stale_days,
+                )?;
+
+                for module_id in [
+                    ModuleId::Monitor,
+                    ModuleId::Power,
+                    ModuleId::Processes,
+                    ModuleId::Hygiene,
+                ] {
+                    let last_enabled: Vec<_> = thread_ops
+                        .iter()
+                        .map(|ops| {
+                            ops.iter().rev().find_map(|op| match op {
+                                ConfigMutation::ModuleEnabled(id, v) if *id == module_id => {
+                                    Some(*v)
+                                }
+                                _ => None,
+                            })
+                        })
+                        .collect();
+                    assert_field_linearizable(
+                        module_id.as_str(),
+                        &in_memory.modules.is_enabled(module_id),
+                        &initial.modules.is_enabled(module_id),
+                        &last_enabled,
+                    )?;
+                }
+
+                // Zero leftover .tmp files in the config directory.
+                let leftover_tmps: HashSet<_> = fs::read_dir(dir.path())
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .filter(|entry| {
+                        entry
+                            .path()
+                            .extension()
+                            .and_then(|ext| ext.to_str())
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
+                    })
+                    .map(|entry| entry.file_name())
+                    .collect();
+                prop_assert!(
+                    leftover_tmps.is_empty(),
+                    "leftover .tmp files found after concurrent mutate_config: {:?}",
+                    leftover_tmps
+                );
+
+                runtime.shutdown();
+            }
+        }
+    }
 }

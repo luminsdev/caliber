@@ -575,12 +575,34 @@ describe("commandParser (fast-check properties)", () => {
           fc
             .oneof(fc.constant(0), fc.integer({ min: 25, max: 500 }))
             .map((h) => `awake ${h}h`),
+          // Decimal-hour clamp underflow: 0.001h..0.008h rounds to 0 minutes (< 1)
+          fc
+            .tuple(
+              fc.integer({ min: 1, max: 8 }),
+              arbOptionalSpace,
+              fc.constantFrom(...HOUR_UNITS).chain(arbCasing),
+            )
+            .map(
+              ([thousandths, gap, unit]) =>
+                `awake ${(thousandths / 1000).toFixed(3)}${gap}${unit}`,
+            ),
+          // Decimal-hour clamp overflow: 24.01h..99.99h rounds to >= 1441 minutes (> 1440)
+          fc
+            .tuple(
+              fc.integer({ min: 2401, max: 9999 }),
+              arbOptionalSpace,
+              fc.constantFrom(...HOUR_UNITS).chain(arbCasing),
+            )
+            .map(
+              ([hundredths, gap, unit]) =>
+                `awake ${(hundredths / 100).toFixed(2)}${gap}${unit}`,
+            ),
         ),
         (invalidAwake) => {
           expect(parseDynamicAwakeQuery(invalidAwake)).toBeNull();
         },
       ),
-      { numRuns: 100 },
+      { numRuns: 150 },
     );
   });
 });
