@@ -1643,14 +1643,21 @@ mod tests {
                         } else {
                             fixture.outside.clone()
                         };
+                        let mut has_dotdot = false;
                         for (idx, seg) in segs.into_iter().enumerate() {
                             if include_dotdot && idx == 1 {
                                 p.push("..");
+                                has_dotdot = true;
                             }
                             p.push(seg);
                         }
+                        if include_dotdot && !has_dotdot {
+                            p.push("..");
+                            has_dotdot = true;
+                        }
+                        prop_assert_eq!(has_dotdot, include_dotdot);
                         let formatted = format_path_variant(&p, case_mask, slash_mask, verbatim, 0);
-                        (formatted, false, !under_root || include_dotdot)
+                        (formatted, false, !under_root || has_dotdot)
                     }
                     CandidateScenario::JunctionPath {
                         variant,
