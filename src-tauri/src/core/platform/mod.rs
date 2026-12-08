@@ -7,9 +7,26 @@ pub mod hygiene;
 pub mod power;
 pub mod processes;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::core::error::{AppError, ErrorCode};
+
+/// Strips Windows extended-length verbatim path prefixes (`\\?\` and `\\?\UNC\`).
+pub fn strip_verbatim_prefix(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        stripped.to_string()
+    } else {
+        raw.into_owned()
+    }
+}
+
+/// Encodes a Rust string slice as a NUL-terminated UTF-16 buffer for Win32 wide APIs.
+pub fn to_wide_null(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
 
 /// Resolves Caliber's per-user persistent data directory (`%APPDATA%\Caliber` on Windows).
 pub fn caliber_data_dir() -> Result<PathBuf, AppError> {
@@ -35,4 +52,16 @@ pub fn caliber_data_dir() -> Result<PathBuf, AppError> {
         "Unable to resolve user configuration directory (APPDATA/HOME missing)",
     )
     .with_detail(format!("code={:?}", ErrorCode::Unavailable)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn to_wide_null_appends_nul_terminator() {
+        let wide = to_wide_null("Caliber");
+        assert_eq!(wide.last(), Some(&0));
+        assert_eq!(String::from_utf16_lossy(&wide[..wide.len() - 1]), "Caliber");
+    }
 }

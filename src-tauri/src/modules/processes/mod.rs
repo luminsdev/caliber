@@ -1,14 +1,14 @@
-use std::collections::{BTreeSet, HashMap};
+use std::cmp::Ordering;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use chrono::Utc;
 
 use crate::core::audit::{AuditEntry, AuditOutcome};
-use crate::core::error::{AppError, ErrorCode};
-use crate::core::event_bus::CoreEvent;
-use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId};
+use crate::core::error::{AppError, ErrorCategory, ErrorCode};
+use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
 use crate::core::platform::processes::{
     ProcessesPlatform, RawPortBinding, RawProcessInfo, Win32ProcessesPlatform,
 };
@@ -21,10 +21,12 @@ use crate::modules::processes::types::{
     PortBinding, ProcessInfo, ProcessPriority, ProcessesSnapshot, TerminateResult,
 };
 
+const MAX_ANCESTOR_WALK_DEPTH: usize = 6;
+
 pub struct ProcessesModule {
-    active: AtomicBool,
+    lifecycle: ModuleLifecycle,
+    snapshot_gate: RwLock<()>,
     platform: Arc<dyn ProcessesPlatform>,
-    context: RwLock<Option<ModuleContext>>,
     self_pid: u32,
 }
 
@@ -35,15 +37,19 @@ impl ProcessesModule {
 
     pub fn with_platform(platform: Arc<dyn ProcessesPlatform>, self_pid: u32) -> Self {
         Self {
-            active: AtomicBool::new(false),
+            lifecycle: ModuleLifecycle::new(),
+            snapshot_gate: RwLock::new(()),
             platform,
-            context: RwLock::new(None),
             self_pid,
         }
     }
 
     pub fn snapshot(&self) -> Result<ProcessesSnapshot, AppError> {
-        self.ensure_active()?;
+        let _gate = self
+            .snapshot_gate
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.lifecycle.ensure_active("Processes")?;
 
         let raw_processes = self.platform.list_processes()?;
         let raw_ports = self.platform.list_port_bindings()?;
@@ -52,7 +58,11 @@ impl ProcessesModule {
     }
 
     pub fn find_port_bindings(&self, port: u16) -> Result<Vec<PortBinding>, AppError> {
-        self.ensure_active()?;
+        let _gate = self
+            .snapshot_gate
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.lifecycle.ensure_active("Processes")?;
         if port == 0 {
             return Err(AppError::user(
                 ErrorCode::InvalidInput,
@@ -60,34 +70,78 @@ impl ProcessesModule {
             ));
         }
 
-        let snapshot = self.snapshot()?;
-        Ok(snapshot
-            .ports
+        let matching_raw: Vec<RawPortBinding> = self
+            .platform
+            .list_port_bindings()?
             .into_iter()
             .filter(|binding| binding.local_port == port)
-            .collect())
+            .collect();
+
+        let mut inspected_cache: HashMap<u32, Option<RawProcessInfo>> = HashMap::new();
+        let mut bindings = Vec::with_capacity(matching_raw.len());
+
+        for binding in matching_raw {
+            if let Entry::Vacant(entry) = inspected_cache.entry(binding.pid) {
+                let inspected = self.platform.inspect_process(binding.pid)?;
+                entry.insert(inspected);
+            }
+
+            let owner = inspected_cache.get(&binding.pid).and_then(Option::as_ref);
+            let process_name = owner
+                .map(|p| p.name.clone())
+                .unwrap_or_else(|| format!("PID {}", binding.pid));
+            let exe_path = owner.and_then(|p| p.exe_path.clone());
+            let creation_time = owner.and_then(|p| p.creation_time.clone());
+            let access_limited = owner.map(|p| p.access_limited).unwrap_or(true);
+            let is_descendant =
+                self.is_self_descendant_via_inspect(binding.pid, &mut inspected_cache);
+            let assessment = assess_protection(
+                binding.pid,
+                &process_name,
+                exe_path.as_deref(),
+                self.self_pid,
+                is_descendant,
+            );
+
+            bindings.push(PortBinding {
+                protocol: binding.protocol,
+                local_addr: binding.local_addr,
+                local_port: binding.local_port,
+                state: binding.state,
+                pid: binding.pid,
+                process_name,
+                exe_path,
+                creation_time,
+                protected: assessment.protected,
+                protected_reason: assessment.reason,
+                access_limited,
+            });
+        }
+
+        sort_and_dedup_ports(&mut bindings);
+        Ok(bindings)
     }
 
     pub fn terminate_process(
         &self,
         pid: u32,
         expected_name: &str,
+        expected_creation_time: Option<&str>,
     ) -> Result<TerminateResult, AppError> {
-        self.ensure_active()?;
+        let ctx = self.lifecycle.ensure_active("Processes")?;
 
-        let target_proc = self.find_live_process(pid)?;
-        if let Err(err) = validate_mutation_target(
-            pid,
-            &target_proc.name,
-            target_proc.exe_path.as_deref(),
-            expected_name,
-            self.self_pid,
-        ) {
-            self.record_audit(
+        let trimmed_expected = expected_name.trim();
+        if let Err(err) = check_static_mutation_guards(pid, trimmed_expected, self.self_pid) {
+            let target = if trimmed_expected.is_empty() {
+                format!("PID {pid}")
+            } else {
+                format!("{trimmed_expected} (PID {pid})")
+            };
+            ctx.record_audit(
                 AuditEntry::new(
                     "processes",
                     "process.terminate",
-                    format!("{} (PID {pid})", target_proc.name),
+                    target,
                     false,
                     AuditOutcome::Failed,
                 )
@@ -96,26 +150,40 @@ impl ProcessesModule {
             return Err(err);
         }
 
-        match self.platform.terminate_process(pid) {
-            Ok(()) => {
-                self.record_audit(AuditEntry::new(
+        let mut observed_name: Option<String> = None;
+        let outcome = self
+            .platform
+            .terminate_process_verified(pid, &mut |identity| {
+                observed_name = Some(identity.name.clone());
+                validate_mutation_target(
+                    identity,
+                    trimmed_expected,
+                    expected_creation_time,
+                    self.self_pid,
+                )
+            });
+
+        match outcome {
+            Ok(actual_name) => {
+                ctx.record_audit(AuditEntry::new(
                     "processes",
                     "process.terminate",
-                    format!("{} (PID {pid})", target_proc.name),
+                    format!("{actual_name} (PID {pid})"),
                     false,
                     AuditOutcome::Success,
                 ));
                 Ok(TerminateResult {
                     pid,
-                    process_name: target_proc.name,
+                    process_name: actual_name,
                 })
             }
             Err(err) => {
-                self.record_audit(
+                let target_name = observed_name.unwrap_or_else(|| trimmed_expected.to_string());
+                ctx.record_audit(
                     AuditEntry::new(
                         "processes",
                         "process.terminate",
-                        format!("{} (PID {pid})", target_proc.name),
+                        format!("{target_name} (PID {pid})"),
                         false,
                         AuditOutcome::Failed,
                     )
@@ -130,27 +198,26 @@ impl ProcessesModule {
         &self,
         pid: u32,
         expected_name: &str,
+        expected_creation_time: Option<&str>,
         priority: ProcessPriority,
     ) -> Result<(), AppError> {
-        self.ensure_active()?;
+        let ctx = self.lifecycle.ensure_active("Processes")?;
 
-        let target_proc = self.find_live_process(pid)?;
-        if let Err(err) = validate_mutation_target(
-            pid,
-            &target_proc.name,
-            target_proc.exe_path.as_deref(),
-            expected_name,
-            self.self_pid,
-        ) {
-            self.record_audit(
+        let trimmed_expected = expected_name.trim();
+        if let Err(err) = check_static_mutation_guards(pid, trimmed_expected, self.self_pid) {
+            let target = if trimmed_expected.is_empty() {
+                format!("PID {pid} -> {}", priority.display_label())
+            } else {
+                format!(
+                    "{trimmed_expected} (PID {pid}) -> {}",
+                    priority.display_label()
+                )
+            };
+            ctx.record_audit(
                 AuditEntry::new(
                     "processes",
                     "process.priority",
-                    format!(
-                        "{} (PID {pid}) -> {}",
-                        target_proc.name,
-                        priority.display_label()
-                    ),
+                    target,
                     false,
                     AuditOutcome::Failed,
                 )
@@ -159,22 +226,29 @@ impl ProcessesModule {
             return Err(err);
         }
 
-        let prev_label = target_proc
-            .priority
-            .unwrap_or(ProcessPriority::Normal)
-            .display_label();
+        let mut observed_name: Option<String> = None;
+        let outcome = self
+            .platform
+            .set_process_priority_verified(pid, priority, &mut |identity| {
+                observed_name = Some(identity.name.clone());
+                validate_mutation_target(
+                    identity,
+                    trimmed_expected,
+                    expected_creation_time,
+                    self.self_pid,
+                )
+            });
 
-        match self.platform.set_process_priority(pid, priority) {
-            Ok(()) => {
-                self.record_audit(
+        match outcome {
+            Ok((actual_name, previous_priority)) => {
+                let prev_label = previous_priority
+                    .unwrap_or(ProcessPriority::Normal)
+                    .display_label();
+                ctx.record_audit(
                     AuditEntry::new(
                         "processes",
                         "process.priority",
-                        format!(
-                            "{} (PID {pid}) -> {}",
-                            target_proc.name,
-                            priority.display_label()
-                        ),
+                        format!("{actual_name} (PID {pid}) -> {}", priority.display_label()),
                         false,
                         AuditOutcome::Success,
                     )
@@ -183,15 +257,12 @@ impl ProcessesModule {
                 Ok(())
             }
             Err(err) => {
-                self.record_audit(
+                let target_name = observed_name.unwrap_or_else(|| trimmed_expected.to_string());
+                ctx.record_audit(
                     AuditEntry::new(
                         "processes",
                         "process.priority",
-                        format!(
-                            "{} (PID {pid}) -> {}",
-                            target_proc.name,
-                            priority.display_label()
-                        ),
+                        format!("{target_name} (PID {pid}) -> {}", priority.display_label()),
                         false,
                         AuditOutcome::Failed,
                     )
@@ -203,9 +274,14 @@ impl ProcessesModule {
     }
 
     pub fn reveal_process_folder(&self, pid: u32) -> Result<String, AppError> {
-        self.ensure_active()?;
+        self.lifecycle.ensure_active("Processes")?;
 
-        let target_proc = self.find_live_process(pid)?;
+        let target_proc = self.platform.inspect_process(pid)?.ok_or_else(|| {
+            AppError::user(
+                ErrorCode::ProcessNotFound,
+                format!("Process (PID {pid}) is no longer running."),
+            )
+        })?;
         let exe_path = target_proc.exe_path.ok_or_else(|| {
             AppError::permission(format!(
                 "Executable path for '{}' (PID {pid}) is unavailable under Standard User privileges.",
@@ -218,33 +294,70 @@ impl ProcessesModule {
         Ok(exe_path)
     }
 
-    fn find_live_process(&self, pid: u32) -> Result<RawProcessInfo, AppError> {
-        let processes = self.platform.list_processes()?;
-        processes.into_iter().find(|p| p.pid == pid).ok_or_else(|| {
-            AppError::user(
-                ErrorCode::ProcessNotFound,
-                format!("Process (PID {pid}) is no longer running."),
-            )
-        })
-    }
-
-    fn ensure_active(&self) -> Result<(), AppError> {
-        if self.active.load(Ordering::SeqCst) {
-            Ok(())
-        } else {
-            Err(AppError::module_disabled("Processes"))
+    fn is_self_descendant_via_inspect(
+        &self,
+        pid: u32,
+        cache: &mut HashMap<u32, Option<RawProcessInfo>>,
+    ) -> bool {
+        if pid == 0 || pid == 4 || pid == self.self_pid {
+            return false;
         }
-    }
 
-    fn record_audit(&self, entry: AuditEntry) {
-        let ctx = self.context.read().ok().and_then(|guard| guard.clone());
-        if let Some(context) = ctx
-            && let Ok(saved) = context.audit_log.record(entry)
-        {
-            context
-                .event_bus
-                .publish(CoreEvent::AuditEntryRecorded { entry: saved });
+        let mut visited = [0_u32; MAX_ANCESTOR_WALK_DEPTH + 1];
+        visited[0] = pid;
+        let mut visited_len = 1;
+
+        let mut current_pid = pid;
+        for _ in 0..MAX_ANCESTOR_WALK_DEPTH {
+            let (parent_pid, child_ct) = match cache.get(&current_pid).and_then(Option::as_ref) {
+                Some(info) => (info.parent_pid, info.creation_time.clone()),
+                None => return false,
+            };
+
+            let Some(next_pid) = parent_pid else {
+                return false;
+            };
+            if next_pid == 0 {
+                return false;
+            }
+            if next_pid == self.self_pid {
+                if let Entry::Vacant(entry) = cache.entry(self.self_pid)
+                    && let Ok(inspected) = self.platform.inspect_process(self.self_pid)
+                {
+                    entry.insert(inspected);
+                }
+                let self_ct = cache
+                    .get(&self.self_pid)
+                    .and_then(Option::as_ref)
+                    .and_then(|p| p.creation_time.as_deref());
+                return creation_time_lte(self_ct, child_ct.as_deref());
+            }
+            if visited[..visited_len].contains(&next_pid) {
+                return false;
+            }
+            visited[visited_len] = next_pid;
+            visited_len += 1;
+
+            if let Entry::Vacant(entry) = cache.entry(next_pid) {
+                match self.platform.inspect_process(next_pid) {
+                    Ok(inspected) => {
+                        entry.insert(inspected);
+                    }
+                    Err(_) => return false,
+                }
+            }
+
+            let parent_ct = cache
+                .get(&next_pid)
+                .and_then(Option::as_ref)
+                .and_then(|p| p.creation_time.as_deref());
+            if !creation_time_lte(parent_ct, child_ct.as_deref()) {
+                return false;
+            }
+            current_pid = next_pid;
         }
+
+        false
     }
 }
 
@@ -260,24 +373,22 @@ impl Module for ProcessesModule {
     }
 
     fn start(&self, ctx: &ModuleContext) -> Result<(), AppError> {
-        if let Ok(mut guard) = self.context.write() {
-            *guard = Some(ctx.clone());
-        }
-        self.active.store(true, Ordering::SeqCst);
+        self.lifecycle.start(ctx);
         Ok(())
     }
 
     fn stop(&self) -> Result<(), AppError> {
-        self.active.store(false, Ordering::SeqCst);
+        let _gate = self
+            .snapshot_gate
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.lifecycle.stop();
         self.platform.reset_cache();
-        if let Ok(mut guard) = self.context.write() {
-            *guard = None;
-        }
         Ok(())
     }
 
     fn health(&self) -> ModuleHealth {
-        if self.active.load(Ordering::SeqCst) {
+        if self.lifecycle.is_active() {
             ModuleHealth::Running
         } else {
             ModuleHealth::Disabled
@@ -285,11 +396,111 @@ impl Module for ProcessesModule {
     }
 }
 
+fn check_static_mutation_guards(
+    pid: u32,
+    trimmed_expected_name: &str,
+    self_pid: u32,
+) -> Result<(), AppError> {
+    if trimmed_expected_name.is_empty() {
+        return Err(AppError::user(
+            ErrorCode::InvalidInput,
+            "Expected process name is required to verify PID identity before modification.",
+        ));
+    }
+
+    if pid == 0 || pid == 4 || pid == self_pid {
+        let assessment = assess_protection(pid, trimmed_expected_name, None, self_pid, false);
+        let reason = assessment
+            .reason
+            .unwrap_or_else(|| "Protected system process".to_string());
+        return Err(AppError::new(
+            ErrorCode::ProtectedProcess,
+            ErrorCategory::Permission,
+            format!(
+                "Refused to modify protected process '{trimmed_expected_name}' (PID {pid}): {reason}"
+            ),
+            true,
+        ));
+    }
+
+    Ok(())
+}
+
+fn creation_time_lte(parent: Option<&str>, child: Option<&str>) -> bool {
+    match (parent, child) {
+        (Some(p), Some(c)) => match (p.parse::<u64>(), c.parse::<u64>()) {
+            (Ok(p_val), Ok(c_val)) => p_val <= c_val,
+            _ => p <= c,
+        },
+        _ => true,
+    }
+}
+
+fn compute_self_descendants(raw_processes: &[RawProcessInfo], self_pid: u32) -> HashSet<u32> {
+    let by_pid: HashMap<u32, &RawProcessInfo> = raw_processes.iter().map(|p| (p.pid, p)).collect();
+    let mut children_by_parent: HashMap<u32, Vec<&RawProcessInfo>> = HashMap::new();
+    for proc in raw_processes {
+        if let Some(parent_pid) = proc.parent_pid
+            && parent_pid != proc.pid
+        {
+            children_by_parent.entry(parent_pid).or_default().push(proc);
+        }
+    }
+
+    let mut descendants = HashSet::new();
+    let mut queue = VecDeque::new();
+    let self_ct = by_pid
+        .get(&self_pid)
+        .and_then(|p| p.creation_time.as_deref());
+    queue.push_back((self_pid, self_ct));
+
+    while let Some((parent_pid, parent_ct)) = queue.pop_front() {
+        if let Some(children) = children_by_parent.get(&parent_pid) {
+            for child in children {
+                if child.pid == self_pid || descendants.contains(&child.pid) {
+                    continue;
+                }
+                if !creation_time_lte(parent_ct, child.creation_time.as_deref()) {
+                    continue;
+                }
+                descendants.insert(child.pid);
+                queue.push_back((child.pid, child.creation_time.as_deref()));
+            }
+        }
+    }
+
+    descendants
+}
+
+fn sort_and_dedup_ports(ports: &mut Vec<PortBinding>) {
+    ports.sort_by(|a, b| {
+        a.local_port
+            .cmp(&b.local_port)
+            .then_with(|| a.protocol.as_str().cmp(b.protocol.as_str()))
+            .then_with(|| a.pid.cmp(&b.pid))
+            .then_with(|| a.local_addr.cmp(&b.local_addr))
+    });
+    ports.dedup_by(|a, b| {
+        a.protocol == b.protocol
+            && a.local_port == b.local_port
+            && a.local_addr == b.local_addr
+            && a.pid == b.pid
+    });
+}
+
+fn cmp_ascii_case_insensitive(a: &str, b: &str) -> Ordering {
+    a.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(b.bytes().map(|byte| byte.to_ascii_lowercase()))
+}
+
 fn build_snapshot(
     raw_processes: Vec<RawProcessInfo>,
     raw_ports: Vec<RawPortBinding>,
     self_pid: u32,
 ) -> ProcessesSnapshot {
+    let self_descendants = compute_self_descendants(&raw_processes, self_pid);
+
     let mut ports_by_pid: HashMap<u32, BTreeSet<u16>> = HashMap::new();
     for binding in &raw_ports {
         ports_by_pid
@@ -309,9 +520,15 @@ fn build_snapshot(
                 .map(|p| p.name.clone())
                 .unwrap_or_else(|| format!("PID {}", binding.pid));
             let exe_path = owner.and_then(|p| p.exe_path.clone());
+            let creation_time = owner.and_then(|p| p.creation_time.clone());
             let access_limited = owner.map(|p| p.access_limited).unwrap_or(true);
-            let assessment =
-                assess_protection(binding.pid, &process_name, exe_path.as_deref(), self_pid);
+            let assessment = assess_protection(
+                binding.pid,
+                &process_name,
+                exe_path.as_deref(),
+                self_pid,
+                self_descendants.contains(&binding.pid),
+            );
 
             PortBinding {
                 protocol: binding.protocol,
@@ -321,6 +538,7 @@ fn build_snapshot(
                 pid: binding.pid,
                 process_name,
                 exe_path,
+                creation_time,
                 protected: assessment.protected,
                 protected_reason: assessment.reason,
                 access_limited,
@@ -328,19 +546,7 @@ fn build_snapshot(
         })
         .collect();
 
-    ports.sort_by(|a, b| {
-        a.local_port
-            .cmp(&b.local_port)
-            .then_with(|| a.protocol.as_str().cmp(b.protocol.as_str()))
-            .then_with(|| a.pid.cmp(&b.pid))
-            .then_with(|| a.local_addr.cmp(&b.local_addr))
-    });
-    ports.dedup_by(|a, b| {
-        a.protocol == b.protocol
-            && a.local_port == b.local_port
-            && a.local_addr == b.local_addr
-            && a.pid == b.pid
-    });
+    sort_and_dedup_ports(&mut ports);
 
     let mut access_limited_count: u32 = 0;
     let mut processes: Vec<ProcessInfo> = raw_processes
@@ -349,8 +555,13 @@ fn build_snapshot(
             if raw.access_limited {
                 access_limited_count = access_limited_count.saturating_add(1);
             }
-            let assessment =
-                assess_protection(raw.pid, &raw.name, raw.exe_path.as_deref(), self_pid);
+            let assessment = assess_protection(
+                raw.pid,
+                &raw.name,
+                raw.exe_path.as_deref(),
+                self_pid,
+                self_descendants.contains(&raw.pid),
+            );
             let listening_ports = ports_by_pid
                 .remove(&raw.pid)
                 .map(|set| set.into_iter().collect())
@@ -362,6 +573,7 @@ fn build_snapshot(
                 name: raw.name,
                 exe_path: raw.exe_path,
                 command_line: raw.command_line,
+                creation_time: raw.creation_time,
                 cpu_tenths: raw.cpu_tenths,
                 memory_kb: raw.memory_kb,
                 priority: raw.priority,
@@ -376,11 +588,7 @@ fn build_snapshot(
     processes.sort_by(|a, b| {
         b.memory_kb
             .cmp(&a.memory_kb)
-            .then_with(|| {
-                a.name
-                    .to_ascii_lowercase()
-                    .cmp(&b.name.to_ascii_lowercase())
-            })
+            .then_with(|| cmp_ascii_case_insensitive(&a.name, &b.name))
             .then_with(|| a.pid.cmp(&b.pid))
     });
 
@@ -396,11 +604,13 @@ fn build_snapshot(
 mod tests {
     use std::path::PathBuf;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use tempfile::TempDir;
 
     use crate::core::audit::AuditLog;
     use crate::core::event_bus::EventBus;
+    use crate::core::platform::processes::PinnedProcessIdentity;
     use crate::modules::processes::types::TransportProtocol;
 
     use super::*;
@@ -411,7 +621,10 @@ mod tests {
         terminated: Mutex<Vec<u32>>,
         priorities: Mutex<Vec<(u32, ProcessPriority)>>,
         revealed: Mutex<Vec<PathBuf>>,
+        list_processes_calls: AtomicUsize,
+        reset_cache_calls: AtomicUsize,
         fail_terminate_permission: bool,
+        self_pid: u32,
     }
 
     impl MockProcessesPlatform {
@@ -424,6 +637,7 @@ mod tests {
                         name: "System".to_string(),
                         exe_path: None,
                         command_line: None,
+                        creation_time: None,
                         cpu_tenths: 5,
                         memory_kb: 4096,
                         priority: None,
@@ -435,6 +649,7 @@ mod tests {
                         name: "node.exe".to_string(),
                         exe_path: Some(r"C:\Program Files\nodejs\node.exe".to_string()),
                         command_line: Some("node server.js".to_string()),
+                        creation_time: Some("100200".to_string()),
                         cpu_tenths: 142,
                         memory_kb: 98_304,
                         priority: Some(ProcessPriority::Normal),
@@ -446,6 +661,7 @@ mod tests {
                         name: "elevated.exe".to_string(),
                         exe_path: Some(r"C:\Tools\elevated.exe".to_string()),
                         command_line: None,
+                        creation_time: Some("100300".to_string()),
                         cpu_tenths: 0,
                         memory_kb: 16_384,
                         priority: Some(ProcessPriority::Normal),
@@ -471,40 +687,94 @@ mod tests {
                 terminated: Mutex::new(Vec::new()),
                 priorities: Mutex::new(Vec::new()),
                 revealed: Mutex::new(Vec::new()),
+                list_processes_calls: AtomicUsize::new(0),
+                reset_cache_calls: AtomicUsize::new(0),
                 fail_terminate_permission: false,
+                self_pid: 9999,
             }
+        }
+
+        fn build_pinned_identity(
+            &self,
+            pid: u32,
+        ) -> Option<(PinnedProcessIdentity, Option<ProcessPriority>)> {
+            let procs = self.processes.lock().unwrap();
+            let target = procs.iter().find(|p| p.pid == pid)?;
+            let descendants = compute_self_descendants(&procs, self.self_pid);
+            let identity = PinnedProcessIdentity {
+                pid: target.pid,
+                name: target.name.clone(),
+                exe_path: target.exe_path.clone(),
+                creation_time: target.creation_time.clone(),
+                is_self_descendant: descendants.contains(&target.pid),
+            };
+            Some((identity, target.priority))
         }
     }
 
     impl ProcessesPlatform for MockProcessesPlatform {
         fn list_processes(&self) -> Result<Vec<RawProcessInfo>, AppError> {
+            self.list_processes_calls.fetch_add(1, Ordering::SeqCst);
             Ok(self.processes.lock().unwrap().clone())
+        }
+
+        fn inspect_process(&self, pid: u32) -> Result<Option<RawProcessInfo>, AppError> {
+            Ok(self
+                .processes
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|p| p.pid == pid)
+                .cloned())
         }
 
         fn list_port_bindings(&self) -> Result<Vec<RawPortBinding>, AppError> {
             Ok(self.ports.lock().unwrap().clone())
         }
 
-        fn terminate_process(&self, pid: u32) -> Result<(), AppError> {
+        fn terminate_process_verified(
+            &self,
+            pid: u32,
+            validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+        ) -> Result<String, AppError> {
+            let Some((identity, _)) = self.build_pinned_identity(pid) else {
+                return Err(AppError::user(
+                    ErrorCode::ProcessNotFound,
+                    format!("Process (PID {pid}) is no longer running."),
+                ));
+            };
+            validator(&identity)?;
             if self.fail_terminate_permission {
                 return Err(AppError::permission("Access denied"));
             }
             self.terminated.lock().unwrap().push(pid);
-            Ok(())
+            Ok(identity.name)
         }
 
-        fn set_process_priority(
+        fn set_process_priority_verified(
             &self,
             pid: u32,
             priority: ProcessPriority,
-        ) -> Result<(), AppError> {
+            validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+        ) -> Result<(String, Option<ProcessPriority>), AppError> {
+            let Some((identity, prev_priority)) = self.build_pinned_identity(pid) else {
+                return Err(AppError::user(
+                    ErrorCode::ProcessNotFound,
+                    format!("Process (PID {pid}) is no longer running."),
+                ));
+            };
+            validator(&identity)?;
             self.priorities.lock().unwrap().push((pid, priority));
-            Ok(())
+            Ok((identity.name, prev_priority))
         }
 
         fn reveal_path_in_explorer(&self, path: &Path) -> Result<(), AppError> {
             self.revealed.lock().unwrap().push(path.to_path_buf());
             Ok(())
+        }
+
+        fn reset_cache(&self) {
+            self.reset_cache_calls.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -531,7 +801,10 @@ mod tests {
         let err = module.snapshot().unwrap_err();
         assert_eq!(err.code, ErrorCode::ModuleDisabled);
         assert_eq!(
-            module.terminate_process(1200, "node.exe").unwrap_err().code,
+            module
+                .terminate_process(1200, "node.exe", None)
+                .unwrap_err()
+                .code,
             ErrorCode::ModuleDisabled
         );
     }
@@ -568,28 +841,38 @@ mod tests {
         let (module, _dir, audit_log) = setup_module(Arc::clone(&platform));
 
         // Protected PID 4 refused
-        let err = module.terminate_process(4, "System").unwrap_err();
+        let err = module.terminate_process(4, "System", None).unwrap_err();
         assert_eq!(err.code, ErrorCode::ProtectedProcess);
 
         // Recycled PID mismatch refused
-        let reuse_err = module.terminate_process(1200, "other.exe").unwrap_err();
+        let reuse_err = module
+            .terminate_process(1200, "other.exe", Some("100200"))
+            .unwrap_err();
         assert_eq!(reuse_err.code, ErrorCode::ProcessNotFound);
 
-        // Missing PID returns ProcessNotFound
-        let missing_err = module.terminate_process(77777, "gone.exe").unwrap_err();
+        // Missing PID returns ProcessNotFound and is consistently audited
+        let missing_err = module
+            .terminate_process(77777, "gone.exe", None)
+            .unwrap_err();
         assert_eq!(missing_err.code, ErrorCode::ProcessNotFound);
 
         // Valid termination succeeds and logs AuditLog
-        let res = module.terminate_process(1200, "node.exe").unwrap();
+        let res = module
+            .terminate_process(1200, "node.exe", Some("100200"))
+            .unwrap();
         assert_eq!(res.pid, 1200);
         assert_eq!(*platform.terminated.lock().unwrap(), vec![1200]);
 
         let entries = audit_log.recent(10).unwrap();
-        assert_eq!(entries.len(), 3);
+        assert_eq!(entries.len(), 4);
         assert_eq!(entries[0].outcome, AuditOutcome::Success);
         assert_eq!(entries[0].action, "process.terminate");
         assert_eq!(entries[1].outcome, AuditOutcome::Failed);
-        assert_eq!(entries[2].error_code, Some(ErrorCode::ProtectedProcess));
+        assert_eq!(entries[1].error_code, Some(ErrorCode::ProcessNotFound));
+        assert_eq!(entries[2].outcome, AuditOutcome::Failed);
+        assert_eq!(entries[2].error_code, Some(ErrorCode::ProcessNotFound));
+        assert_eq!(entries[3].outcome, AuditOutcome::Failed);
+        assert_eq!(entries[3].error_code, Some(ErrorCode::ProtectedProcess));
     }
 
     #[test]
@@ -598,7 +881,12 @@ mod tests {
         let (module, _dir, audit_log) = setup_module(Arc::clone(&platform));
 
         module
-            .set_process_priority(1200, "node.exe", ProcessPriority::BelowNormal)
+            .set_process_priority(
+                1200,
+                "node.exe",
+                Some("100200"),
+                ProcessPriority::BelowNormal,
+            )
             .unwrap();
         assert_eq!(
             *platform.priorities.lock().unwrap(),
@@ -621,11 +909,180 @@ mod tests {
         let platform = Arc::new(mock);
         let (module, _dir, audit_log) = setup_module(platform);
 
-        let err = module.terminate_process(2400, "elevated.exe").unwrap_err();
+        let err = module
+            .terminate_process(2400, "elevated.exe", Some("100300"))
+            .unwrap_err();
         assert_eq!(err.code, ErrorCode::PermissionDenied);
 
         let entries = audit_log.recent(5).unwrap();
         assert_eq!(entries[0].outcome, AuditOutcome::Failed);
         assert_eq!(entries[0].error_code, Some(ErrorCode::PermissionDenied));
+    }
+
+    #[test]
+    fn find_port_bindings_uses_single_pid_inspect_without_calling_list_processes() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        let (module, _dir, _audit) = setup_module(Arc::clone(&platform));
+
+        let found = module.find_port_bindings(3000).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].pid, 1200);
+        assert_eq!(found[0].process_name, "node.exe");
+        assert_eq!(found[0].creation_time.as_deref(), Some("100200"));
+        assert_eq!(platform.list_processes_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn terminate_and_priority_do_not_call_list_processes_and_verify_pinned_identity() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        let (module, _dir, audit_log) = setup_module(Arc::clone(&platform));
+
+        module
+            .set_process_priority(
+                1200,
+                "node.exe",
+                Some("100200"),
+                ProcessPriority::BelowNormal,
+            )
+            .unwrap();
+        assert_eq!(platform.list_processes_calls.load(Ordering::SeqCst), 0);
+
+        let res = module
+            .terminate_process(1200, "node.exe", Some("100200"))
+            .unwrap();
+        assert_eq!(res.pid, 1200);
+        assert_eq!(res.process_name, "node.exe");
+        assert_eq!(platform.list_processes_calls.load(Ordering::SeqCst), 0);
+
+        let entries = audit_log.recent(5).unwrap();
+        assert_eq!(entries[0].action, "process.terminate");
+        assert_eq!(entries[0].outcome, AuditOutcome::Success);
+        assert_eq!(entries[1].action, "process.priority");
+        assert!(entries[1].undo_hint.as_deref().unwrap().contains("Normal"));
+    }
+
+    #[test]
+    fn elevated_access_denied_process_degrades_gracefully_in_snapshot_and_ports() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        platform.processes.lock().unwrap().push(RawProcessInfo {
+            pid: 5500,
+            parent_pid: Some(4),
+            name: "MsMpEng.exe".to_string(),
+            exe_path: None,
+            command_line: None,
+            creation_time: None,
+            cpu_tenths: 0,
+            memory_kb: 0,
+            priority: None,
+            access_limited: true,
+        });
+        platform.ports.lock().unwrap().push(RawPortBinding {
+            protocol: TransportProtocol::Tcp,
+            local_addr: "127.0.0.1".to_string(),
+            local_port: 9090,
+            state: "LISTEN".to_string(),
+            pid: 5500,
+        });
+
+        let (module, _dir, _audit) = setup_module(Arc::clone(&platform));
+
+        let snap = module.snapshot().unwrap();
+        let defender = snap.processes.iter().find(|p| p.pid == 5500).unwrap();
+        assert_eq!(defender.name, "MsMpEng.exe");
+        assert!(defender.protected);
+        assert!(defender.access_limited);
+        assert!(defender.exe_path.is_none());
+        assert!(defender.creation_time.is_none());
+        assert!(defender.priority.is_none());
+
+        let bindings = module.find_port_bindings(9090).unwrap();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].pid, 5500);
+        assert_eq!(bindings[0].process_name, "MsMpEng.exe");
+        assert!(bindings[0].protected);
+        assert!(bindings[0].access_limited);
+        assert!(bindings[0].exe_path.is_none());
+        assert!(bindings[0].creation_time.is_none());
+    }
+
+    #[test]
+    fn snapshot_protects_self_descendant_tree_and_ignores_recycled_parent_pid() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        {
+            let mut procs = platform.processes.lock().unwrap();
+            procs.push(RawProcessInfo {
+                pid: 9999,
+                parent_pid: Some(1200),
+                name: "caliber.exe".to_string(),
+                exe_path: Some(r"C:\Tools\caliber.exe".to_string()),
+                command_line: None,
+                creation_time: Some("5000".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 50_000,
+                priority: Some(ProcessPriority::Normal),
+                access_limited: false,
+            });
+            // WebView2 browser child started after Caliber (5000 <= 5010)
+            procs.push(RawProcessInfo {
+                pid: 10001,
+                parent_pid: Some(9999),
+                name: "msedgewebview2.exe".to_string(),
+                exe_path: None,
+                command_line: None,
+                creation_time: Some("5010".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 40_000,
+                priority: Some(ProcessPriority::Normal),
+                access_limited: false,
+            });
+            // Grandchild renderer process started after WebView2 browser (5010 <= 5020)
+            procs.push(RawProcessInfo {
+                pid: 10002,
+                parent_pid: Some(10001),
+                name: "msedgewebview2.exe".to_string(),
+                exe_path: None,
+                command_line: None,
+                creation_time: Some("5020".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 30_000,
+                priority: Some(ProcessPriority::Normal),
+                access_limited: false,
+            });
+            // Unrelated older process whose dead parent PID happened to be recycled to 9999 (4000 < 5000)
+            procs.push(RawProcessInfo {
+                pid: 10003,
+                parent_pid: Some(9999),
+                name: "old-tool.exe".to_string(),
+                exe_path: None,
+                command_line: None,
+                creation_time: Some("4000".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 10_000,
+                priority: Some(ProcessPriority::Normal),
+                access_limited: false,
+            });
+        }
+
+        let (module, _dir, _audit) = setup_module(Arc::clone(&platform));
+        let snap = module.snapshot().unwrap();
+
+        let browser = snap.processes.iter().find(|p| p.pid == 10001).unwrap();
+        let renderer = snap.processes.iter().find(|p| p.pid == 10002).unwrap();
+        let older = snap.processes.iter().find(|p| p.pid == 10003).unwrap();
+
+        assert!(browser.protected);
+        assert!(renderer.protected);
+        assert!(!older.protected);
+
+        // Termination of grandchild renderer is refused as ProtectedProcess
+        let err = module
+            .terminate_process(10002, "msedgewebview2.exe", Some("5020"))
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ProtectedProcess);
+
+        // Stopping the module resets caches and marks health disabled
+        module.stop().unwrap();
+        assert_eq!(module.health(), ModuleHealth::Disabled);
+        assert_eq!(platform.reset_cache_calls.load(Ordering::SeqCst), 1);
     }
 }

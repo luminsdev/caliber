@@ -4,6 +4,7 @@ import { AlertTriangle } from "lucide-react";
 export interface TerminateTarget {
   pid: number;
   name: string;
+  creationTime: string | null;
   exePath: string | null;
   ports: number[];
 }

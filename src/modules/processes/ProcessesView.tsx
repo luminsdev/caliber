@@ -126,7 +126,11 @@ export function ProcessesView({
       : state.loadError;
 
   const handleConfirmTerminate = async (target: TerminateTarget) => {
-    const ok = await state.terminateProcess(target.pid, target.name);
+    const ok = await state.terminateProcess(
+      target.pid,
+      target.name,
+      target.creationTime,
+    );
     if (ok) {
       setPendingTerminate(null);
     }
@@ -320,8 +324,8 @@ export function ProcessesView({
                 processes={state.snapshot.processes}
                 query={query}
                 busyAction={state.busyAction}
-                onChangePriority={(pid, name, prio) =>
-                  void state.setProcessPriority(pid, name, prio)
+                onChangePriority={(pid, name, creationTime, prio) =>
+                  void state.setProcessPriority(pid, name, creationTime, prio)
                 }
                 onRevealFolder={(pid) => void state.revealProcessFolder(pid)}
                 onRequestTerminate={setPendingTerminate}

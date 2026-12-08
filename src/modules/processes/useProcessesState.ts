@@ -22,10 +22,15 @@ export interface UseProcessesStateResult {
   pauseReason: string | null;
   setInteractionPaused: (paused: boolean) => void;
   refresh: () => Promise<void>;
-  terminateProcess: (pid: number, expectedName: string) => Promise<boolean>;
+  terminateProcess: (
+    pid: number,
+    expectedName: string,
+    expectedCreationTime: string | null,
+  ) => Promise<boolean>;
   setProcessPriority: (
     pid: number,
     expectedName: string,
+    expectedCreationTime: string | null,
     priority: ProcessPriority,
   ) => Promise<boolean>;
   revealProcessFolder: (pid: number) => Promise<void>;
@@ -205,11 +210,16 @@ export function useProcessesState(
   const terminateProcess = async (
     pid: number,
     expectedName: string,
+    expectedCreationTime: string | null,
   ): Promise<boolean> => {
     setBusyAction(`terminate:${pid}`);
     setActionError(null);
 
-    const res = await commands.terminateProcess(pid, expectedName);
+    const res = await commands.terminateProcess(
+      pid,
+      expectedName,
+      expectedCreationTime,
+    );
     setBusyAction(null);
     if (res.status === "error") {
       setActionError(res.error);
@@ -226,12 +236,18 @@ export function useProcessesState(
   const setProcessPriority = async (
     pid: number,
     expectedName: string,
+    expectedCreationTime: string | null,
     priority: ProcessPriority,
   ): Promise<boolean> => {
     setBusyAction(`priority:${pid}`);
     setActionError(null);
 
-    const res = await commands.setProcessPriority(pid, expectedName, priority);
+    const res = await commands.setProcessPriority(
+      pid,
+      expectedName,
+      expectedCreationTime,
+      priority,
+    );
     setBusyAction(null);
     if (res.status === "error") {
       setActionError(res.error);
@@ -243,7 +259,9 @@ export function useProcessesState(
       return {
         ...prev,
         processes: prev.processes.map((proc) =>
-          proc.pid === pid ? { ...proc, priority } : proc,
+          proc.pid === pid && proc.creationTime === expectedCreationTime
+            ? { ...proc, priority }
+            : proc,
         ),
       };
     });

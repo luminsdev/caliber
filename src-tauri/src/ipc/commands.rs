@@ -266,11 +266,12 @@ pub async fn find_port_bindings(
 pub async fn terminate_process(
     pid: u32,
     expected_name: String,
+    expected_creation_time: Option<String>,
     state: State<'_, AppRuntime>,
 ) -> Result<TerminateResult, AppError> {
     let processes = state.processes();
     run_blocking("Process termination", move || {
-        processes.terminate_process(pid, &expected_name)
+        processes.terminate_process(pid, &expected_name, expected_creation_time.as_deref())
     })
     .await
 }
@@ -280,12 +281,18 @@ pub async fn terminate_process(
 pub async fn set_process_priority(
     pid: u32,
     expected_name: String,
+    expected_creation_time: Option<String>,
     priority: ProcessPriority,
     state: State<'_, AppRuntime>,
 ) -> Result<(), AppError> {
     let processes = state.processes();
     run_blocking("Process priority update", move || {
-        processes.set_process_priority(pid, &expected_name, priority)
+        processes.set_process_priority(
+            pid,
+            &expected_name,
+            expected_creation_time.as_deref(),
+            priority,
+        )
     })
     .await
 }

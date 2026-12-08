@@ -37,6 +37,7 @@ const sampleSnapshot: ProcessesSnapshot = {
       name: "System",
       exePath: null,
       commandLine: null,
+      creationTime: null,
       cpuTenths: 5,
       memoryKb: 4096,
       priority: null,
@@ -51,6 +52,7 @@ const sampleSnapshot: ProcessesSnapshot = {
       name: "Code.exe",
       exePath: "C:\\Program Files\\Microsoft VS Code\\Code.exe",
       commandLine: "\"C:\\Program Files\\Microsoft VS Code\\Code.exe\" --new-window",
+      creationTime: "133800000000000001",
       cpuTenths: 12,
       memoryKb: 204800,
       priority: "normal",
@@ -65,6 +67,7 @@ const sampleSnapshot: ProcessesSnapshot = {
       name: "node.exe",
       exePath: "C:\\Program Files\\nodejs\\node.exe",
       commandLine: "node dev-server.js",
+      creationTime: "133800000000000002",
       cpuTenths: 145,
       memoryKb: 102400,
       priority: "normal",
@@ -83,6 +86,7 @@ const sampleSnapshot: ProcessesSnapshot = {
       pid: 3120,
       processName: "node.exe",
       exePath: "C:\\Program Files\\nodejs\\node.exe",
+      creationTime: "133800000000000002",
       protected: false,
       protectedReason: null,
       accessLimited: false,
@@ -95,6 +99,7 @@ const sampleSnapshot: ProcessesSnapshot = {
       pid: 4,
       processName: "System",
       exePath: null,
+      creationTime: null,
       protected: true,
       protectedReason: "Core Windows kernel process",
       accessLimited: true,
@@ -178,6 +183,7 @@ describe("ProcessesView", () => {
       expect(mockCommands.terminateProcess).toHaveBeenCalledWith(
         3120,
         "node.exe",
+        "133800000000000002",
       );
     });
   });
@@ -214,6 +220,7 @@ describe("ProcessesView", () => {
       expect(mockCommands.setProcessPriority).toHaveBeenCalledWith(
         3120,
         "node.exe",
+        "133800000000000002",
         "below_normal",
       );
     });

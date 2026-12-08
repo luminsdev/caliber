@@ -76,6 +76,7 @@ export interface ProcessExplorerTabProps {
   onChangePriority: (
     pid: number,
     expectedName: string,
+    expectedCreationTime: string | null,
     priority: ProcessPriority,
   ) => void;
   onRevealFolder: (pid: number) => void;
@@ -530,6 +531,7 @@ export function ProcessExplorerTab({
                           onChangePriority(
                             proc.pid,
                             proc.name,
+                            proc.creationTime,
                             event.target.value as ProcessPriority,
                           )
                         }
@@ -577,6 +579,7 @@ export function ProcessExplorerTab({
                             onRequestTerminate({
                               pid: proc.pid,
                               name: proc.name,
+                              creationTime: proc.creationTime,
                               exePath: proc.exePath,
                               ports: proc.listeningPorts,
                             })

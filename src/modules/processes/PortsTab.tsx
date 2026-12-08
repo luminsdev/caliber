@@ -156,6 +156,7 @@ export function PortsTab({
                         onRequestTerminate({
                           pid: binding.pid,
                           name: binding.processName,
+                          creationTime: binding.creationTime,
                           exePath: binding.exePath,
                           ports: [binding.localPort],
                         })

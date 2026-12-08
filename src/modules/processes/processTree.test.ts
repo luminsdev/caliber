@@ -17,6 +17,7 @@ function makeProc(
     name,
     exePath: null,
     commandLine: null,
+    creationTime: null,
     cpuTenths: 0,
     memoryKb: 10_240,
     priority: "normal",
