@@ -282,4 +282,53 @@ describe("PaletteShell", () => {
     await Promise.resolve();
     expect(mockCommands.getAppBootstrap).toHaveBeenCalledTimes(1);
   });
+
+  it("does not re-trigger scrollIntoView when background powerStateEvent preserves active option ID", async () => {
+    let emitPower:
+      | ((event: { payload: { snapshot: PowerSnapshot } }) => void)
+      | undefined;
+    mockEvents.powerStateEvent.listen.mockImplementation((cb) => {
+      emitPower = cb;
+      return Promise.resolve(() => {});
+    });
+
+    const scrollSpy = vi.fn();
+    const originalScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollSpy;
+
+    try {
+      render(<PaletteShell />);
+
+      await waitFor(() => {
+        expect(emitOpened).toBeDefined();
+        expect(emitPower).toBeDefined();
+      });
+
+      act(() => {
+        emitOpened?.({ payload: { seq: 1 } });
+      });
+
+      await waitFor(() => {
+        expect(mockCommands.getPowerState).toHaveBeenCalledTimes(1);
+      });
+
+      const callsAfterOpen = scrollSpy.mock.calls.length;
+
+      // Background powerStateEvent recreates filtered command items without changing activeItem.id.
+      act(() => {
+        emitPower?.({
+          payload: {
+            snapshot: {
+              ...samplePowerSnapshot,
+              modernStandbyLimited: true,
+            },
+          },
+        });
+      });
+
+      expect(scrollSpy.mock.calls.length).toBe(callsAfterOpen);
+    } finally {
+      Element.prototype.scrollIntoView = originalScrollIntoView;
+    }
+  });
 });

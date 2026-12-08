@@ -1,7 +1,10 @@
 import type { ModuleStatus } from "@/shared/ipc";
 import { ModuleHeader } from "@/shared/ui/ModuleHeader";
 import { ModuleStateView } from "@/shared/ui/ModuleStateView";
-import { resolveModuleUiState } from "@/shared/ui/moduleState";
+import {
+  resolveModuleStateAction,
+  resolveModuleUiState,
+} from "@/shared/ui/moduleState";
 
 export interface MonitorViewProps {
   status: ModuleStatus;
@@ -10,6 +13,10 @@ export interface MonitorViewProps {
 
 export function MonitorView({ status, onEnable }: MonitorViewProps) {
   const resolvedUi = resolveModuleUiState(status);
+  const stateAction = resolveModuleStateAction(status, resolvedUi, {
+    enableLabel: "Enable Monitor",
+    onEnable,
+  });
 
   return (
     <div className="space-y-5">
@@ -26,8 +33,8 @@ export function MonitorView({ status, onEnable }: MonitorViewProps) {
         emptyDescription="Zero background threads, timers, or shared-memory handles are active. Enable Monitor in Settings or below."
         degradedReason={resolvedUi.degradedReason}
         error={resolvedUi.error}
-        actionLabel={resolvedUi.isDisabled ? "Enable Monitor" : undefined}
-        onAction={resolvedUi.isDisabled ? onEnable : undefined}
+        actionLabel={stateAction.actionLabel}
+        onAction={stateAction.onAction}
       />
     </div>
   );

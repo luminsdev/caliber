@@ -5,6 +5,7 @@ import { ModuleHeader } from "@/shared/ui/ModuleHeader";
 import { ModuleStateView } from "@/shared/ui/ModuleStateView";
 import {
   isModuleStatusActive,
+  resolveModuleStateAction,
   resolveModuleUiState,
 } from "@/shared/ui/moduleState";
 import {
@@ -154,6 +155,12 @@ export function HygieneView({
     degradedReason: extraDegradedReason,
   });
 
+  const stateAction = resolveModuleStateAction(status, resolvedUi, {
+    enableLabel: "Enable Hygiene",
+    onEnable,
+    onRetry: () => void state.refreshStartup(),
+  });
+
   const handleTabChange = useCallback(
     (nextTab: HygieneTab) => {
       if (onTabChange) {
@@ -222,20 +229,8 @@ export function HygieneView({
         emptyDescription="Zero filesystem scanners or startup monitors are active. Enable Hygiene to inspect caches and startup entries."
         degradedReason={resolvedUi.degradedReason}
         error={resolvedUi.error}
-        actionLabel={
-          resolvedUi.isDisabled
-            ? "Enable Hygiene"
-            : resolvedUi.state === "error"
-              ? "Retry"
-              : undefined
-        }
-        onAction={
-          resolvedUi.isDisabled
-            ? onEnable
-            : resolvedUi.state === "error"
-              ? () => void state.refreshStartup()
-              : undefined
-        }
+        actionLabel={stateAction.actionLabel}
+        onAction={stateAction.onAction}
       >
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">

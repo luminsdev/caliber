@@ -144,3 +144,53 @@ export function resolveModuleUiState(
     error: null,
   };
 }
+
+export interface ResolveModuleStateActionOptions {
+  enableLabel: string;
+  onEnable: () => void;
+  onRetry?: () => void;
+}
+
+export interface ModuleStateAction {
+  actionLabel?: string;
+  onAction?: () => void;
+}
+
+export function resolveModuleStateAction(
+  status: ModuleStatus,
+  resolvedUi: ResolvedModuleUiState,
+  opts: ResolveModuleStateActionOptions,
+): ModuleStateAction {
+  if (resolvedUi.isDisabled) {
+    return {
+      actionLabel: opts.enableLabel,
+      onAction: opts.onEnable,
+    };
+  }
+
+  if (resolvedUi.state === "error") {
+    if (resolvedUi.isActive) {
+      if (opts.onRetry) {
+        return {
+          actionLabel: "Retry",
+          onAction: opts.onRetry,
+        };
+      }
+      return {};
+    }
+
+    if (
+      status.health.state === "error" &&
+      (!status.enabled ||
+        status.health.code === "module_start_failed" ||
+        status.health.code === "module_stop_failed")
+    ) {
+      return {
+        actionLabel: "Retry Enable",
+        onAction: opts.onEnable,
+      };
+    }
+  }
+
+  return {};
+}

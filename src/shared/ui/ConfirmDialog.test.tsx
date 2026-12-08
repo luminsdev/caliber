@@ -55,7 +55,15 @@ describe("ConfirmDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(onCancel).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole("button", { name: "Terminate Process" }));
+    const confirmBtn = screen.getByRole("button", {
+      name: "Terminate Process",
+    });
+    expect(confirmBtn).toHaveClass(
+      "bg-[var(--signal-danger-solid)]",
+      "hover:bg-[var(--signal-danger-solid-hover)]",
+      "text-[var(--accent-on-solid)]",
+    );
+    fireEvent.click(confirmBtn);
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });
 

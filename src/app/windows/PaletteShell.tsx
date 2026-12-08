@@ -226,15 +226,14 @@ export function PaletteShell() {
   })();
 
   const activeItem = activeIndex >= 0 ? filtered[activeIndex] : undefined;
-  const activeOptionId = activeItem
-    ? `palette-option-${activeItem.id}`
-    : undefined;
+  const activeId = activeItem?.id ?? null;
+  const activeOptionId = activeId ? `palette-option-${activeId}` : undefined;
 
   useEffect(() => {
-    if (!activeItem) return;
-    const el = optionRefs.current.get(activeItem.id);
+    if (!activeId) return;
+    const el = optionRefs.current.get(activeId);
     el?.scrollIntoView?.({ block: "nearest" });
-  }, [activeItem]);
+  }, [activeId]);
 
   const runItem = async (item: PaletteCommandItem | undefined) => {
     if (!item || item.disabled || !item.action || executing) return;

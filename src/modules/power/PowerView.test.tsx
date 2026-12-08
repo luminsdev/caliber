@@ -375,30 +375,54 @@ describe("PowerView", () => {
     fireEvent.click(balancedRadio);
     expect(mockCommands.switchPowerPlan).not.toHaveBeenCalled();
 
-    // ArrowDown moves focus to High performance and switches plan.
-    mockCommands.switchPowerPlan.mockResolvedValueOnce({
-      status: "ok",
-      data: {
-        ...baseSnapshot,
-        activePlanGuid: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
-        previousPlanGuid: "381b4222-f694-41f0-9685-ff5bb260df2e",
-        previousPlanName: "Balanced",
-        plans: [
-          { ...baseSnapshot.plans[0]!, isActive: false },
-          { ...baseSnapshot.plans[1]!, isActive: true },
-        ],
-      },
-    });
+    // ArrowDown moves focus to High performance, keeps focus via aria-disabled while IPC is pending, and blocks duplicate activation.
+    type PowerResult = { status: "ok"; data: PowerSnapshot };
+    let resolvePlanSwitch!: (value: PowerResult) => void;
+    mockCommands.switchPowerPlan.mockImplementationOnce(
+      () =>
+        new Promise<PowerResult>((resolve) => {
+          resolvePlanSwitch = resolve;
+        }),
+    );
 
     balancedRadio.focus();
     fireEvent.keyDown(balancedRadio, { key: "ArrowDown" });
 
+    expect(mockCommands.switchPowerPlan).toHaveBeenCalledWith(
+      "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+    );
     expect(highPerfRadio).toHaveFocus();
-    await waitFor(() => {
-      expect(mockCommands.switchPowerPlan).toHaveBeenCalledWith(
-        "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
-      );
+    expect(highPerfRadio).toHaveAttribute("aria-disabled", "true");
+    expect(highPerfRadio).not.toBeDisabled();
+    expect(balancedRadio).toHaveAttribute("aria-disabled", "true");
+    expect(balancedRadio).not.toBeDisabled();
+
+    // Arrow keys and clicks while busy must neither move focus nor fire a second switch IPC.
+    fireEvent.keyDown(highPerfRadio, { key: "ArrowUp" });
+    fireEvent.click(balancedRadio);
+    expect(highPerfRadio).toHaveFocus();
+    expect(mockCommands.switchPowerPlan).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolvePlanSwitch({
+        status: "ok",
+        data: {
+          ...baseSnapshot,
+          activePlanGuid: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+          previousPlanGuid: "381b4222-f694-41f0-9685-ff5bb260df2e",
+          previousPlanName: "Balanced",
+          plans: [
+            { ...baseSnapshot.plans[0]!, isActive: false },
+            { ...baseSnapshot.plans[1]!, isActive: true },
+          ],
+        },
+      });
+      await Promise.resolve();
     });
+
+    expect(highPerfRadio).toHaveFocus();
+    expect(highPerfRadio).not.toHaveAttribute("aria-disabled");
+    expect(highPerfRadio).toHaveAttribute("aria-checked", "true");
   });
 
   it("allows backspacing and upper-clamping Smart Idle numeric inputs and preserves drafts when Sleep confirmation is canceled", async () => {
@@ -515,5 +539,173 @@ describe("PowerView", () => {
         screen.getByRole("region", { name: "Notifications" }),
       ).toHaveTextContent("Keep Awake stopped.");
     });
+  });
+
+  it("renders Retry Enable wired to onEnable for lifecycle health errors without calling dead refresh", () => {
+    const onEnable = vi.fn();
+    const { rerender } = render(
+      <PowerView
+        status={{
+          id: "power",
+          name: "Power",
+          enabled: true,
+          health: {
+            state: "error",
+            code: "module_start_failed",
+            message: "Power watcher thread failed to start",
+          },
+        }}
+        onEnable={onEnable}
+      />,
+    );
+
+    expect(
+      screen.getByText("Power watcher thread failed to start"),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Retry" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry Enable" }));
+    expect(onEnable).toHaveBeenCalledTimes(1);
+    expect(mockCommands.getPowerState).not.toHaveBeenCalled();
+
+    rerender(
+      <PowerView
+        status={{
+          id: "power",
+          name: "Power",
+          enabled: false,
+          health: {
+            state: "error",
+            code: "module_stop_failed",
+            message: "Failed to release Keep Awake handle",
+          },
+        }}
+        onEnable={onEnable}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry Enable" }));
+    expect(onEnable).toHaveBeenCalledTimes(2);
+    expect(mockCommands.getPowerState).not.toHaveBeenCalled();
+
+    rerender(
+      <PowerView
+        status={{
+          id: "power",
+          name: "Power",
+          enabled: true,
+          health: {
+            state: "error",
+            code: "internal",
+            message: "Unhandled internal fault",
+          },
+        }}
+        onEnable={onEnable}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: /Retry/i }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("ignores in-flight mutation completion from a previous session after rapid disable and re-enable", async () => {
+    type PowerResult = { status: "ok"; data: PowerSnapshot };
+    let resolveSession1Start!: (value: PowerResult) => void;
+    let resolveSession2Switch!: (value: PowerResult) => void;
+
+    mockCommands.getPowerState
+      .mockResolvedValueOnce({ status: "ok", data: baseSnapshot })
+      .mockResolvedValueOnce({ status: "ok", data: baseSnapshot });
+    mockCommands.startKeepAwake.mockImplementationOnce(
+      () =>
+        new Promise<PowerResult>((resolve) => {
+          resolveSession1Start = resolve;
+        }),
+    );
+    mockCommands.switchPowerPlan.mockImplementationOnce(
+      () =>
+        new Promise<PowerResult>((resolve) => {
+          resolveSession2Switch = resolve;
+        }),
+    );
+
+    const disabledStatus: ModuleStatus = {
+      id: "power",
+      name: "Power",
+      enabled: false,
+      health: { state: "disabled" },
+    };
+
+    const { rerender } = render(
+      <PowerView status={runningStatus} onEnable={vi.fn()} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("High performance")).toBeInTheDocument();
+    });
+
+    // Session 1: initiate Keep Awake mutation (stays in flight).
+    fireEvent.click(screen.getByRole("switch", { name: "Toggle Keep Awake" }));
+    expect(mockCommands.startKeepAwake).toHaveBeenCalledTimes(1);
+
+    // Rapid disable -> re-enable while session 1 mutation is still pending.
+    rerender(<PowerView status={disabledStatus} onEnable={vi.fn()} />);
+    rerender(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+
+    const highPerfRadio = await screen.findByRole("radio", {
+      name: /High performance/i,
+    });
+
+    // Session 2: start a new plan switch mutation (stays pending).
+    fireEvent.click(highPerfRadio);
+    expect(highPerfRadio).toHaveAttribute("aria-disabled", "true");
+
+    // Session 1's stale startKeepAwake resolves now -> must NOT overwrite session 2 state, emit toast, or clear session 2 busyAction!
+    await act(async () => {
+      resolveSession1Start({
+        status: "ok",
+        data: {
+          ...baseSnapshot,
+          keepAwake: {
+            active: true,
+            mode: "indefinite",
+            keepDisplayOn: true,
+            durationMinutes: null,
+            startedAt: "2026-12-08T12:00:00Z",
+            expiresAt: null,
+          },
+        },
+      });
+      await Promise.resolve();
+    });
+
+    expect(
+      screen.getByRole("switch", { name: "Toggle Keep Awake" }),
+    ).toHaveAttribute("aria-checked", "false");
+    expect(
+      screen.queryByText("Keep Awake enabled indefinitely."),
+    ).not.toBeInTheDocument();
+    expect(highPerfRadio).toHaveAttribute("aria-disabled", "true");
+
+    // Session 2's own switch resolves cleanly and clears busy state.
+    await act(async () => {
+      resolveSession2Switch({
+        status: "ok",
+        data: {
+          ...baseSnapshot,
+          activePlanGuid: "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
+          plans: [
+            { ...baseSnapshot.plans[0]!, isActive: false },
+            { ...baseSnapshot.plans[1]!, isActive: true },
+          ],
+        },
+      });
+      await Promise.resolve();
+    });
+
+    expect(highPerfRadio).not.toHaveAttribute("aria-disabled");
+    expect(highPerfRadio).toHaveAttribute("aria-checked", "true");
   });
 });

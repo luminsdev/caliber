@@ -137,7 +137,7 @@ export function ConfirmDialog({
               className={cn(
                 "caliber-pressable cursor-pointer rounded-lg px-3.5 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:opacity-50",
                 confirmTone === "danger"
-                  ? "bg-[var(--signal-danger)] hover:brightness-110"
+                  ? "bg-[var(--signal-danger-solid)] hover:bg-[var(--signal-danger-solid-hover)]"
                   : "bg-[var(--accent-solid)] hover:bg-[var(--accent-solid-hover)]",
               )}
             >

@@ -6,6 +6,7 @@ import { ModuleHeader } from "@/shared/ui/ModuleHeader";
 import { ModuleStateView } from "@/shared/ui/ModuleStateView";
 import {
   isModuleStatusActive,
+  resolveModuleStateAction,
   resolveModuleUiState,
 } from "@/shared/ui/moduleState";
 import {
@@ -138,6 +139,12 @@ export function ProcessesView({
     degradedReason,
   });
 
+  const stateAction = resolveModuleStateAction(status, resolvedUi, {
+    enableLabel: "Enable Processes",
+    onEnable,
+    onRetry: () => void refresh(),
+  });
+
   const handleTabChange = useCallback(
     (nextTab: ProcessesTab) => {
       setInteractionPaused(false);
@@ -218,20 +225,8 @@ export function ProcessesView({
         emptyDescription="No process or port scanning is active. Enable Processes when you need live inspection."
         degradedReason={resolvedUi.degradedReason}
         error={resolvedUi.error}
-        actionLabel={
-          resolvedUi.isDisabled
-            ? "Enable Processes"
-            : resolvedUi.state === "error"
-              ? "Retry"
-              : undefined
-        }
-        onAction={
-          resolvedUi.isDisabled
-            ? onEnable
-            : resolvedUi.state === "error"
-              ? () => void refresh()
-              : undefined
-        }
+        actionLabel={stateAction.actionLabel}
+        onAction={stateAction.onAction}
       >
         {snapshot ? (
           <div className="space-y-4">

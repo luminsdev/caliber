@@ -370,6 +370,79 @@ describe("AppShell", () => {
     expect(screen.getAllByText("action.live.after.load")).toHaveLength(1);
   });
 
+  it("preserves concurrent auditLogUpdatedEvent arrivals without duplicates during manual loadAuditEntries", async () => {
+    let emitAudit:
+      | ((event: { payload: AuditLogUpdatedEvent }) => void)
+      | undefined;
+    mockEvents.auditLogUpdatedEvent.listen.mockImplementation((cb) => {
+      emitAudit = cb;
+      return Promise.resolve(() => {});
+    });
+
+    const makeEntry = (id: string, action: string): AuditEntry => ({
+      id,
+      timestamp: `2026-12-08T12:10:0${id}Z`,
+      module: "shell",
+      action,
+      target: `target-${id}`,
+      dryRun: false,
+      outcome: "success",
+      undoHint: null,
+      errorCode: null,
+    });
+
+    const initialEntry = makeEntry("1", "action.boot");
+    const backendEntry = makeEntry("2", "action.backend.refreshed");
+    const concurrentLiveEntry = makeEntry("3", "action.live.during.refresh");
+
+    type AuditResult = { status: "ok"; data: AuditEntry[] };
+    let resolveManualRefresh!: (value: AuditResult) => void;
+
+    mockCommands.listAuditEntries
+      .mockResolvedValueOnce({ status: "ok", data: [initialEntry] })
+      .mockImplementationOnce(
+        () =>
+          new Promise<AuditResult>((resolve) => {
+            resolveManualRefresh = resolve;
+          }),
+      );
+
+    render(<AppShell />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+      expect(emitAudit).toBeDefined();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Audit Log/i }));
+    expect(screen.getByText("action.boot")).toBeInTheDocument();
+
+    // Start manual Refresh while listAuditEntries stays pending.
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(mockCommands.listAuditEntries).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("Reading local audit log...")).toBeInTheDocument();
+
+    // Live audit events arrive while manual Refresh is still in flight (including one overlapping backendEntry).
+    act(() => {
+      emitAudit?.({ payload: { entry: backendEntry } });
+      emitAudit?.({ payload: { entry: concurrentLiveEntry } });
+    });
+
+    // Manual Refresh resolves with backend snapshot missing concurrentLiveEntry -> must merge both cleanly.
+    await act(async () => {
+      resolveManualRefresh({
+        status: "ok",
+        data: [backendEntry, initialEntry],
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getAllByText("action.live.during.refresh")).toHaveLength(1);
+    expect(screen.getAllByText("action.backend.refreshed")).toHaveLength(1);
+    expect(screen.getAllByText("action.boot")).toHaveLength(1);
+  });
+
   it("routes mainNavigateEvent (including same-section deep-links) and Ctrl+1..6 through navigateTo with fresh nonce", async () => {
     let emitNavigate:
       | ((event: { payload: MainNavigateEvent }) => void)

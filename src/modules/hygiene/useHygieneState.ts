@@ -105,6 +105,7 @@ export function useHygieneState(
 
   const mountedRef = useRef(true);
   const activeRef = useRef(active);
+  const sessionSeqRef = useRef(0);
   const cacheStateRef = useRef(cacheState);
   const onCacheStateChangeRef = useRef(onCacheStateChange);
   const rawStartupRef = useRef(rawStartup);
@@ -123,11 +124,21 @@ export function useHygieneState(
   useEffect(() => {
     activeRef.current = active;
     if (!active) {
+      sessionSeqRef.current += 1;
       scanSeqRef.current += 1;
       startupSeqRef.current += 1;
       startupFetchedRef.current = false;
       startupSettledRef.current = false;
+      return;
     }
+
+    return () => {
+      sessionSeqRef.current += 1;
+      scanSeqRef.current += 1;
+      startupSeqRef.current += 1;
+      startupFetchedRef.current = false;
+      startupSettledRef.current = false;
+    };
   }, [active]);
 
   useEffect(() => {
@@ -167,6 +178,7 @@ export function useHygieneState(
 
     startupFetchedRef.current = true;
     let cancelled = false;
+    const session = sessionSeqRef.current;
     const seq = ++startupSeqRef.current;
 
     void commands.listStartupEntries().then((res) => {
@@ -174,6 +186,7 @@ export function useHygieneState(
         cancelled ||
         !mountedRef.current ||
         !activeRef.current ||
+        session !== sessionSeqRef.current ||
         seq !== startupSeqRef.current
       ) {
         return;
@@ -211,6 +224,7 @@ export function useHygieneState(
       includeProjectArtifacts: boolean,
     ) => {
       if (!activeRef.current) return;
+      const session = sessionSeqRef.current;
       const seq = ++scanSeqRef.current;
       setScanning(true);
       setActionError(null);
@@ -223,6 +237,7 @@ export function useHygieneState(
         if (
           !mountedRef.current ||
           !activeRef.current ||
+          session !== sessionSeqRef.current ||
           seq !== scanSeqRef.current
         ) {
           return;
@@ -239,6 +254,7 @@ export function useHygieneState(
         if (
           mountedRef.current &&
           activeRef.current &&
+          session === sessionSeqRef.current &&
           seq === scanSeqRef.current
         ) {
           setScanning(false);
@@ -255,6 +271,7 @@ export function useHygieneState(
       permanent: boolean,
     ): Promise<boolean> => {
       if (!activeRef.current) return false;
+      const session = sessionSeqRef.current;
       setCleaning(true);
       setActionError(null);
       setActionNotice(null);
@@ -265,7 +282,13 @@ export function useHygieneState(
           artifactPaths,
           permanent,
         );
-        if (!mountedRef.current || !activeRef.current) return false;
+        if (
+          !mountedRef.current ||
+          !activeRef.current ||
+          session !== sessionSeqRef.current
+        ) {
+          return false;
+        }
 
         if (res.status === "error") {
           setActionError(res.error);
@@ -290,7 +313,13 @@ export function useHygieneState(
           null,
           includeProjects,
         );
-        if (!mountedRef.current || !activeRef.current) return false;
+        if (
+          !mountedRef.current ||
+          !activeRef.current ||
+          session !== sessionSeqRef.current
+        ) {
+          return false;
+        }
 
         if (seq === scanSeqRef.current) {
           if (refreshed.status === "ok") {
@@ -305,7 +334,11 @@ export function useHygieneState(
         }
         return true;
       } finally {
-        if (mountedRef.current && activeRef.current) {
+        if (
+          mountedRef.current &&
+          activeRef.current &&
+          session === sessionSeqRef.current
+        ) {
           setCleaning(false);
         }
       }
@@ -316,12 +349,19 @@ export function useHygieneState(
   const updateHygieneConfig = useCallback(
     async (config: HygieneConfig): Promise<AppConfig | null> => {
       if (!activeRef.current) return null;
+      const session = sessionSeqRef.current;
       setSavingConfig(true);
       setActionError(null);
 
       try {
         const res = await commands.updateHygieneConfig(config);
-        if (!mountedRef.current || !activeRef.current) return null;
+        if (
+          !mountedRef.current ||
+          !activeRef.current ||
+          session !== sessionSeqRef.current
+        ) {
+          return null;
+        }
 
         if (res.status === "error") {
           setActionError(res.error);
@@ -330,7 +370,11 @@ export function useHygieneState(
         emitNotice("Saved project scan settings.");
         return res.data;
       } finally {
-        if (mountedRef.current && activeRef.current) {
+        if (
+          mountedRef.current &&
+          activeRef.current &&
+          session === sessionSeqRef.current
+        ) {
           setSavingConfig(false);
         }
       }
@@ -341,6 +385,7 @@ export function useHygieneState(
   const refreshStartup = useCallback(async () => {
     if (!activeRef.current) return;
     startupFetchedRef.current = true;
+    const session = sessionSeqRef.current;
     const seq = ++startupSeqRef.current;
     setActionError(null);
 
@@ -358,6 +403,7 @@ export function useHygieneState(
       if (
         !mountedRef.current ||
         !activeRef.current ||
+        session !== sessionSeqRef.current ||
         seq !== startupSeqRef.current
       ) {
         return;
@@ -376,6 +422,7 @@ export function useHygieneState(
       if (
         mountedRef.current &&
         activeRef.current &&
+        session === sessionSeqRef.current &&
         seq === startupSeqRef.current
       ) {
         setRefreshingStartup(false);
@@ -386,12 +433,19 @@ export function useHygieneState(
   const toggleStartupEntry = useCallback(
     async (entryId: string, enabled: boolean) => {
       if (!activeRef.current) return;
+      const session = sessionSeqRef.current;
       setBusyEntryId(entryId);
       setActionError(null);
 
       try {
         const res = await commands.setStartupEntryEnabled(entryId, enabled);
-        if (!mountedRef.current || !activeRef.current) return;
+        if (
+          !mountedRef.current ||
+          !activeRef.current ||
+          session !== sessionSeqRef.current
+        ) {
+          return;
+        }
 
         if (res.status === "error") {
           setActionError(res.error);
@@ -415,7 +469,11 @@ export function useHygieneState(
             : `Disabled startup entry "${res.data.name}" (backup saved for instant restore).`,
         );
       } finally {
-        if (mountedRef.current && activeRef.current) {
+        if (
+          mountedRef.current &&
+          activeRef.current &&
+          session === sessionSeqRef.current
+        ) {
           setBusyEntryId(null);
         }
       }

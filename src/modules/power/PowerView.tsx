@@ -4,6 +4,7 @@ import { ModuleHeader } from "@/shared/ui/ModuleHeader";
 import { ModuleStateView } from "@/shared/ui/ModuleStateView";
 import {
   isModuleStatusActive,
+  resolveModuleStateAction,
   resolveModuleUiState,
 } from "@/shared/ui/moduleState";
 import { ToastNotice } from "@/shared/ui/ToastNotice";
@@ -26,6 +27,12 @@ export function PowerView({ status, onEnable }: PowerViewProps) {
     hasData: power.snapshot !== null,
     loadError: power.loadError,
     degradedReason: power.snapshot?.plansError ?? undefined,
+  });
+
+  const stateAction = resolveModuleStateAction(status, resolvedUi, {
+    enableLabel: "Enable Power",
+    onEnable,
+    onRetry: () => void power.refresh(),
   });
 
   return (
@@ -51,20 +58,8 @@ export function PowerView({ status, onEnable }: PowerViewProps) {
         emptyDescription="Keep Awake and Smart Idle are inactive. Enable Power to manage sleep locks, Power Plans, and Smart Idle."
         degradedReason={resolvedUi.degradedReason}
         error={resolvedUi.error}
-        actionLabel={
-          resolvedUi.isDisabled
-            ? "Enable Power"
-            : resolvedUi.state === "error"
-              ? "Retry"
-              : undefined
-        }
-        onAction={
-          resolvedUi.isDisabled
-            ? onEnable
-            : resolvedUi.state === "error"
-              ? () => void power.refresh()
-              : undefined
-        }
+        actionLabel={stateAction.actionLabel}
+        onAction={stateAction.onAction}
       >
         {power.snapshot ? (
           <div className="space-y-7">

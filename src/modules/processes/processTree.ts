@@ -379,7 +379,7 @@ export function buildCollapsibleTreeRows(
     emitBranch(root);
   }
 
-  if (visited.size < byPid.size) {
+  if (!isSearching && visited.size < byPid.size) {
     for (const proc of sortNodes(uniqueProcs)) {
       if (!visited.has(proc.pid)) {
         emitBranch(proc);

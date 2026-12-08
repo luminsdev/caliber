@@ -569,4 +569,74 @@ describe("HygieneView", () => {
     expect(screen.getByText("Fresh Cache Target")).toBeInTheDocument();
     expect(screen.queryByText("Stale Cache Target")).not.toBeInTheDocument();
   });
+
+  it("ignores in-flight startup toggle completion from a previous session after rapid disable and re-enable", async () => {
+    type ToggleResult = {
+      status: "ok";
+      data: StartupSnapshot["entries"][number];
+    };
+    let resolveSession1Toggle!: (value: ToggleResult) => void;
+
+    mockCommands.setStartupEntryEnabled.mockImplementationOnce(
+      () =>
+        new Promise<ToggleResult>((resolve) => {
+          resolveSession1Toggle = resolve;
+        }),
+    );
+
+    const { rerender } = render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+    await waitFor(() => {
+      expect(screen.getByText("DevHelper")).toBeInTheDocument();
+    });
+
+    // Session 1: toggle startup entry (remains pending).
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Toggle startup entry DevHelper" }),
+    );
+    expect(mockCommands.setStartupEntryEnabled).toHaveBeenCalledTimes(1);
+
+    // Rapid disable -> re-enable while toggle IPC is still in flight.
+    rerender(
+      <HygieneView
+        status={disabledStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+    rerender(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("DevHelper")).toBeInTheDocument();
+    });
+
+    // Session 1 toggle resolves late with enabled=false -> must NOT mutate session 2 state or emit stale toast.
+    await act(async () => {
+      resolveSession1Toggle({
+        status: "ok",
+        data: { ...sampleStartup.entries[0]!, enabled: false },
+      });
+      await Promise.resolve();
+    });
+
+    expect(
+      screen.getByRole("switch", { name: "Toggle startup entry DevHelper" }),
+    ).toHaveAttribute("aria-checked", "true");
+    expect(
+      screen.queryByText(/Disabled startup entry "DevHelper"/),
+    ).not.toBeInTheDocument();
+  });
 });

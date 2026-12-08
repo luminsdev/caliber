@@ -887,4 +887,116 @@ describe("ProcessesView", () => {
     expect(screen.getByText("worker-399.exe")).toBeInTheDocument();
     expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
   });
+
+  it("wires Retry Enable to onEnable on lifecycle error and resets refresh counters across rapid disable and re-enable", async () => {
+    const onEnable = vi.fn();
+    const { unmount } = render(
+      <ProcessesView
+        status={{
+          id: "processes",
+          name: "Processes",
+          enabled: false,
+          health: {
+            state: "error",
+            code: "module_stop_failed",
+            message: "Process monitor failed to stop cleanly",
+          },
+        }}
+        onEnable={onEnable}
+      />,
+    );
+
+    expect(
+      screen.queryByRole("button", { name: "Retry" }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry Enable" }));
+    expect(onEnable).toHaveBeenCalledTimes(1);
+    expect(mockCommands.getProcessesSnapshot).not.toHaveBeenCalled();
+    unmount();
+
+    // Now test rapid disable -> re-enable while manual Refresh is in flight.
+    type SnapshotResult = { status: "ok"; data: ProcessesSnapshot };
+    let resolveSession1Refresh!: (value: SnapshotResult) => void;
+    let resolveSession2Refresh!: (value: SnapshotResult) => void;
+
+    const session1Stale: ProcessesSnapshot = {
+      ...sampleSnapshot,
+      ports: [
+        {
+          ...sampleSnapshot.ports[0]!,
+          localPort: 7777,
+          processName: "stale-session1.exe",
+        },
+      ],
+    };
+    const session2Fresh: ProcessesSnapshot = {
+      ...sampleSnapshot,
+      ports: [
+        {
+          ...sampleSnapshot.ports[0]!,
+          localPort: 4444,
+          processName: "fresh-session2.exe",
+        },
+      ],
+    };
+
+    mockCommands.getProcessesSnapshot
+      .mockResolvedValueOnce({ status: "ok", data: sampleSnapshot })
+      .mockImplementationOnce(
+        () =>
+          new Promise<SnapshotResult>((resolve) => {
+            resolveSession1Refresh = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ status: "ok", data: sampleSnapshot })
+      .mockImplementationOnce(
+        () =>
+          new Promise<SnapshotResult>((resolve) => {
+            resolveSession2Refresh = resolve;
+          }),
+      );
+
+    const { rerender } = render(
+      <ProcessesView status={runningStatus} onEnable={vi.fn()} />,
+    );
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    // Session 1: click manual Refresh (remains pending).
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
+
+    // Rapid disable -> re-enable resets manualRefreshCountRef & inFlightCountRef.
+    rerender(<ProcessesView status={disabledStatus} onEnable={vi.fn()} />);
+    rerender(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    // Session 2: manual Refresh must NOT be blocked by session 1's leaked counter.
+    const refreshBtn = screen.getByRole("button", { name: "Refresh" });
+    expect(refreshBtn).not.toBeDisabled();
+    fireEvent.click(refreshBtn);
+    expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(4);
+    expect(refreshBtn).toBeDisabled();
+
+    // Session 1's stale manual Refresh resolves late -> must NOT clobber snapshot or clear session 2's refreshing state.
+    await act(async () => {
+      resolveSession1Refresh({ status: "ok", data: session1Stale });
+      await Promise.resolve();
+    });
+    expect(screen.queryByText(":7777")).not.toBeInTheDocument();
+    expect(refreshBtn).toBeDisabled();
+
+    // Session 2's manual Refresh resolves cleanly.
+    await act(async () => {
+      resolveSession2Refresh({ status: "ok", data: session2Fresh });
+      await Promise.resolve();
+    });
+    expect(screen.getByText(":4444")).toBeInTheDocument();
+    expect(refreshBtn).not.toBeDisabled();
+  });
 });

@@ -70,6 +70,7 @@ export function useProcessesState(
   );
 
   const activeRef = useRef(active);
+  const sessionSeqRef = useRef(0);
   const requestSeqRef = useRef(0);
   const inFlightCountRef = useRef(0);
   const manualRefreshCountRef = useRef(0);
@@ -93,6 +94,20 @@ export function useProcessesState(
 
   useEffect(() => {
     activeRef.current = active;
+    if (!active) {
+      sessionSeqRef.current += 1;
+      requestSeqRef.current += 1;
+      inFlightCountRef.current = 0;
+      manualRefreshCountRef.current = 0;
+      return;
+    }
+
+    return () => {
+      sessionSeqRef.current += 1;
+      requestSeqRef.current += 1;
+      inFlightCountRef.current = 0;
+      manualRefreshCountRef.current = 0;
+    };
   }, [active]);
 
   const emitNotice = useCallback((message: string) => {
@@ -109,6 +124,7 @@ export function useProcessesState(
       if (!activeRef.current) return;
       if (!force && inFlightCountRef.current > 0) return;
 
+      const session = sessionSeqRef.current;
       const seq = ++requestSeqRef.current;
       inFlightCountRef.current += 1;
       if (trackManualRefresh) {
@@ -118,7 +134,13 @@ export function useProcessesState(
 
       try {
         const result = await commands.getProcessesSnapshot();
-        if (!activeRef.current || seq !== requestSeqRef.current) return;
+        if (
+          !activeRef.current ||
+          session !== sessionSeqRef.current ||
+          seq !== requestSeqRef.current
+        ) {
+          return;
+        }
 
         if (result.status === "ok") {
           setRawSnapshot(result.data);
@@ -131,14 +153,16 @@ export function useProcessesState(
         }
         setSettled(true);
       } finally {
-        inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
-        if (trackManualRefresh) {
-          manualRefreshCountRef.current = Math.max(
-            0,
-            manualRefreshCountRef.current - 1,
-          );
-          if (activeRef.current) {
-            setRefreshing(manualRefreshCountRef.current > 0);
+        if (session === sessionSeqRef.current) {
+          inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+          if (trackManualRefresh) {
+            manualRefreshCountRef.current = Math.max(
+              0,
+              manualRefreshCountRef.current - 1,
+            );
+            if (activeRef.current) {
+              setRefreshing(manualRefreshCountRef.current > 0);
+            }
           }
         }
       }
@@ -186,13 +210,20 @@ export function useProcessesState(
     if (!active) return;
 
     let cancelled = false;
+    const session = sessionSeqRef.current;
     const seq = ++requestSeqRef.current;
     inFlightCountRef.current += 1;
 
     void commands
       .getProcessesSnapshot()
       .then((result) => {
-        if (cancelled || seq !== requestSeqRef.current) return;
+        if (
+          cancelled ||
+          session !== sessionSeqRef.current ||
+          seq !== requestSeqRef.current
+        ) {
+          return;
+        }
         if (result.status === "ok") {
           setRawSnapshot(result.data);
           setRawLoadError(null);
@@ -203,7 +234,9 @@ export function useProcessesState(
         setSettled(true);
       })
       .finally(() => {
-        inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+        if (session === sessionSeqRef.current) {
+          inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+        }
       });
 
     return () => {
@@ -237,15 +270,20 @@ export function useProcessesState(
 
     let cancelled = false;
     let timerId: number | null = null;
+    const session = sessionSeqRef.current;
 
     const tick = async () => {
-      if (cancelled) return;
+      if (cancelled || session !== sessionSeqRef.current) return;
       if (inFlightCountRef.current === 0) {
         const seq = ++requestSeqRef.current;
         inFlightCountRef.current += 1;
         try {
           const result = await commands.getProcessesSnapshot();
-          if (!cancelled && seq === requestSeqRef.current) {
+          if (
+            !cancelled &&
+            session === sessionSeqRef.current &&
+            seq === requestSeqRef.current
+          ) {
             if (result.status === "ok") {
               setRawSnapshot(result.data);
               setRawLoadError(null);
@@ -255,10 +293,15 @@ export function useProcessesState(
             }
           }
         } finally {
-          inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
+          if (session === sessionSeqRef.current) {
+            inFlightCountRef.current = Math.max(
+              0,
+              inFlightCountRef.current - 1,
+            );
+          }
         }
       }
-      if (!cancelled) {
+      if (!cancelled && session === sessionSeqRef.current) {
         timerId = window.setTimeout(() => {
           void tick();
         }, refreshSpeedMs);
@@ -298,6 +341,7 @@ export function useProcessesState(
       expectedCreationTime: string | null,
     ): Promise<boolean> => {
       if (!activeRef.current) return false;
+      const session = sessionSeqRef.current;
       setBusyAction(`terminate:${pid}`);
       setActionError(null);
 
@@ -307,7 +351,9 @@ export function useProcessesState(
           expectedName,
           expectedCreationTime,
         );
-        if (!activeRef.current) return false;
+        if (!activeRef.current || session !== sessionSeqRef.current) {
+          return false;
+        }
 
         if (res.status === "error") {
           setActionError(res.error);
@@ -318,9 +364,12 @@ export function useProcessesState(
           `Terminated ${res.data.processName} (PID ${res.data.pid}).`,
         );
         await fetchSnapshot({ isInitial: false, force: true });
+        if (!activeRef.current || session !== sessionSeqRef.current) {
+          return false;
+        }
         return true;
       } finally {
-        if (activeRef.current) {
+        if (activeRef.current && session === sessionSeqRef.current) {
           setBusyAction(null);
         }
       }
@@ -336,6 +385,7 @@ export function useProcessesState(
       priority: ProcessPriority,
     ): Promise<boolean> => {
       if (!activeRef.current) return false;
+      const session = sessionSeqRef.current;
       setBusyAction(`priority:${pid}`);
       setActionError(null);
 
@@ -346,7 +396,9 @@ export function useProcessesState(
           expectedCreationTime,
           priority,
         );
-        if (!activeRef.current) return false;
+        if (!activeRef.current || session !== sessionSeqRef.current) {
+          return false;
+        }
 
         if (res.status === "error") {
           setActionError(res.error);
@@ -369,7 +421,7 @@ export function useProcessesState(
         emitNotice(`Updated priority for ${expectedName} (PID ${pid}).`);
         return true;
       } finally {
-        if (activeRef.current) {
+        if (activeRef.current && session === sessionSeqRef.current) {
           setBusyAction(null);
         }
       }
@@ -379,17 +431,18 @@ export function useProcessesState(
 
   const revealProcessFolder = useCallback(async (pid: number) => {
     if (!activeRef.current) return;
+    const session = sessionSeqRef.current;
     setBusyAction(`reveal:${pid}`);
     setActionError(null);
 
     try {
       const res = await commands.revealProcessFolder(pid);
-      if (!activeRef.current) return;
+      if (!activeRef.current || session !== sessionSeqRef.current) return;
       if (res.status === "error") {
         setActionError(res.error);
       }
     } finally {
-      if (activeRef.current) {
+      if (activeRef.current && session === sessionSeqRef.current) {
         setBusyAction(null);
       }
     }

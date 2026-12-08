@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { ModuleStatus } from "@/shared/ipc";
-import { resolveModuleHealthBadge, resolveModuleUiState } from "./moduleState";
+import {
+  resolveModuleHealthBadge,
+  resolveModuleStateAction,
+  resolveModuleUiState,
+} from "./moduleState";
 
 describe("resolveModuleUiState", () => {
   it("prioritizes health error over !enabled so failed stop() is never masked as Disabled", () => {
@@ -75,5 +79,87 @@ describe("resolveModuleUiState", () => {
       state: "degraded",
       degradedReason: "HWiNFO offline",
     });
+  });
+
+  it("gates Retry strictly on active errors and routes lifecycle health errors to Retry Enable", () => {
+    const onEnable = vi.fn();
+    const onRetry = vi.fn();
+
+    const activeErrorStatus: ModuleStatus = {
+      id: "power",
+      name: "Power",
+      enabled: true,
+      health: { state: "running" },
+    };
+    const activeErrorUi = resolveModuleUiState(activeErrorStatus, {
+      loadError: {
+        code: "power_api_failed",
+        category: "unavailable",
+        message: "API unavailable",
+        detail: null,
+        recoverable: true,
+      },
+    });
+    expect(
+      resolveModuleStateAction(activeErrorStatus, activeErrorUi, {
+        enableLabel: "Enable Power",
+        onEnable,
+        onRetry,
+      }),
+    ).toEqual({ actionLabel: "Retry", onAction: onRetry });
+
+    const startFailedStatus: ModuleStatus = {
+      id: "power",
+      name: "Power",
+      enabled: true,
+      health: {
+        state: "error",
+        code: "module_start_failed",
+        message: "Failed to start Power",
+      },
+    };
+    expect(
+      resolveModuleStateAction(
+        startFailedStatus,
+        resolveModuleUiState(startFailedStatus),
+        { enableLabel: "Enable Power", onEnable, onRetry },
+      ),
+    ).toEqual({ actionLabel: "Retry Enable", onAction: onEnable });
+
+    const stopFailedStatus: ModuleStatus = {
+      id: "monitor",
+      name: "Monitor",
+      enabled: false,
+      health: {
+        state: "error",
+        code: "module_stop_failed",
+        message: "Failed to stop Monitor",
+      },
+    };
+    expect(
+      resolveModuleStateAction(
+        stopFailedStatus,
+        resolveModuleUiState(stopFailedStatus),
+        { enableLabel: "Enable Monitor", onEnable },
+      ),
+    ).toEqual({ actionLabel: "Retry Enable", onAction: onEnable });
+
+    const unknownActiveFlagError: ModuleStatus = {
+      id: "processes",
+      name: "Processes",
+      enabled: true,
+      health: {
+        state: "error",
+        code: "internal",
+        message: "Unexpected runtime crash",
+      },
+    };
+    expect(
+      resolveModuleStateAction(
+        unknownActiveFlagError,
+        resolveModuleUiState(unknownActiveFlagError),
+        { enableLabel: "Enable Processes", onEnable, onRetry },
+      ),
+    ).toEqual({});
   });
 });

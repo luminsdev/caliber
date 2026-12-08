@@ -29,9 +29,8 @@ export function PowerPlansSection({
   const focusableIndex = activeIndex >= 0 ? activeIndex : 0;
 
   const activatePlan = (plan: PowerPlan) => {
-    if (!isBusy && !plan.isActive) {
-      onSwitchPlan(plan.guid);
-    }
+    if (isBusy || plan.isActive) return;
+    onSwitchPlan(plan.guid);
   };
 
   const handleRadioKeyDown = (
@@ -53,6 +52,7 @@ export function PowerPlansSection({
 
     if (nextIndex === null) return;
     event.preventDefault();
+    if (isBusy) return;
 
     const nextPlan = plans[nextIndex];
     if (!nextPlan) return;
@@ -137,13 +137,13 @@ export function PowerPlansSection({
                 type="button"
                 role="radio"
                 aria-checked={plan.isActive}
+                aria-disabled={isBusy || undefined}
                 tabIndex={index === focusableIndex ? 0 : -1}
                 title={`Windows Power Plan GUID: ${plan.guid}`}
-                disabled={isBusy}
                 onClick={() => activatePlan(plan)}
                 onKeyDown={(event) => handleRadioKeyDown(event, index)}
                 className={cn(
-                  "flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-60",
+                  "flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-100 aria-disabled:cursor-not-allowed aria-disabled:opacity-60",
                   plan.isActive
                     ? "cursor-default bg-[var(--surface-hover)]/45"
                     : "cursor-pointer hover:bg-[var(--surface-hover)]/65",

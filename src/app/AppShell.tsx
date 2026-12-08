@@ -314,6 +314,10 @@ export function AppShell() {
   const railCollapsed = userRailCollapsed ?? isCompactViewport;
 
   const mainRef = useRef<HTMLElement | null>(null);
+  const mountedRef = useRef(true);
+  const auditLoadSeqRef = useRef(0);
+  const auditInFlightRef = useRef(false);
+  const pendingAuditEventsRef = useRef<AuditEntry[]>([]);
   const systemScheme = useThemeSync(bootstrap?.config.theme);
   const windowControls = useWindowControls();
 
@@ -397,46 +401,83 @@ export function AppShell() {
   };
 
   const loadAuditEntries = async () => {
+    const seq = ++auditLoadSeqRef.current;
+    if (!auditInFlightRef.current) {
+      pendingAuditEventsRef.current = [];
+    }
+    auditInFlightRef.current = true;
     setLoadingAudit(true);
     setAuditError(null);
-    const result = await commands.listAuditEntries(AUDIT_ENTRY_LIMIT);
-    if (result.status === "ok") {
-      setAuditEntries(mergeAuditEntries(result.data, []));
-    } else {
-      setAuditError(result.error);
+    try {
+      const result = await commands.listAuditEntries(AUDIT_ENTRY_LIMIT);
+      if (!mountedRef.current || seq !== auditLoadSeqRef.current) return;
+      if (result.status === "ok") {
+        const arrivals = pendingAuditEventsRef.current;
+        setAuditEntries(mergeAuditEntries(arrivals, result.data));
+        setAuditError(null);
+      } else {
+        setAuditError(result.error);
+      }
+    } finally {
+      if (mountedRef.current && seq === auditLoadSeqRef.current) {
+        pendingAuditEventsRef.current = [];
+        auditInFlightRef.current = false;
+        setLoadingAudit(false);
+      }
     }
-    setLoadingAudit(false);
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     let cancelled = false;
+    const auditSeq = ++auditLoadSeqRef.current;
+    if (!auditInFlightRef.current) {
+      pendingAuditEventsRef.current = [];
+    }
+    auditInFlightRef.current = true;
 
     const hydrate = async () => {
-      const [bootResult, auditResult] = await Promise.all([
-        commands.getAppBootstrap(),
-        commands.listAuditEntries(AUDIT_ENTRY_LIMIT),
-      ]);
-      if (cancelled) return;
+      try {
+        const [bootResult, auditResult] = await Promise.all([
+          commands.getAppBootstrap(),
+          commands.listAuditEntries(AUDIT_ENTRY_LIMIT),
+        ]);
+        if (cancelled) return;
 
-      if (bootResult.status === "ok") {
-        setBootstrap(bootResult.data);
-        setBootError(null);
-      } else {
-        setBootError(bootResult.error);
-      }
-      setLoadingBoot(false);
+        if (bootResult.status === "ok") {
+          setBootstrap(bootResult.data);
+          setBootError(null);
+        } else {
+          setBootError(bootResult.error);
+        }
+        setLoadingBoot(false);
 
-      if (auditResult.status === "ok") {
-        setAuditEntries((prev) => mergeAuditEntries(prev, auditResult.data));
-        setAuditError(null);
-      } else {
-        setAuditError(auditResult.error);
+        if (auditSeq !== auditLoadSeqRef.current) return;
+
+        if (auditResult.status === "ok") {
+          const arrivals = pendingAuditEventsRef.current;
+          setAuditEntries(mergeAuditEntries(arrivals, auditResult.data));
+          setAuditError(null);
+        } else {
+          setAuditError(auditResult.error);
+        }
+      } finally {
+        if (!cancelled && auditSeq === auditLoadSeqRef.current) {
+          pendingAuditEventsRef.current = [];
+          auditInFlightRef.current = false;
+        }
       }
     };
 
     void hydrate();
     return () => {
       cancelled = true;
+      mountedRef.current = false;
+      if (auditSeq === auditLoadSeqRef.current) {
+        auditLoadSeqRef.current += 1;
+        pendingAuditEventsRef.current = [];
+        auditInFlightRef.current = false;
+      }
     };
   }, []);
 
@@ -490,6 +531,12 @@ export function AppShell() {
   });
 
   useTauriEvent(events.auditLogUpdatedEvent, (payload) => {
+    if (auditInFlightRef.current) {
+      pendingAuditEventsRef.current = mergeAuditEntries(
+        [payload.entry],
+        pendingAuditEventsRef.current,
+      );
+    }
     setAuditEntries((prev) => mergeAuditEntries([payload.entry], prev));
   });
 

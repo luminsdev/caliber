@@ -76,6 +76,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
 
   const mountedRef = useRef(true);
   const enabledRef = useRef(enabled);
+  const sessionSeqRef = useRef(0);
   const snapshotRef = useRef(snapshot);
   const requestSeqRef = useRef(0);
 
@@ -89,8 +90,15 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
   useEffect(() => {
     enabledRef.current = enabled;
     if (!enabled) {
+      sessionSeqRef.current += 1;
       requestSeqRef.current += 1;
+      return;
     }
+
+    return () => {
+      sessionSeqRef.current += 1;
+      requestSeqRef.current += 1;
+    };
   }, [enabled]);
 
   useEffect(() => {
@@ -104,6 +112,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
 
   const refresh = useCallback(async () => {
     if (!enabledRef.current) return;
+    const session = sessionSeqRef.current;
     const seq = ++requestSeqRef.current;
     const isInitialLoad = snapshotRef.current === null;
     if (isInitialLoad) {
@@ -118,6 +127,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
       if (
         !mountedRef.current ||
         !enabledRef.current ||
+        session !== sessionSeqRef.current ||
         seq !== requestSeqRef.current
       ) {
         return;
@@ -135,6 +145,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
       if (
         mountedRef.current &&
         enabledRef.current &&
+        session === sessionSeqRef.current &&
         seq === requestSeqRef.current
       ) {
         setLoading(false);
@@ -148,6 +159,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
     }
 
     let cancelled = false;
+    const session = sessionSeqRef.current;
     const seq = ++requestSeqRef.current;
 
     const hydrate = async () => {
@@ -156,6 +168,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
         cancelled ||
         !mountedRef.current ||
         !enabledRef.current ||
+        session !== sessionSeqRef.current ||
         seq !== requestSeqRef.current
       ) {
         return;
@@ -215,12 +228,19 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
       buildNotice?: (data: PowerSnapshot) => string | null,
     ): Promise<boolean> => {
       if (!enabledRef.current) return false;
+      const session = sessionSeqRef.current;
       setBusyAction(key);
       setActionError(null);
 
       try {
         const result = await op();
-        if (!mountedRef.current || !enabledRef.current) return false;
+        if (
+          !mountedRef.current ||
+          !enabledRef.current ||
+          session !== sessionSeqRef.current
+        ) {
+          return false;
+        }
         if (result.status === "ok") {
           requestSeqRef.current += 1;
           setSnapshot(result.data);
@@ -236,7 +256,11 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
         setActionError(result.error);
         return false;
       } finally {
-        if (mountedRef.current && enabledRef.current) {
+        if (
+          mountedRef.current &&
+          enabledRef.current &&
+          session === sessionSeqRef.current
+        ) {
           setBusyAction(null);
         }
       }
@@ -305,18 +329,29 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
 
   const runSmartIdleDryRun = useCallback(async () => {
     if (!enabledRef.current) return;
+    const session = sessionSeqRef.current;
     setBusyAction("smart_idle_dry_run");
     setActionError(null);
     try {
       const result = await commands.runSmartIdleDryRun();
-      if (!mountedRef.current || !enabledRef.current) return;
+      if (
+        !mountedRef.current ||
+        !enabledRef.current ||
+        session !== sessionSeqRef.current
+      ) {
+        return;
+      }
       if (result.status === "ok") {
         setDryRunResult(result.data);
       } else {
         setActionError(result.error);
       }
     } finally {
-      if (mountedRef.current && enabledRef.current) {
+      if (
+        mountedRef.current &&
+        enabledRef.current &&
+        session === sessionSeqRef.current
+      ) {
         setBusyAction(null);
       }
     }

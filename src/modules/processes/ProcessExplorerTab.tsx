@@ -158,8 +158,10 @@ const ProcessRow = memo(function ProcessRow({
     >
       <td className="max-w-[340px] px-3.5 py-1.5">
         <div
-          style={depth > 0 ? { paddingLeft: `${depth * 16}px` } : undefined}
-          className="flex h-[40px] min-w-0 items-center gap-1.5 overflow-hidden"
+          style={
+            depth > 0 ? { paddingLeft: `${depth * 16 + 4}px` } : undefined
+          }
+          className="-mx-1 flex h-[40px] min-w-0 items-center gap-1.5 overflow-hidden px-1"
         >
           {viewMode === "tree" ? (
             hasChildren ? (
@@ -286,7 +288,7 @@ const ProcessRow = memo(function ProcessRow({
         </div>
       </td>
       <td className="whitespace-nowrap px-3 py-1.5">
-        <div className="flex h-[40px] flex-col justify-center overflow-hidden">
+        <div className="-mx-1 flex h-[40px] flex-col justify-center overflow-hidden px-1">
           <select
             aria-label={`CPU priority for ${proc.name} PID ${proc.pid}`}
             disabled={readOnly || isBusy}
@@ -311,7 +313,7 @@ const ProcessRow = memo(function ProcessRow({
         </div>
       </td>
       <td className="whitespace-nowrap px-3.5 py-1.5 text-right">
-        <div className="flex h-[40px] items-center justify-end gap-1.5 overflow-hidden">
+        <div className="-mx-1 flex h-[40px] items-center justify-end gap-1.5 overflow-hidden px-1">
           <button
             type="button"
             disabled={!proc.exePath || isBusy}
