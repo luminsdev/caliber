@@ -1,6 +1,10 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
+
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_specta::Event;
 
 use crate::core::error::{AppError, ErrorCode};
@@ -14,6 +18,19 @@ const VALID_MAIN_SECTIONS: [&str; 6] = [
     "audit",
     "settings",
 ];
+
+const PALETTE_BLUR_DEBOUNCE_MS: u64 = 200;
+
+/// Serializes lazy creation of the `"mini"` WebviewWindow so concurrent clicks
+/// never collide with `WebviewLabelAlreadyExists`. Never lock this on the Windows
+/// main UI thread or inside `WindowEvent::CloseRequested`.
+static MINI_WINDOW_LOCK: Mutex<()> = Mutex::new(());
+
+static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
+
+/// Monotonic timestamp (ms + 1; `0` means no active blur-hide) recorded when a
+/// visible Command Palette loses focus and hides itself.
+static LAST_PALETTE_BLUR_MS: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -31,6 +48,68 @@ impl WindowLabel {
             Self::Palette => "palette",
         }
     }
+}
+
+fn monotonic_stamp_ms() -> u64 {
+    let epoch = MONOTONIC_EPOCH.get_or_init(Instant::now);
+    let elapsed_ms = u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX - 1);
+    // Reserve 0 for "none" so the first 200ms after boot never suppress Alt+Space.
+    elapsed_ms.saturating_add(1)
+}
+
+fn is_within_palette_blur_debounce(last_blur_stamp: u64, now_stamp: u64) -> bool {
+    last_blur_stamp != 0 && now_stamp.saturating_sub(last_blur_stamp) < PALETTE_BLUR_DEBOUNCE_MS
+}
+
+fn attach_hide_on_close(window: &WebviewWindow) {
+    let window_clone = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = window_clone.hide();
+        }
+    });
+}
+
+fn ensure_mini_window(app: &AppHandle) -> Result<WebviewWindow, AppError> {
+    if let Some(existing) = app.get_webview_window(WindowLabel::Mini.as_str()) {
+        return Ok(existing);
+    }
+
+    let _guard = MINI_WINDOW_LOCK.lock().unwrap_or_else(|poisoned| {
+        tracing::error!("MINI_WINDOW_LOCK poisoned; recovering");
+        poisoned.into_inner()
+    });
+
+    if let Some(existing) = app.get_webview_window(WindowLabel::Mini.as_str()) {
+        return Ok(existing);
+    }
+
+    let mini_window = WebviewWindowBuilder::new(
+        app,
+        WindowLabel::Mini.as_str(),
+        WebviewUrl::App("index.html?window=mini".into()),
+    )
+    .title("Caliber Mini")
+    .inner_size(560.0, 64.0)
+    .min_inner_size(420.0, 56.0)
+    .max_inner_size(820.0, 140.0)
+    .resizable(true)
+    .position(24.0, 24.0)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .build()
+    .map_err(|err| {
+        AppError::internal(ErrorCode::Internal, "Failed to create Mini Mode window")
+            .with_detail(err.to_string())
+    })?;
+
+    attach_hide_on_close(&mini_window);
+    Ok(mini_window)
 }
 
 pub fn show_and_focus_main(app: &AppHandle) {
@@ -58,20 +137,78 @@ pub fn navigate_main_view(
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty());
 
-    show_and_focus_main(app);
-    let _ = MainNavigateEvent {
+    let main_window = app
+        .get_webview_window(WindowLabel::Main.as_str())
+        .ok_or_else(|| {
+            AppError::unavailable("Window 'main' is not available")
+                .with_detail(format!("code={:?}", ErrorCode::Unavailable))
+        })?;
+
+    let _ = main_window.unminimize();
+    main_window.show().map_err(|err| {
+        AppError::internal(ErrorCode::Internal, "Failed to show main window")
+            .with_detail(err.to_string())
+    })?;
+    let _ = main_window.set_focus();
+
+    MainNavigateEvent {
         section: normalized,
         query: trimmed_query,
     }
-    .emit(app);
+    .emit_to(app, WindowLabel::Main.as_str())
+    .map_err(|err| {
+        AppError::internal(ErrorCode::Internal, "Failed to emit main navigation event")
+            .with_detail(err.to_string())
+    })
+}
+
+pub fn hide_window(app: &AppHandle, label: WindowLabel) -> Result<(), AppError> {
+    if label == WindowLabel::Palette {
+        LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
+    }
+
+    let Some(window) = app.get_webview_window(label.as_str()) else {
+        if label == WindowLabel::Mini {
+            return Ok(());
+        }
+        return Err(
+            AppError::unavailable(format!("Window '{}' is not available", label.as_str()))
+                .with_detail(format!("code={:?}", ErrorCode::Unavailable)),
+        );
+    };
+
+    window.hide().map_err(|err| {
+        AppError::internal(ErrorCode::Internal, "Failed to hide window")
+            .with_detail(err.to_string())
+    })?;
+
+    if label == WindowLabel::Palette {
+        LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
+    }
+
     Ok(())
 }
 
 pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppError> {
-    let window = app.get_webview_window(label.as_str()).ok_or_else(|| {
-        AppError::unavailable(format!("Window '{}' is not available", label.as_str()))
-            .with_detail(format!("code={:?}", ErrorCode::Unavailable))
-    })?;
+    let window = match label {
+        WindowLabel::Mini => ensure_mini_window(app)?,
+        WindowLabel::Main | WindowLabel::Palette => {
+            app.get_webview_window(label.as_str()).ok_or_else(|| {
+                AppError::unavailable(format!("Window '{}' is not available", label.as_str()))
+                    .with_detail(format!("code={:?}", ErrorCode::Unavailable))
+            })?
+        }
+    };
+
+    if label == WindowLabel::Main && window.is_minimized().unwrap_or(false) {
+        let _ = window.unminimize();
+        window.show().map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Failed to show window")
+                .with_detail(err.to_string())
+        })?;
+        let _ = window.set_focus();
+        return Ok(true);
+    }
 
     let is_visible = window.is_visible().map_err(|err| {
         AppError::internal(ErrorCode::Internal, "Failed to query window visibility")
@@ -83,9 +220,18 @@ pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppErr
             AppError::internal(ErrorCode::Internal, "Failed to hide window")
                 .with_detail(err.to_string())
         })?;
+        if label == WindowLabel::Palette {
+            LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
+        }
         Ok(false)
     } else {
         if label == WindowLabel::Palette {
+            let last_blur = LAST_PALETTE_BLUR_MS.load(Ordering::Acquire);
+            if is_within_palette_blur_debounce(last_blur, monotonic_stamp_ms()) {
+                LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
+                return Ok(false);
+            }
+            LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
             let _ = window.center();
         }
         let _ = window.unminimize();
@@ -102,7 +248,8 @@ pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppErr
                     .rem_euclid(i64::from(u32::MAX)),
             )
             .unwrap_or(0);
-            let _ = PaletteOpenedEvent { opened_at_ms: ms }.emit(app);
+            let _ =
+                PaletteOpenedEvent { opened_at_ms: ms }.emit_to(app, WindowLabel::Palette.as_str());
         }
         Ok(true)
     }
@@ -110,21 +257,59 @@ pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppErr
 
 pub fn attach_window_handlers(app: &AppHandle) {
     if let Some(main_window) = app.get_webview_window(WindowLabel::Main.as_str()) {
-        let main_clone = main_window.clone();
-        main_window.on_window_event(move |event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = main_clone.hide();
-            }
-        });
+        attach_hide_on_close(&main_window);
+    }
+
+    if let Some(mini_window) = app.get_webview_window(WindowLabel::Mini.as_str()) {
+        attach_hide_on_close(&mini_window);
     }
 
     if let Some(palette_window) = app.get_webview_window(WindowLabel::Palette.as_str()) {
         let palette_clone = palette_window.clone();
-        palette_window.on_window_event(move |event| {
-            if let WindowEvent::Focused(false) = event {
+        palette_window.on_window_event(move |event| match event {
+            WindowEvent::CloseRequested { api, .. } => {
+                api.prevent_close();
                 let _ = palette_clone.hide();
+                LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
             }
+            WindowEvent::Focused(false) => {
+                if palette_clone.is_visible().unwrap_or(false) {
+                    LAST_PALETTE_BLUR_MS.store(monotonic_stamp_ms(), Ordering::Release);
+                    let _ = palette_clone.hide();
+                }
+            }
+            _ => {}
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn palette_blur_debounce_ignores_unset_zero_sentinel_even_at_boot() {
+        assert!(!is_within_palette_blur_debounce(0, 1));
+        assert!(!is_within_palette_blur_debounce(0, 50));
+        assert!(!is_within_palette_blur_debounce(0, 199));
+        assert!(!is_within_palette_blur_debounce(0, 5_000));
+    }
+
+    #[test]
+    fn palette_blur_debounce_suppresses_within_window_and_allows_after_threshold() {
+        assert!(is_within_palette_blur_debounce(1, 1));
+        assert!(is_within_palette_blur_debounce(1, 100));
+        assert!(is_within_palette_blur_debounce(1, 200));
+        assert!(!is_within_palette_blur_debounce(1, 201));
+        assert!(!is_within_palette_blur_debounce(1_000, 1_200));
+        assert!(is_within_palette_blur_debounce(1_000, 1_199));
+    }
+
+    #[test]
+    fn monotonic_stamp_is_always_nonzero_and_monotonic() {
+        let first = monotonic_stamp_ms();
+        let second = monotonic_stamp_ms();
+        assert!(first >= 1);
+        assert!(second >= first);
     }
 }

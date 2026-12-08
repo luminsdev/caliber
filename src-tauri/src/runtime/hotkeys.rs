@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::AppHandle;
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
+use tauri_plugin_global_shortcut::{GlobalShortcut, GlobalShortcutExt, Modifiers, Shortcut};
 
 use crate::core::error::{AppError, ErrorCode};
 
@@ -11,6 +11,39 @@ pub enum HotkeyStatus {
     Registered { shortcut: String },
     Conflict { shortcut: String, reason: String },
     Disabled,
+}
+
+#[derive(Debug, Clone)]
+pub struct HotkeyUpdateError {
+    pub error: AppError,
+    /// Present when an update failure changed the live OS registration state
+    /// (for example, when rolling back to the previous shortcut also failed).
+    pub updated_status: Option<HotkeyStatus>,
+}
+
+fn format_canonical_shortcut(shortcut: Shortcut) -> String {
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
+    if shortcut.mods.contains(Modifiers::CONTROL) {
+        parts.push("Ctrl");
+    }
+    if shortcut.mods.contains(Modifiers::ALT) {
+        parts.push("Alt");
+    }
+    if shortcut.mods.contains(Modifiers::SHIFT) {
+        parts.push("Shift");
+    }
+    if shortcut.mods.contains(Modifiers::SUPER) {
+        parts.push("Super");
+    }
+
+    let key_raw = shortcut.key.to_string();
+    let key_display = key_raw
+        .strip_prefix("Key")
+        .filter(|rest| rest.len() == 1)
+        .or_else(|| key_raw.strip_prefix("Digit").filter(|rest| rest.len() == 1))
+        .unwrap_or(&key_raw);
+    parts.push(key_display);
+    parts.join("+")
 }
 
 /// Validates and parses a user-supplied global shortcut string (e.g. `"Alt+Space"`, `"Ctrl+Alt+K"`).
@@ -38,7 +71,7 @@ pub fn parse_and_validate_shortcut(input: &str) -> Result<Option<(String, Shortc
         .with_detail(format!("input={trimmed}")));
     }
 
-    Ok(Some((trimmed.to_string(), parsed)))
+    Ok(Some((format_canonical_shortcut(parsed), parsed)))
 }
 
 /// Registers the configured global Command Palette shortcut on app startup.
@@ -79,30 +112,88 @@ pub fn register_initial_hotkey(app: &AppHandle, configured: &str) -> HotkeyStatu
     }
 }
 
+trait ShortcutBackend {
+    fn is_registered(&self, shortcut: Shortcut) -> bool;
+    fn register(&self, shortcut: Shortcut) -> Result<(), String>;
+    fn unregister(&self, shortcut: Shortcut) -> Result<(), String>;
+}
+
+struct TauriShortcutBackend<'a>(&'a GlobalShortcut<tauri::Wry>);
+
+impl ShortcutBackend for TauriShortcutBackend<'_> {
+    fn is_registered(&self, shortcut: Shortcut) -> bool {
+        self.0.is_registered(shortcut)
+    }
+
+    fn register(&self, shortcut: Shortcut) -> Result<(), String> {
+        self.0.register(shortcut).map_err(|err| err.to_string())
+    }
+
+    fn unregister(&self, shortcut: Shortcut) -> Result<(), String> {
+        self.0.unregister(shortcut).map_err(|err| err.to_string())
+    }
+}
+
 /// Live-updates the global Command Palette shortcut with rollback if the new shortcut conflicts.
 pub fn update_registered_hotkey(
     app: &AppHandle,
     previous_configured: &str,
     next_input: &str,
-) -> Result<(String, HotkeyStatus), AppError> {
-    let next_parsed = parse_and_validate_shortcut(next_input)?;
+) -> Result<(String, HotkeyStatus), HotkeyUpdateError> {
+    let backend = TauriShortcutBackend(app.global_shortcut());
+    update_registered_hotkey_with(&backend, previous_configured, next_input)
+}
+
+fn update_registered_hotkey_with(
+    backend: &dyn ShortcutBackend,
+    previous_configured: &str,
+    next_input: &str,
+) -> Result<(String, HotkeyStatus), HotkeyUpdateError> {
+    let next_parsed =
+        parse_and_validate_shortcut(next_input).map_err(|error| HotkeyUpdateError {
+            error,
+            updated_status: None,
+        })?;
     let prev_parsed = parse_and_validate_shortcut(previous_configured)
         .ok()
         .flatten();
 
-    let manager = app.global_shortcut();
-
-    // Unregister previous shortcut first (in case the user is re-applying or changing bindings).
-    if let Some((_, prev_sc)) = prev_parsed
-        && manager.is_registered(prev_sc)
-        && let Err(err) = manager.unregister(prev_sc)
+    if let (Some((_, prev_sc)), Some((canonical, next_sc))) = (&prev_parsed, &next_parsed)
+        && *prev_sc == *next_sc
+        && backend.is_registered(*prev_sc)
     {
-        tracing::warn!(error = %err, "Failed to unregister previous global shortcut");
+        return Ok((
+            canonical.clone(),
+            HotkeyStatus::Registered {
+                shortcut: canonical.clone(),
+            },
+        ));
+    }
+
+    let mut prev_was_registered = false;
+    if let Some((prev_canonical, prev_sc)) = &prev_parsed
+        && backend.is_registered(*prev_sc)
+    {
+        if let Err(err) = backend.unregister(*prev_sc) {
+            tracing::warn!(
+                shortcut = %prev_canonical,
+                error = %err,
+                "Failed to unregister previous global shortcut"
+            );
+            return Err(HotkeyUpdateError {
+                error: AppError::unavailable(format!(
+                    "Could not unregister previous shortcut '{prev_canonical}'. Please try again."
+                ))
+                .with_detail(err),
+                updated_status: None,
+            });
+        }
+        prev_was_registered = true;
     }
 
     match next_parsed {
         None => Ok((String::new(), HotkeyStatus::Disabled)),
-        Some((canonical, next_sc)) => match manager.register(next_sc) {
+        Some((canonical, next_sc)) => match backend.register(next_sc) {
             Ok(()) => Ok((
                 canonical.clone(),
                 HotkeyStatus::Registered {
@@ -110,19 +201,41 @@ pub fn update_registered_hotkey(
                 },
             )),
             Err(err) => {
-                // Roll back to previous shortcut if possible.
-                if let Some((_, prev_sc)) = prev_parsed {
-                    let _ = manager.register(prev_sc);
-                }
-                Err(AppError::new(
-                    ErrorCode::ShortcutConflict,
-                    crate::core::error::ErrorCategory::Unavailable,
-                    format!(
-                        "Shortcut '{canonical}' is already claimed by another application. Try Ctrl+Alt+Space or Alt+Shift+Space."
-                    ),
-                    true,
-                )
-                .with_detail(err.to_string()))
+                let updated_status = if prev_was_registered
+                    && let Some((prev_canonical, prev_sc)) = prev_parsed
+                {
+                    match backend.register(prev_sc) {
+                        Ok(()) => None,
+                        Err(rollback_err) => {
+                            tracing::warn!(
+                                shortcut = %prev_canonical,
+                                error = %rollback_err,
+                                "Failed to roll back previous global shortcut after conflict"
+                            );
+                            Some(HotkeyStatus::Conflict {
+                                shortcut: prev_canonical.clone(),
+                                reason: format!(
+                                    "Previous shortcut '{prev_canonical}' could not be restored after '{canonical}' conflicted"
+                                ),
+                            })
+                        }
+                    }
+                } else {
+                    None
+                };
+
+                Err(HotkeyUpdateError {
+                    error: AppError::new(
+                        ErrorCode::ShortcutConflict,
+                        crate::core::error::ErrorCategory::Unavailable,
+                        format!(
+                            "Shortcut '{canonical}' is already claimed by another application. Try Ctrl+Alt+Space or Alt+Shift+Space."
+                        ),
+                        true,
+                    )
+                    .with_detail(err),
+                    updated_status,
+                })
             }
         },
     }
@@ -130,7 +243,54 @@ pub fn update_registered_hotkey(
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
     use super::*;
+
+    struct MockShortcutBackend {
+        registered: Mutex<HashSet<Shortcut>>,
+        fail_register: Mutex<HashSet<Shortcut>>,
+        fail_unregister: Mutex<HashSet<Shortcut>>,
+        register_calls: Mutex<Vec<Shortcut>>,
+        unregister_calls: Mutex<Vec<Shortcut>>,
+    }
+
+    impl MockShortcutBackend {
+        fn new() -> Self {
+            Self {
+                registered: Mutex::new(HashSet::new()),
+                fail_register: Mutex::new(HashSet::new()),
+                fail_unregister: Mutex::new(HashSet::new()),
+                register_calls: Mutex::new(Vec::new()),
+                unregister_calls: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl ShortcutBackend for MockShortcutBackend {
+        fn is_registered(&self, shortcut: Shortcut) -> bool {
+            self.registered.lock().unwrap().contains(&shortcut)
+        }
+
+        fn register(&self, shortcut: Shortcut) -> Result<(), String> {
+            self.register_calls.lock().unwrap().push(shortcut);
+            if self.fail_register.lock().unwrap().contains(&shortcut) {
+                return Err("simulated register conflict".to_string());
+            }
+            self.registered.lock().unwrap().insert(shortcut);
+            Ok(())
+        }
+
+        fn unregister(&self, shortcut: Shortcut) -> Result<(), String> {
+            self.unregister_calls.lock().unwrap().push(shortcut);
+            if self.fail_unregister.lock().unwrap().contains(&shortcut) {
+                return Err("simulated unregister failure".to_string());
+            }
+            self.registered.lock().unwrap().remove(&shortcut);
+            Ok(())
+        }
+    }
 
     #[test]
     fn accepts_valid_modifier_shortcuts_and_empty_disable() {
@@ -157,5 +317,85 @@ mod tests {
 
         let err3 = parse_and_validate_shortcut("NotAMod+NotAKey").unwrap_err();
         assert_eq!(err3.code, ErrorCode::ShortcutInvalid);
+    }
+
+    #[test]
+    fn parse_and_validate_shortcut_canonicalizes_modifier_and_key_casing_idempotently() {
+        let cases = [
+            ("  ctrl+alt+p  ", "Ctrl+Alt+P"),
+            ("alt+space", "Alt+Space"),
+            ("shift+ctrl+digit1", "Ctrl+Shift+1"),
+            ("super+shift+alt+control+keyk", "Ctrl+Alt+Shift+Super+K"),
+            ("alt+f12", "Alt+F12"),
+        ];
+
+        for (raw, expected) in cases {
+            let (canonical, parsed) = parse_and_validate_shortcut(raw)
+                .unwrap()
+                .expect("expected valid shortcut");
+            assert_eq!(canonical, expected, "raw input '{raw}'");
+
+            let (reparsed, reparsed_sc) = parse_and_validate_shortcut(&canonical)
+                .unwrap()
+                .expect("canonical shortcut must re-parse cleanly");
+            assert_eq!(
+                reparsed, canonical,
+                "canonical formatting must be idempotent"
+            );
+            assert_eq!(reparsed_sc, parsed);
+        }
+    }
+
+    #[test]
+    fn update_registered_hotkey_short_circuits_when_same_shortcut_already_registered() {
+        let backend = MockShortcutBackend::new();
+        let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
+        backend.registered.lock().unwrap().insert(alt_space);
+
+        let (canonical, status) =
+            update_registered_hotkey_with(&backend, "Alt+Space", "  alt+space  ").unwrap();
+        assert_eq!(canonical, "Alt+Space");
+        assert_eq!(
+            status,
+            HotkeyStatus::Registered {
+                shortcut: "Alt+Space".to_string()
+            }
+        );
+        assert!(backend.unregister_calls.lock().unwrap().is_empty());
+        assert!(backend.register_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn update_registered_hotkey_aborts_without_double_registering_on_unregister_failure() {
+        let backend = MockShortcutBackend::new();
+        let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
+        backend.registered.lock().unwrap().insert(alt_space);
+        backend.fail_unregister.lock().unwrap().insert(alt_space);
+
+        let err = update_registered_hotkey_with(&backend, "Alt+Space", "Ctrl+Alt+P").unwrap_err();
+        assert_eq!(err.error.code, ErrorCode::Unavailable);
+        assert!(err.updated_status.is_none());
+        assert!(backend.register_calls.lock().unwrap().is_empty());
+        assert!(backend.is_registered(alt_space));
+    }
+
+    #[test]
+    fn update_registered_hotkey_reports_rollback_failure_status_when_restore_also_fails() {
+        let backend = MockShortcutBackend::new();
+        let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
+        let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
+
+        backend.registered.lock().unwrap().insert(alt_space);
+        backend.fail_register.lock().unwrap().insert(ctrl_alt_p);
+        backend.fail_register.lock().unwrap().insert(alt_space);
+
+        let err = update_registered_hotkey_with(&backend, "Alt+Space", "Ctrl+Alt+P").unwrap_err();
+        assert_eq!(err.error.code, ErrorCode::ShortcutConflict);
+        assert!(matches!(
+            err.updated_status,
+            Some(HotkeyStatus::Conflict { ref shortcut, .. }) if shortcut == "Alt+Space"
+        ));
+        assert!(!backend.is_registered(alt_space));
+        assert!(!backend.is_registered(ctrl_alt_p));
     }
 }

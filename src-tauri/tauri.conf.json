@@ -22,27 +22,7 @@
         "resizable": true,
         "decorations": false,
         "shadow": true,
-        "visible": true
-      },
-      {
-        "label": "mini",
-        "title": "Caliber Mini",
-        "url": "index.html?window=mini",
-        "width": 560,
-        "height": 64,
-        "minWidth": 420,
-        "minHeight": 56,
-        "maxWidth": 820,
-        "maxHeight": 140,
-        "resizable": true,
-        "decorations": false,
-        "transparent": true,
-        "shadow": false,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "visible": false,
-        "x": 24,
-        "y": 24
+        "visible": false
       },
       {
         "label": "palette",

@@ -31,9 +31,12 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .on_menu_event(|app_handle, event| match event.id().as_ref() {
             TRAY_SHOW_ID => show_and_focus_main(app_handle),
             TRAY_MINI_ID => {
-                if let Err(err) = toggle_window(app_handle, WindowLabel::Mini) {
-                    tracing::warn!(error = %err, "Failed to toggle Mini Mode from tray");
-                }
+                let handle = app_handle.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(err) = toggle_window(&handle, WindowLabel::Mini) {
+                        tracing::warn!(error = %err, "Failed to toggle Mini Mode from tray");
+                    }
+                });
             }
             TRAY_PALETTE_ID => {
                 if let Err(err) = toggle_window(app_handle, WindowLabel::Palette) {

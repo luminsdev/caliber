@@ -79,17 +79,6 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             attach_window_handlers(&handle);
             setup_tray(&handle)?;
 
-            let hotkey_status = register_initial_hotkey(&handle, &initial_shortcut);
-            if let Some(runtime) = handle.try_state::<AppRuntime>() {
-                runtime.set_hotkey_status(hotkey_status);
-            }
-
-            if start_minimized
-                && let Some(main_window) = handle.get_webview_window(WindowLabel::Main.as_str())
-            {
-                let _ = main_window.hide();
-            }
-
             let mut rx = event_bus.subscribe();
             let bridge_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
@@ -116,12 +105,45 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
-                            tracing::warn!(skipped, "Frontend event bridge lagged behind EventBus");
+                            tracing::warn!(
+                                skipped,
+                                "Frontend event bridge lagged behind EventBus; resyncing snapshots"
+                            );
+                            if let Some(runtime) = bridge_handle.try_state::<AppRuntime>() {
+                                if let Ok(snapshot) = runtime.bootstrap() {
+                                    let _ = ConfigUpdatedEvent {
+                                        config: snapshot.config,
+                                    }
+                                    .emit(&bridge_handle);
+                                    for status in snapshot.modules {
+                                        let _ = ModuleHealthEvent {
+                                            module: status.id,
+                                            health: status.health,
+                                        }
+                                        .emit(&bridge_handle);
+                                    }
+                                }
+                                if let Some(power_snapshot) = runtime.cached_power_snapshot() {
+                                    let _ = PowerStateEvent {
+                                        snapshot: power_snapshot,
+                                    }
+                                    .emit(&bridge_handle);
+                                }
+                            }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
                 }
             });
+
+            let hotkey_status = register_initial_hotkey(&handle, &initial_shortcut);
+            if let Some(runtime) = handle.try_state::<AppRuntime>() {
+                runtime.set_hotkey_status(hotkey_status);
+            }
+
+            if !start_minimized {
+                show_and_focus_main(&handle);
+            }
 
             Ok(())
         })

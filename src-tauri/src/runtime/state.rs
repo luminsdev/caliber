@@ -1,5 +1,6 @@
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -28,9 +29,16 @@ pub struct AppBootstrap {
     pub hotkey_status: HotkeyStatus,
 }
 
-pub struct AppRuntime {
+/// Internal shared runtime state.
+///
+/// Lock acquisition order is strictly acyclic across the entire runtime:
+/// `hotkey_update_lock` -> `config_write_lock` -> `ModuleRegistry.transition_lock`
+/// -> `{states, config, hotkey_status}` -> `AuditLog` / `EventBus`.
+struct AppRuntimeInner {
     config_store: ConfigStore,
     config: RwLock<AppConfig>,
+    config_write_lock: Mutex<()>,
+    hotkey_update_lock: Mutex<()>,
     config_notice: Option<ConfigNotice>,
     hotkey_status: RwLock<HotkeyStatus>,
     registry: ModuleRegistry,
@@ -38,7 +46,11 @@ pub struct AppRuntime {
     processes: Arc<ProcessesModule>,
     hygiene: Arc<HygieneModule>,
     context: ModuleContext,
+    shutdown_done: AtomicBool,
 }
+
+#[derive(Clone)]
+pub struct AppRuntime(Arc<AppRuntimeInner>);
 
 impl AppRuntime {
     pub fn initialize(data_dir: &Path) -> Result<Self, AppError> {
@@ -60,9 +72,11 @@ impl AppRuntime {
         );
         let _ = registry.sync_with_config(&loaded.config.modules, &context);
 
-        Ok(Self {
+        Ok(Self(Arc::new(AppRuntimeInner {
             config_store,
             config: RwLock::new(loaded.config),
+            config_write_lock: Mutex::new(()),
+            hotkey_update_lock: Mutex::new(()),
             config_notice: loaded.notice,
             hotkey_status: RwLock::new(HotkeyStatus::Disabled),
             registry,
@@ -70,50 +84,62 @@ impl AppRuntime {
             processes: registered.processes,
             hygiene: registered.hygiene,
             context,
-        })
+            shutdown_done: AtomicBool::new(false),
+        })))
     }
 
     pub fn event_bus(&self) -> EventBus {
-        self.context.event_bus.clone()
+        self.0.context.event_bus.clone()
     }
 
     pub fn power(&self) -> Arc<PowerModule> {
-        Arc::clone(&self.power)
+        Arc::clone(&self.0.power)
     }
 
     pub fn processes(&self) -> Arc<ProcessesModule> {
-        Arc::clone(&self.processes)
+        Arc::clone(&self.0.processes)
     }
 
     pub fn hygiene(&self) -> Arc<HygieneModule> {
-        Arc::clone(&self.hygiene)
+        Arc::clone(&self.0.hygiene)
     }
 
     pub fn cached_power_snapshot(&self) -> Option<PowerSnapshot> {
-        self.power.cached_snapshot()
+        self.0.power.cached_snapshot()
+    }
+
+    pub fn hotkey_update_lock(&self) -> MutexGuard<'_, ()> {
+        self.0.hotkey_update_lock.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("AppRuntime hotkey_update_lock poisoned; recovering");
+            poisoned.into_inner()
+        })
     }
 
     pub fn palette_shortcut(&self) -> String {
-        self.config
+        self.0
+            .config
             .read()
             .map(|cfg| cfg.palette_shortcut.clone())
             .unwrap_or_default()
     }
 
     pub fn set_hotkey_status(&self, status: HotkeyStatus) {
-        if let Ok(mut guard) = self.hotkey_status.write() {
+        if let Ok(mut guard) = self.0.hotkey_status.write() {
             *guard = status;
         }
     }
 
     pub fn bootstrap(&self) -> Result<AppBootstrap, AppError> {
+        // Intentionally avoids config_write_lock so UI bootstrap never stalls behind disk sync_all().
         let config = self
+            .0
             .config
             .read()
             .map_err(|_| AppError::internal(ErrorCode::Internal, "Config lock poisoned"))?
             .clone();
 
         let hotkey_status = self
+            .0
             .hotkey_status
             .read()
             .map_err(|_| AppError::internal(ErrorCode::Internal, "Hotkey status lock poisoned"))?
@@ -122,8 +148,8 @@ impl AppRuntime {
         Ok(AppBootstrap {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             config,
-            config_notice: self.config_notice.clone(),
-            modules: self.registry.statuses(),
+            config_notice: self.0.config_notice.clone(),
+            modules: self.0.registry.statuses(),
             hotkey_status,
         })
     }
@@ -133,53 +159,87 @@ impl AppRuntime {
         module: ModuleId,
         enabled: bool,
     ) -> Result<ModuleStatus, AppError> {
-        let status = match self.registry.set_enabled(module, enabled, &self.context) {
-            Ok(status) => status,
+        let action = if enabled {
+            "module.enable"
+        } else {
+            "module.disable"
+        };
+
+        let transition_result: Result<(ModuleStatus, AppConfig), AppError> = {
+            let config_guard = self.lock_config_write();
+            let previously_enabled = self
+                .0
+                .config
+                .read()
+                .map_err(|_| AppError::internal(ErrorCode::Internal, "Config lock poisoned"))?
+                .modules
+                .is_enabled(module);
+
+            match self
+                .0
+                .registry
+                .set_enabled(module, enabled, &self.0.context)
+            {
+                Ok(status) => match self.mutate_config_locked(&config_guard, |cfg| {
+                    cfg.modules.set_enabled(module, enabled);
+                }) {
+                    Ok(updated_config) => Ok((status, updated_config)),
+                    Err(save_err) => {
+                        if previously_enabled != enabled
+                            && let Err(rollback_err) = self.0.registry.set_enabled(
+                                module,
+                                previously_enabled,
+                                &self.0.context,
+                            )
+                        {
+                            tracing::error!(
+                                module = module.as_str(),
+                                error = %rollback_err,
+                                "Failed to roll back module state after config persistence error"
+                            );
+                        }
+                        Err(save_err)
+                    }
+                },
+                Err(err) => Err(err),
+            }
+        };
+
+        match transition_result {
+            Ok((status, updated_config)) => {
+                self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
+                    config: updated_config,
+                });
+
+                let entry = AuditEntry::new(
+                    "shell",
+                    action,
+                    module.as_str(),
+                    false,
+                    AuditOutcome::Success,
+                )
+                .with_undo_hint(format!(
+                    "{} '{}' in Settings",
+                    if enabled { "Disable" } else { "Enable" },
+                    module.display_name()
+                ));
+                self.0.context.record_audit(entry);
+
+                Ok(status)
+            }
             Err(err) => {
                 let entry = AuditEntry::new(
                     "shell",
-                    if enabled {
-                        "module.enable"
-                    } else {
-                        "module.disable"
-                    },
+                    action,
                     module.as_str(),
                     false,
                     AuditOutcome::Failed,
                 )
                 .with_error_code(err.code);
-                self.record_audit(entry);
-                return Err(err);
+                self.0.context.record_audit(entry);
+                Err(err)
             }
-        };
-
-        let updated_config = self.mutate_config(|cfg| {
-            cfg.modules.set_enabled(module, enabled);
-        })?;
-
-        self.context.event_bus.publish(CoreEvent::ConfigUpdated {
-            config: updated_config,
-        });
-
-        let entry = AuditEntry::new(
-            "shell",
-            if enabled {
-                "module.enable"
-            } else {
-                "module.disable"
-            },
-            module.as_str(),
-            false,
-            AuditOutcome::Success,
-        )
-        .with_undo_hint(format!(
-            "{} '{}' in Settings",
-            if enabled { "Disable" } else { "Enable" },
-            module.display_name()
-        ));
-        self.record_audit(entry);
-
-        Ok(status)
+        }
     }
 
     pub fn update_shell_settings(
@@ -192,11 +252,11 @@ impl AppRuntime {
             cfg.start_minimized = start_minimized;
         })?;
 
-        self.context.event_bus.publish(CoreEvent::ConfigUpdated {
+        self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
             config: updated_config.clone(),
         });
 
-        self.record_audit(AuditEntry::new(
+        self.0.context.record_audit(AuditEntry::new(
             "shell",
             "settings.update",
             format!("theme={theme:?}, start_minimized={start_minimized}"),
@@ -208,20 +268,18 @@ impl AppRuntime {
     }
 
     pub fn persist_keep_display_preference(&self, keep_display_on: bool) -> Result<(), AppError> {
-        let changed = self
-            .config
-            .read()
-            .map(|cfg| cfg.power.keep_display_on != keep_display_on)
-            .unwrap_or(false);
-        if !changed {
-            return Ok(());
-        }
-
-        let updated_config = self.mutate_config(|cfg| {
+        let Some(updated_config) = self.mutate_config_if_changed(|cfg| {
+            if cfg.power.keep_display_on == keep_display_on {
+                return false;
+            }
             cfg.power.keep_display_on = keep_display_on;
-        })?;
+            true
+        })?
+        else {
+            return Ok(());
+        };
 
-        self.context.event_bus.publish(CoreEvent::ConfigUpdated {
+        self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
             config: updated_config,
         });
         Ok(())
@@ -236,7 +294,7 @@ impl AppRuntime {
             cfg.power.smart_idle = sanitized.clone();
         })?;
 
-        self.context.event_bus.publish(CoreEvent::ConfigUpdated {
+        self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
             config: updated_config.clone(),
         });
         Ok(updated_config)
@@ -246,15 +304,20 @@ impl AppRuntime {
         &self,
         hygiene_config: HygieneConfig,
     ) -> Result<AppConfig, AppError> {
-        let sanitized = self.hygiene.update_config(hygiene_config);
-        let updated_config = self.mutate_config(|cfg| {
-            cfg.hygiene = sanitized.clone();
-        })?;
+        let sanitized = hygiene_config.sanitized();
+        let updated_config = {
+            let config_guard = self.lock_config_write();
+            let updated = self.mutate_config_locked(&config_guard, |cfg| {
+                cfg.hygiene = sanitized.clone();
+            })?;
+            self.0.hygiene.update_config(sanitized.clone());
+            updated
+        };
 
-        self.context.event_bus.publish(CoreEvent::ConfigUpdated {
+        self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
             config: updated_config.clone(),
         });
-        self.record_audit(AuditEntry::new(
+        self.0.context.record_audit(AuditEntry::new(
             "hygiene",
             "settings.update",
             format!(
@@ -279,7 +342,7 @@ impl AppRuntime {
         })?;
 
         self.set_hotkey_status(status.clone());
-        self.context.event_bus.publish(CoreEvent::ConfigUpdated {
+        self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
             config: updated_config,
         });
 
@@ -298,13 +361,13 @@ impl AppRuntime {
         if !previous_shortcut.is_empty() {
             entry = entry.with_undo_hint(format!("Restore '{previous_shortcut}' in Settings"));
         }
-        self.record_audit(entry);
+        self.0.context.record_audit(entry);
 
         Ok(status)
     }
 
     pub fn record_hotkey_failure(&self, target: &str, code: ErrorCode) {
-        self.record_audit(
+        self.0.context.record_audit(
             AuditEntry::new(
                 "shell",
                 "hotkey.update",
@@ -317,23 +380,49 @@ impl AppRuntime {
     }
 
     pub fn list_audit_entries(&self, limit: usize) -> Result<Vec<AuditEntry>, AppError> {
-        self.context.audit_log.recent(limit)
+        self.0.context.audit_log.recent(limit)
     }
 
     pub fn should_start_minimized(&self) -> bool {
-        self.config
+        self.0
+            .config
             .read()
             .map(|cfg| cfg.start_minimized)
             .unwrap_or(false)
     }
 
     pub fn shutdown(&self) {
-        self.registry.stop_all_reverse();
+        if self
+            .0
+            .shutdown_done
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        self.0.registry.stop_all_reverse();
+    }
+
+    fn lock_config_write(&self) -> MutexGuard<'_, ()> {
+        self.0.config_write_lock.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("AppRuntime config_write_lock poisoned; recovering");
+            poisoned.into_inner()
+        })
     }
 
     fn mutate_config(&self, apply: impl FnOnce(&mut AppConfig)) -> Result<AppConfig, AppError> {
+        let guard = self.lock_config_write();
+        self.mutate_config_locked(&guard, apply)
+    }
+
+    fn mutate_config_locked(
+        &self,
+        _guard: &MutexGuard<'_, ()>,
+        apply: impl FnOnce(&mut AppConfig),
+    ) -> Result<AppConfig, AppError> {
         let updated = {
             let mut next = self
+                .0
                 .config
                 .read()
                 .map_err(|_| AppError::internal(ErrorCode::Internal, "Config lock poisoned"))?
@@ -342,10 +431,11 @@ impl AppRuntime {
             next
         };
 
-        self.config_store.save(&updated)?;
+        self.0.config_store.save(&updated)?;
 
         {
             let mut guard = self
+                .0
                 .config
                 .write()
                 .map_err(|_| AppError::internal(ErrorCode::Internal, "Config lock poisoned"))?;
@@ -355,20 +445,48 @@ impl AppRuntime {
         Ok(updated)
     }
 
-    fn record_audit(&self, entry: AuditEntry) {
-        if let Ok(saved) = self.context.audit_log.record(entry) {
-            self.context
-                .event_bus
-                .publish(CoreEvent::AuditEntryRecorded { entry: saved });
+    fn mutate_config_if_changed(
+        &self,
+        apply: impl FnOnce(&mut AppConfig) -> bool,
+    ) -> Result<Option<AppConfig>, AppError> {
+        let _guard = self.lock_config_write();
+        let updated = {
+            let mut next = self
+                .0
+                .config
+                .read()
+                .map_err(|_| AppError::internal(ErrorCode::Internal, "Config lock poisoned"))?
+                .clone();
+            if !apply(&mut next) {
+                return Ok(None);
+            }
+            next
+        };
+
+        self.0.config_store.save(&updated)?;
+
+        {
+            let mut guard = self
+                .0
+                .config
+                .write()
+                .map_err(|_| AppError::internal(ErrorCode::Internal, "Config lock poisoned"))?;
+            *guard = updated.clone();
         }
+
+        Ok(Some(updated))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
     use tempfile::TempDir;
 
-    use crate::core::config::SmartIdleAction;
+    use crate::core::config::{ConfigStore, HygieneConfig, SmartIdleAction};
     use crate::core::module::ModuleHealth;
 
     use super::*;
@@ -432,5 +550,178 @@ mod tests {
         let entries = runtime.list_audit_entries(5).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].action, "settings.update");
+    }
+
+    #[test]
+    fn concurrent_mutate_config_is_linearizable_and_matches_disk() {
+        let dir = TempDir::new().unwrap();
+        let runtime = Arc::new(AppRuntime::initialize(dir.path()).unwrap());
+        let config_path = dir.path().join("config.json");
+
+        for round in 0..8_u32 {
+            let target_theme = if round % 2 == 0 {
+                ThemeMode::Light
+            } else {
+                ThemeMode::System
+            };
+            let target_start_minimized = round % 2 == 0;
+            let target_hygiene_enabled = round % 2 == 1;
+
+            let barrier = Arc::new(Barrier::new(2));
+
+            let rt_shell = Arc::clone(&runtime);
+            let b_shell = Arc::clone(&barrier);
+            let shell_handle = thread::spawn(move || {
+                b_shell.wait();
+                rt_shell
+                    .update_shell_settings(target_theme, target_start_minimized)
+                    .unwrap();
+            });
+
+            let rt_module = Arc::clone(&runtime);
+            let b_module = Arc::clone(&barrier);
+            let module_handle = thread::spawn(move || {
+                b_module.wait();
+                rt_module
+                    .set_module_enabled(ModuleId::Hygiene, target_hygiene_enabled)
+                    .unwrap();
+            });
+
+            shell_handle.join().unwrap();
+            module_handle.join().unwrap();
+
+            let in_memory = runtime.bootstrap().unwrap().config;
+            let on_disk = ConfigStore::new(config_path.clone())
+                .load_or_init()
+                .unwrap()
+                .config;
+
+            assert_eq!(
+                in_memory.theme, target_theme,
+                "round {round}: lost theme update under concurrency"
+            );
+            assert_eq!(
+                in_memory.start_minimized, target_start_minimized,
+                "round {round}: lost start_minimized update under concurrency"
+            );
+            assert_eq!(
+                in_memory.modules.hygiene, target_hygiene_enabled,
+                "round {round}: lost module toggle under concurrency"
+            );
+            assert_eq!(
+                in_memory, on_disk,
+                "round {round}: in-memory config diverged from disk"
+            );
+        }
+    }
+
+    #[test]
+    fn shutdown_is_idempotent_when_invoked_multiple_times() {
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+
+        runtime.shutdown();
+        runtime.shutdown();
+        runtime.shutdown();
+
+        let boot = runtime.bootstrap().unwrap();
+        assert!(
+            boot.modules
+                .iter()
+                .all(|m| !m.enabled && m.health == ModuleHealth::Disabled)
+        );
+        assert!(runtime.set_module_enabled(ModuleId::Hygiene, true).is_err());
+    }
+
+    #[test]
+    fn persist_hygiene_config_does_not_mutate_module_when_disk_write_fails() {
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+        let prior_config = runtime.bootstrap().unwrap().config.hygiene;
+
+        // Replace config.json with a directory so atomic_write_json rename fails with ConfigIo.
+        let config_path = dir.path().join("config.json");
+        fs::remove_file(&config_path).unwrap();
+        fs::create_dir(&config_path).unwrap();
+
+        let bad_root = dir
+            .path()
+            .join("nonexistent-project-root")
+            .to_string_lossy()
+            .into_owned();
+        let err = runtime
+            .persist_hygiene_config(HygieneConfig {
+                project_scan_roots: vec![bad_root],
+                stale_days: 30,
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigIo);
+
+        assert_eq!(runtime.bootstrap().unwrap().config.hygiene, prior_config);
+
+        // Scanning with empty target filter and project artifacts enabled inspects HygieneModule's
+        // live internal config: if HygieneModule had mutated before disk save failed, the invalid
+        // root would appear in scan warnings.
+        let scan = runtime
+            .hygiene()
+            .scan_caches(Some(Vec::new()), true)
+            .unwrap();
+        assert!(
+            scan.warnings.is_empty(),
+            "HygieneModule internal config must not mutate when disk persistence fails; warnings={:?}",
+            scan.warnings
+        );
+    }
+
+    #[test]
+    fn set_module_enabled_rolls_back_registry_when_disk_write_fails() {
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+
+        let config_path = dir.path().join("config.json");
+        fs::remove_file(&config_path).unwrap();
+        fs::create_dir(&config_path).unwrap();
+
+        let err = runtime
+            .set_module_enabled(ModuleId::Hygiene, false)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigIo);
+
+        let boot = runtime.bootstrap().unwrap();
+        assert!(boot.config.modules.hygiene);
+        let hygiene = boot
+            .modules
+            .iter()
+            .find(|m| m.id == ModuleId::Hygiene)
+            .unwrap();
+        assert!(hygiene.enabled);
+        assert_eq!(hygiene.health, ModuleHealth::Running);
+        assert!(
+            runtime
+                .hygiene()
+                .scan_caches(Some(Vec::new()), false)
+                .is_ok(),
+            "Hygiene module must remain active after rollback"
+        );
+    }
+
+    #[test]
+    fn cloned_runtime_shares_state_and_keep_display_preference_skips_noop_writes() {
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+        let cloned = runtime.clone();
+        let mut rx = runtime.event_bus().subscribe();
+
+        // Default keep_display_on is true; persisting true again is a no-op with no event.
+        cloned.persist_keep_display_preference(true).unwrap();
+        assert!(rx.try_recv().is_err());
+
+        // Persisting false mutates shared state visible through both handles and publishes once.
+        cloned.persist_keep_display_preference(false).unwrap();
+        assert!(!runtime.bootstrap().unwrap().config.power.keep_display_on);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            CoreEvent::ConfigUpdated { config } if !config.power.keep_display_on
+        ));
     }
 }

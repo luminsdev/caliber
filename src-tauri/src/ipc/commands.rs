@@ -11,7 +11,9 @@ use crate::modules::power::types::{PowerSnapshot, SmartIdleDryRunResult};
 use crate::modules::processes::types::{
     PortBinding, ProcessPriority, ProcessesSnapshot, TerminateResult,
 };
-use crate::runtime::hotkeys::{HotkeyStatus, update_registered_hotkey};
+use crate::runtime::hotkeys::{
+    HotkeyStatus, parse_and_validate_shortcut, update_registered_hotkey,
+};
 use crate::runtime::state::{AppBootstrap, AppRuntime};
 use crate::runtime::windows::{
     WindowLabel, navigate_main_view as runtime_navigate_main_view,
@@ -56,8 +58,13 @@ pub fn list_audit_entries(
 
 #[tauri::command]
 #[specta::specta]
-pub fn toggle_window(label: WindowLabel, app: tauri::AppHandle) -> Result<bool, AppError> {
-    runtime_toggle_window(&app, label)
+pub async fn toggle_window(label: WindowLabel, app: tauri::AppHandle) -> Result<bool, AppError> {
+    tauri::async_runtime::spawn_blocking(move || runtime_toggle_window(&app, label))
+        .await
+        .map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Window toggle task failed")
+                .with_detail(err.to_string())
+        })?
 }
 
 #[tauri::command]
@@ -77,12 +84,51 @@ pub fn update_palette_shortcut(
     app: tauri::AppHandle,
     state: State<'_, AppRuntime>,
 ) -> Result<HotkeyStatus, AppError> {
+    let _hotkey_guard = state.hotkey_update_lock();
     let previous = state.palette_shortcut();
     match update_registered_hotkey(&app, &previous, &shortcut) {
-        Ok((canonical, status)) => state.persist_palette_shortcut(&previous, canonical, status),
-        Err(err) => {
-            state.record_hotkey_failure(&shortcut, err.code);
-            Err(err)
+        Ok((canonical, status)) => {
+            match state.persist_palette_shortcut(&previous, canonical.clone(), status) {
+                Ok(saved_status) => Ok(saved_status),
+                Err(save_err) => {
+                    match parse_and_validate_shortcut(&previous) {
+                        Ok(_) => match update_registered_hotkey(&app, &canonical, &previous) {
+                            Ok((_, restored_status)) => {
+                                state.set_hotkey_status(restored_status);
+                            }
+                            Err(rollback_err) => {
+                                let fallback = rollback_err.updated_status.unwrap_or_else(|| {
+                                    if previous.trim().is_empty() {
+                                        HotkeyStatus::Disabled
+                                    } else {
+                                        HotkeyStatus::Conflict {
+                                            shortcut: previous.clone(),
+                                            reason: rollback_err.error.message.clone(),
+                                        }
+                                    }
+                                });
+                                state.set_hotkey_status(fallback);
+                            }
+                        },
+                        Err(prev_err) => {
+                            let _ = update_registered_hotkey(&app, &canonical, "");
+                            state.set_hotkey_status(HotkeyStatus::Conflict {
+                                shortcut: previous.clone(),
+                                reason: prev_err.message,
+                            });
+                        }
+                    }
+                    state.record_hotkey_failure(&shortcut, save_err.code);
+                    Err(save_err)
+                }
+            }
+        }
+        Err(update_err) => {
+            if let Some(status) = update_err.updated_status {
+                state.set_hotkey_status(status);
+            }
+            state.record_hotkey_failure(&shortcut, update_err.error.code);
+            Err(update_err.error)
         }
     }
 }
