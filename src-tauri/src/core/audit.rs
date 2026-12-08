@@ -1,17 +1,27 @@
+use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+use crate::core::atomic_io::rename_with_retry;
 use crate::core::error::{AppError, ErrorCode};
 
 pub const DEFAULT_AUDIT_MAX_BYTES: u64 = 5 * 1024 * 1024;
+pub const AUDIT_RING_CAPACITY: usize = 500;
+const TAIL_CHUNK_SIZE: usize = 64 * 1024;
+
 static ENTRY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
+static BOOT_NONCE: OnceLock<String> = OnceLock::new();
+
+fn boot_nonce() -> &'static str {
+    BOOT_NONCE.get_or_init(|| format!("{}-{}", std::process::id(), Utc::now().timestamp_millis()))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -46,7 +56,7 @@ impl AuditEntry {
         let now = Utc::now();
         let seq = ENTRY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         Self {
-            id: format!("{}-{seq}", now.timestamp_millis()),
+            id: format!("{}-{seq}", boot_nonce()),
             timestamp: now.to_rfc3339(),
             module: module.into(),
             action: action.into(),
@@ -69,10 +79,22 @@ impl AuditEntry {
     }
 }
 
+struct AuditLogInner {
+    /// Cached newest-first entries spanning `audit.jsonl` and `audit.1.jsonl`,
+    /// bounded to [`AUDIT_RING_CAPACITY`]. `None` until lazily hydrated on the
+    /// first non-zero [`AuditLog::recent`] call.
+    ring: Option<VecDeque<AuditEntry>>,
+    /// Number of valid entries currently residing in the active `audit.jsonl`
+    /// file at the front of `ring`. Used during rotation to evict entries from
+    /// the overwritten prior `audit.1.jsonl` generation so in-memory state stays
+    /// strictly identical to disk across any number of rotations.
+    active_file_entries: usize,
+}
+
 pub struct AuditLog {
     path: PathBuf,
     max_bytes: u64,
-    write_lock: Mutex<()>,
+    inner: Mutex<AuditLogInner>,
 }
 
 impl AuditLog {
@@ -84,12 +106,11 @@ impl AuditLog {
         Self {
             path,
             max_bytes,
-            write_lock: Mutex::new(()),
+            inner: Mutex::new(AuditLogInner {
+                ring: None,
+                active_file_entries: 0,
+            }),
         }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     pub fn record(&self, entry: AuditEntry) -> Result<AuditEntry, AppError> {
@@ -97,87 +118,105 @@ impl AuditLog {
             AppError::internal(ErrorCode::AuditIo, "Failed to serialize audit log entry")
                 .with_detail(err.to_string())
         })?;
+        let payload = format!("{line}\n");
+        let incoming_bytes = u64::try_from(payload.len()).unwrap_or(u64::MAX);
 
-        let _guard = self
-            .write_lock
+        let mut inner = self
+            .inner
             .lock()
             .map_err(|_| AppError::internal(ErrorCode::AuditIo, "Audit log lock poisoned"))?;
 
-        if let Some(parent) = self.path.parent() {
+        if let Some(parent) = self.path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent).map_err(|err| {
                 AppError::internal(ErrorCode::AuditIo, "Failed to create audit log directory")
                     .with_detail(err.to_string())
             })?;
         }
 
-        self.rotate_if_needed(line.len() as u64 + 1)?;
+        if self.rotate_if_needed(incoming_bytes)? {
+            let keep = inner.active_file_entries.min(AUDIT_RING_CAPACITY);
+            if let Some(ring) = inner.ring.as_mut() {
+                ring.truncate(keep);
+            }
+            inner.active_file_entries = 0;
+        }
 
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .map_err(|err| {
-                AppError::internal(ErrorCode::AuditIo, "Failed to open audit log file")
+        {
+            let mut file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+                .map_err(|err| {
+                    AppError::internal(ErrorCode::AuditIo, "Failed to open audit log file")
+                        .with_detail(err.to_string())
+                })?;
+
+            file.write_all(payload.as_bytes()).map_err(|err| {
+                AppError::internal(ErrorCode::AuditIo, "Failed to append audit log entry")
                     .with_detail(err.to_string())
             })?;
 
-        writeln!(file, "{line}").map_err(|err| {
-            AppError::internal(ErrorCode::AuditIo, "Failed to append audit log entry")
-                .with_detail(err.to_string())
-        })?;
+            file.sync_data().map_err(|err| {
+                AppError::internal(ErrorCode::AuditIo, "Failed to flush audit log entry")
+                    .with_detail(err.to_string())
+            })?;
+        }
 
-        file.sync_data().map_err(|err| {
-            AppError::internal(ErrorCode::AuditIo, "Failed to flush audit log entry")
-                .with_detail(err.to_string())
-        })?;
+        if let Some(ring) = inner.ring.as_mut() {
+            ring.push_front(entry.clone());
+            if ring.len() > AUDIT_RING_CAPACITY {
+                ring.pop_back();
+            }
+            inner.active_file_entries = inner.active_file_entries.saturating_add(1);
+        }
 
         Ok(entry)
     }
 
     pub fn recent(&self, limit: usize) -> Result<Vec<AuditEntry>, AppError> {
-        if limit == 0 || !self.path.exists() {
+        if limit == 0 {
             return Ok(Vec::new());
         }
 
-        let file = OpenOptions::new()
-            .read(true)
-            .open(&self.path)
-            .map_err(|err| {
-                AppError::internal(ErrorCode::AuditIo, "Failed to read audit log file")
-                    .with_detail(err.to_string())
-            })?;
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| AppError::internal(ErrorCode::AuditIo, "Audit log lock poisoned"))?;
 
-        let reader = BufReader::new(file);
-        let mut parsed = Vec::new();
-        for (line_no, line_result) in reader.lines().enumerate() {
-            let line = match line_result {
-                Ok(text) => text,
-                Err(err) => {
-                    tracing::warn!(line = line_no + 1, error = %err, "Skipping unreadable audit log line");
-                    continue;
-                }
-            };
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            match serde_json::from_str::<AuditEntry>(trimmed) {
-                Ok(entry) => parsed.push(entry),
-                Err(err) => {
-                    tracing::warn!(line = line_no + 1, error = %err, "Skipping malformed audit log entry");
-                }
-            }
+        if inner.ring.is_none() {
+            let (entries, active_count) = self.hydrate_ring()?;
+            inner.ring = Some(entries);
+            inner.active_file_entries = active_count;
         }
 
-        parsed.reverse();
-        parsed.truncate(limit);
-        Ok(parsed)
+        let take_count = limit.min(AUDIT_RING_CAPACITY);
+        let Some(ring) = inner.ring.as_ref() else {
+            return Ok(Vec::new());
+        };
+
+        Ok(ring.iter().take(take_count).cloned().collect())
     }
 
-    fn rotate_if_needed(&self, incoming_bytes: u64) -> Result<(), AppError> {
+    fn hydrate_ring(&self) -> Result<(VecDeque<AuditEntry>, usize), AppError> {
+        let mut entries = read_tail_entries(&self.path, AUDIT_RING_CAPACITY)?;
+        let active_count = entries.len();
+
+        if entries.len() < AUDIT_RING_CAPACITY {
+            let rotated = rotated_path(&self.path);
+            let remaining = AUDIT_RING_CAPACITY - entries.len();
+            let older = read_tail_entries(&rotated, remaining)?;
+            entries.extend(older);
+        }
+
+        Ok((VecDeque::from(entries), active_count))
+    }
+
+    fn rotate_if_needed(&self, incoming_bytes: u64) -> Result<bool, AppError> {
         let current_len = match fs::metadata(&self.path) {
             Ok(meta) => meta.len(),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(err) => {
                 return Err(AppError::internal(
                     ErrorCode::AuditIo,
@@ -187,21 +226,13 @@ impl AuditLog {
             }
         };
 
-        if current_len.saturating_add(incoming_bytes) <= self.max_bytes {
-            return Ok(());
+        if current_len == 0 || current_len.saturating_add(incoming_bytes) <= self.max_bytes {
+            return Ok(false);
         }
 
         let rotated = rotated_path(&self.path);
-        if rotated.exists() {
-            let _ = fs::remove_file(&rotated);
-        }
-
-        fs::rename(&self.path, &rotated).map_err(|err| {
-            AppError::internal(ErrorCode::AuditIo, "Failed to rotate audit log file")
-                .with_detail(err.to_string())
-        })?;
-
-        Ok(())
+        rename_with_retry(&self.path, &rotated, ErrorCode::AuditIo)?;
+        Ok(true)
     }
 }
 
@@ -209,6 +240,154 @@ fn rotated_path(path: &Path) -> PathBuf {
     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("audit");
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("jsonl");
     path.with_file_name(format!("{stem}.1.{ext}"))
+}
+
+fn read_tail_entries(path: &Path, max_entries: usize) -> Result<Vec<AuditEntry>, AppError> {
+    read_tail_entries_with_chunk_size(path, max_entries, TAIL_CHUNK_SIZE)
+}
+
+fn read_tail_entries_with_chunk_size(
+    path: &Path,
+    max_entries: usize,
+    chunk_size: usize,
+) -> Result<Vec<AuditEntry>, AppError> {
+    if max_entries == 0 {
+        return Ok(Vec::new());
+    }
+
+    let mut file = match OpenOptions::new().read(true).open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(
+                AppError::internal(ErrorCode::AuditIo, "Failed to read audit log file")
+                    .with_detail(err.to_string()),
+            );
+        }
+    };
+
+    let file_len = file
+        .metadata()
+        .map_err(|err| {
+            AppError::internal(ErrorCode::AuditIo, "Failed to stat audit log file")
+                .with_detail(err.to_string())
+        })?
+        .len();
+
+    if file_len == 0 {
+        return Ok(Vec::new());
+    }
+
+    let chunk_size = u64::try_from(chunk_size.max(1)).unwrap_or(TAIL_CHUNK_SIZE as u64);
+    let mut remaining = file_len;
+    // Raw byte segments belonging to an unfinished line spanning chunk boundaries,
+    // stored tail-most first so reassembly runs in O(line_len) without multi-byte UTF-8 splits.
+    let mut carry_chunks: Vec<Vec<u8>> = Vec::new();
+    let mut entries = Vec::with_capacity(max_entries.min(AUDIT_RING_CAPACITY));
+
+    while remaining > 0 && entries.len() < max_entries {
+        let to_read_u64 = remaining.min(chunk_size);
+        let start = remaining - to_read_u64;
+        let to_read = usize::try_from(to_read_u64).unwrap_or(TAIL_CHUNK_SIZE);
+
+        file.seek(SeekFrom::Start(start)).map_err(|err| {
+            AppError::internal(ErrorCode::AuditIo, "Failed to seek audit log file")
+                .with_detail(err.to_string())
+        })?;
+
+        let mut chunk = vec![0_u8; to_read];
+        file.read_exact(&mut chunk).map_err(|err| {
+            AppError::internal(ErrorCode::AuditIo, "Failed to read audit log chunk")
+                .with_detail(err.to_string())
+        })?;
+        remaining = start;
+
+        let mut segments = chunk.rsplit(|&byte| byte == b'\n');
+        let Some(rightmost) = segments.next() else {
+            continue;
+        };
+
+        if let Some(next_segment) = segments.next() {
+            let line = assemble_line(rightmost, &mut carry_chunks);
+            if let Some(entry) = parse_audit_line(&line, path) {
+                entries.push(entry);
+                if entries.len() >= max_entries {
+                    return Ok(entries);
+                }
+            }
+
+            let mut pending = next_segment;
+            for earlier in segments {
+                if let Some(entry) = parse_audit_line(pending, path) {
+                    entries.push(entry);
+                    if entries.len() >= max_entries {
+                        return Ok(entries);
+                    }
+                }
+                pending = earlier;
+            }
+
+            if !pending.is_empty() {
+                carry_chunks.push(pending.to_vec());
+            }
+        } else if !rightmost.is_empty() {
+            carry_chunks.push(rightmost.to_vec());
+        }
+    }
+
+    if entries.len() < max_entries && !carry_chunks.is_empty() {
+        let line = assemble_line(&[], &mut carry_chunks);
+        if let Some(entry) = parse_audit_line(&line, path) {
+            entries.push(entry);
+        }
+    }
+
+    Ok(entries)
+}
+
+fn assemble_line(prefix: &[u8], carry_chunks: &mut Vec<Vec<u8>>) -> Vec<u8> {
+    let total_len = prefix.len() + carry_chunks.iter().map(Vec::len).sum::<usize>();
+    let mut line = Vec::with_capacity(total_len);
+    line.extend_from_slice(prefix);
+    for part in carry_chunks.drain(..).rev() {
+        line.extend_from_slice(&part);
+    }
+    line
+}
+
+fn parse_audit_line(raw: &[u8], path: &Path) -> Option<AuditEntry> {
+    let raw = raw.strip_suffix(b"\r").unwrap_or(raw);
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        return None;
+    }
+
+    let text = match std::str::from_utf8(raw) {
+        Ok(text) => text.trim(),
+        Err(err) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "Skipping non-UTF-8 audit log line"
+            );
+            return None;
+        }
+    };
+
+    if text.is_empty() {
+        return None;
+    }
+
+    match serde_json::from_str::<AuditEntry>(text) {
+        Ok(entry) => Some(entry),
+        Err(err) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "Skipping malformed audit log entry"
+            );
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -263,6 +442,7 @@ mod tests {
     fn rotates_when_exceeding_max_bytes() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("audit.jsonl");
+        let rotated = dir.path().join("audit.1.jsonl");
         let log = AuditLog::with_max_bytes(path.clone(), 220);
 
         log.record(AuditEntry::new(
@@ -282,10 +462,307 @@ mod tests {
         ))
         .unwrap();
 
-        assert!(dir.path().join("audit.1.jsonl").exists());
+        assert!(rotated.exists());
+        let active_lines = fs::read_to_string(&path).unwrap().lines().count();
+        let backup_lines = fs::read_to_string(&rotated).unwrap().lines().count();
+        assert_eq!(active_lines, 1);
+        assert_eq!(backup_lines, 1);
+
         let recent = log.recent(10).unwrap();
-        assert_eq!(recent.len(), 1);
+        assert_eq!(recent.len(), 2);
         assert_eq!(recent[0].target, "second");
+        assert_eq!(recent[1].target, "first");
+    }
+
+    #[test]
+    fn recent_spans_rotated_backup_file_without_dropping_history() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let log = AuditLog::with_max_bytes(path.clone(), 500);
+
+        for target in ["first", "second", "third"] {
+            log.record(AuditEntry::new(
+                "shell",
+                "toggle",
+                target,
+                false,
+                AuditOutcome::Success,
+            ))
+            .unwrap();
+        }
+
+        assert!(dir.path().join("audit.1.jsonl").exists());
+
+        let targets: Vec<String> = log
+            .recent(10)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.target)
+            .collect();
+        assert_eq!(targets, vec!["third", "second", "first"]);
+
+        let fresh = AuditLog::with_max_bytes(path, 500);
+        let fresh_targets: Vec<String> = fresh
+            .recent(10)
+            .unwrap()
+            .into_iter()
+            .map(|entry| entry.target)
+            .collect();
+        assert_eq!(fresh_targets, vec!["third", "second", "first"]);
+    }
+
+    #[test]
+    fn oversized_entry_larger_than_max_bytes_records_without_looping() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let log = AuditLog::with_max_bytes(path, 32);
+
+        let first = log
+            .record(AuditEntry::new(
+                "hygiene",
+                "cache.clean_recycle_bin",
+                "oversized-entry-target-exceeding-32-bytes",
+                false,
+                AuditOutcome::Success,
+            ))
+            .unwrap();
+
+        let recent = log.recent(5).unwrap();
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0].id, first.id);
+
+        // Recording a second oversized entry rotates once without looping and retains both.
+        let second = log
+            .record(AuditEntry::new(
+                "hygiene",
+                "cache.clean_recycle_bin",
+                "second-oversized-entry-target-exceeding-32-bytes",
+                false,
+                AuditOutcome::Success,
+            ))
+            .unwrap();
+
+        let recent_after = log.recent(5).unwrap();
+        assert_eq!(recent_after.len(), 2);
+        assert_eq!(recent_after[0].id, second.id);
+        assert_eq!(recent_after[1].id, first.id);
+        assert!(dir.path().join("audit.1.jsonl").exists());
+    }
+
+    #[test]
+    fn recent_reads_backup_when_primary_file_is_missing_or_empty() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let rotated = dir.path().join("audit.1.jsonl");
+
+        let e1 = AuditEntry::new("shell", "toggle", "backup-1", false, AuditOutcome::Success);
+        let e2 = AuditEntry::new("shell", "toggle", "backup-2", false, AuditOutcome::Success);
+        let content = format!(
+            "{}\n{}\n",
+            serde_json::to_string(&e1).unwrap(),
+            serde_json::to_string(&e2).unwrap()
+        );
+        fs::write(&rotated, content).unwrap();
+
+        // Missing primary file
+        let log_missing = AuditLog::new(path.clone());
+        let missing_targets: Vec<String> = log_missing
+            .recent(10)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.target)
+            .collect();
+        assert_eq!(missing_targets, vec!["backup-2", "backup-1"]);
+
+        // Empty primary file
+        fs::write(&path, b"").unwrap();
+        let log_empty = AuditLog::new(path);
+        let empty_targets: Vec<String> = log_empty
+            .recent(10)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.target)
+            .collect();
+        assert_eq!(empty_targets, vec!["backup-2", "backup-1"]);
+    }
+
+    #[test]
+    fn concurrent_record_and_recent_across_rotations_never_fail_with_io_error() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering as AtomicOrdering};
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let log = Arc::new(AuditLog::with_max_bytes(path.clone(), 600));
+        let barrier = Arc::new(Barrier::new(8));
+        let writers_done = Arc::new(AtomicBool::new(false));
+        let error_count = Arc::new(AtomicUsize::new(0));
+
+        let mut writer_handles = Vec::new();
+        for writer_id in 0..4_usize {
+            let log = Arc::clone(&log);
+            let barrier = Arc::clone(&barrier);
+            let errors = Arc::clone(&error_count);
+            writer_handles.push(thread::spawn(move || {
+                barrier.wait();
+                for idx in 0..15_usize {
+                    let entry = AuditEntry::new(
+                        "processes",
+                        "process.terminate",
+                        format!("writer-{writer_id}-entry-{idx}"),
+                        false,
+                        AuditOutcome::Success,
+                    );
+                    if log.record(entry).is_err() {
+                        errors.fetch_add(1, AtomicOrdering::SeqCst);
+                    }
+                }
+            }));
+        }
+
+        let mut reader_handles = Vec::new();
+        for _ in 0..4_usize {
+            let log = Arc::clone(&log);
+            let barrier = Arc::clone(&barrier);
+            let done = Arc::clone(&writers_done);
+            let errors = Arc::clone(&error_count);
+            reader_handles.push(thread::spawn(move || {
+                barrier.wait();
+                let mut iterations = 0_usize;
+                while !done.load(AtomicOrdering::Acquire) || iterations < 10 {
+                    if log.recent(50).is_err() {
+                        errors.fetch_add(1, AtomicOrdering::SeqCst);
+                    }
+                    iterations += 1;
+                }
+            }));
+        }
+
+        for handle in writer_handles {
+            handle.join().unwrap();
+        }
+        writers_done.store(true, AtomicOrdering::Release);
+        for handle in reader_handles {
+            handle.join().unwrap();
+        }
+
+        assert_eq!(error_count.load(AtomicOrdering::SeqCst), 0);
+
+        let in_memory = log.recent(500).unwrap();
+        let disk_hydrated = AuditLog::with_max_bytes(path, 600).recent(500).unwrap();
+        assert!(!in_memory.is_empty());
+        assert_eq!(in_memory, disk_hydrated);
+    }
+
+    #[test]
+    fn ring_stays_identical_to_disk_across_multiple_rotations() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let log = AuditLog::with_max_bytes(path.clone(), 500);
+
+        // Hydrate before writing so every subsequent record/rotation exercises the in-memory ring.
+        assert!(log.recent(10).unwrap().is_empty());
+
+        for idx in 1..=10_usize {
+            log.record(AuditEntry::new(
+                "power",
+                "plan.switch",
+                format!("entry-{idx}"),
+                false,
+                AuditOutcome::Success,
+            ))
+            .unwrap();
+
+            let in_memory = log.recent(500).unwrap();
+            let on_disk = AuditLog::with_max_bytes(path.clone(), 500)
+                .recent(500)
+                .unwrap();
+            assert_eq!(
+                in_memory, on_disk,
+                "in-memory ring diverged from disk after entry-{idx}"
+            );
+        }
+    }
+
+    #[test]
+    fn tail_reader_preserves_multibyte_utf8_across_chunk_boundaries() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audit.jsonl");
+
+        let e1 = AuditEntry::new(
+            "hygiene",
+            "scan",
+            "café-日本語-1",
+            false,
+            AuditOutcome::Success,
+        );
+        let e2 = AuditEntry::new(
+            "hygiene",
+            "scan",
+            "precision—🚀-2",
+            false,
+            AuditOutcome::Success,
+        );
+        let e3 = AuditEntry::new(
+            "hygiene",
+            "scan",
+            "über-ελληνικά-3",
+            false,
+            AuditOutcome::Success,
+        );
+
+        let mut raw = Vec::new();
+        raw.extend_from_slice(serde_json::to_string(&e1).unwrap().as_bytes());
+        raw.extend_from_slice(b"\r\n");
+        raw.extend_from_slice(b"\xff\xfe invalid utf8 line\n");
+        raw.extend_from_slice(serde_json::to_string(&e2).unwrap().as_bytes());
+        raw.extend_from_slice(b"\n{broken json\n");
+        raw.extend_from_slice(serde_json::to_string(&e3).unwrap().as_bytes());
+        raw.extend_from_slice(b"\r\n");
+        fs::write(&path, raw).unwrap();
+
+        for chunk_size in [1_usize, 7, 13, 64] {
+            let entries = read_tail_entries_with_chunk_size(&path, 10, chunk_size).unwrap();
+            let targets: Vec<String> = entries.into_iter().map(|e| e.target).collect();
+            assert_eq!(
+                targets,
+                vec!["über-ελληνικά-3", "precision—🚀-2", "café-日本語-1"],
+                "failed for chunk_size={chunk_size}"
+            );
+        }
+    }
+
+    #[test]
+    fn recent_limit_zero_short_circuits_and_ids_include_boot_nonce() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let log = AuditLog::new(path);
+
+        let e1 = log
+            .record(AuditEntry::new(
+                "shell",
+                "toggle",
+                "a",
+                false,
+                AuditOutcome::Success,
+            ))
+            .unwrap();
+        let e2 = log
+            .record(AuditEntry::new(
+                "shell",
+                "toggle",
+                "b",
+                false,
+                AuditOutcome::Success,
+            ))
+            .unwrap();
+
+        assert!(log.recent(0).unwrap().is_empty());
+        assert_ne!(e1.id, e2.id);
+        let prefix = format!("{}-", std::process::id());
+        assert!(e1.id.starts_with(&prefix));
+        assert!(e2.id.starts_with(&prefix));
     }
 
     #[test]

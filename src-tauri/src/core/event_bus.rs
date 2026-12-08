@@ -1,5 +1,3 @@
-use serde::{Deserialize, Serialize};
-use specta::Type;
 use tokio::sync::broadcast;
 
 use crate::core::audit::AuditEntry;
@@ -8,8 +6,7 @@ use crate::core::module::{ModuleHealth, ModuleId};
 
 pub const DEFAULT_EVENT_BUS_CAPACITY: usize = 64;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreEvent {
     ModuleHealthChanged {
         module: ModuleId,

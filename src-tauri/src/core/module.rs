@@ -1,10 +1,11 @@
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::core::audit::AuditLog;
+use crate::core::audit::{AuditEntry, AuditLog};
 use crate::core::config::ModulesConfig;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::event_bus::{CoreEvent, EventBus};
@@ -19,8 +20,6 @@ pub enum ModuleId {
 }
 
 impl ModuleId {
-    pub const ALL: [Self; 4] = [Self::Monitor, Self::Power, Self::Processes, Self::Hygiene];
-
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Monitor => "monitor",
@@ -64,6 +63,86 @@ pub struct ModuleContext {
     pub audit_log: Arc<AuditLog>,
 }
 
+impl std::fmt::Debug for ModuleContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModuleContext").finish_non_exhaustive()
+    }
+}
+
+impl ModuleContext {
+    pub fn record_audit(&self, entry: AuditEntry) {
+        let module = entry.module.clone();
+        let action = entry.action.clone();
+        match self.audit_log.record(entry) {
+            Ok(saved) => {
+                self.event_bus
+                    .publish(CoreEvent::AuditEntryRecorded { entry: saved });
+            }
+            Err(err) => {
+                tracing::warn!(
+                    module = %module,
+                    action = %action,
+                    error = %err,
+                    "Failed to persist audit log entry"
+                );
+            }
+        }
+    }
+}
+
+/// Shared single source of truth for a module's active state and [`ModuleContext`].
+#[derive(Default)]
+pub struct ModuleLifecycle {
+    context: RwLock<Option<ModuleContext>>,
+}
+
+impl ModuleLifecycle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn start(&self, ctx: &ModuleContext) {
+        let mut guard = self.context.write().unwrap_or_else(|poisoned| {
+            tracing::error!("ModuleLifecycle write lock poisoned; recovering");
+            poisoned.into_inner()
+        });
+        *guard = Some(ctx.clone());
+    }
+
+    pub fn stop(&self) {
+        let mut guard = self.context.write().unwrap_or_else(|poisoned| {
+            tracing::error!("ModuleLifecycle write lock poisoned; recovering");
+            poisoned.into_inner()
+        });
+        *guard = None;
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.context
+            .read()
+            .unwrap_or_else(|poisoned| {
+                tracing::error!("ModuleLifecycle read lock poisoned; recovering");
+                poisoned.into_inner()
+            })
+            .is_some()
+    }
+
+    pub fn context(&self) -> Option<ModuleContext> {
+        self.context
+            .read()
+            .unwrap_or_else(|poisoned| {
+                tracing::error!("ModuleLifecycle read lock poisoned; recovering");
+                poisoned.into_inner()
+            })
+            .clone()
+    }
+
+    pub fn ensure_active(&self, display_name: &str) -> Result<ModuleContext, AppError> {
+        self.context()
+            .ok_or_else(|| AppError::module_disabled(display_name))
+    }
+}
+
 pub trait Module: Send + Sync {
     fn id(&self) -> ModuleId;
 
@@ -87,6 +166,8 @@ pub struct ModuleRegistry {
     order: Vec<ModuleId>,
     modules: HashMap<ModuleId, Arc<dyn Module>>,
     states: RwLock<HashMap<ModuleId, ModuleRuntimeState>>,
+    transition_lock: Mutex<()>,
+    shutting_down: AtomicBool,
 }
 
 impl ModuleRegistry {
@@ -95,6 +176,8 @@ impl ModuleRegistry {
             order: Vec::new(),
             modules: HashMap::new(),
             states: RwLock::new(HashMap::new()),
+            transition_lock: Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
         }
     }
 
@@ -104,26 +187,29 @@ impl ModuleRegistry {
             self.order.push(id);
         }
         self.modules.insert(id, module);
-        if let Ok(mut states) = self.states.write() {
-            states.insert(
-                id,
-                ModuleRuntimeState {
-                    enabled: false,
-                    active: false,
-                    last_error: None,
-                },
-            );
-        }
+        self.write_states().insert(
+            id,
+            ModuleRuntimeState {
+                enabled: false,
+                active: false,
+                last_error: None,
+            },
+        );
     }
 
     pub fn sync_with_config(&self, cfg: &ModulesConfig, ctx: &ModuleContext) -> Vec<ModuleStatus> {
+        let guard = self.lock_transitions();
         let mut results = Vec::with_capacity(self.order.len());
         for &id in &self.order {
             let desired = cfg.is_enabled(id);
-            match self.set_enabled(id, desired, ctx) {
+            match self.set_enabled_locked(&guard, id, desired, ctx) {
                 Ok(status) => results.push(status),
                 Err(err) => {
-                    tracing::error!(module = id.as_str(), error = %err, "Module failed during startup sync");
+                    tracing::error!(
+                        module = id.as_str(),
+                        error = %err,
+                        "Module failed during startup sync"
+                    );
                     if let Some(status) = self.status_for(id) {
                         results.push(status);
                     }
@@ -139,6 +225,23 @@ impl ModuleRegistry {
         enabled: bool,
         ctx: &ModuleContext,
     ) -> Result<ModuleStatus, AppError> {
+        let guard = self.lock_transitions();
+        self.set_enabled_locked(&guard, id, enabled, ctx)
+    }
+
+    fn set_enabled_locked(
+        &self,
+        _guard: &MutexGuard<'_, ()>,
+        id: ModuleId,
+        enabled: bool,
+        ctx: &ModuleContext,
+    ) -> Result<ModuleStatus, AppError> {
+        if enabled && self.shutting_down.load(Ordering::Acquire) {
+            return Err(AppError::unavailable(
+                "Application is shutting down; modules cannot be enabled.",
+            ));
+        }
+
         let module = self.modules.get(&id).cloned().ok_or_else(|| {
             AppError::user(
                 ErrorCode::ModuleNotFound,
@@ -146,20 +249,15 @@ impl ModuleRegistry {
             )
         })?;
 
-        let currently_active = {
-            let states = self.states.read().map_err(|_| {
-                AppError::internal(ErrorCode::Internal, "Module registry lock poisoned")
-            })?;
-            states.get(&id).is_some_and(|s| s.active)
-        };
+        let currently_active = self.read_states().get(&id).is_some_and(|s| s.active);
 
         if enabled && !currently_active {
             match module.start(ctx) {
                 Ok(()) => {
-                    self.update_state(id, true, true, None)?;
+                    self.update_state(id, true, true, None);
                 }
                 Err(err) => {
-                    self.update_state(id, true, false, Some((err.code, err.message.clone())))?;
+                    self.update_state(id, true, false, Some((err.code, err.message.clone())));
                     let health = ModuleHealth::Error {
                         code: err.code,
                         message: err.message.clone(),
@@ -172,10 +270,10 @@ impl ModuleRegistry {
         } else if !enabled && currently_active {
             match module.stop() {
                 Ok(()) => {
-                    self.update_state(id, false, false, None)?;
+                    self.update_state(id, false, false, None);
                 }
                 Err(err) => {
-                    self.update_state(id, false, false, Some((err.code, err.message.clone())))?;
+                    self.update_state(id, false, true, Some((err.code, err.message.clone())));
                     let health = ModuleHealth::Error {
                         code: err.code,
                         message: err.message.clone(),
@@ -185,8 +283,12 @@ impl ModuleRegistry {
                     return Err(err);
                 }
             }
-        } else if !enabled {
-            self.update_state(id, false, false, None)?;
+        } else if enabled {
+            // Already active (including recovery after a failed stop()):
+            // clear any stale error and restore enabled = true without double-starting.
+            self.update_state(id, true, true, None);
+        } else {
+            self.update_state(id, false, false, None);
         }
 
         let status = self.status_for(id).ok_or_else(|| {
@@ -201,52 +303,50 @@ impl ModuleRegistry {
     }
 
     pub fn statuses(&self) -> Vec<ModuleStatus> {
-        self.order
-            .iter()
-            .filter_map(|&id| self.status_for(id))
+        let snapshot: Vec<(ModuleId, ModuleRuntimeState)> = {
+            let states = self.read_states();
+            self.order
+                .iter()
+                .filter_map(|&id| states.get(&id).cloned().map(|state| (id, state)))
+                .collect()
+        };
+
+        snapshot
+            .into_iter()
+            .filter_map(|(id, state)| {
+                let module = self.modules.get(&id)?;
+                Some(build_module_status(id, module.as_ref(), &state))
+            })
             .collect()
     }
 
     pub fn stop_all_reverse(&self) {
-        for &id in self.order.iter().rev() {
-            let is_active = self
-                .states
-                .read()
-                .ok()
-                .and_then(|s| s.get(&id).map(|st| st.active))
-                .unwrap_or(false);
+        let _guard = self.lock_transitions();
+        self.shutting_down.store(true, Ordering::Release);
 
+        for &id in self.order.iter().rev() {
+            let is_active = self.read_states().get(&id).is_some_and(|st| st.active);
             if !is_active {
                 continue;
             }
 
             if let Some(module) = self.modules.get(&id) {
                 if let Err(err) = module.stop() {
-                    tracing::error!(module = id.as_str(), error = %err, "Failed to stop module during shutdown");
+                    tracing::error!(
+                        module = id.as_str(),
+                        error = %err,
+                        "Failed to stop module during shutdown"
+                    );
                 }
-                let _ = self.update_state(id, false, false, None);
+                self.update_state(id, false, false, None);
             }
         }
     }
 
     fn status_for(&self, id: ModuleId) -> Option<ModuleStatus> {
         let module = self.modules.get(&id)?;
-        let state = self.states.read().ok()?.get(&id)?.clone();
-
-        let health = if !state.enabled {
-            ModuleHealth::Disabled
-        } else if let Some((code, message)) = state.last_error {
-            ModuleHealth::Error { code, message }
-        } else {
-            module.health()
-        };
-
-        Some(ModuleStatus {
-            id,
-            name: module.display_name().to_string(),
-            enabled: state.enabled,
-            health,
-        })
+        let state = self.read_states().get(&id)?.clone();
+        Some(build_module_status(id, module.as_ref(), &state))
     }
 
     fn update_state(
@@ -255,11 +355,8 @@ impl ModuleRegistry {
         enabled: bool,
         active: bool,
         last_error: Option<(ErrorCode, String)>,
-    ) -> Result<(), AppError> {
-        let mut states = self.states.write().map_err(|_| {
-            AppError::internal(ErrorCode::Internal, "Module registry lock poisoned")
-        })?;
-        states.insert(
+    ) {
+        self.write_states().insert(
             id,
             ModuleRuntimeState {
                 enabled,
@@ -267,7 +364,51 @@ impl ModuleRegistry {
                 last_error,
             },
         );
-        Ok(())
+    }
+
+    fn read_states(&self) -> RwLockReadGuard<'_, HashMap<ModuleId, ModuleRuntimeState>> {
+        self.states.read().unwrap_or_else(|poisoned| {
+            tracing::error!("ModuleRegistry states read lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    fn write_states(&self) -> RwLockWriteGuard<'_, HashMap<ModuleId, ModuleRuntimeState>> {
+        self.states.write().unwrap_or_else(|poisoned| {
+            tracing::error!("ModuleRegistry states write lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    fn lock_transitions(&self) -> MutexGuard<'_, ()> {
+        self.transition_lock.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("ModuleRegistry transition lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+}
+
+fn build_module_status(
+    id: ModuleId,
+    module: &dyn Module,
+    state: &ModuleRuntimeState,
+) -> ModuleStatus {
+    let health = if let Some((code, message)) = &state.last_error {
+        ModuleHealth::Error {
+            code: *code,
+            message: message.clone(),
+        }
+    } else if !state.enabled {
+        ModuleHealth::Disabled
+    } else {
+        module.health()
+    };
+
+    ModuleStatus {
+        id,
+        name: module.display_name().to_string(),
+        enabled: state.enabled,
+        health,
     }
 }
 
@@ -284,11 +425,14 @@ mod tests {
 
     use tempfile::TempDir;
 
+    use crate::core::audit::AuditOutcome;
+
     use super::*;
 
     struct TestModule {
         id: ModuleId,
         fail_start: bool,
+        fail_stop: AtomicBool,
         running: AtomicBool,
         starts: AtomicUsize,
         stops: AtomicUsize,
@@ -300,6 +444,7 @@ mod tests {
             Self {
                 id,
                 fail_start,
+                fail_stop: AtomicBool::new(false),
                 running: AtomicBool::new(false),
                 starts: AtomicUsize::new(0),
                 stops: AtomicUsize::new(0),
@@ -327,6 +472,12 @@ mod tests {
 
         fn stop(&self) -> Result<(), AppError> {
             self.stops.fetch_add(1, Ordering::SeqCst);
+            if self.fail_stop.load(Ordering::SeqCst) {
+                return Err(AppError::internal(
+                    ErrorCode::ModuleStopFailed,
+                    "simulated stop failure",
+                ));
+            }
             self.running.store(false, Ordering::SeqCst);
             self.stop_log.lock().unwrap().push(self.id);
             Ok(())
@@ -411,5 +562,229 @@ mod tests {
             *stop_log.lock().unwrap(),
             vec![ModuleId::Hygiene, ModuleId::Monitor]
         );
+    }
+
+    #[test]
+    fn failed_stop_keeps_module_active_surfaces_error_health_and_allows_reenable() {
+        let dir = TempDir::new().unwrap();
+        let ctx = test_context(&dir);
+        let stop_log = Arc::new(Mutex::new(Vec::new()));
+
+        let power = Arc::new(TestModule::new(ModuleId::Power, false, stop_log.clone()));
+        power.fail_stop.store(true, Ordering::SeqCst);
+
+        let mut registry = ModuleRegistry::new();
+        registry.register(power.clone());
+
+        let started = registry.set_enabled(ModuleId::Power, true, &ctx).unwrap();
+        assert!(started.enabled);
+        assert_eq!(started.health, ModuleHealth::Running);
+        assert_eq!(power.starts.load(Ordering::SeqCst), 1);
+
+        // Failing stop returns Err, preserves active state, and surfaces ModuleHealth::Error.
+        let stop_err = registry
+            .set_enabled(ModuleId::Power, false, &ctx)
+            .unwrap_err();
+        assert_eq!(stop_err.code, ErrorCode::ModuleStopFailed);
+        assert_eq!(power.stops.load(Ordering::SeqCst), 1);
+
+        let errored = registry.status_for(ModuleId::Power).unwrap();
+        assert!(!errored.enabled);
+        assert!(matches!(
+            errored.health,
+            ModuleHealth::Error {
+                code: ErrorCode::ModuleStopFailed,
+                ..
+            }
+        ));
+
+        // Re-enabling an already-active module clears the stale stop error without double-starting.
+        let recovered = registry.set_enabled(ModuleId::Power, true, &ctx).unwrap();
+        assert!(recovered.enabled);
+        assert_eq!(recovered.health, ModuleHealth::Running);
+        assert_eq!(power.starts.load(Ordering::SeqCst), 1);
+
+        // Fail stop once more, then verify stop_all_reverse retries stop() because active stayed true.
+        assert!(registry.set_enabled(ModuleId::Power, false, &ctx).is_err());
+        assert_eq!(power.stops.load(Ordering::SeqCst), 2);
+        power.fail_stop.store(false, Ordering::SeqCst);
+
+        registry.stop_all_reverse();
+        assert_eq!(power.stops.load(Ordering::SeqCst), 3);
+        assert!(!power.running.load(Ordering::SeqCst));
+        assert_eq!(*stop_log.lock().unwrap(), vec![ModuleId::Power]);
+    }
+
+    #[test]
+    fn concurrent_start_and_stop_all_reverse_never_leave_active_module_after_shutdown() {
+        use std::sync::{Condvar, mpsc};
+        use std::thread;
+        use std::time::Duration;
+
+        struct BlockingStartModule {
+            entered_tx: Mutex<Option<mpsc::Sender<()>>>,
+            release: (Mutex<bool>, Condvar),
+            running: AtomicBool,
+            starts: AtomicUsize,
+            stops: AtomicUsize,
+        }
+
+        impl Module for BlockingStartModule {
+            fn id(&self) -> ModuleId {
+                ModuleId::Monitor
+            }
+
+            fn start(&self, _ctx: &ModuleContext) -> Result<(), AppError> {
+                self.starts.fetch_add(1, Ordering::SeqCst);
+                if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let (lock, cvar) = &self.release;
+                let mut released = lock.lock().unwrap();
+                while !*released {
+                    released = cvar.wait(released).unwrap();
+                }
+                self.running.store(true, Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn stop(&self) -> Result<(), AppError> {
+                self.stops.fetch_add(1, Ordering::SeqCst);
+                self.running.store(false, Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn health(&self) -> ModuleHealth {
+                if self.running.load(Ordering::SeqCst) {
+                    ModuleHealth::Running
+                } else {
+                    ModuleHealth::Disabled
+                }
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let ctx = test_context(&dir);
+        let (entered_tx, entered_rx) = mpsc::channel();
+
+        let monitor = Arc::new(BlockingStartModule {
+            entered_tx: Mutex::new(Some(entered_tx)),
+            release: (Mutex::new(false), Condvar::new()),
+            running: AtomicBool::new(false),
+            starts: AtomicUsize::new(0),
+            stops: AtomicUsize::new(0),
+        });
+
+        let mut registry = ModuleRegistry::new();
+        registry.register(monitor.clone());
+        let registry = Arc::new(registry);
+
+        let reg_start = Arc::clone(&registry);
+        let ctx_start = ctx.clone();
+        let start_handle =
+            thread::spawn(move || reg_start.set_enabled(ModuleId::Monitor, true, &ctx_start));
+
+        entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        let shutdown_finished = Arc::new(AtomicBool::new(false));
+        let reg_stop = Arc::clone(&registry);
+        let shutdown_flag = Arc::clone(&shutdown_finished);
+        let stop_handle = thread::spawn(move || {
+            reg_stop.stop_all_reverse();
+            shutdown_flag.store(true, Ordering::SeqCst);
+        });
+
+        // Shutdown must wait for the in-flight start() transition to finish.
+        thread::sleep(Duration::from_millis(40));
+        assert!(
+            !shutdown_finished.load(Ordering::SeqCst),
+            "stop_all_reverse must serialize behind an in-flight start()"
+        );
+
+        // Release start() and wait for both transitions to complete.
+        {
+            let (lock, cvar) = &monitor.release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+
+        let start_result = start_handle.join().unwrap();
+        assert!(start_result.is_ok());
+        stop_handle.join().unwrap();
+        assert!(shutdown_finished.load(Ordering::SeqCst));
+
+        assert_eq!(monitor.starts.load(Ordering::SeqCst), 1);
+        assert_eq!(monitor.stops.load(Ordering::SeqCst), 1);
+        assert!(!monitor.running.load(Ordering::SeqCst));
+
+        // Any post-shutdown attempt to enable a module must be rejected.
+        let post_shutdown = registry.set_enabled(ModuleId::Monitor, true, &ctx);
+        assert!(post_shutdown.is_err());
+        assert_eq!(monitor.starts.load(Ordering::SeqCst), 1);
+        assert!(!monitor.running.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn module_lifecycle_tracks_active_state_and_context() {
+        let dir = TempDir::new().unwrap();
+        let ctx = test_context(&dir);
+        let lifecycle = ModuleLifecycle::new();
+
+        assert!(!lifecycle.is_active());
+        assert!(lifecycle.context().is_none());
+        let disabled_err = lifecycle.ensure_active("Power").unwrap_err();
+        assert_eq!(disabled_err.code, ErrorCode::ModuleDisabled);
+
+        lifecycle.start(&ctx);
+        assert!(lifecycle.is_active());
+        assert!(lifecycle.context().is_some());
+        let active_ctx = lifecycle.ensure_active("Power").unwrap();
+        assert!(active_ctx.audit_log.recent(1).unwrap().is_empty());
+
+        lifecycle.stop();
+        assert!(!lifecycle.is_active());
+        assert!(lifecycle.context().is_none());
+        assert_eq!(
+            lifecycle.ensure_active("Power").unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+    }
+
+    #[test]
+    fn module_context_record_audit_publishes_event_and_survives_io_failure() {
+        let dir = TempDir::new().unwrap();
+        let ctx = test_context(&dir);
+        let mut rx = ctx.event_bus.subscribe();
+
+        ctx.record_audit(AuditEntry::new(
+            "power",
+            "keep_awake.start",
+            "15m",
+            false,
+            AuditOutcome::Success,
+        ));
+
+        let received = rx.try_recv().unwrap();
+        assert!(matches!(
+            received,
+            CoreEvent::AuditEntryRecorded { ref entry } if entry.target == "15m"
+        ));
+        assert_eq!(ctx.audit_log.recent(5).unwrap().len(), 1);
+
+        // Pointing AuditLog at a directory forces an AuditIo failure; record_audit must not panic
+        // or publish a spurious event.
+        let broken_ctx = ModuleContext {
+            event_bus: EventBus::default(),
+            audit_log: Arc::new(AuditLog::new(dir.path().to_path_buf())),
+        };
+        let mut broken_rx = broken_ctx.event_bus.subscribe();
+        broken_ctx.record_audit(AuditEntry::new(
+            "power",
+            "keep_awake.start",
+            "fail",
+            false,
+            AuditOutcome::Failed,
+        ));
+        assert!(broken_rx.try_recv().is_err());
     }
 }

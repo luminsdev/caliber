@@ -5,3 +5,4 @@ pub mod error;
 pub mod event_bus;
 pub mod module;
 pub mod platform;
+pub mod stoppable_thread;
