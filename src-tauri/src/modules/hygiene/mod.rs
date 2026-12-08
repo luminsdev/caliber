@@ -265,7 +265,7 @@ mod tests {
     struct MockHygienePlatform {
         caches: Vec<KnownCacheSpec>,
         locked_name: Option<String>,
-        recycle_calls: Mutex<Vec<PathBuf>>,
+        recycle_calls: Mutex<Vec<Vec<PathBuf>>>,
         permanent_calls: Mutex<Vec<PathBuf>>,
         hkcu_entries: Mutex<Vec<(String, String, bool)>>,
         hklm_entries: Vec<(String, String)>,
@@ -279,21 +279,33 @@ mod tests {
         }
 
         fn delete_to_recycle_bin(&self, path: &Path) -> DeleteStatus {
-            self.recycle_calls.lock().unwrap().push(path.to_path_buf());
-            if let Some(ref locked) = self.locked_name
-                && path.file_name().and_then(|n| n.to_str()) == Some(locked.as_str())
-            {
-                return DeleteStatus::Locked("Simulated sharing violation".to_string());
-            }
-            let res = if path.is_dir() {
-                fs::remove_dir_all(path)
-            } else {
-                fs::remove_file(path)
-            };
-            match res {
-                Ok(()) => DeleteStatus::Deleted,
-                Err(e) => DeleteStatus::Failed(e.to_string()),
-            }
+            self.delete_batch_to_recycle_bin(&[path.to_path_buf()])
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| DeleteStatus::Failed("empty batch".to_string()))
+        }
+
+        fn delete_batch_to_recycle_bin(&self, paths: &[PathBuf]) -> Vec<DeleteStatus> {
+            self.recycle_calls.lock().unwrap().push(paths.to_vec());
+            paths
+                .iter()
+                .map(|path| {
+                    if let Some(ref locked) = self.locked_name
+                        && path.file_name().and_then(|n| n.to_str()) == Some(locked.as_str())
+                    {
+                        return DeleteStatus::Locked("Simulated sharing violation".to_string());
+                    }
+                    let res = if path.is_dir() {
+                        fs::remove_dir_all(path)
+                    } else {
+                        fs::remove_file(path)
+                    };
+                    match res {
+                        Ok(()) => DeleteStatus::Deleted,
+                        Err(e) => DeleteStatus::Failed(e.to_string()),
+                    }
+                })
+                .collect()
         }
 
         fn delete_permanently(&self, path: &Path) -> DeleteStatus {
@@ -450,7 +462,10 @@ mod tests {
         assert_eq!(result.skipped_locked_count, 1);
         assert_eq!(result.failed_count, 0);
         assert_eq!(result.reclaimed_bytes, 512.0);
-        assert_eq!(platform.recycle_calls.lock().unwrap().len(), 2);
+        let recycle_batches = platform.recycle_calls.lock().unwrap();
+        assert_eq!(recycle_batches.len(), 1);
+        assert_eq!(recycle_batches[0].len(), 2);
+        drop(recycle_batches);
         assert!(platform.permanent_calls.lock().unwrap().is_empty());
         assert!(!cache_dir.join("ok.tmp").exists());
         assert!(cache_dir.join("in-use.lock").exists());
