@@ -22,6 +22,7 @@ use crate::modules::processes::types::{
 };
 
 const MAX_ANCESTOR_WALK_DEPTH: usize = 6;
+const MAX_ICON_BATCH_SIZE: usize = 64;
 
 pub struct ProcessesModule {
     lifecycle: ModuleLifecycle,
@@ -292,6 +293,41 @@ impl ProcessesModule {
         self.platform
             .reveal_path_in_explorer(Path::new(&exe_path))?;
         Ok(exe_path)
+    }
+
+    pub fn get_process_icons(
+        &self,
+        exe_paths: Vec<String>,
+    ) -> Result<HashMap<String, Option<String>>, AppError> {
+        let _gate = self
+            .snapshot_gate
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.lifecycle.ensure_active("Processes")?;
+
+        let mut results = HashMap::with_capacity(exe_paths.len().min(MAX_ICON_BATCH_SIZE));
+        let mut resolved_by_key: HashMap<String, Option<String>> = HashMap::new();
+
+        for raw_path in exe_paths {
+            let trimmed = raw_path.trim();
+            if trimmed.is_empty() || results.contains_key(&raw_path) {
+                continue;
+            }
+            let dedup_key = trimmed.replace('/', "\\").to_ascii_lowercase();
+            let icon = if let Some(existing) = resolved_by_key.get(&dedup_key) {
+                existing.clone()
+            } else {
+                if resolved_by_key.len() >= MAX_ICON_BATCH_SIZE {
+                    continue;
+                }
+                let fetched = self.platform.extract_exe_icon(trimmed);
+                resolved_by_key.insert(dedup_key, fetched.clone());
+                fetched
+            };
+            results.insert(raw_path, icon);
+        }
+
+        Ok(results)
     }
 
     fn is_self_descendant_via_inspect(
@@ -622,6 +658,7 @@ mod tests {
         priorities: Mutex<Vec<(u32, ProcessPriority)>>,
         revealed: Mutex<Vec<PathBuf>>,
         list_processes_calls: AtomicUsize,
+        icon_calls: AtomicUsize,
         reset_cache_calls: AtomicUsize,
         fail_terminate_permission: bool,
         self_pid: u32,
@@ -688,6 +725,7 @@ mod tests {
                 priorities: Mutex::new(Vec::new()),
                 revealed: Mutex::new(Vec::new()),
                 list_processes_calls: AtomicUsize::new(0),
+                icon_calls: AtomicUsize::new(0),
                 reset_cache_calls: AtomicUsize::new(0),
                 fail_terminate_permission: false,
                 self_pid: 9999,
@@ -771,6 +809,15 @@ mod tests {
         fn reveal_path_in_explorer(&self, path: &Path) -> Result<(), AppError> {
             self.revealed.lock().unwrap().push(path.to_path_buf());
             Ok(())
+        }
+
+        fn extract_exe_icon(&self, exe_path: &str) -> Option<String> {
+            self.icon_calls.fetch_add(1, Ordering::SeqCst);
+            if exe_path.to_ascii_lowercase().ends_with("node.exe") {
+                Some("data:image/png;base64,NODEICON".to_string())
+            } else {
+                None
+            }
         }
 
         fn reset_cache(&self) {
@@ -1084,5 +1131,42 @@ mod tests {
         module.stop().unwrap();
         assert_eq!(module.health(), ModuleHealth::Disabled);
         assert_eq!(platform.reset_cache_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn get_process_icons_rejects_disabled_module_and_deduplicates_case_insensitively() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        let disabled_module = ProcessesModule::with_platform(
+            Arc::clone(&platform) as Arc<dyn ProcessesPlatform>,
+            9999,
+        );
+        let disabled_err = disabled_module
+            .get_process_icons(vec![r"C:\Program Files\nodejs\node.exe".to_string()])
+            .unwrap_err();
+        assert_eq!(disabled_err.code, ErrorCode::ModuleDisabled);
+        assert_eq!(platform.icon_calls.load(Ordering::SeqCst), 0);
+
+        let (module, _dir, _audit) = setup_module(Arc::clone(&platform));
+        let icons = module
+            .get_process_icons(vec![
+                r"C:\Program Files\nodejs\node.exe".to_string(),
+                r"c:/program files/nodejs/NODE.EXE".to_string(),
+                r"C:\Tools\iconless.exe".to_string(),
+                "   ".to_string(),
+            ])
+            .unwrap();
+
+        assert_eq!(icons.len(), 3);
+        assert_eq!(
+            icons.get(r"C:\Program Files\nodejs\node.exe"),
+            Some(&Some("data:image/png;base64,NODEICON".to_string()))
+        );
+        assert_eq!(
+            icons.get(r"c:/program files/nodejs/NODE.EXE"),
+            Some(&Some("data:image/png;base64,NODEICON".to_string()))
+        );
+        assert_eq!(icons.get(r"C:\Tools\iconless.exe"), Some(&None));
+        // Duplicate casing/slashes hit in-batch dedup, so only 2 unique extractions occurred.
+        assert_eq!(platform.icon_calls.load(Ordering::SeqCst), 2);
     }
 }

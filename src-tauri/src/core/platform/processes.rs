@@ -61,6 +61,10 @@ pub trait ProcessesPlatform: Send + Sync {
         validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
     ) -> Result<(String, Option<ProcessPriority>), AppError>;
     fn reveal_path_in_explorer(&self, path: &Path) -> Result<(), AppError>;
+    fn extract_exe_icon(&self, exe_path: &str) -> Option<String> {
+        let _ = exe_path;
+        None
+    }
     fn reset_cache(&self) {}
 }
 
@@ -271,6 +275,9 @@ mod win32_impl {
     use windows::core::{PCWSTR, PWSTR};
 
     use crate::core::error::ErrorCode;
+    use crate::core::platform::icons::{
+        BoundedIconCache, extract_local_exe_icon_data_uri, normalize_local_exe_path,
+    };
     use crate::core::platform::to_wide_null;
 
     use super::*;
@@ -369,6 +376,7 @@ mod win32_impl {
     pub struct Win32ProcessesPlatform {
         collector_cache: Mutex<CollectorCache>,
         ip_table_scratch: Mutex<Vec<u32>>,
+        icon_cache: Mutex<BoundedIconCache>,
     }
 
     impl Win32ProcessesPlatform {
@@ -376,6 +384,7 @@ mod win32_impl {
             Self {
                 collector_cache: Mutex::new(CollectorCache::default()),
                 ip_table_scratch: Mutex::new(Vec::new()),
+                icon_cache: Mutex::new(BoundedIconCache::default()),
             }
         }
     }
@@ -612,6 +621,27 @@ mod win32_impl {
             }))
         }
 
+        fn extract_exe_icon(&self, exe_path: &str) -> Option<String> {
+            let normalized = normalize_local_exe_path(exe_path)?;
+            {
+                let mut cache = self
+                    .icon_cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(hit) = cache.get(&normalized.cache_key) {
+                    return hit;
+                }
+            }
+
+            let extracted = extract_local_exe_icon_data_uri(&normalized);
+            let mut cache = self
+                .icon_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache.insert(normalized.cache_key, extracted.clone());
+            extracted
+        }
+
         fn reset_cache(&self) {
             let mut cache = self
                 .collector_cache
@@ -625,6 +655,12 @@ mod win32_impl {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             scratch.clear();
             scratch.shrink_to_fit();
+
+            let mut icons = self
+                .icon_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            icons.clear();
         }
 
         fn list_port_bindings(&self) -> Result<Vec<RawPortBinding>, AppError> {

@@ -4,6 +4,7 @@ import type { ModuleStatus, ProcessesSnapshot } from "@/shared/ipc";
 
 const mockCommands = vi.hoisted(() => ({
   getProcessesSnapshot: vi.fn(),
+  getProcessIcons: vi.fn(),
   terminateProcess: vi.fn(),
   setProcessPriority: vi.fn(),
   revealProcessFolder: vi.fn(),
@@ -115,6 +116,10 @@ describe("ProcessesView", () => {
     mockCommands.getProcessesSnapshot.mockResolvedValue({
       status: "ok",
       data: sampleSnapshot,
+    });
+    mockCommands.getProcessIcons.mockResolvedValue({
+      status: "ok",
+      data: {},
     });
     mockCommands.terminateProcess.mockResolvedValue({
       status: "ok",
@@ -301,7 +306,7 @@ describe("ProcessesView", () => {
     });
   });
 
-  it("hover_pause_resets_when_filter_empties_table_or_tab_switches", async () => {
+  it("hover_does_not_pause_while_live_pill_ctrl_and_focus_pause_reset_cleanly", async () => {
     render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
 
     await waitFor(() => {
@@ -309,34 +314,123 @@ describe("ProcessesView", () => {
     });
 
     const filterInput = screen.getByLabelText("Filter processes and ports");
-
-    // Hover Ports table -> shows "Paused on hover"
     const portsTable = screen.getByRole("table");
-    fireEvent.mouseEnter(portsTable);
-    expect(screen.getByText("Paused on hover")).toBeInTheDocument();
 
-    // Filtering Ports table to 0 rows must clear "Paused on hover"
+    // Casual mouse hover must NOT pause updates or swap the summary strip layout.
+    fireEvent.mouseEnter(portsTable);
+    expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Pause live updates" }),
+    ).toBeInTheDocument();
+
+    // Clicking the Live/Pause pill toggles manual pause and back to Live.
+    fireEvent.click(screen.getByRole("button", { name: "Pause live updates" }));
+    expect(
+      screen.getByRole("button", { name: "Resume live updates" }),
+    ).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Resume live updates" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Pause live updates" }),
+    ).toBeInTheDocument();
+
+    // Holding Ctrl freezes temporarily and releases on keyup.
+    fireEvent.keyDown(window, { key: "Control" });
+    expect(screen.getByText("Frozen (Ctrl)")).toBeInTheDocument();
+    fireEvent.keyUp(window, { key: "Control" });
+    expect(screen.queryByText("Frozen (Ctrl)")).not.toBeInTheDocument();
+
+    // Focusing a row action holds updates while editing, and filtering to 0 rows clears it.
+    const killBtn = screen.getByRole("button", {
+      name: "Terminate node.exe PID 3120",
+    });
+    fireEvent.focus(killBtn);
+    expect(screen.getByText("Held while editing")).toBeInTheDocument();
+
     fireEvent.change(filterInput, { target: { value: "no-matching-port-99999" } });
     expect(
       screen.getByText('No listening ports match "no-matching-port-99999"'),
     ).toBeInTheDocument();
-    expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
+    expect(screen.queryByText("Held while editing")).not.toBeInTheDocument();
 
-    // Clear filter, hover Ports table again, then switch to Processes tab without mouseLeave
+    // Clear filter, focus row button again, then switch to Processes tab -> clears hold.
     fireEvent.change(filterInput, { target: { value: "" } });
-    fireEvent.mouseEnter(screen.getByRole("table"));
-    expect(screen.getByText("Paused on hover")).toBeInTheDocument();
+    fireEvent.focus(
+      screen.getByRole("button", { name: "Terminate node.exe PID 3120" }),
+    );
+    expect(screen.getByText("Held while editing")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Processes" }));
-    expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
+    expect(screen.queryByText("Held while editing")).not.toBeInTheDocument();
 
-    // Hover Process Explorer table, then filter to 0 rows -> clears "Paused on hover"
-    fireEvent.mouseEnter(screen.getByRole("table"));
-    expect(screen.getByText("Paused on hover")).toBeInTheDocument();
+    // Focus Priority control in Process Explorer, then filter to 0 rows -> clears hold.
+    fireEvent.focus(
+      screen.getByLabelText("CPU priority for Code.exe PID 1000"),
+    );
+    expect(screen.getByText("Held while editing")).toBeInTheDocument();
 
     fireEvent.change(filterInput, { target: { value: "no-matching-process-xyz" } });
     expect(screen.getByText("No matching processes")).toBeInTheDocument();
-    expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
+    expect(screen.queryByText("Held while editing")).not.toBeInTheDocument();
+  });
+
+  it("lazily_fetches_and_renders_native_app_icons_in_ports_processes_and_terminate_dialog", async () => {
+    const codeUri = "data:image/png;base64,Q09ERUlDT04=";
+    const nodeUri = "data:image/png;base64,Tk9ERUlDT04=";
+    mockCommands.getProcessIcons.mockImplementation(
+      async (paths: string[]) => ({
+        status: "ok",
+        data: Object.fromEntries(
+          paths.map((p) => [
+            p,
+            p.endsWith("Code.exe")
+              ? codeUri
+              : p.endsWith("node.exe")
+                ? nodeUri
+                : null,
+          ]),
+        ),
+      }),
+    );
+
+    const { container } = render(
+      <ProcessesView status={runningStatus} onEnable={vi.fn()} />,
+    );
+
+    await waitFor(() => {
+      expect(mockCommands.getProcessIcons).toHaveBeenCalledWith([
+        "C:\\Program Files\\nodejs\\node.exe",
+      ]);
+    });
+
+    await waitFor(() => {
+      const imgs = container.querySelectorAll("img");
+      expect(imgs.length).toBeGreaterThanOrEqual(1);
+      expect(imgs[0]?.getAttribute("src")).toBe(nodeUri);
+    });
+
+    // Switch to Processes tab: Code.exe icon is fetched while already-cached node.exe is not re-requested.
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+    await waitFor(() => {
+      expect(mockCommands.getProcessIcons).toHaveBeenCalledWith([
+        "C:\\Program Files\\Microsoft VS Code\\Code.exe",
+      ]);
+    });
+
+    await waitFor(() => {
+      const srcs = Array.from(container.querySelectorAll("img")).map((img) =>
+        img.getAttribute("src"),
+      );
+      expect(srcs).toContain(codeUri);
+    });
+
+    // Open Terminate dialog for Code.exe -> renders the app icon inside confirmation identity card.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Terminate Code.exe PID 1000" }),
+    );
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.querySelector("img")?.getAttribute("src")).toBe(codeUri);
   });
 
   it("out_of_order_snapshot_response_never_overwrites_newer_snapshot", async () => {
@@ -790,21 +884,21 @@ describe("ProcessesView", () => {
       });
       expect(errorSpy).not.toHaveBeenCalled();
 
-      // Focusing a control inside PortsTab triggers focus-capture pause, blurring releases it.
+      // Focusing a control inside PortsTab triggers focus-capture hold, blurring releases it.
       const killButtons = screen.getAllByRole("button", {
         name: "Terminate node.exe PID 3120",
       });
       fireEvent.focus(killButtons[0]!);
-      expect(screen.getByText("Paused on hover")).toBeInTheDocument();
+      expect(screen.getByText("Held while editing")).toBeInTheDocument();
 
       fireEvent.blur(killButtons[0]!, { relatedTarget: null });
-      expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
+      expect(screen.queryByText("Held while editing")).not.toBeInTheDocument();
     } finally {
       errorSpy.mockRestore();
     }
   });
 
-  it("clears hover pause when virtualized scroll or narrowing filter unmounts a focused ProcessRow", async () => {
+  it("clears editing hold when virtualized scroll or narrowing filter unmounts a focused ProcessRow", async () => {
     const largeSnapshot: ProcessesSnapshot = {
       processes: Array.from({ length: 400 }, (_, idx) => ({
         pid: 1000 + idx,
@@ -842,8 +936,7 @@ describe("ProcessesView", () => {
     const table = screen.getByRole("table");
     const scrollContainer = table.parentElement as HTMLDivElement;
 
-    // Hover table and focus a control inside row 0 so both hoveredRef and focusedRef are true.
-    fireEvent.mouseEnter(scrollContainer);
+    // Focus a control inside row 0 -> enters "Held while editing".
     const firstPrioritySelect = screen.getByLabelText(
       "CPU priority for worker-000.exe PID 1000",
     );
@@ -851,9 +944,9 @@ describe("ProcessesView", () => {
       firstPrioritySelect.focus();
     });
     expect(document.activeElement).toBe(firstPrioritySelect);
-    expect(screen.getByText("Paused on hover")).toBeInTheDocument();
+    expect(screen.getByText("Held while editing")).toBeInTheDocument();
 
-    // Scroll far enough (>= 7 rows) that row 0 unmounts from the virtualized window.
+    // Scroll far enough (>= 7 rows) that row 0 unmounts from the virtualized window -> clears hold even without blur.
     Object.defineProperty(scrollContainer, "scrollTop", {
       value: 10_400,
       writable: true,
@@ -867,25 +960,22 @@ describe("ProcessesView", () => {
     expect(
       screen.queryByLabelText("CPU priority for worker-000.exe PID 1000"),
     ).not.toBeInTheDocument();
+    expect(screen.queryByText("Held while editing")).not.toBeInTheDocument();
 
-    // Leaving the table must clear "Paused on hover" even though no blur event fired on the unmounted row.
-    fireEvent.mouseLeave(scrollContainer);
-    expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
-
-    // Focus a control without hovering, then narrow filter to another row (non-empty table) -> pause must still clear.
+    // Focus a control, then narrow filter to another row (non-empty table) -> hold must still clear.
     const row200Select = screen.getByLabelText(
       "CPU priority for worker-200.exe PID 1200",
     );
     act(() => {
       row200Select.focus();
     });
-    expect(screen.getByText("Paused on hover")).toBeInTheDocument();
+    expect(screen.getByText("Held while editing")).toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText("Filter processes and ports"), {
       target: { value: "worker-399" },
     });
     expect(screen.getByText("worker-399.exe")).toBeInTheDocument();
-    expect(screen.queryByText("Paused on hover")).not.toBeInTheDocument();
+    expect(screen.queryByText("Held while editing")).not.toBeInTheDocument();
   });
 
   it("wires Retry Enable to onEnable on lifecycle error and resets refresh counters across rapid disable and re-enable", async () => {

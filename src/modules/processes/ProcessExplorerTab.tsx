@@ -24,6 +24,7 @@ import {
   type ProcessSortKey,
   type SortDirection,
 } from "./processTree";
+import { ProcessIcon } from "./ProcessIcon";
 import type { TerminateTarget } from "./TerminateDialog";
 import { useTableWindow } from "./useTableWindow";
 
@@ -76,6 +77,8 @@ export interface ProcessExplorerTabProps {
   processes: ProcessInfo[];
   query: string;
   busyAction: string | null;
+  getIcon?: (exePath: string | null | undefined) => string | null;
+  onRequestIcons?: (exePaths: readonly (string | null | undefined)[]) => void;
   onChangePriority: (
     pid: number,
     expectedName: string,
@@ -110,6 +113,7 @@ interface ProcessRowProps {
   row: DisplayProcessRow;
   viewMode: ExplorerMode;
   isBusy: boolean;
+  iconSrc: string | null;
   onToggleBranch: (pid: number) => void;
   onChangePriority: (
     pid: number,
@@ -125,6 +129,7 @@ const ProcessRow = memo(function ProcessRow({
   row,
   viewMode,
   isBusy,
+  iconSrc,
   onToggleBranch,
   onChangePriority,
   onRevealFolder,
@@ -200,6 +205,12 @@ const ProcessRow = memo(function ProcessRow({
               />
             )
           ) : null}
+
+          <ProcessIcon
+            name={proc.name}
+            iconSrc={iconSrc}
+            protectedProcess={proc.protected}
+          />
 
           <div className="flex h-[40px] min-w-0 flex-1 flex-col justify-center overflow-hidden">
             <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
@@ -358,6 +369,8 @@ export function ProcessExplorerTab({
   processes,
   query,
   busyAction,
+  getIcon,
+  onRequestIcons,
   onChangePriority,
   onRevealFolder,
   onRequestTerminate,
@@ -372,7 +385,6 @@ export function ProcessExplorerTab({
   const [sortDir, setSortDir] = useState<SortDirection>("desc");
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const hoveredRef = useRef(false);
   const focusedRef = useRef(false);
   const onPauseChangeRef = useRef(onInteractionPauseChange);
 
@@ -380,12 +392,11 @@ export function ProcessExplorerTab({
     onPauseChangeRef.current = onInteractionPauseChange;
   }, [onInteractionPauseChange]);
 
-  // React 19 ref cleanup resets scrollRef and hover/focus pause whenever the table container unmounts.
+  // React 19 ref cleanup resets scrollRef and focus pause whenever the table container unmounts.
   const tableRegionRef = useCallback((node: HTMLDivElement | null) => {
     scrollRef.current = node;
     return () => {
       scrollRef.current = null;
-      hoveredRef.current = false;
       focusedRef.current = false;
       onPauseChangeRef.current?.(false);
     };
@@ -443,9 +454,15 @@ export function ProcessExplorerTab({
       typeof document !== "undefined" ? document.activeElement : null;
     if (!container || !activeEl || !container.contains(activeEl)) {
       focusedRef.current = false;
-      onPauseChangeRef.current?.(hoveredRef.current);
+      onPauseChangeRef.current?.(false);
     }
   }, []);
+
+  // Lazily batch-request app icons only for rows currently inside the visible table window.
+  useEffect(() => {
+    if (!onRequestIcons || windowedRows.length === 0) return;
+    onRequestIcons(windowedRows.map((row) => row.proc.exePath));
+  }, [onRequestIcons, windowedRows]);
 
   // Reconcile detached DOM focus when windowing, filtering, or collapsing unmounts a focused row.
   const prevWindowedRowsRef = useRef(windowedRows);
@@ -563,22 +580,6 @@ export function ProcessExplorerTab({
         onScroll={(event) => {
           reconcileFocus(event.currentTarget);
         }}
-        onMouseEnter={() => {
-          hoveredRef.current = true;
-          onPauseChangeRef.current?.(true);
-        }}
-        onMouseLeave={(event) => {
-          hoveredRef.current = false;
-          const activeEl =
-            typeof document !== "undefined" ? document.activeElement : null;
-          if (
-            focusedRef.current &&
-            (!activeEl || !event.currentTarget.contains(activeEl))
-          ) {
-            focusedRef.current = false;
-          }
-          onPauseChangeRef.current?.(focusedRef.current);
-        }}
         onFocusCapture={() => {
           focusedRef.current = true;
           onPauseChangeRef.current?.(true);
@@ -588,7 +589,7 @@ export function ProcessExplorerTab({
             !event.currentTarget.contains(event.relatedTarget as Node | null)
           ) {
             focusedRef.current = false;
-            onPauseChangeRef.current?.(hoveredRef.current);
+            onPauseChangeRef.current?.(false);
           }
         }}
         className="caliber-scroll max-h-[min(62vh,560px)] overflow-x-auto overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
@@ -716,6 +717,7 @@ export function ProcessExplorerTab({
                 row={row}
                 viewMode={viewMode}
                 isBusy={isBusy}
+                iconSrc={getIcon ? getIcon(row.proc.exePath) : null}
                 onToggleBranch={toggleBranch}
                 onChangePriority={onChangePriority}
                 onRevealFolder={onRevealFolder}

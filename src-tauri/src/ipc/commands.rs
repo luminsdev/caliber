@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use tauri::State;
 
 use crate::core::audit::AuditEntry;
@@ -296,6 +298,19 @@ pub async fn reveal_process_folder(
     let processes = state.processes();
     run_blocking("Reveal process folder", move || {
         processes.reveal_process_folder(pid)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_process_icons(
+    exe_paths: Vec<String>,
+    state: State<'_, AppRuntime>,
+) -> Result<HashMap<String, Option<String>>, AppError> {
+    let processes = state.processes();
+    run_blocking("Process icon extraction", move || {
+        processes.get_process_icons(exe_paths)
     })
     .await
 }

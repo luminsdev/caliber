@@ -1,4 +1,5 @@
 import { ConfirmDialog } from "@/shared/ui/ConfirmDialog";
+import { ProcessIcon } from "./ProcessIcon";
 
 export interface TerminateTarget {
   pid: number;
@@ -10,6 +11,7 @@ export interface TerminateTarget {
 
 export interface TerminateDialogProps {
   target: TerminateTarget | null;
+  iconSrc?: string | null;
   busy: boolean;
   onCancel: () => void;
   onConfirm: (target: TerminateTarget) => void;
@@ -17,6 +19,7 @@ export interface TerminateDialogProps {
 
 export function TerminateDialog({
   target,
+  iconSrc,
   busy,
   onCancel,
   onConfirm,
@@ -48,23 +51,34 @@ export function TerminateDialog({
         }
       }}
     >
-      {target && (target.ports.length > 0 || target.exePath) ? (
-        <div className="space-y-1.5 pl-8">
+      {target ? (
+        <div className="space-y-2 pl-8">
+          <div className="flex items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-2">
+            <ProcessIcon name={target.name} iconSrc={iconSrc} size="md" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-xs font-medium text-[var(--ink-primary)]">
+                {target.name}{" "}
+                <span className="font-mono tabular-nums text-[var(--ink-muted)]">
+                  · PID {target.pid}
+                </span>
+              </p>
+              {target.exePath ? (
+                <p
+                  className="mt-0.5 truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]"
+                  title={target.exePath}
+                >
+                  {target.exePath}
+                </p>
+              ) : null}
+            </div>
+          </div>
+
           {target.ports.length > 0 ? (
             <p className="text-xs text-[var(--ink-secondary)]">
               Listening ports:{" "}
               <span className="font-mono tabular-nums text-[var(--ink-primary)]">
                 {target.ports.join(", ")}
               </span>
-            </p>
-          ) : null}
-
-          {target.exePath ? (
-            <p
-              className="truncate rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-1 font-mono text-[0.6875rem] text-[var(--ink-muted)]"
-              title={target.exePath}
-            >
-              {target.exePath}
             </p>
           ) : null}
         </div>

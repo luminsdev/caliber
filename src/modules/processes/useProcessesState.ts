@@ -7,6 +7,7 @@ import {
 } from "@/shared/ipc";
 
 export type RefreshSpeedMs = 0 | 1000 | 2000 | 5000;
+export type LivePauseMode = "live" | "manual" | "ctrl" | "editing";
 
 export interface UseProcessesStateResult {
   snapshot: ProcessesSnapshot | null;
@@ -20,7 +21,9 @@ export interface UseProcessesStateResult {
   busyAction: string | null;
   refreshSpeedMs: RefreshSpeedMs;
   setRefreshSpeedMs: (speedMs: RefreshSpeedMs) => void;
+  toggleLivePause: () => void;
   livePaused: boolean;
+  pauseMode: LivePauseMode;
   pauseReason: string | null;
   setInteractionPaused: (paused: boolean) => void;
   refresh: () => Promise<void>;
@@ -62,8 +65,23 @@ export function useProcessesState(
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [noticeKey, setNoticeKey] = useState(0);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [refreshSpeedMs, setRefreshSpeedMs] = useState<RefreshSpeedMs>(2000);
+  const [refreshSpeedMs, setRefreshSpeedMsState] =
+    useState<RefreshSpeedMs>(2000);
+  const lastLiveSpeedRef = useRef<Exclude<RefreshSpeedMs, 0>>(2000);
   const [interactionPaused, setInteractionPaused] = useState(false);
+
+  const setRefreshSpeedMs = useCallback((speedMs: RefreshSpeedMs) => {
+    if (speedMs !== 0) {
+      lastLiveSpeedRef.current = speedMs;
+    }
+    setRefreshSpeedMsState(speedMs);
+  }, []);
+
+  const toggleLivePause = useCallback(() => {
+    setRefreshSpeedMsState((prev) =>
+      prev === 0 ? lastLiveSpeedRef.current : 0,
+    );
+  }, []);
   const [ctrlHeld, setCtrlHeld] = useState(false);
   const [docHidden, setDocHidden] = useState(
     typeof document !== "undefined" && document.visibilityState === "hidden",
@@ -253,16 +271,23 @@ export function useProcessesState(
     externalPaused ||
     busyAction !== null;
 
-  const pauseReason =
+  const pauseMode: LivePauseMode =
     refreshSpeedMs === 0
-      ? null
+      ? "manual"
       : ctrlHeld
+        ? "ctrl"
+        : interactionPaused || externalPaused
+          ? "editing"
+          : "live";
+
+  const pauseReason =
+    pauseMode === "manual"
+      ? "Paused"
+      : pauseMode === "ctrl"
         ? "Frozen (Ctrl)"
-        : interactionPaused
-          ? "Paused on hover"
-          : externalPaused
-            ? "Paused"
-            : null;
+        : pauseMode === "editing"
+          ? "Held while editing"
+          : null;
 
   // Non-overlapping live polling loop (waits for each snapshot before scheduling the next).
   useEffect(() => {
@@ -463,7 +488,9 @@ export function useProcessesState(
     busyAction,
     refreshSpeedMs,
     setRefreshSpeedMs,
+    toggleLivePause,
     livePaused,
+    pauseMode: active ? pauseMode : "live",
     pauseReason: active ? pauseReason : null,
     setInteractionPaused,
     refresh,

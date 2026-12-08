@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { FolderOpen, Lock, Shield, Skull } from "lucide-react";
 import type { PortBinding } from "@/shared/ipc";
+import { ProcessIcon } from "./ProcessIcon";
 import type { TerminateTarget } from "./TerminateDialog";
 
 export interface PortsTabProps {
   ports: PortBinding[];
   query: string;
   busyAction: string | null;
+  getIcon?: (exePath: string | null | undefined) => string | null;
+  onRequestIcons?: (exePaths: readonly (string | null | undefined)[]) => void;
   onRevealFolder: (pid: number) => void;
   onRequestTerminate: (target: TerminateTarget) => void;
   onInteractionPauseChange?: (paused: boolean) => void;
@@ -26,12 +29,13 @@ export function PortsTab({
   ports,
   query,
   busyAction,
+  getIcon,
+  onRequestIcons,
   onRevealFolder,
   onRequestTerminate,
   onInteractionPauseChange,
 }: PortsTabProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const hoveredRef = useRef(false);
   const focusedRef = useRef(false);
   const onPauseChangeRef = useRef(onInteractionPauseChange);
 
@@ -44,7 +48,6 @@ export function PortsTab({
     containerRef.current = node;
     return () => {
       containerRef.current = null;
-      hoveredRef.current = false;
       focusedRef.current = false;
       onPauseChangeRef.current?.(false);
     };
@@ -81,9 +84,14 @@ export function PortsTab({
       typeof document !== "undefined" ? document.activeElement : null;
     if (!container || !activeEl || !container.contains(activeEl)) {
       focusedRef.current = false;
-      onPauseChangeRef.current?.(hoveredRef.current);
+      onPauseChangeRef.current?.(false);
     }
   }, [keyedRows]);
+
+  useEffect(() => {
+    if (!onRequestIcons || keyedRows.length === 0) return;
+    onRequestIcons(keyedRows.map(({ binding }) => binding.exePath));
+  }, [onRequestIcons, keyedRows]);
 
   if (keyedRows.length === 0) {
     return (
@@ -105,22 +113,6 @@ export function PortsTab({
   return (
     <div
       ref={tableRegionRef}
-      onMouseEnter={() => {
-        hoveredRef.current = true;
-        onPauseChangeRef.current?.(true);
-      }}
-      onMouseLeave={(event) => {
-        hoveredRef.current = false;
-        const activeEl =
-          typeof document !== "undefined" ? document.activeElement : null;
-        if (
-          focusedRef.current &&
-          (!activeEl || !event.currentTarget.contains(activeEl))
-        ) {
-          focusedRef.current = false;
-        }
-        onPauseChangeRef.current?.(focusedRef.current);
-      }}
       onFocusCapture={() => {
         focusedRef.current = true;
         onPauseChangeRef.current?.(true);
@@ -130,7 +122,7 @@ export function PortsTab({
           !event.currentTarget.contains(event.relatedTarget as Node | null)
         ) {
           focusedRef.current = false;
-          onPauseChangeRef.current?.(hoveredRef.current);
+          onPauseChangeRef.current?.(false);
         }
       }}
       className="caliber-table-region overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
@@ -188,38 +180,48 @@ export function PortsTab({
                   {binding.localAddr}
                 </td>
                 <td className="max-w-[300px] px-3.5 py-2.5">
-                  <div className="flex items-center gap-1.5">
-                    <span className="truncate font-medium text-[var(--ink-primary)]">
-                      {binding.processName}
-                    </span>
-                    {binding.protected ? (
-                      <span
-                        title={
-                          binding.protectedReason ?? "Protected system process"
-                        }
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-muted)]"
-                      >
-                        <Shield aria-hidden="true" className="h-2.5 w-2.5" />
-                        Protected
-                      </span>
-                    ) : binding.accessLimited ? (
-                      <span
-                        title="Requires administrator privileges to modify"
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-muted)]"
-                      >
-                        <Lock aria-hidden="true" className="h-2.5 w-2.5" />
-                        Read-only
-                      </span>
-                    ) : null}
+                  <div className="flex min-w-0 items-center gap-2">
+                    <ProcessIcon
+                      name={binding.processName}
+                      iconSrc={getIcon ? getIcon(binding.exePath) : null}
+                      protectedProcess={binding.protected}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate font-medium text-[var(--ink-primary)]">
+                          {binding.processName}
+                        </span>
+                        {binding.protected ? (
+                          <span
+                            title={
+                              binding.protectedReason ??
+                              "Protected system process"
+                            }
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-muted)]"
+                          >
+                            <Shield aria-hidden="true" className="h-2.5 w-2.5" />
+                            Protected
+                          </span>
+                        ) : binding.accessLimited ? (
+                          <span
+                            title="Requires administrator privileges to modify"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-muted)]"
+                          >
+                            <Lock aria-hidden="true" className="h-2.5 w-2.5" />
+                            Read-only
+                          </span>
+                        ) : null}
+                      </div>
+                      {binding.exePath ? (
+                        <p
+                          className="mt-0.5 truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]"
+                          title={binding.exePath}
+                        >
+                          {binding.exePath}
+                        </p>
+                      ) : null}
+                    </div>
                   </div>
-                  {binding.exePath ? (
-                    <p
-                      className="mt-0.5 truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]"
-                      title={binding.exePath}
-                    >
-                      {binding.exePath}
-                    </p>
-                  ) : null}
                 </td>
                 <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
                   {binding.pid}

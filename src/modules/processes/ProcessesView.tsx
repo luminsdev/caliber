@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Pause, RefreshCw, Search } from "lucide-react";
+import { Pause, Play, RefreshCw, Search } from "lucide-react";
 import type { ModuleStatus, ProcessPriority } from "@/shared/ipc";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { ModuleHeader } from "@/shared/ui/ModuleHeader";
@@ -18,6 +18,7 @@ import { PortsTab } from "./PortsTab";
 import { ProcessExplorerTab } from "./ProcessExplorerTab";
 import { formatCpuTenths } from "./processTree";
 import { TerminateDialog, type TerminateTarget } from "./TerminateDialog";
+import { useProcessIcons } from "./useProcessIcons";
 import {
   useProcessesState,
   type RefreshSpeedMs,
@@ -84,6 +85,8 @@ export function ProcessesView({
     busyAction,
     refreshSpeedMs,
     setRefreshSpeedMs,
+    toggleLivePause,
+    pauseMode,
     pauseReason,
     setInteractionPaused,
     refresh,
@@ -93,6 +96,8 @@ export function ProcessesView({
     clearActionError,
     clearActionNotice,
   } = useProcessesState(isModuleActive, pendingTerminate !== null);
+
+  const { getIcon, requestIcons } = useProcessIcons(isModuleActive);
 
   const normalizedInitialQuery = initialQuery ?? null;
   if (
@@ -261,7 +266,7 @@ export function ProcessesView({
 
                 <select
                   aria-label="Live update speed"
-                  title="Update cadence (automatically pauses on hover, when holding Ctrl, or when hidden)"
+                  title="Update cadence (hold Ctrl to freeze temporarily, or pauses automatically while editing)"
                   value={refreshSpeedMs}
                   onChange={(event) =>
                     setRefreshSpeedMs(
@@ -294,8 +299,8 @@ export function ProcessesView({
               </div>
             </div>
 
-            {/* Summary Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)] tabular-nums">
+            {/* Summary Strip (fixed min-h-6 status slot prevents layout shift on state changes) */}
+            <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)] tabular-nums">
               <div className="flex flex-wrap items-center gap-4">
                 <span>
                   <strong className="font-mono text-[var(--ink-primary)]">
@@ -317,17 +322,56 @@ export function ProcessesView({
                 </span>
               </div>
 
-              {pauseReason ? (
-                <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 text-[0.6875rem] text-[var(--ink-secondary)]">
-                  <Pause aria-hidden="true" className="h-2.5 w-2.5" />
+              {pauseMode === "ctrl" || pauseMode === "editing" ? (
+                <span
+                  aria-live="polite"
+                  className="inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--well)] px-2.5 text-[0.6875rem] font-medium text-[var(--ink-primary)]"
+                >
+                  <Pause
+                    aria-hidden="true"
+                    className="h-2.5 w-2.5 text-[var(--signal-warn)]"
+                  />
                   {pauseReason}
                 </span>
-              ) : refreshSpeedMs > 0 ? (
-                <span className="text-[0.6875rem] text-[var(--ink-muted)]">
-                  Hold <kbd className="font-mono">Ctrl</kbd> or hover table to
-                  freeze
-                </span>
-              ) : null}
+              ) : (
+                <button
+                  type="button"
+                  onClick={toggleLivePause}
+                  aria-label={
+                    pauseMode === "manual"
+                      ? "Resume live updates"
+                      : "Pause live updates"
+                  }
+                  title={
+                    pauseMode === "manual"
+                      ? "Resume live updates"
+                      : "Pause live updates (hold Ctrl to freeze temporarily)"
+                  }
+                  className={
+                    pauseMode === "manual"
+                      ? "caliber-pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--well)] px-2.5 text-[0.6875rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                      : "caliber-pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-2.5 text-[0.6875rem] font-medium text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  }
+                >
+                  {pauseMode === "manual" ? (
+                    <>
+                      <Play
+                        aria-hidden="true"
+                        className="h-2.5 w-2.5 fill-current"
+                      />
+                      Paused
+                    </>
+                  ) : (
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className="h-1.5 w-1.5 rounded-full bg-[var(--signal-ok)]"
+                      />
+                      Live
+                    </>
+                  )}
+                </button>
+              )}
             </div>
 
             {tab === "ports" ? (
@@ -335,6 +379,8 @@ export function ProcessesView({
                 ports={snapshot.ports}
                 query={query}
                 busyAction={busyAction}
+                getIcon={getIcon}
+                onRequestIcons={requestIcons}
                 onRevealFolder={handleRevealFolder}
                 onRequestTerminate={setPendingTerminate}
                 onInteractionPauseChange={setInteractionPaused}
@@ -344,6 +390,8 @@ export function ProcessesView({
                 processes={snapshot.processes}
                 query={query}
                 busyAction={busyAction}
+                getIcon={getIcon}
+                onRequestIcons={requestIcons}
                 onChangePriority={handleChangePriority}
                 onRevealFolder={handleRevealFolder}
                 onRequestTerminate={setPendingTerminate}
@@ -356,6 +404,7 @@ export function ProcessesView({
 
       <TerminateDialog
         target={pendingTerminate}
+        iconSrc={pendingTerminate ? getIcon(pendingTerminate.exePath) : null}
         busy={busyAction?.startsWith("terminate:") ?? false}
         onCancel={handleCancelTerminate}
         onConfirm={(target) => void handleConfirmTerminate(target)}

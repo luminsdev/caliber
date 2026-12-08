@@ -49,6 +49,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::terminate_process,
             commands::set_process_priority,
             commands::reveal_process_folder,
+            commands::get_process_icons,
             commands::scan_hygiene_caches,
             commands::clean_hygiene_caches,
             commands::update_hygiene_config,

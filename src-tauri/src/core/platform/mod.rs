@@ -4,6 +4,7 @@
 //! `core/platform/` with explicit `// SAFETY:` invariants.
 
 pub mod hygiene;
+pub mod icons;
 pub mod power;
 pub mod processes;
 

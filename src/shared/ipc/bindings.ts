@@ -26,6 +26,7 @@ export const commands = {
 	terminateProcess: (pid: number, expectedName: string, expectedCreationTime: string | null, options?: InvokeOptions) => typedError<TerminateResult, AppError>(__TAURI_INVOKE("terminate_process", { pid, expectedName, expectedCreationTime }, options)),
 	setProcessPriority: (pid: number, expectedName: string, expectedCreationTime: string | null, priority: ProcessPriority, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("set_process_priority", { pid, expectedName, expectedCreationTime, priority }, options)),
 	revealProcessFolder: (pid: number, options?: InvokeOptions) => typedError<string, AppError>(__TAURI_INVOKE("reveal_process_folder", { pid }, options)),
+	getProcessIcons: (exePaths: string[], options?: InvokeOptions) => typedError<{ [key in string]: string | null }, AppError>(__TAURI_INVOKE("get_process_icons", { exePaths }, options)),
 	scanHygieneCaches: (targetIds: string[] | null, includeProjectArtifacts: boolean, options?: InvokeOptions) => typedError<CacheScanReport, AppError>(__TAURI_INVOKE("scan_hygiene_caches", { targetIds, includeProjectArtifacts }, options)),
 	cleanHygieneCaches: (targetIds: string[], artifactPaths: string[], permanent: boolean, options?: InvokeOptions) => typedError<CleanCachesResult, AppError>(__TAURI_INVOKE("clean_hygiene_caches", { targetIds, artifactPaths, permanent }, options)),
 	updateHygieneConfig: (config: HygieneConfig, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_hygiene_config", { config }, options)),
