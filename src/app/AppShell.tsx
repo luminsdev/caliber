@@ -24,6 +24,7 @@ import {
   type AppBootstrap,
   type AppError,
   type AuditEntry,
+  type MainSection,
   type ModuleId,
   type ModuleStatus,
   type ThemeMode,
@@ -42,7 +43,7 @@ import { ProcessesView } from "@/modules/processes/ProcessesView";
 import { AuditLogView } from "./views/AuditLogView";
 import { SettingsView } from "./views/SettingsView";
 
-type NavSection = ModuleId | "audit" | "settings";
+type NavSection = MainSection;
 
 interface NavItem {
   id: NavSection;
@@ -353,12 +354,22 @@ export function AppShell() {
         );
         unlisteners.push(unlistenConfig);
 
+        const unlistenHotkey = await events.hotkeyStatusUpdatedEvent.listen(
+          (event) => {
+            if (!activeListener) return;
+            setBootstrap((prev) =>
+              prev ? { ...prev, hotkeyStatus: event.payload.status } : prev,
+            );
+          },
+        );
+        unlisteners.push(unlistenHotkey);
+
         const unlistenNavigate = await events.mainNavigateEvent.listen(
           (event) => {
             if (!activeListener) return;
             const target = event.payload.section;
             if (NAV_ITEMS.some((item) => item.id === target)) {
-              setActive(target as NavSection);
+              setActive(target);
               setNavQuery(event.payload.query ?? null);
             }
           },

@@ -4,8 +4,10 @@ use tauri_specta::Event;
 
 use crate::core::audit::AuditEntry;
 use crate::core::config::AppConfig;
+use crate::core::event_bus::HotkeyStatus;
 use crate::core::module::{ModuleHealth, ModuleId};
 use crate::modules::power::types::PowerSnapshot;
+use crate::runtime::windows::MainSection;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
@@ -34,13 +36,19 @@ pub struct PowerStateEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
+pub struct HotkeyStatusUpdatedEvent {
+    pub status: HotkeyStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
 pub struct PaletteOpenedEvent {
-    pub opened_at_ms: u32,
+    pub seq: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
 pub struct MainNavigateEvent {
-    pub section: String,
+    pub section: MainSection,
     pub query: Option<String>,
 }

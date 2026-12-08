@@ -1,4 +1,6 @@
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use specta_typescript::Typescript;
 use tauri_specta::{Builder, ErrorHandlingMode, collect_commands, collect_events};
@@ -6,8 +8,25 @@ use tauri_specta::{Builder, ErrorHandlingMode, collect_commands, collect_events}
 pub mod commands;
 pub mod events;
 
+static BINDINGS_EXPORT_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TempFileGuard {
+    path: PathBuf,
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn normalize_lf(input: &str) -> String {
+    input.replace("\r\n", "\n")
+}
+
 pub fn build_specta_builder() -> Builder<tauri::Wry> {
     Builder::<tauri::Wry>::new()
+        .disable_serde_phases()
         .error_handling(ErrorHandlingMode::Result)
         .commands(collect_commands![
             commands::get_app_bootstrap,
@@ -15,6 +34,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::update_shell_settings,
             commands::list_audit_entries,
             commands::toggle_window,
+            commands::hide_window,
             commands::navigate_main_view,
             commands::update_palette_shortcut,
             commands::get_power_state,
@@ -40,13 +60,50 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             events::AuditLogUpdatedEvent,
             events::ConfigUpdatedEvent,
             events::PowerStateEvent,
+            events::HotkeyStatusUpdatedEvent,
             events::PaletteOpenedEvent,
             events::MainNavigateEvent,
         ])
 }
 
+/// Exports TypeScript bindings to a unique RAII-guarded temp file in `std::env::temp_dir()`,
+/// normalizes CRLF -> LF, and writes `path` only when the disk contents differ.
+///
+/// Returns `Ok(true)` if `path` was written, or `Ok(false)` if it was already up to date.
+pub fn export_bindings_if_changed(
+    builder: &Builder<tauri::Wry>,
+    path: &Path,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let seq = BINDINGS_EXPORT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let temp_path =
+        std::env::temp_dir().join(format!("caliber-bindings-{}-{seq}.ts", std::process::id()));
+    let _temp_guard = TempFileGuard {
+        path: temp_path.clone(),
+    };
+
+    builder.export(Typescript::default(), &temp_path)?;
+    let generated = normalize_lf(&fs::read_to_string(&temp_path)?);
+
+    let unchanged = match fs::read_to_string(path) {
+        Ok(existing) => normalize_lf(&existing) == generated,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(err.into()),
+    };
+
+    if unchanged {
+        return Ok(false);
+    }
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, generated)?;
+    Ok(true)
+}
+
 pub fn export_bindings(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    build_specta_builder().export(Typescript::default(), path)?;
+    let builder = build_specta_builder();
+    let _ = export_bindings_if_changed(&builder, path)?;
     Ok(())
 }
 
@@ -59,8 +116,59 @@ mod tests {
 
     use super::*;
 
-    fn normalize_lf(input: &str) -> String {
-        input.replace("\r\n", "\n")
+    #[test]
+    fn exported_bindings_contain_no_serde_phase_suffixes_and_include_hide_window() {
+        let dir = TempDir::new().unwrap();
+        let generated_path = dir.path().join("bindings.ts");
+        export_bindings(&generated_path).unwrap();
+        let generated = normalize_lf(&fs::read_to_string(&generated_path).unwrap());
+
+        assert!(
+            !generated.contains("_Serialize"),
+            "Generated bindings should not contain _Serialize phase suffix"
+        );
+        assert!(
+            !generated.contains("_Deserialize"),
+            "Generated bindings should not contain _Deserialize phase suffix"
+        );
+        assert!(
+            generated.contains("hideWindow"),
+            "Generated bindings must include hideWindow command"
+        );
+        assert!(
+            generated.contains("MainSection"),
+            "Generated bindings must include MainSection type"
+        );
+        assert!(
+            generated.contains("hotkeyStatusUpdatedEvent"),
+            "Generated bindings must include hotkeyStatusUpdatedEvent"
+        );
+    }
+
+    #[test]
+    fn export_bindings_if_changed_normalizes_lf_and_skips_redundant_writes() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("bindings.ts");
+        let builder = build_specta_builder();
+
+        // First call creates the file with LF endings.
+        assert!(export_bindings_if_changed(&builder, &target).unwrap());
+        let written = fs::read_to_string(&target).unwrap();
+        assert!(!written.contains("\r\n"), "Exported bindings must use LF");
+
+        // Second call sees identical content and skips writing.
+        assert!(!export_bindings_if_changed(&builder, &target).unwrap());
+
+        // CRLF variant on disk is treated as unchanged (avoids Windows autocrlf churn).
+        let crlf_content = written.replace('\n', "\r\n");
+        fs::write(&target, crlf_content).unwrap();
+        assert!(!export_bindings_if_changed(&builder, &target).unwrap());
+
+        // Modified content triggers a rewrite back to normalized LF.
+        fs::write(&target, "// stale bindings\n").unwrap();
+        assert!(export_bindings_if_changed(&builder, &target).unwrap());
+        let rewritten = fs::read_to_string(&target).unwrap();
+        assert_eq!(rewritten, written);
     }
 
     #[test]

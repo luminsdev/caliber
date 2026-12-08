@@ -6,57 +6,49 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
-	getAppBootstrap: (options?: InvokeOptions) => typedError<AppBootstrap_Serialize, AppError_Serialize>(__TAURI_INVOKE("get_app_bootstrap", undefined, options)),
-	setModuleEnabled: (module: ModuleId, enabled: boolean, options?: InvokeOptions) => typedError<ModuleStatus, AppError_Serialize>(__TAURI_INVOKE("set_module_enabled", { module, enabled }, options)),
-	updateShellSettings: (theme: ThemeMode, startMinimized: boolean, options?: InvokeOptions) => typedError<AppConfig, AppError_Serialize>(__TAURI_INVOKE("update_shell_settings", { theme, startMinimized }, options)),
-	listAuditEntries: (limit: number, options?: InvokeOptions) => typedError<AuditEntry_Serialize[], AppError_Serialize>(__TAURI_INVOKE("list_audit_entries", { limit }, options)),
-	toggleWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<boolean, AppError_Serialize>(__TAURI_INVOKE("toggle_window", { label }, options)),
-	navigateMainView: (section: string, query: string | null, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("navigate_main_view", { section, query }, options)),
-	updatePaletteShortcut: (shortcut: string, options?: InvokeOptions) => typedError<HotkeyStatus, AppError_Serialize>(__TAURI_INVOKE("update_palette_shortcut", { shortcut }, options)),
-	getPowerState: (options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("get_power_state", undefined, options)),
-	startKeepAwake: (durationMinutes: number | null, keepDisplayOn: boolean, options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("start_keep_awake", { durationMinutes, keepDisplayOn }, options)),
-	stopKeepAwake: (options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("stop_keep_awake", undefined, options)),
-	switchPowerPlan: (planGuid: string, options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("switch_power_plan", { planGuid }, options)),
-	updateSmartIdle: (config: SmartIdleConfig, options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("update_smart_idle", { config }, options)),
-	cancelSmartIdleCountdown: (options?: InvokeOptions) => typedError<PowerSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("cancel_smart_idle_countdown", undefined, options)),
-	runSmartIdleDryRun: (options?: InvokeOptions) => typedError<SmartIdleDryRunResult_Serialize, AppError_Serialize>(__TAURI_INVOKE("run_smart_idle_dry_run", undefined, options)),
-	getProcessesSnapshot: (options?: InvokeOptions) => typedError<ProcessesSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("get_processes_snapshot", undefined, options)),
-	findPortBindings: (port: number, options?: InvokeOptions) => typedError<PortBinding_Serialize[], AppError_Serialize>(__TAURI_INVOKE("find_port_bindings", { port }, options)),
-	terminateProcess: (pid: number, expectedName: string, options?: InvokeOptions) => typedError<TerminateResult, AppError_Serialize>(__TAURI_INVOKE("terminate_process", { pid, expectedName }, options)),
-	setProcessPriority: (pid: number, expectedName: string, priority: ProcessPriority, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("set_process_priority", { pid, expectedName, priority }, options)),
-	revealProcessFolder: (pid: number, options?: InvokeOptions) => typedError<string, AppError_Serialize>(__TAURI_INVOKE("reveal_process_folder", { pid }, options)),
-	scanHygieneCaches: (targetIds: string[] | null, includeProjectArtifacts: boolean, options?: InvokeOptions) => typedError<CacheScanReport, AppError_Serialize>(__TAURI_INVOKE("scan_hygiene_caches", { targetIds, includeProjectArtifacts }, options)),
-	cleanHygieneCaches: (targetIds: string[], artifactPaths: string[], permanent: boolean, options?: InvokeOptions) => typedError<CleanCachesResult, AppError_Serialize>(__TAURI_INVOKE("clean_hygiene_caches", { targetIds, artifactPaths, permanent }, options)),
-	updateHygieneConfig: (config: HygieneConfig, options?: InvokeOptions) => typedError<AppConfig, AppError_Serialize>(__TAURI_INVOKE("update_hygiene_config", { config }, options)),
-	listStartupEntries: (options?: InvokeOptions) => typedError<StartupSnapshot_Serialize, AppError_Serialize>(__TAURI_INVOKE("list_startup_entries", undefined, options)),
-	setStartupEntryEnabled: (entryId: string, enabled: boolean, options?: InvokeOptions) => typedError<StartupEntry_Serialize, AppError_Serialize>(__TAURI_INVOKE("set_startup_entry_enabled", { entryId, enabled }, options)),
+	getAppBootstrap: (options?: InvokeOptions) => typedError<AppBootstrap, AppError>(__TAURI_INVOKE("get_app_bootstrap", undefined, options)),
+	setModuleEnabled: (module: ModuleId, enabled: boolean, options?: InvokeOptions) => typedError<ModuleStatus, AppError>(__TAURI_INVOKE("set_module_enabled", { module, enabled }, options)),
+	updateShellSettings: (theme: ThemeMode, startMinimized: boolean, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_shell_settings", { theme, startMinimized }, options)),
+	listAuditEntries: (limit: number, options?: InvokeOptions) => typedError<AuditEntry[], AppError>(__TAURI_INVOKE("list_audit_entries", { limit }, options)),
+	toggleWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("toggle_window", { label }, options)),
+	hideWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("hide_window", { label }, options)),
+	navigateMainView: (section: MainSection, query: string | null, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("navigate_main_view", { section, query }, options)),
+	updatePaletteShortcut: (shortcut: string, options?: InvokeOptions) => typedError<HotkeyStatus, AppError>(__TAURI_INVOKE("update_palette_shortcut", { shortcut }, options)),
+	getPowerState: (options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("get_power_state", undefined, options)),
+	startKeepAwake: (durationMinutes: number | null, keepDisplayOn: boolean, options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("start_keep_awake", { durationMinutes, keepDisplayOn }, options)),
+	stopKeepAwake: (options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("stop_keep_awake", undefined, options)),
+	switchPowerPlan: (planGuid: string, options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("switch_power_plan", { planGuid }, options)),
+	updateSmartIdle: (config: SmartIdleConfig, options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("update_smart_idle", { config }, options)),
+	cancelSmartIdleCountdown: (options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("cancel_smart_idle_countdown", undefined, options)),
+	runSmartIdleDryRun: (options?: InvokeOptions) => typedError<SmartIdleDryRunResult, AppError>(__TAURI_INVOKE("run_smart_idle_dry_run", undefined, options)),
+	getProcessesSnapshot: (options?: InvokeOptions) => typedError<ProcessesSnapshot, AppError>(__TAURI_INVOKE("get_processes_snapshot", undefined, options)),
+	findPortBindings: (port: number, options?: InvokeOptions) => typedError<PortBinding[], AppError>(__TAURI_INVOKE("find_port_bindings", { port }, options)),
+	terminateProcess: (pid: number, expectedName: string, options?: InvokeOptions) => typedError<TerminateResult, AppError>(__TAURI_INVOKE("terminate_process", { pid, expectedName }, options)),
+	setProcessPriority: (pid: number, expectedName: string, priority: ProcessPriority, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("set_process_priority", { pid, expectedName, priority }, options)),
+	revealProcessFolder: (pid: number, options?: InvokeOptions) => typedError<string, AppError>(__TAURI_INVOKE("reveal_process_folder", { pid }, options)),
+	scanHygieneCaches: (targetIds: string[] | null, includeProjectArtifacts: boolean, options?: InvokeOptions) => typedError<CacheScanReport, AppError>(__TAURI_INVOKE("scan_hygiene_caches", { targetIds, includeProjectArtifacts }, options)),
+	cleanHygieneCaches: (targetIds: string[], artifactPaths: string[], permanent: boolean, options?: InvokeOptions) => typedError<CleanCachesResult, AppError>(__TAURI_INVOKE("clean_hygiene_caches", { targetIds, artifactPaths, permanent }, options)),
+	updateHygieneConfig: (config: HygieneConfig, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_hygiene_config", { config }, options)),
+	listStartupEntries: (options?: InvokeOptions) => typedError<StartupSnapshot, AppError>(__TAURI_INVOKE("list_startup_entries", undefined, options)),
+	setStartupEntryEnabled: (entryId: string, enabled: boolean, options?: InvokeOptions) => typedError<StartupEntry, AppError>(__TAURI_INVOKE("set_startup_entry_enabled", { entryId, enabled }, options)),
 };
 
 /** Events */
 export const events = {
-	auditLogUpdatedEvent: makeEvent<AuditLogUpdatedEvent_Serialize, AuditLogUpdatedEvent_Deserialize>("audit-log-updated-event"),
+	auditLogUpdatedEvent: makeEvent<AuditLogUpdatedEvent, AuditLogUpdatedEvent>("audit-log-updated-event"),
 	configUpdatedEvent: makeEvent<ConfigUpdatedEvent, ConfigUpdatedEvent>("config-updated-event"),
-	mainNavigateEvent: makeEvent<MainNavigateEvent_Serialize, MainNavigateEvent_Deserialize>("main-navigate-event"),
+	hotkeyStatusUpdatedEvent: makeEvent<HotkeyStatusUpdatedEvent, HotkeyStatusUpdatedEvent>("hotkey-status-updated-event"),
+	mainNavigateEvent: makeEvent<MainNavigateEvent, MainNavigateEvent>("main-navigate-event"),
 	moduleHealthEvent: makeEvent<ModuleHealthEvent, ModuleHealthEvent>("module-health-event"),
 	paletteOpenedEvent: makeEvent<PaletteOpenedEvent, PaletteOpenedEvent>("palette-opened-event"),
-	powerStateEvent: makeEvent<PowerStateEvent_Serialize, PowerStateEvent_Deserialize>("power-state-event"),
+	powerStateEvent: makeEvent<PowerStateEvent, PowerStateEvent>("power-state-event"),
 };
 
 /* Types */
-export type AppBootstrap = AppBootstrap_Serialize | AppBootstrap_Deserialize;
-
-export type AppBootstrap_Deserialize = {
+export type AppBootstrap = {
 	appVersion: string,
 	config: AppConfig,
-	configNotice?: ConfigNotice_Deserialize | null,
-	modules: ModuleStatus[],
-	hotkeyStatus: HotkeyStatus,
-};
-
-export type AppBootstrap_Serialize = {
-	appVersion: string,
-	config: AppConfig,
-	configNotice: ConfigNotice_Serialize | null,
+	configNotice: ConfigNotice | null,
 	modules: ModuleStatus[],
 	hotkeyStatus: HotkeyStatus,
 };
@@ -71,17 +63,7 @@ export type AppConfig = {
 	hygiene: HygieneConfig,
 };
 
-export type AppError = AppError_Serialize | AppError_Deserialize;
-
-export type AppError_Deserialize = {
-	code: ErrorCode,
-	category: ErrorCategory,
-	message: string,
-	detail?: string | null,
-	recoverable: boolean,
-};
-
-export type AppError_Serialize = {
+export type AppError = {
 	code: ErrorCode,
 	category: ErrorCategory,
 	message: string,
@@ -89,21 +71,7 @@ export type AppError_Serialize = {
 	recoverable: boolean,
 };
 
-export type AuditEntry = AuditEntry_Serialize | AuditEntry_Deserialize;
-
-export type AuditEntry_Deserialize = {
-	id: string,
-	timestamp: string,
-	module: string,
-	action: string,
-	target: string,
-	dryRun: boolean,
-	outcome: AuditOutcome,
-	undoHint?: string | null,
-	errorCode?: ErrorCode | null,
-};
-
-export type AuditEntry_Serialize = {
+export type AuditEntry = {
 	id: string,
 	timestamp: string,
 	module: string,
@@ -115,14 +83,8 @@ export type AuditEntry_Serialize = {
 	errorCode: ErrorCode | null,
 };
 
-export type AuditLogUpdatedEvent = AuditLogUpdatedEvent_Serialize | AuditLogUpdatedEvent_Deserialize;
-
-export type AuditLogUpdatedEvent_Deserialize = {
-	entry: AuditEntry_Deserialize,
-};
-
-export type AuditLogUpdatedEvent_Serialize = {
-	entry: AuditEntry_Serialize,
+export type AuditLogUpdatedEvent = {
+	entry: AuditEntry,
 };
 
 export type AuditOutcome = "success" | "failed" | "dry_run";
@@ -165,15 +127,7 @@ export type CleanItemFailure = {
 	locked: boolean,
 };
 
-export type ConfigNotice = ConfigNotice_Serialize | ConfigNotice_Deserialize;
-
-export type ConfigNotice_Deserialize = {
-	code: ErrorCode,
-	message: string,
-	backupPath?: string | null,
-};
-
-export type ConfigNotice_Serialize = {
+export type ConfigNotice = {
 	code: ErrorCode,
 	message: string,
 	backupPath: string | null,
@@ -189,6 +143,10 @@ export type ErrorCode = "invalid_input" | "config_corrupt" | "config_unsupported
 
 export type HotkeyStatus = { state: "registered"; shortcut: string } | { state: "conflict"; shortcut: string; reason: string } | { state: "disabled" };
 
+export type HotkeyStatusUpdatedEvent = {
+	status: HotkeyStatus,
+};
+
 export type HygieneConfig = {
 	projectScanRoots: string[],
 	staleDays: number,
@@ -196,18 +154,7 @@ export type HygieneConfig = {
 
 export type KeepAwakeMode = "off" | "indefinite" | "timed";
 
-export type KeepAwakeState = KeepAwakeState_Serialize | KeepAwakeState_Deserialize;
-
-export type KeepAwakeState_Deserialize = {
-	active: boolean,
-	mode: KeepAwakeMode,
-	keepDisplayOn: boolean,
-	durationMinutes?: number | null,
-	startedAt?: string | null,
-	expiresAt?: string | null,
-};
-
-export type KeepAwakeState_Serialize = {
+export type KeepAwakeState = {
 	active: boolean,
 	mode: KeepAwakeMode,
 	keepDisplayOn: boolean,
@@ -216,17 +163,12 @@ export type KeepAwakeState_Serialize = {
 	expiresAt: string | null,
 };
 
-export type MainNavigateEvent = MainNavigateEvent_Serialize | MainNavigateEvent_Deserialize;
-
-export type MainNavigateEvent_Deserialize = {
-	section: string,
-	query?: string | null,
-};
-
-export type MainNavigateEvent_Serialize = {
-	section: string,
+export type MainNavigateEvent = {
+	section: MainSection,
 	query: string | null,
 };
+
+export type MainSection = "monitor" | "power" | "processes" | "hygiene" | "audit" | "settings";
 
 export type ModuleHealth = { state: "disabled" } | { state: "running" } | { state: "degraded"; reason: string } | { state: "error"; code: ErrorCode; message: string };
 
@@ -252,25 +194,10 @@ export type ModulesConfig = {
 };
 
 export type PaletteOpenedEvent = {
-	openedAtMs: number,
+	seq: number,
 };
 
-export type PortBinding = PortBinding_Serialize | PortBinding_Deserialize;
-
-export type PortBinding_Deserialize = {
-	protocol: TransportProtocol,
-	localAddr: string,
-	localPort: number,
-	state: string,
-	pid: number,
-	processName: string,
-	exePath?: string | null,
-	protected: boolean,
-	protectedReason?: string | null,
-	accessLimited: boolean,
-};
-
-export type PortBinding_Serialize = {
+export type PortBinding = {
 	protocol: TransportProtocol,
 	localAddr: string,
 	localPort: number,
@@ -297,58 +224,22 @@ export type PowerPlan = {
 
 export type PowerPlanKind = "balanced" | "high_performance" | "power_saver" | "ultimate_performance" | "custom";
 
-export type PowerSnapshot = PowerSnapshot_Serialize | PowerSnapshot_Deserialize;
-
-export type PowerSnapshot_Deserialize = {
-	keepAwake: KeepAwakeState_Deserialize,
-	plans: PowerPlan[],
-	activePlanGuid?: string | null,
-	previousPlanGuid?: string | null,
-	previousPlanName?: string | null,
-	modernStandbyLimited: boolean,
-	plansError?: string | null,
-	smartIdle: SmartIdleStatus_Deserialize,
-};
-
-export type PowerSnapshot_Serialize = {
-	keepAwake: KeepAwakeState_Serialize,
+export type PowerSnapshot = {
+	keepAwake: KeepAwakeState,
 	plans: PowerPlan[],
 	activePlanGuid: string | null,
 	previousPlanGuid: string | null,
 	previousPlanName: string | null,
 	modernStandbyLimited: boolean,
 	plansError: string | null,
-	smartIdle: SmartIdleStatus_Serialize,
+	smartIdle: SmartIdleStatus,
 };
 
-export type PowerStateEvent = PowerStateEvent_Serialize | PowerStateEvent_Deserialize;
-
-export type PowerStateEvent_Deserialize = {
-	snapshot: PowerSnapshot_Deserialize,
+export type PowerStateEvent = {
+	snapshot: PowerSnapshot,
 };
 
-export type PowerStateEvent_Serialize = {
-	snapshot: PowerSnapshot_Serialize,
-};
-
-export type ProcessInfo = ProcessInfo_Serialize | ProcessInfo_Deserialize;
-
-export type ProcessInfo_Deserialize = {
-	pid: number,
-	parentPid?: number | null,
-	name: string,
-	exePath?: string | null,
-	commandLine?: string | null,
-	cpuTenths: number,
-	memoryKb: number,
-	priority?: ProcessPriority | null,
-	protected: boolean,
-	protectedReason?: string | null,
-	accessLimited: boolean,
-	listeningPorts: number[],
-};
-
-export type ProcessInfo_Serialize = {
+export type ProcessInfo = {
 	pid: number,
 	parentPid: number | null,
 	name: string,
@@ -365,18 +256,9 @@ export type ProcessInfo_Serialize = {
 
 export type ProcessPriority = "idle" | "below_normal" | "normal" | "above_normal" | "high";
 
-export type ProcessesSnapshot = ProcessesSnapshot_Serialize | ProcessesSnapshot_Deserialize;
-
-export type ProcessesSnapshot_Deserialize = {
-	processes: ProcessInfo_Deserialize[],
-	ports: PortBinding_Deserialize[],
-	accessLimitedCount: number,
-	capturedAt: string,
-};
-
-export type ProcessesSnapshot_Serialize = {
-	processes: ProcessInfo_Serialize[],
-	ports: PortBinding_Serialize[],
+export type ProcessesSnapshot = {
+	processes: ProcessInfo[],
+	ports: PortBinding[],
 	accessLimitedCount: number,
 	capturedAt: string,
 };
@@ -402,22 +284,7 @@ export type SmartIdleConfig = {
 	action: SmartIdleAction,
 };
 
-export type SmartIdleDryRunResult = SmartIdleDryRunResult_Serialize | SmartIdleDryRunResult_Deserialize;
-
-export type SmartIdleDryRunResult_Deserialize = {
-	wouldTrigger: boolean,
-	keepAwakeInhibiting: boolean,
-	userIdleSeconds: number,
-	requiredIdleSeconds: number,
-	cpuPercent?: number | null,
-	maxCpuPercent: number,
-	netKbps?: number | null,
-	maxNetKbps: number,
-	action: SmartIdleAction,
-	summary: string,
-};
-
-export type SmartIdleDryRunResult_Serialize = {
+export type SmartIdleDryRunResult = {
 	wouldTrigger: boolean,
 	keepAwakeInhibiting: boolean,
 	userIdleSeconds: number,
@@ -432,17 +299,7 @@ export type SmartIdleDryRunResult_Serialize = {
 
 export type SmartIdlePhase = { state: "disabled" } | { state: "monitoring" } | { state: "paused_by_keep_awake" } | { state: "counting_down"; secondsRemaining: number } | { state: "triggered" };
 
-export type SmartIdleStatus = SmartIdleStatus_Serialize | SmartIdleStatus_Deserialize;
-
-export type SmartIdleStatus_Deserialize = {
-	config: SmartIdleConfig,
-	phase: SmartIdlePhase,
-	lastIdleSeconds?: number | null,
-	lastCpuPercent?: number | null,
-	lastNetKbps?: number | null,
-};
-
-export type SmartIdleStatus_Serialize = {
+export type SmartIdleStatus = {
 	config: SmartIdleConfig,
 	phase: SmartIdlePhase,
 	lastIdleSeconds: number | null,
@@ -450,20 +307,7 @@ export type SmartIdleStatus_Serialize = {
 	lastNetKbps: number | null,
 };
 
-export type StartupEntry = StartupEntry_Serialize | StartupEntry_Deserialize;
-
-export type StartupEntry_Deserialize = {
-	id: string,
-	name: string,
-	command: string,
-	location: string,
-	source: StartupSource,
-	enabled: boolean,
-	canModify: boolean,
-	readOnlyReason?: string | null,
-};
-
-export type StartupEntry_Serialize = {
+export type StartupEntry = {
 	id: string,
 	name: string,
 	command: string,
@@ -474,16 +318,8 @@ export type StartupEntry_Serialize = {
 	readOnlyReason: string | null,
 };
 
-export type StartupSnapshot = StartupSnapshot_Serialize | StartupSnapshot_Deserialize;
-
-export type StartupSnapshot_Deserialize = {
-	entries: StartupEntry_Deserialize[],
-	readOnlyCount: number,
-	capturedAt: string,
-};
-
-export type StartupSnapshot_Serialize = {
-	entries: StartupEntry_Serialize[],
+export type StartupSnapshot = {
+	entries: StartupEntry[],
 	readOnlyCount: number,
 	capturedAt: string,
 };

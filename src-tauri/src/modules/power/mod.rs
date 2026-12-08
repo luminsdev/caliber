@@ -206,25 +206,88 @@ impl PowerModule {
     }
 
     pub fn update_smart_idle(&self, config: SmartIdleConfig) -> Result<PowerSnapshot, AppError> {
+        self.update_smart_idle_with_persist(config, |_| Ok(()))
+    }
+
+    pub fn update_smart_idle_with_persist<F>(
+        &self,
+        config: SmartIdleConfig,
+        persist: F,
+    ) -> Result<PowerSnapshot, AppError>
+    where
+        F: FnMut(SmartIdleConfig) -> Result<(), AppError>,
+    {
+        self.update_smart_idle_with_hooks(config, persist, |enabled| {
+            if enabled {
+                self.start_smart_idle_watcher()
+            } else {
+                self.smart_idle.stop_watcher();
+                Ok(())
+            }
+        })
+    }
+
+    fn update_smart_idle_with_hooks<FPersist, FWatcher>(
+        &self,
+        config: SmartIdleConfig,
+        mut persist: FPersist,
+        mut sync_watcher: FWatcher,
+    ) -> Result<PowerSnapshot, AppError>
+    where
+        FPersist: FnMut(SmartIdleConfig) -> Result<(), AppError>,
+        FWatcher: FnMut(bool) -> Result<(), AppError>,
+    {
         self.ensure_active()?;
 
         let sanitized = config.sanitized();
-        let status = self.smart_idle.update_config(sanitized.clone());
-
-        if sanitized.enabled {
-            self.start_smart_idle_watcher()?;
-        } else {
-            self.smart_idle.stop_watcher();
-        }
-
+        let previous = self.smart_idle.status().config;
         let target = format!(
             "enabled={}, idle={}m, cpu<={}%, net<={}KB/s, action={:?}",
-            status.config.enabled,
-            status.config.idle_minutes,
-            status.config.max_cpu_percent,
-            status.config.max_net_kbps,
-            status.config.action
+            sanitized.enabled,
+            sanitized.idle_minutes,
+            sanitized.max_cpu_percent,
+            sanitized.max_net_kbps,
+            sanitized.action
         );
+
+        if let Err(persist_err) = persist(sanitized.clone()) {
+            self.record_audit(
+                AuditEntry::new(
+                    "power",
+                    "smart_idle.update",
+                    target,
+                    false,
+                    AuditOutcome::Failed,
+                )
+                .with_error_code(persist_err.code),
+            );
+            return Err(persist_err);
+        }
+
+        let _status = self.smart_idle.update_config(sanitized.clone());
+
+        if let Err(watcher_err) = sync_watcher(sanitized.enabled) {
+            self.smart_idle.update_config(previous.clone());
+            let _ = sync_watcher(previous.enabled);
+            if let Err(rollback_err) = persist(previous) {
+                tracing::error!(
+                    error = %rollback_err,
+                    "Failed to roll back Smart Idle config after watcher startup error"
+                );
+            }
+            self.record_audit(
+                AuditEntry::new(
+                    "power",
+                    "smart_idle.update",
+                    target,
+                    false,
+                    AuditOutcome::Failed,
+                )
+                .with_error_code(watcher_err.code),
+            );
+            return Err(watcher_err);
+        }
+
         self.record_audit(AuditEntry::new(
             "power",
             "smart_idle.update",
@@ -628,5 +691,128 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].action, "keep_awake.stop");
         assert_eq!(entries[0].target, "module_stop");
+    }
+
+    #[test]
+    fn update_smart_idle_with_persist_rejects_when_disabled_without_calling_persist() {
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        let module = PowerModule::with_platform_and_config(platform, PowerConfig::default());
+
+        let mut persist_calls = 0_u32;
+        let err = module
+            .update_smart_idle_with_persist(
+                SmartIdleConfig {
+                    enabled: true,
+                    idle_minutes: 25,
+                    max_cpu_percent: 15,
+                    max_net_kbps: 100,
+                    action: SmartIdleAction::Sleep,
+                },
+                |_| {
+                    persist_calls += 1;
+                    Ok(())
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ModuleDisabled);
+        assert_eq!(persist_calls, 0);
+        assert!(ctx.audit_log.recent(5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn update_smart_idle_with_persist_does_not_mutate_engine_when_persist_fails() {
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        let initial = PowerConfig::default();
+        let module = PowerModule::with_platform_and_config(platform, initial.clone());
+        module.start(&ctx).unwrap();
+
+        let err = module
+            .update_smart_idle_with_persist(
+                SmartIdleConfig {
+                    enabled: true,
+                    idle_minutes: 30,
+                    max_cpu_percent: 20,
+                    max_net_kbps: 80,
+                    action: SmartIdleAction::Sleep,
+                },
+                |_| {
+                    Err(AppError::internal(
+                        ErrorCode::ConfigIo,
+                        "simulated disk full",
+                    ))
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigIo);
+        assert_eq!(
+            module.snapshot().unwrap().smart_idle.config,
+            initial.smart_idle
+        );
+
+        let audit = ctx.audit_log.recent(5).unwrap();
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].action, "smart_idle.update");
+        assert_eq!(audit[0].outcome, AuditOutcome::Failed);
+        assert_eq!(audit[0].error_code, Some(ErrorCode::ConfigIo));
+    }
+
+    #[test]
+    fn update_smart_idle_with_hooks_rolls_back_config_and_engine_on_watcher_failure() {
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        let initial = PowerConfig::default();
+        let module = PowerModule::with_platform_and_config(platform, initial.clone());
+        module.start(&ctx).unwrap();
+
+        let mut persisted_history: Vec<SmartIdleConfig> = Vec::new();
+        let next_cfg = SmartIdleConfig {
+            enabled: true,
+            idle_minutes: 9999,
+            max_cpu_percent: 200,
+            max_net_kbps: 50,
+            action: SmartIdleAction::Sleep,
+        };
+        let expected_sanitized = next_cfg.clone().sanitized();
+
+        let err = module
+            .update_smart_idle_with_hooks(
+                next_cfg,
+                |cfg| {
+                    persisted_history.push(cfg);
+                    Ok(())
+                },
+                |enabled| {
+                    if enabled {
+                        Err(AppError::internal(
+                            ErrorCode::Internal,
+                            "simulated thread spawn failure",
+                        ))
+                    } else {
+                        Ok(())
+                    }
+                },
+            )
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Internal);
+
+        // First persisted the sanitized config, then rolled back to previous config.
+        assert_eq!(
+            persisted_history,
+            vec![expected_sanitized, initial.smart_idle.clone()]
+        );
+        assert_eq!(
+            module.snapshot().unwrap().smart_idle.config,
+            initial.smart_idle
+        );
+
+        let audit = ctx.audit_log.recent(5).unwrap();
+        assert_eq!(audit.len(), 1);
+        assert_eq!(audit[0].action, "smart_idle.update");
+        assert_eq!(audit[0].outcome, AuditOutcome::Failed);
     }
 }

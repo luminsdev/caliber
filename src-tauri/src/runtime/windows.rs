@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -9,15 +9,6 @@ use tauri_specta::Event;
 
 use crate::core::error::{AppError, ErrorCode};
 use crate::ipc::events::{MainNavigateEvent, PaletteOpenedEvent};
-
-const VALID_MAIN_SECTIONS: [&str; 6] = [
-    "monitor",
-    "power",
-    "processes",
-    "hygiene",
-    "audit",
-    "settings",
-];
 
 const PALETTE_BLUR_DEBOUNCE_MS: u64 = 200;
 
@@ -31,6 +22,20 @@ static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
 /// Monotonic timestamp (ms + 1; `0` means no active blur-hide) recorded when a
 /// visible Command Palette loses focus and hides itself.
 static LAST_PALETTE_BLUR_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic sequence counter for `PaletteOpenedEvent`.
+static PALETTE_OPEN_SEQ: AtomicU32 = AtomicU32::new(0);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum MainSection {
+    Monitor,
+    Power,
+    Processes,
+    Hygiene,
+    Audit,
+    Settings,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -55,6 +60,12 @@ fn monotonic_stamp_ms() -> u64 {
     let elapsed_ms = u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX - 1);
     // Reserve 0 for "none" so the first 200ms after boot never suppress Alt+Space.
     elapsed_ms.saturating_add(1)
+}
+
+fn next_palette_open_seq() -> u32 {
+    PALETTE_OPEN_SEQ
+        .fetch_add(1, Ordering::Relaxed)
+        .wrapping_add(1)
 }
 
 fn is_within_palette_blur_debounce(last_blur_stamp: u64, now_stamp: u64) -> bool {
@@ -122,17 +133,9 @@ pub fn show_and_focus_main(app: &AppHandle) {
 
 pub fn navigate_main_view(
     app: &AppHandle,
-    section: &str,
+    section: MainSection,
     query: Option<String>,
 ) -> Result<(), AppError> {
-    let normalized = section.trim().to_ascii_lowercase();
-    if !VALID_MAIN_SECTIONS.contains(&normalized.as_str()) {
-        return Err(AppError::user(
-            ErrorCode::InvalidInput,
-            format!("Unknown navigation section '{section}'"),
-        ));
-    }
-
     let trimmed_query = query
         .map(|q| q.trim().to_string())
         .filter(|q| !q.is_empty());
@@ -152,7 +155,7 @@ pub fn navigate_main_view(
     let _ = main_window.set_focus();
 
     MainNavigateEvent {
-        section: normalized,
+        section,
         query: trimmed_query,
     }
     .emit_to(app, WindowLabel::Main.as_str())
@@ -242,14 +245,8 @@ pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppErr
         let _ = window.set_focus();
 
         if label == WindowLabel::Palette {
-            let ms = u32::try_from(
-                chrono::Utc::now()
-                    .timestamp_millis()
-                    .rem_euclid(i64::from(u32::MAX)),
-            )
-            .unwrap_or(0);
-            let _ =
-                PaletteOpenedEvent { opened_at_ms: ms }.emit_to(app, WindowLabel::Palette.as_str());
+            let seq = next_palette_open_seq();
+            let _ = PaletteOpenedEvent { seq }.emit_to(app, WindowLabel::Palette.as_str());
         }
         Ok(true)
     }
@@ -311,5 +308,31 @@ mod tests {
         let second = monotonic_stamp_ms();
         assert!(first >= 1);
         assert!(second >= first);
+    }
+
+    #[test]
+    fn palette_open_seq_increments_monotonically() {
+        let first = next_palette_open_seq();
+        let second = next_palette_open_seq();
+        assert_eq!(second, first.wrapping_add(1));
+    }
+
+    #[test]
+    fn main_section_serializes_in_kebab_case() {
+        let pairs = [
+            (MainSection::Monitor, "\"monitor\""),
+            (MainSection::Power, "\"power\""),
+            (MainSection::Processes, "\"processes\""),
+            (MainSection::Hygiene, "\"hygiene\""),
+            (MainSection::Audit, "\"audit\""),
+            (MainSection::Settings, "\"settings\""),
+        ];
+
+        for (section, expected_json) in pairs {
+            let serialized = serde_json::to_string(&section).unwrap();
+            assert_eq!(serialized, expected_json);
+            let parsed: MainSection = serde_json::from_str(&serialized).unwrap();
+            assert_eq!(parsed, section);
+        }
     }
 }

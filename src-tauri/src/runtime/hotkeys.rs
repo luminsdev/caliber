@@ -1,17 +1,8 @@
-use serde::{Deserialize, Serialize};
-use specta::Type;
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{GlobalShortcut, GlobalShortcutExt, Modifiers, Shortcut};
 
 use crate::core::error::{AppError, ErrorCode};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum HotkeyStatus {
-    Registered { shortcut: String },
-    Conflict { shortcut: String, reason: String },
-    Disabled,
-}
+pub use crate::core::event_bus::HotkeyStatus;
 
 #[derive(Debug, Clone)]
 pub struct HotkeyUpdateError {

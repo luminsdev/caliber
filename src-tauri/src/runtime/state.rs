@@ -10,14 +10,13 @@ use crate::core::config::{
     AppConfig, ConfigNotice, ConfigStore, HygieneConfig, SmartIdleConfig, ThemeMode,
 };
 use crate::core::error::{AppError, ErrorCode};
-use crate::core::event_bus::{CoreEvent, EventBus};
+use crate::core::event_bus::{CoreEvent, EventBus, HotkeyStatus};
 use crate::core::module::{ModuleContext, ModuleId, ModuleRegistry, ModuleStatus};
 use crate::modules::hygiene::HygieneModule;
 use crate::modules::power::PowerModule;
 use crate::modules::power::types::PowerSnapshot;
 use crate::modules::processes::ProcessesModule;
 use crate::modules::register_default_modules;
-use crate::runtime::hotkeys::HotkeyStatus;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -124,8 +123,17 @@ impl AppRuntime {
     }
 
     pub fn set_hotkey_status(&self, status: HotkeyStatus) {
-        if let Ok(mut guard) = self.0.hotkey_status.write() {
-            *guard = status;
+        let updated = if let Ok(mut guard) = self.0.hotkey_status.write() {
+            *guard = status.clone();
+            true
+        } else {
+            false
+        };
+        if updated {
+            self.0
+                .context
+                .event_bus
+                .publish(CoreEvent::HotkeyStatusChanged { status });
         }
     }
 
@@ -723,5 +731,24 @@ mod tests {
             rx.try_recv().unwrap(),
             CoreEvent::ConfigUpdated { config } if !config.power.keep_display_on
         ));
+    }
+
+    #[test]
+    fn set_hotkey_status_updates_state_and_publishes_core_event() {
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+        let mut rx = runtime.event_bus().subscribe();
+
+        let status = HotkeyStatus::Conflict {
+            shortcut: "Alt+Space".to_string(),
+            reason: "Already claimed".to_string(),
+        };
+        runtime.set_hotkey_status(status.clone());
+
+        assert_eq!(runtime.bootstrap().unwrap().hotkey_status, status);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            CoreEvent::HotkeyStatusChanged { status }
+        );
     }
 }

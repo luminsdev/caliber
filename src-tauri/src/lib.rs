@@ -12,7 +12,8 @@ pub mod runtime;
 use crate::core::event_bus::CoreEvent;
 use crate::core::platform::caliber_data_dir;
 use crate::ipc::events::{
-    AuditLogUpdatedEvent, ConfigUpdatedEvent, ModuleHealthEvent, PowerStateEvent,
+    AuditLogUpdatedEvent, ConfigUpdatedEvent, HotkeyStatusUpdatedEvent, ModuleHealthEvent,
+    PowerStateEvent,
 };
 use crate::runtime::hotkeys::register_initial_hotkey;
 use crate::runtime::logging::init_logging;
@@ -49,7 +50,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             .join("shared")
             .join("ipc")
             .join("bindings.ts");
-        if let Err(err) = ipc::export_bindings(&bindings_path) {
+        if let Err(err) = ipc::export_bindings_if_changed(&specta_builder, &bindings_path) {
             tracing::warn!(error = %err, "Failed to export TypeScript bindings in debug mode");
         }
     }
@@ -104,6 +105,10 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                                 let _ = evt.emit(&bridge_handle);
                             }
                         }
+                        Ok(CoreEvent::HotkeyStatusChanged { status }) => {
+                            let evt = HotkeyStatusUpdatedEvent { status };
+                            let _ = evt.emit(&bridge_handle);
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                             tracing::warn!(
                                 skipped,
@@ -113,6 +118,10 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                                 if let Ok(snapshot) = runtime.bootstrap() {
                                     let _ = ConfigUpdatedEvent {
                                         config: snapshot.config,
+                                    }
+                                    .emit(&bridge_handle);
+                                    let _ = HotkeyStatusUpdatedEvent {
+                                        status: snapshot.hotkey_status,
                                     }
                                     .emit(&bridge_handle);
                                     for status in snapshot.modules {

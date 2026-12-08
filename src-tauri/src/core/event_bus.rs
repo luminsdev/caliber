@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+use specta::Type;
 use tokio::sync::broadcast;
 
 use crate::core::audit::AuditEntry;
@@ -5,6 +7,14 @@ use crate::core::config::AppConfig;
 use crate::core::module::{ModuleHealth, ModuleId};
 
 pub const DEFAULT_EVENT_BUS_CAPACITY: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum HotkeyStatus {
+    Registered { shortcut: String },
+    Conflict { shortcut: String, reason: String },
+    Disabled,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreEvent {
@@ -19,6 +29,9 @@ pub enum CoreEvent {
         entry: AuditEntry,
     },
     PowerStateChanged,
+    HotkeyStatusChanged {
+        status: HotkeyStatus,
+    },
 }
 
 #[derive(Clone)]

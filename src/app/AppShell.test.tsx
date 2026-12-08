@@ -15,6 +15,7 @@ const mockEvents = vi.hoisted(() => ({
   moduleHealthEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   auditLogUpdatedEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   configUpdatedEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  hotkeyStatusUpdatedEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   mainNavigateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
 }));
 

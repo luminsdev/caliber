@@ -9,7 +9,7 @@ default-run = "caliber"
 
 [lib]
 name = "caliber_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [[bin]]
 name = "caliber"
@@ -31,7 +31,7 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-single-instance = "2"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
 thiserror = "2"
-tokio = { version = "1", features = ["sync", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["sync", "rt-multi-thread"] }
 tracing = "0.1"
 tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }

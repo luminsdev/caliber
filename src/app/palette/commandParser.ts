@@ -1,4 +1,5 @@
 import type {
+  MainSection,
   ModuleId,
   PowerPlan,
   PowerSnapshot,
@@ -16,7 +17,7 @@ export type PaletteAction =
   | { type: "clean_preview"; targetId: string | null; label: string }
   | { type: "enable_module"; module: ModuleId }
   | { type: "toggle_window"; label: WindowLabel }
-  | { type: "navigate"; section: string; query?: string | null }
+  | { type: "navigate"; section: MainSection; query?: string | null }
   | { type: "set_theme"; theme: ThemeMode };
 
 export type PaletteIconKind =
