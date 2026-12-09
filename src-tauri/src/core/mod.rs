@@ -1,6 +1,7 @@
 pub mod atomic_io;
 pub mod audit;
 pub mod config;
+pub mod diagnostics;
 pub mod error;
 pub mod event_bus;
 pub mod module;
