@@ -14,7 +14,7 @@ pub mod startup;
 pub mod types;
 
 use crate::modules::hygiene::types::{
-    CacheScanReport, CleanCachesResult, StartupEntry, StartupSnapshot,
+    CacheScanOptions, CacheScanReport, CleanCachesResult, StartupEntry, StartupSnapshot,
 };
 
 pub struct HygieneModule {
@@ -64,11 +64,23 @@ impl HygieneModule {
             .map_err(|_| AppError::internal(ErrorCode::Internal, "Hygiene config lock poisoned"))?
             .clone();
 
+        let all_specs = self
+            .platform
+            .resolve_known_cache_targets(cfg.temp_min_age_hours);
+        let options = CacheScanOptions {
+            target_ids,
+            include_project_artifacts,
+            include_space_radar: false,
+        };
+
         Ok(cache::scan_caches(
             self.platform.as_ref(),
             &cfg,
-            target_ids.as_deref(),
-            include_project_artifacts,
+            &all_specs,
+            &options,
+            Vec::new(),
+            Vec::new(),
+            None,
         ))
     }
 
