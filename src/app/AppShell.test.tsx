@@ -27,6 +27,7 @@ const mockCommands = vi.hoisted(() => ({
   updateMonitorConfig: vi.fn(),
   setFpsTracking: vi.fn(),
   resumeFpsTracking: vi.fn(),
+  getSelfDiagnostics: vi.fn(),
 }));
 
 const mockEvents = vi.hoisted(() => ({
@@ -246,6 +247,40 @@ describe("AppShell", () => {
     mockCommands.resumeFpsTracking.mockResolvedValue({
       status: "ok",
       data: sampleMonitorSnapshot.fps,
+    });
+    mockCommands.getSelfDiagnostics.mockResolvedValue({
+      status: "ok",
+      data: {
+        processes: [
+          {
+            pid: 1001,
+            name: "caliber.exe",
+            role: "caliber_host",
+            memoryBytes: 25_165_824,
+            cpuUsagePercent: 0.4,
+          },
+          {
+            pid: 1002,
+            name: "msedgewebview2.exe",
+            role: "web_view",
+            memoryBytes: 85_983_232,
+            cpuUsagePercent: 1.2,
+          },
+          {
+            pid: 1003,
+            name: "PresentMon.exe",
+            role: "present_mon",
+            memoryBytes: 12_582_912,
+            cpuUsagePercent: 0.3,
+          },
+        ],
+        hostMemoryBytes: 25_165_824,
+        webviewMemoryBytes: 85_983_232,
+        childMemoryBytes: 12_582_912,
+        totalMemoryBytes: 123_731_968,
+        rustBudgetBytes: 52_428_800,
+        capturedAt: "2026-12-09T10:00:00Z",
+      },
     });
     mockCommands.getAppBootstrap.mockResolvedValue({
       status: "ok",
@@ -1014,5 +1049,169 @@ describe("AppShell", () => {
         Reflect.deleteProperty(document, "startViewTransition");
       }
     }
+  });
+
+  it("renders_settings_monitor_exporter_and_loads_self_diagnostics_on_demand", async () => {
+    const monitorDisabledBootstrap: AppBootstrap = {
+      ...baseBootstrap,
+      config: {
+        ...baseBootstrap.config,
+        modules: {
+          ...baseBootstrap.config.modules,
+          monitor: false,
+        },
+      },
+      modules: baseBootstrap.modules.map((mod) =>
+        mod.id === "monitor"
+          ? { ...mod, enabled: false, health: { state: "disabled" } }
+          : mod,
+      ),
+    };
+    mockCommands.getAppBootstrap.mockResolvedValueOnce({
+      status: "ok",
+      data: monitorDisabledBootstrap,
+    });
+
+    render(<AppShell />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+    });
+
+    // Navigate to Settings via Ctrl+6
+    fireEvent.keyDown(window, { key: "6", ctrlKey: true });
+    await screen.findByRole("heading", { name: "Settings" });
+
+    // Monitor description must remove sidecar wording and describe native FPS + Prometheus.
+    expect(screen.queryByText(/sidecar/i)).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Hardware telemetry, read-only HWiNFO64 & ACPI sensors, native FPS tracking, Mini Mode, and local Prometheus exporter",
+      ),
+    ).toBeInTheDocument();
+
+    // Monitor & Exporter section is usable even when Monitor module is disabled.
+    expect(
+      screen.getByRole("heading", { name: "Monitor & Exporter" }),
+    ).toBeInTheDocument();
+
+    mockCommands.updateMonitorConfig.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...monitorDisabledBootstrap.config,
+        monitor: {
+          ...monitorDisabledBootstrap.config.monitor,
+          prometheusEnabled: true,
+        },
+      },
+    });
+
+    const promSwitch = screen.getByRole("switch", {
+      name: /Local Prometheus Exporter/i,
+    });
+    fireEvent.click(promSwitch);
+
+    await waitFor(() => {
+      expect(mockCommands.updateMonitorConfig).toHaveBeenCalledWith({
+        ...monitorDisabledBootstrap.config.monitor,
+        prometheusEnabled: true,
+      });
+    });
+
+    // Port validation happens AFTER interaction; invalid port (80) shows aria-invalid="true" + error and never saves.
+    const portInput = screen.getByLabelText("Prometheus Port");
+    expect(portInput).not.toHaveAttribute("aria-invalid", "true");
+    expect(portInput).toHaveAttribute("aria-describedby");
+
+    fireEvent.change(portInput, { target: { value: "80" } });
+    expect(portInput).toHaveAttribute("aria-invalid", "true");
+    expect(
+      screen.getByText(/Enter a whole port number between 1024 and 65535/i),
+    ).toBeInTheDocument();
+
+    fireEvent.submit(portInput.closest("form")!);
+    expect(mockCommands.updateMonitorConfig).toHaveBeenCalledTimes(1);
+
+    // Turning off Hardware Sensors disables ACPI Thermal Zone Fallback.
+    const acpiSwitch = screen.getByRole("switch", {
+      name: /ACPI Thermal Zone Fallback/i,
+    });
+    expect(acpiSwitch).not.toBeDisabled();
+    mockCommands.updateMonitorConfig.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...monitorDisabledBootstrap.config,
+        monitor: {
+          ...monitorDisabledBootstrap.config.monitor,
+          prometheusEnabled: true,
+          sensorsEnabled: false,
+        },
+      },
+    });
+    fireEvent.click(
+      screen.getByRole("switch", {
+        name: /Hardware Sensors/i,
+      }),
+    );
+    await waitFor(() => {
+      expect(acpiSwitch).toBeDisabled();
+    });
+
+    // Valid port saves cleanly.
+    mockCommands.updateMonitorConfig.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...monitorDisabledBootstrap.config,
+        monitor: {
+          ...monitorDisabledBootstrap.config.monitor,
+          prometheusEnabled: true,
+          sensorsEnabled: false,
+          prometheusPort: 9500,
+        },
+      },
+    });
+    fireEvent.change(portInput, { target: { value: "9500" } });
+    expect(portInput).not.toHaveAttribute("aria-invalid", "true");
+    fireEvent.submit(portInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(mockCommands.updateMonitorConfig).toHaveBeenCalledWith({
+        ...monitorDisabledBootstrap.config.monitor,
+        prometheusEnabled: true,
+        sensorsEnabled: false,
+        prometheusPort: 9500,
+      });
+    });
+
+    // Self-Footprint Diagnostics: zero automatic polling until user clicks Refresh.
+    expect(
+      screen.getByRole("heading", { name: "Self-Footprint Diagnostics" }),
+    ).toBeInTheDocument();
+    expect(mockCommands.getSelfDiagnostics).not.toHaveBeenCalled();
+
+    const diagnosticsSection = screen
+      .getByRole("heading", { name: "Self-Footprint Diagnostics" })
+      .closest("section")!;
+    fireEvent.click(
+      within(diagnosticsSection).getByRole("button", { name: /Refresh/i }),
+    );
+
+    await waitFor(() => {
+      expect(mockCommands.getSelfDiagnostics).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("caliber.exe")).toBeInTheDocument();
+    });
+
+    // Verify <meter> and breakdown values (24 MB host / 50 MB budget / 82 MB WebView2 / 12 MB PresentMon / 118 MB total).
+    expect(diagnosticsSection.querySelector("meter")).not.toBeNull();
+    expect(screen.getAllByText(/24(\.0)? MB/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/50(\.0)? MB/)).toBeInTheDocument();
+    expect(screen.getAllByText(/82(\.0)? MB/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/12(\.0)? MB/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/118(\.0)? MB/)).toBeInTheDocument();
+
+    const headers = diagnosticsSection.querySelectorAll('th[scope="col"]');
+    expect(headers).toHaveLength(5);
   });
 });

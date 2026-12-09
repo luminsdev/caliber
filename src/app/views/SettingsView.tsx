@@ -1,21 +1,29 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
   Command,
   Cpu,
   PictureInPicture2,
+  RefreshCw,
   Sparkles,
   Zap,
 } from "lucide-react";
-import type {
-  AppConfig,
-  HotkeyStatus,
-  ModuleId,
-  ModuleStatus,
-  ThemeMode,
-  WindowLabel,
+import {
+  commands,
+  type AppConfig,
+  type AppError,
+  type DiagnosticProcessRole,
+  type HotkeyStatus,
+  type ModuleId,
+  type ModuleStatus,
+  type MonitorConfig,
+  type SelfDiagnosticsSnapshot,
+  type ThemeMode,
+  type WindowLabel,
 } from "@/shared/ipc";
+import { cn } from "@/shared/ui/cn";
+import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { Kbd } from "@/shared/ui/Kbd";
 import {
   SegmentedControl,
@@ -31,9 +39,11 @@ export interface SettingsViewProps {
   systemScheme: "dark" | "light";
   busyModule: ModuleId | null;
   savingSettings: boolean;
+  savingMonitorSettings: boolean;
   savingHotkey: boolean;
   onToggleModule: (module: ModuleId, enabled: boolean) => void;
   onUpdateShellSettings: (theme: ThemeMode, startMinimized: boolean) => void;
+  onUpdateMonitorConfig: (next: MonitorConfig) => Promise<void>;
   onUpdatePaletteShortcut: (shortcut: string) => Promise<boolean>;
   onToggleWindow: (label: WindowLabel) => void;
 }
@@ -45,13 +55,17 @@ const HOTKEY_PRESETS = [
   "Ctrl+Shift+P",
 ] as const;
 
+const PROMETHEUS_PORT_MIN = 1024;
+const PROMETHEUS_PORT_MAX = 65535;
+const DEFAULT_RUST_BUDGET_BYTES = 50 * 1024 * 1024;
+
 const MODULE_META: Record<
   ModuleId,
   { description: string; icon: typeof Activity }
 > = {
   monitor: {
     description:
-      "Hardware telemetry, HWiNFO64 sensors, FPS sidecar, and Mini Mode",
+      "Hardware telemetry, read-only HWiNFO64 & ACPI sensors, native FPS tracking, Mini Mode, and local Prometheus exporter",
     icon: Activity,
   },
   power: {
@@ -68,6 +82,12 @@ const MODULE_META: Record<
   },
 };
 
+const ROLE_LABELS: Record<DiagnosticProcessRole, string> = {
+  caliber_host: "Caliber Host",
+  web_view: "WebView2",
+  present_mon: "PresentMon",
+};
+
 function resolveHealth(mod: ModuleStatus): { tone: HealthTone; label: string } {
   if (mod.health.state === "error") {
     return { tone: "error", label: `Error (${mod.health.code})` };
@@ -81,6 +101,40 @@ function resolveHealth(mod: ModuleStatus): { tone: HealthTone; label: string } {
   return { tone: "degraded", label: "Degraded" };
 }
 
+function parsePrometheusPort(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return null;
+  }
+  const value = Number(trimmed);
+  if (
+    !Number.isInteger(value) ||
+    value < PROMETHEUS_PORT_MIN ||
+    value > PROMETHEUS_PORT_MAX
+  ) {
+    return null;
+  }
+  return value;
+}
+
+function formatMegabytes(bytes: number | null | undefined): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) {
+    return "—";
+  }
+  const mb = bytes / (1024 * 1024);
+  if (Math.abs(mb - Math.round(mb)) < 0.05) {
+    return `${Math.round(mb)} MB`;
+  }
+  return `${mb.toFixed(1)} MB`;
+}
+
+function formatCpuPercent(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) {
+    return "—";
+  }
+  return `${Math.max(0, value).toFixed(1)}%`;
+}
+
 export function SettingsView({
   config,
   modules,
@@ -88,14 +142,49 @@ export function SettingsView({
   systemScheme,
   busyModule,
   savingSettings,
+  savingMonitorSettings,
   savingHotkey,
   onToggleModule,
   onUpdateShellSettings,
+  onUpdateMonitorConfig,
   onUpdatePaletteShortcut,
   onToggleWindow,
 }: SettingsViewProps) {
   const [shortcutOverride, setShortcutOverride] = useState<string | null>(null);
   const shortcutDraft = shortcutOverride ?? config.paletteShortcut;
+
+  const [prevPromPort, setPrevPromPort] = useState(
+    config.monitor.prometheusPort,
+  );
+  const [portOverride, setPortOverride] = useState<string | null>(null);
+  const [portInteracted, setPortInteracted] = useState(false);
+
+  if (config.monitor.prometheusPort !== prevPromPort) {
+    setPrevPromPort(config.monitor.prometheusPort);
+    setPortOverride(null);
+    setPortInteracted(false);
+  }
+
+  const portDraft = portOverride ?? String(config.monitor.prometheusPort);
+  const parsedPort = parsePrometheusPort(portDraft);
+  const portInvalid = portInteracted && parsedPort === null;
+
+  const [diagnostics, setDiagnostics] =
+    useState<SelfDiagnosticsSnapshot | null>(null);
+  const [loadingDiagnostics, setLoadingDiagnostics] = useState(false);
+  const [diagnosticsError, setDiagnosticsError] = useState<AppError | null>(
+    null,
+  );
+  const mountedRef = useRef(true);
+  const diagSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      diagSeqRef.current += 1;
+    };
+  }, []);
 
   const themeOptions: readonly SegmentedOption<ThemeMode>[] = [
     { value: "dark", label: "Dark" },
@@ -124,6 +213,50 @@ export function SettingsView({
     event.preventDefault();
     void applyShortcut(shortcutDraft.trim());
   };
+
+  const handlePortSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    setPortInteracted(true);
+    if (parsedPort === null || parsedPort === config.monitor.prometheusPort) {
+      return;
+    }
+    void onUpdateMonitorConfig({
+      ...config.monitor,
+      prometheusPort: parsedPort,
+    });
+  };
+
+  const handleRefreshDiagnostics = async () => {
+    const seq = ++diagSeqRef.current;
+    setLoadingDiagnostics(true);
+    setDiagnosticsError(null);
+    try {
+      const result = await commands.getSelfDiagnostics();
+      if (!mountedRef.current || seq !== diagSeqRef.current) {
+        return;
+      }
+      if (result.status === "ok") {
+        setDiagnostics(result.data);
+        setDiagnosticsError(null);
+      } else {
+        setDiagnosticsError(result.error);
+      }
+    } finally {
+      if (mountedRef.current && seq === diagSeqRef.current) {
+        setLoadingDiagnostics(false);
+      }
+    }
+  };
+
+  const budgetBytes =
+    diagnostics?.rustBudgetBytes != null && diagnostics.rustBudgetBytes > 0
+      ? diagnostics.rustBudgetBytes
+      : DEFAULT_RUST_BUDGET_BYTES;
+  const hostBytes = diagnostics?.hostMemoryBytes ?? 0;
+  const showPresentMonSummary =
+    diagnostics != null &&
+    ((diagnostics.childMemoryBytes != null && diagnostics.childMemoryBytes > 0) ||
+      diagnostics.processes.some((entry) => entry.role === "present_mon"));
 
   return (
     <div className="space-y-7">
@@ -201,6 +334,375 @@ export function SettingsView({
             );
           })}
         </ul>
+      </section>
+
+      {/* Monitor & Exporter Group */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+            Monitor &amp; Exporter
+          </h2>
+          <p className="text-xs text-[var(--ink-muted)]">
+            Saved directly to config and applied whenever Monitor is active.
+          </p>
+        </div>
+
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <label
+                htmlFor="monitor-sensors-toggle"
+                className="block cursor-pointer text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+              >
+                Hardware Sensors (HWiNFO64 &amp; ACPI)
+              </label>
+              <p className="text-xs text-[var(--ink-muted)]">
+                Read-only CPU and GPU temperatures, power, and clocks without
+                kernel drivers.
+              </p>
+            </div>
+            <Switch
+              id="monitor-sensors-toggle"
+              checked={config.monitor.sensorsEnabled}
+              disabled={savingMonitorSettings}
+              ariaLabel="Hardware Sensors (HWiNFO64 and ACPI)"
+              onChange={(checked) =>
+                void onUpdateMonitorConfig({
+                  ...config.monitor,
+                  sensorsEnabled: checked,
+                })
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <label
+                htmlFor="monitor-acpi-fallback-toggle"
+                className="block cursor-pointer text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+              >
+                ACPI Thermal Zone Fallback
+              </label>
+              <p className="text-xs text-[var(--ink-muted)]">
+                Fall back to Windows motherboard thermal zones when HWiNFO64 is
+                not running.
+              </p>
+            </div>
+            <Switch
+              id="monitor-acpi-fallback-toggle"
+              checked={config.monitor.acpiThermalFallback}
+              disabled={
+                savingMonitorSettings || !config.monitor.sensorsEnabled
+              }
+              ariaLabel="ACPI Thermal Zone Fallback"
+              onChange={(checked) =>
+                void onUpdateMonitorConfig({
+                  ...config.monitor,
+                  acpiThermalFallback: checked,
+                })
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <label
+                htmlFor="monitor-fps-toggle"
+                className="block cursor-pointer text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+              >
+                Native FPS Tracking
+              </label>
+              <p className="text-xs text-[var(--ink-muted)]">
+                Capture live frame rate and 1% / 0.1% lows for foreground games
+                using local providers.
+              </p>
+            </div>
+            <Switch
+              id="monitor-fps-toggle"
+              checked={config.monitor.fpsEnabled}
+              disabled={savingMonitorSettings}
+              ariaLabel="Native FPS Tracking"
+              onChange={(checked) =>
+                void onUpdateMonitorConfig({
+                  ...config.monitor,
+                  fpsEnabled: checked,
+                })
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <label
+                htmlFor="monitor-prometheus-toggle"
+                className="block cursor-pointer text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+              >
+                Local Prometheus Exporter
+              </label>
+              <p className="text-xs text-[var(--ink-muted)]">
+                Serve read-only telemetry at{" "}
+                <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-[0.6875rem] tabular-nums text-[var(--ink-primary)]">
+                  http://127.0.0.1:{config.monitor.prometheusPort}/metrics
+                </code>{" "}
+                on localhost only.
+              </p>
+            </div>
+            <Switch
+              id="monitor-prometheus-toggle"
+              checked={config.monitor.prometheusEnabled}
+              disabled={savingMonitorSettings}
+              ariaLabel="Local Prometheus Exporter"
+              onChange={(checked) =>
+                void onUpdateMonitorConfig({
+                  ...config.monitor,
+                  prometheusEnabled: checked,
+                })
+              }
+            />
+          </div>
+
+          <form
+            onSubmit={handlePortSubmit}
+            noValidate
+            className="flex flex-wrap items-start justify-between gap-3 px-4 py-3.5"
+          >
+            <div className="space-y-0.5">
+              <label
+                htmlFor="monitor-prometheus-port"
+                className="block text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+              >
+                Prometheus Port
+              </label>
+              <p
+                id="monitor-prometheus-port-help"
+                className="text-xs text-[var(--ink-muted)]"
+              >
+                Binds strictly to{" "}
+                <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-[0.6875rem] text-[var(--ink-primary)]">
+                  127.0.0.1
+                </code>{" "}
+                (localhost only). Allowed range: 1024–65535.
+              </p>
+              {portInvalid ? (
+                <p
+                  id="monitor-prometheus-port-error"
+                  role="alert"
+                  className="pt-0.5 text-xs font-medium text-[var(--signal-danger)]"
+                >
+                  Enter a whole port number between 1024 and 65535.
+                </p>
+              ) : null}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <input
+                id="monitor-prometheus-port"
+                type="number"
+                inputMode="numeric"
+                min={PROMETHEUS_PORT_MIN}
+                max={PROMETHEUS_PORT_MAX}
+                value={portDraft}
+                disabled={savingMonitorSettings}
+                aria-invalid={portInvalid ? "true" : undefined}
+                aria-describedby={
+                  portInvalid
+                    ? "monitor-prometheus-port-help monitor-prometheus-port-error"
+                    : "monitor-prometheus-port-help"
+                }
+                onChange={(event) => {
+                  setPortInteracted(true);
+                  setPortOverride(event.target.value);
+                }}
+                onBlur={() => setPortInteracted(true)}
+                className={cn(
+                  "w-24 rounded-lg border bg-[var(--surface)] px-2.5 py-1 font-mono text-xs tabular-nums text-[var(--ink-primary)] outline-none",
+                  portInvalid
+                    ? "border-[var(--signal-danger)] focus:border-[var(--signal-danger)]"
+                    : "border-[var(--border-default)] focus:border-[var(--accent)]",
+                )}
+              />
+              <button
+                type="submit"
+                disabled={
+                  savingMonitorSettings ||
+                  parsedPort === null ||
+                  parsedPort === config.monitor.prometheusPort
+                }
+                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                Save Port
+              </button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      {/* Self-Footprint Diagnostics Group */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+              Self-Footprint Diagnostics
+            </h2>
+            <p className="text-xs text-[var(--ink-muted)]">
+              On-demand memory and CPU snapshot for Caliber&apos;s own process
+              tree. Zero background polling.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleRefreshDiagnostics()}
+            disabled={loadingDiagnostics}
+            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <RefreshCw
+              aria-hidden="true"
+              className={cn("h-3.5 w-3.5", loadingDiagnostics && "animate-spin")}
+            />
+            {loadingDiagnostics ? "Refreshing..." : "Refresh"}
+          </button>
+        </div>
+
+        <ErrorBanner
+          error={diagnosticsError}
+          onDismiss={() => setDiagnosticsError(null)}
+          dismissLabel="Dismiss diagnostics error"
+        />
+
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+          {!diagnostics ? (
+            <div className="px-4 py-4 text-xs text-[var(--ink-muted)]">
+              {loadingDiagnostics
+                ? "Sampling Caliber process footprint..."
+                : "Click Refresh to measure Caliber host working set against the 50 MB budget along with WebView2 and child processes."}
+            </div>
+          ) : (
+            <>
+              <div className="space-y-3 px-4 py-3.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div className="flex flex-wrap items-baseline gap-2">
+                    <span className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                      Caliber Host Budget
+                    </span>
+                    <span className="font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
+                      {formatMegabytes(diagnostics.hostMemoryBytes)} /{" "}
+                      {formatMegabytes(budgetBytes)} budget
+                    </span>
+                  </div>
+                  <span className="font-mono text-[0.6875rem] tabular-nums text-[var(--ink-muted)]">
+                    Captured {diagnostics.capturedAt}
+                  </span>
+                </div>
+
+                <meter
+                  className="caliber-meter"
+                  aria-label={`Caliber host working set versus ${formatMegabytes(budgetBytes)} budget`}
+                  min={0}
+                  max={budgetBytes}
+                  optimum={0}
+                  low={budgetBytes * 0.75}
+                  high={budgetBytes * 0.9}
+                  value={Math.min(hostBytes, budgetBytes)}
+                />
+
+                <dl className="grid grid-cols-2 gap-3 pt-1 sm:grid-cols-4">
+                  <div className="space-y-0.5">
+                    <dt className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                      Host
+                    </dt>
+                    <dd className="font-mono text-xs font-medium tabular-nums text-[var(--ink-primary)]">
+                      {formatMegabytes(diagnostics.hostMemoryBytes)}
+                    </dd>
+                  </div>
+                  <div className="space-y-0.5">
+                    <dt className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                      WebView2
+                    </dt>
+                    <dd className="font-mono text-xs font-medium tabular-nums text-[var(--ink-primary)]">
+                      {formatMegabytes(diagnostics.webviewMemoryBytes)}
+                    </dd>
+                  </div>
+                  {showPresentMonSummary ? (
+                    <div className="space-y-0.5">
+                      <dt className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                        PresentMon
+                      </dt>
+                      <dd className="font-mono text-xs font-medium tabular-nums text-[var(--ink-primary)]">
+                        {formatMegabytes(diagnostics.childMemoryBytes)}
+                      </dd>
+                    </div>
+                  ) : null}
+                  <div className="space-y-0.5">
+                    <dt className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                      Total Tree
+                    </dt>
+                    <dd className="font-mono text-xs font-medium tabular-nums text-[var(--ink-primary)]">
+                      {formatMegabytes(diagnostics.totalMemoryBytes)}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+
+              {diagnostics.processes.length === 0 ? (
+                <div className="px-4 py-3 text-xs text-[var(--ink-muted)]">
+                  No Caliber processes reported in this snapshot.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <caption className="sr-only">
+                      Caliber process tree memory and CPU breakdown
+                    </caption>
+                    <thead className="border-b border-[var(--border-subtle)] bg-[var(--well)]/75 text-[0.6875rem] tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                      <tr>
+                        <th scope="col" className="px-4 py-2 font-medium">
+                          Process
+                        </th>
+                        <th scope="col" className="px-3 py-2 font-medium">
+                          Role
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          PID
+                        </th>
+                        <th scope="col" className="px-3 py-2 text-right font-medium">
+                          Memory
+                        </th>
+                        <th scope="col" className="px-4 py-2 text-right font-medium">
+                          CPU
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border-subtle)]">
+                      {diagnostics.processes.map((entry) => (
+                        <tr
+                          key={`${entry.role}-${entry.pid}`}
+                          className="transition-colors duration-100 hover:bg-[var(--surface-hover)]/50"
+                        >
+                          <td className="px-4 py-2 font-mono text-[var(--ink-primary)]">
+                            {entry.name}
+                          </td>
+                          <td className="px-3 py-2 text-[var(--ink-secondary)]">
+                            {ROLE_LABELS[entry.role]}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-[var(--ink-muted)]">
+                            {entry.pid}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono tabular-nums text-[var(--ink-primary)]">
+                            {formatMegabytes(entry.memoryBytes)}
+                          </td>
+                          <td className="px-4 py-2 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
+                            {formatCpuPercent(entry.cpuUsagePercent)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </div>
       </section>
 
       {/* Appearance & Startup Group */}
@@ -327,8 +829,8 @@ export function SettingsView({
                     </span>
                   </div>
                   <p className="text-xs text-[var(--ink-muted)]">
-                    Keyboard-first launcher for Keep Awake, Power Plans, and
-                    navigation.
+                    Keyboard-first launcher for Monitor, Keep Awake, Power Plans,
+                    and navigation.
                   </p>
                 </div>
               </div>
@@ -400,7 +902,7 @@ export function SettingsView({
                     savingHotkey ||
                     shortcutDraft.trim() === config.paletteShortcut
                   }
-                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-white hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   Apply
                 </button>

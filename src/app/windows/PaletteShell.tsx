@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
+  Activity,
   AlertCircle,
   AppWindow,
   Coffee,
@@ -20,6 +21,7 @@ import {
   type AppConfig,
   type AppError,
   type HotkeyStatus,
+  type ModuleHealth,
   type PowerSnapshot,
 } from "@/shared/ipc";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
@@ -34,6 +36,8 @@ import {
 
 function iconFor(kind: PaletteIconKind) {
   switch (kind) {
+    case "monitor":
+      return Activity;
     case "awake":
       return Coffee;
     case "power":
@@ -79,6 +83,7 @@ export function PaletteShell() {
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [hotkeyStatus, setHotkeyStatus] = useState<HotkeyStatus | null>(null);
+  const [monitorHealth, setMonitorHealth] = useState<ModuleHealth | null>(null);
   const [powerSnapshot, setPowerSnapshot] = useState<PowerSnapshot | null>(
     null,
   );
@@ -117,6 +122,8 @@ export function PaletteShell() {
       hydratedRef.current = true;
       setConfig(boot.data.config);
       setHotkeyStatus(boot.data.hotkeyStatus);
+      const monitorMod = boot.data.modules.find((m) => m.id === "monitor");
+      setMonitorHealth(monitorMod?.health ?? null);
       if (boot.data.config.modules.power) {
         const power = await commands.getPowerState();
         if (
@@ -147,6 +154,29 @@ export function PaletteShell() {
 
   useTauriEvent(events.configUpdatedEvent, (payload) => {
     setConfig(payload.config);
+    setMonitorHealth((prev) => {
+      if (!payload.config.modules.monitor) {
+        return { state: "disabled" };
+      }
+      return prev?.state === "disabled" ? null : prev;
+    });
+  });
+
+  useTauriEvent(events.moduleHealthEvent, (payload) => {
+    if (payload.module === "monitor") {
+      setMonitorHealth(payload.health);
+    }
+  });
+
+  useTauriEvent(events.monitorFpsEvent, (payload) => {
+    setConfig((prev) =>
+      prev
+        ? {
+            ...prev,
+            monitor: { ...prev.monitor, fpsEnabled: payload.fps.enabled },
+          }
+        : prev,
+    );
   });
 
   useTauriEvent(events.powerStateEvent, (payload) => {
@@ -198,6 +228,10 @@ export function PaletteShell() {
     };
   }, [hydrate, focusInput]);
 
+  const monitorEnabled =
+    (config?.modules.monitor ?? true) && monitorHealth?.state !== "disabled";
+  const fpsEnabled = config?.monitor.fpsEnabled ?? false;
+  const prometheusEnabled = config?.monitor.prometheusEnabled ?? false;
   const powerEnabled = config?.modules.power ?? true;
   const processesEnabled = config?.modules.processes ?? true;
   const hygieneEnabled = config?.modules.hygiene ?? true;
@@ -205,12 +239,24 @@ export function PaletteShell() {
   const filtered = useMemo(
     () =>
       buildPaletteCommands(query, {
+        monitorEnabled,
+        fpsEnabled,
+        prometheusEnabled,
         powerEnabled,
         processesEnabled,
         hygieneEnabled,
         powerSnapshot,
       }),
-    [query, powerEnabled, processesEnabled, hygieneEnabled, powerSnapshot],
+    [
+      query,
+      monitorEnabled,
+      fpsEnabled,
+      prometheusEnabled,
+      powerEnabled,
+      processesEnabled,
+      hygieneEnabled,
+      powerSnapshot,
+    ],
   );
 
   const activeIndex = (() => {
@@ -246,7 +292,39 @@ export function PaletteShell() {
       const action = item.action;
       let hideAfter = true;
 
-      if (action.type === "awake_start") {
+      if (action.type === "fps_toggle") {
+        const res = await commands.setFpsTracking(action.enabled);
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+        setConfig((prev) =>
+          prev
+            ? {
+                ...prev,
+                monitor: { ...prev.monitor, fpsEnabled: res.data.enabled },
+              }
+            : prev,
+        );
+      } else if (action.type === "prometheus_toggle") {
+        const baseMonitor = config?.monitor ?? {
+          sampleIntervalMs: 1000,
+          sensorsEnabled: true,
+          acpiThermalFallback: true,
+          fpsEnabled: false,
+          prometheusEnabled: false,
+          prometheusPort: 9464,
+        };
+        const res = await commands.updateMonitorConfig({
+          ...baseMonitor,
+          prometheusEnabled: action.enabled,
+        });
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+        setConfig(res.data);
+      } else if (action.type === "awake_start") {
         const keepDisplay = config?.power.keepDisplayOn ?? true;
         const res = await commands.startKeepAwake(
           action.durationMinutes,
@@ -433,7 +511,7 @@ export function PaletteShell() {
               setSelectedIndex(0);
               setError(null);
             }}
-            placeholder="Type a command (e.g. port 3000, awake 2h, clean cargo, startup)..."
+            placeholder="Type a command (e.g. fps on, metrics on, port 3000, awake 2h, clean cargo)..."
             className="w-full bg-transparent text-[0.875rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]"
           />
           <button

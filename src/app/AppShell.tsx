@@ -27,6 +27,7 @@ import {
   type MainSection,
   type ModuleId,
   type ModuleStatus,
+  type MonitorConfig,
   type ThemeMode,
   type WindowLabel,
 } from "@/shared/ipc";
@@ -300,6 +301,7 @@ export function AppShell() {
   const [actionError, setActionError] = useState<AppError | null>(null);
   const [busyModule, setBusyModule] = useState<ModuleId | null>(null);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [savingMonitorSettings, setSavingMonitorSettings] = useState(false);
   const [savingHotkey, setSavingHotkey] = useState(false);
 
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
@@ -628,6 +630,23 @@ export function AppShell() {
       setActionError(result.error);
     }
     setSavingSettings(false);
+  };
+
+  const handleUpdateMonitorConfig = async (next: MonitorConfig) => {
+    setSavingMonitorSettings(true);
+    setActionError(null);
+    try {
+      const result = await commands.updateMonitorConfig(next);
+      if (result.status === "ok") {
+        setBootstrap((prev) =>
+          prev ? { ...prev, config: result.data } : prev,
+        );
+      } else {
+        setActionError(result.error);
+      }
+    } finally {
+      setSavingMonitorSettings(false);
+    }
   };
 
   const handleToggleWindow = async (label: WindowLabel) => {
@@ -1000,6 +1019,7 @@ export function AppShell() {
                 systemScheme={systemScheme}
                 busyModule={busyModule}
                 savingSettings={savingSettings}
+                savingMonitorSettings={savingMonitorSettings}
                 savingHotkey={savingHotkey}
                 onToggleModule={(id, enabled) =>
                   void handleToggleModule(id, enabled)
@@ -1007,6 +1027,7 @@ export function AppShell() {
                 onUpdateShellSettings={(theme, min) =>
                   void handleUpdateShellSettings(theme, min)
                 }
+                onUpdateMonitorConfig={handleUpdateMonitorConfig}
                 onUpdatePaletteShortcut={handleUpdatePaletteShortcut}
                 onToggleWindow={(label) => void handleToggleWindow(label)}
               />

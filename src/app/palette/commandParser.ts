@@ -8,6 +8,8 @@ import type {
 } from "@/shared/ipc";
 
 export type PaletteAction =
+  | { type: "fps_toggle"; enabled: boolean }
+  | { type: "prometheus_toggle"; enabled: boolean }
   | { type: "awake_start"; durationMinutes: number | null }
   | { type: "awake_stop" }
   | { type: "power_plan"; guid: string; name: string }
@@ -21,6 +23,7 @@ export type PaletteAction =
   | { type: "set_theme"; theme: ThemeMode };
 
 export type PaletteIconKind =
+  | "monitor"
   | "awake"
   | "power"
   | "idle"
@@ -35,7 +38,7 @@ export interface PaletteCommandItem {
   label: string;
   description: string;
   keywords: string;
-  group: "Power" | "Processes" | "Hygiene" | "Workbench";
+  group: "Monitor" | "Power" | "Processes" | "Hygiene" | "Workbench";
   icon: PaletteIconKind;
   badge?: string;
   disabled?: boolean;
@@ -44,6 +47,9 @@ export interface PaletteCommandItem {
 }
 
 export interface PaletteContextState {
+  monitorEnabled: boolean;
+  fpsEnabled: boolean;
+  prometheusEnabled: boolean;
   powerEnabled: boolean;
   processesEnabled: boolean;
   hygieneEnabled: boolean;
@@ -182,6 +188,81 @@ export function buildPaletteCommands(
 ): PaletteCommandItem[] {
   const normalized = query.trim().toLowerCase();
   const items: PaletteCommandItem[] = [];
+
+  // --- Monitor ---
+  if (!ctx.monitorEnabled) {
+    const isMonitorActionQuery = /^(?:fps|metrics|prometheus)\b/.test(
+      normalized,
+    );
+    items.push({
+      id: "monitor-enable",
+      label: "Enable Monitor module",
+      description:
+        "Monitor is currently disabled (Zero Cost). Enable to track hardware telemetry, FPS, and Prometheus metrics.",
+      keywords:
+        "monitor fps metrics prometheus telemetry cpu gpu sensors enable start on off",
+      group: "Monitor",
+      icon: "monitor",
+      badge: "Disabled",
+      priorityMatch: isMonitorActionQuery,
+      action: { type: "enable_module", module: "monitor" },
+    });
+  } else {
+    items.push(
+      {
+        id: "fps-on",
+        label: "fps on",
+        description: ctx.fpsEnabled
+          ? "Native FPS tracking is already active"
+          : "Enable native FPS and frame-time tracking",
+        keywords: "monitor fps frames frametime presentmon rtss enable start on",
+        group: "Monitor",
+        icon: "monitor",
+        badge: ctx.fpsEnabled ? "Active" : undefined,
+        disabled: ctx.fpsEnabled,
+        action: { type: "fps_toggle", enabled: true },
+      },
+      {
+        id: "fps-off",
+        label: "fps off",
+        description: !ctx.fpsEnabled
+          ? "Native FPS tracking is already off"
+          : "Disable native FPS tracking (zero background capture)",
+        keywords: "monitor fps frames frametime stop disable off",
+        group: "Monitor",
+        icon: "monitor",
+        badge: !ctx.fpsEnabled ? "Off" : undefined,
+        disabled: !ctx.fpsEnabled,
+        action: { type: "fps_toggle", enabled: false },
+      },
+      {
+        id: "metrics-on",
+        label: "metrics on",
+        description: ctx.prometheusEnabled
+          ? "Local Prometheus exporter is already active"
+          : "Start local Prometheus metrics exporter on 127.0.0.1",
+        keywords: "monitor metrics prometheus exporter localhost enable start on",
+        group: "Monitor",
+        icon: "monitor",
+        badge: ctx.prometheusEnabled ? "Active" : undefined,
+        disabled: ctx.prometheusEnabled,
+        action: { type: "prometheus_toggle", enabled: true },
+      },
+      {
+        id: "metrics-off",
+        label: "metrics off",
+        description: !ctx.prometheusEnabled
+          ? "Local Prometheus exporter is already off"
+          : "Stop local Prometheus metrics exporter",
+        keywords: "monitor metrics prometheus exporter localhost stop disable off",
+        group: "Monitor",
+        icon: "monitor",
+        badge: !ctx.prometheusEnabled ? "Off" : undefined,
+        disabled: !ctx.prometheusEnabled,
+        action: { type: "prometheus_toggle", enabled: false },
+      },
+    );
+  }
 
   // --- Power ---
   if (!ctx.powerEnabled) {
@@ -486,7 +567,7 @@ export function buildPaletteCommands(
       description: "Focus Caliber and navigate to Hardware & FPS Monitor",
       keywords: "open view navigate monitor cpu gpu fps",
       group: "Workbench",
-      icon: "window",
+      icon: "monitor",
       action: { type: "navigate", section: "monitor" },
     },
     {

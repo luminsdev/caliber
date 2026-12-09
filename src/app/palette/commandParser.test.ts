@@ -52,6 +52,9 @@ const sampleSnapshot: PowerSnapshot = {
 };
 
 const allEnabledCtx = {
+  monitorEnabled: true,
+  fpsEnabled: false,
+  prometheusEnabled: false,
   powerEnabled: true,
   processesEnabled: true,
   hygieneEnabled: true,
@@ -155,6 +158,9 @@ describe("commandParser", () => {
 
   it("surfaces Enable Module actions when modules are disabled", () => {
     const powerItems = buildPaletteCommands("awake", {
+      monitorEnabled: true,
+      fpsEnabled: false,
+      prometheusEnabled: false,
       powerEnabled: false,
       processesEnabled: true,
       hygieneEnabled: true,
@@ -166,6 +172,9 @@ describe("commandParser", () => {
     });
 
     const portItems = buildPaletteCommands("port 3000", {
+      monitorEnabled: true,
+      fpsEnabled: false,
+      prometheusEnabled: false,
       powerEnabled: true,
       processesEnabled: false,
       hygieneEnabled: true,
@@ -177,6 +186,9 @@ describe("commandParser", () => {
     });
 
     const cleanItems = buildPaletteCommands("clean cargo", {
+      monitorEnabled: true,
+      fpsEnabled: false,
+      prometheusEnabled: false,
       powerEnabled: true,
       processesEnabled: true,
       hygieneEnabled: false,
@@ -186,6 +198,90 @@ describe("commandParser", () => {
       type: "enable_module",
       module: "hygiene",
     });
+  });
+
+  it("builds_fps_and_metrics_commands_when_monitor_enabled_and_enable_prompt_when_disabled", () => {
+    const offCtx = {
+      ...allEnabledCtx,
+      monitorEnabled: true,
+      fpsEnabled: false,
+      prometheusEnabled: false,
+    };
+
+    const fpsOn = buildPaletteCommands("fps on", offCtx)[0];
+    expect(fpsOn?.group).toBe("Monitor");
+    expect(fpsOn?.icon).toBe("monitor");
+    expect(fpsOn?.disabled).toBeFalsy();
+    expect(fpsOn?.action).toEqual({ type: "fps_toggle", enabled: true });
+
+    const fpsOff = buildPaletteCommands("fps off", offCtx)[0];
+    expect(fpsOff?.group).toBe("Monitor");
+    expect(fpsOff?.disabled).toBe(true);
+    expect(fpsOff?.action).toEqual({ type: "fps_toggle", enabled: false });
+
+    const metricsOn = buildPaletteCommands("metrics on", offCtx)[0];
+    expect(metricsOn?.group).toBe("Monitor");
+    expect(metricsOn?.disabled).toBeFalsy();
+    expect(metricsOn?.action).toEqual({
+      type: "prometheus_toggle",
+      enabled: true,
+    });
+
+    const metricsOff = buildPaletteCommands("metrics off", offCtx)[0];
+    expect(metricsOff?.group).toBe("Monitor");
+    expect(metricsOff?.disabled).toBe(true);
+    expect(metricsOff?.action).toEqual({
+      type: "prometheus_toggle",
+      enabled: false,
+    });
+
+    const activeCtx = {
+      ...allEnabledCtx,
+      monitorEnabled: true,
+      fpsEnabled: true,
+      prometheusEnabled: true,
+    };
+
+    const fpsOnWhenActive = buildPaletteCommands("fps on", activeCtx)[0];
+    expect(fpsOnWhenActive?.disabled).toBe(true);
+    expect(fpsOnWhenActive?.badge).toBe("Active");
+
+    const fpsOffWhenActive = buildPaletteCommands("fps off", activeCtx)[0];
+    expect(fpsOffWhenActive?.disabled).toBeFalsy();
+    expect(fpsOffWhenActive?.action).toEqual({
+      type: "fps_toggle",
+      enabled: false,
+    });
+
+    const metricsOnWhenActive = buildPaletteCommands("metrics on", activeCtx)[0];
+    expect(metricsOnWhenActive?.disabled).toBe(true);
+    expect(metricsOnWhenActive?.badge).toBe("Active");
+
+    const metricsOffWhenActive = buildPaletteCommands(
+      "metrics off",
+      activeCtx,
+    )[0];
+    expect(metricsOffWhenActive?.disabled).toBeFalsy();
+    expect(metricsOffWhenActive?.action).toEqual({
+      type: "prometheus_toggle",
+      enabled: false,
+    });
+
+    const disabledMonitorCtx = {
+      ...allEnabledCtx,
+      monitorEnabled: false,
+      fpsEnabled: false,
+      prometheusEnabled: false,
+    };
+
+    for (const query of ["fps on", "fps off", "metrics on", "metrics off", "monitor"]) {
+      const results = buildPaletteCommands(query, disabledMonitorCtx);
+      expect(results[0]?.label).toBe("Enable Monitor module");
+      expect(results[0]?.action).toEqual({
+        type: "enable_module",
+        module: "monitor",
+      });
+    }
   });
 
   it("dynamic queries with shorthand/unit rewrites always match at index 0 when modules are enabled", () => {
@@ -263,6 +359,9 @@ describe("commandParser", () => {
 
   it("disabled power fallback still surfaces enable action for awake off and power high", () => {
     const disabledPowerCtx = {
+      monitorEnabled: true,
+      fpsEnabled: false,
+      prometheusEnabled: false,
       powerEnabled: false,
       processesEnabled: true,
       hygieneEnabled: true,
@@ -476,6 +575,9 @@ describe("commandParser (fast-check properties)", () => {
 
           // Disabled-module context: top-ranked non-disabled enable_module action for processes.
           const disabledResults = buildPaletteCommands(query, {
+            monitorEnabled: true,
+            fpsEnabled: false,
+            prometheusEnabled: false,
             powerEnabled,
             processesEnabled: false,
             hygieneEnabled,
@@ -515,6 +617,9 @@ describe("commandParser (fast-check properties)", () => {
 
           // Disabled-module context: top-ranked non-disabled enable_module action for power.
           const disabledResults = buildPaletteCommands(query, {
+            monitorEnabled: true,
+            fpsEnabled: false,
+            prometheusEnabled: false,
             powerEnabled: false,
             processesEnabled,
             hygieneEnabled,
@@ -562,6 +667,9 @@ describe("commandParser (fast-check properties)", () => {
 
           // Disabled-module context: top-ranked non-disabled enable_module action for hygiene.
           const disabledResults = buildPaletteCommands(query, {
+            monitorEnabled: true,
+            fpsEnabled: false,
+            prometheusEnabled: false,
             powerEnabled,
             processesEnabled,
             hygieneEnabled: false,

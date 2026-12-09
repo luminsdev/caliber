@@ -33,6 +33,8 @@ const mockCommands = vi.hoisted(() => ({
   findPortBindings: vi.fn(),
   setModuleEnabled: vi.fn(),
   updateShellSettings: vi.fn(),
+  setFpsTracking: vi.fn(),
+  updateMonitorConfig: vi.fn(),
 }));
 
 const mockEvents = vi.hoisted(() => ({
@@ -40,6 +42,8 @@ const mockEvents = vi.hoisted(() => ({
   configUpdatedEvent: { listen: vi.fn() },
   powerStateEvent: { listen: vi.fn() },
   hotkeyStatusUpdatedEvent: { listen: vi.fn() },
+  moduleHealthEvent: { listen: vi.fn() },
+  monitorFpsEvent: { listen: vi.fn() },
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -155,6 +159,8 @@ describe("PaletteShell", () => {
     });
     mockEvents.configUpdatedEvent.listen.mockResolvedValue(() => {});
     mockEvents.powerStateEvent.listen.mockResolvedValue(() => {});
+    mockEvents.moduleHealthEvent.listen.mockResolvedValue(() => {});
+    mockEvents.monitorFpsEvent.listen.mockResolvedValue(() => {});
     mockEvents.hotkeyStatusUpdatedEvent.listen.mockImplementation((cb) => {
       emitHotkey = cb;
       return Promise.resolve(() => {});
@@ -177,6 +183,26 @@ describe("PaletteShell", () => {
     mockCommands.switchPowerPlan.mockResolvedValue({
       status: "ok",
       data: samplePowerSnapshot,
+    });
+    mockCommands.setFpsTracking.mockResolvedValue({
+      status: "ok",
+      data: {
+        enabled: true,
+        status: { state: "waiting_for_game" },
+        provider: "presentmon",
+        presentmonAvailable: true,
+        sample: null,
+      },
+    });
+    mockCommands.updateMonitorConfig.mockResolvedValue({
+      status: "ok",
+      data: {
+        ...sampleBootstrap.config,
+        monitor: {
+          ...sampleBootstrap.config.monitor,
+          prometheusEnabled: true,
+        },
+      },
     });
   });
 
@@ -483,5 +509,52 @@ describe("PaletteShell", () => {
     expect(navOrder).toBeDefined();
     expect(hideOrder).toBeDefined();
     expect(navOrder!).toBeLessThan(hideOrder!);
+  });
+
+  it("executes fps on and metrics on commands via setFpsTracking and updateMonitorConfig", async () => {
+    render(<PaletteShell />);
+
+    await waitFor(() => {
+      expect(emitOpened).toBeDefined();
+    });
+
+    act(() => {
+      emitOpened?.({ payload: { seq: 1 } });
+    });
+
+    await waitFor(() => {
+      expect(mockCommands.getAppBootstrap).toHaveBeenCalledTimes(1);
+    });
+
+    const combobox = screen.getByRole("combobox", {
+      name: "Command Palette query",
+    });
+
+    fireEvent.change(combobox, { target: { value: "fps on" } });
+    const fpsOption = screen.getAllByRole("option")[0];
+    expect(fpsOption).toHaveTextContent("fps on");
+    expect(fpsOption).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.keyDown(combobox, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(mockCommands.setFpsTracking).toHaveBeenCalledWith(true);
+      expect(mockCommands.hideWindow).toHaveBeenCalledWith("palette");
+    });
+
+    fireEvent.change(combobox, { target: { value: "metrics on" } });
+    const metricsOption = screen.getAllByRole("option")[0];
+    expect(metricsOption).toHaveTextContent("metrics on");
+    expect(metricsOption).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.keyDown(combobox, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(mockCommands.updateMonitorConfig).toHaveBeenCalledWith({
+        ...sampleBootstrap.config.monitor,
+        fpsEnabled: true,
+        prometheusEnabled: true,
+      });
+    });
   });
 });
