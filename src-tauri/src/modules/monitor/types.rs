@@ -181,8 +181,53 @@ pub struct MonitorTelemetryTick {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct TelemetryHistoryPoint {
+    pub timestamp_ms: f64,
+    pub cpu_usage_percent: f32,
+    pub cpu_temperature_c: Option<f32>,
+    pub cpu_power_watts: Option<f32>,
+    pub ram_usage_percent: f32,
+    pub ram_used_bytes: f64,
+    pub gpu_usage_percent: Option<f32>,
+    pub gpu_temperature_c: Option<f32>,
+    pub gpu_vram_used_bytes: Option<f64>,
+    pub fps: Option<f32>,
+    pub frame_time_ms: Option<f32>,
+    pub fps_1_percent_low: Option<f32>,
+}
+
+impl TelemetryHistoryPoint {
+    pub fn from_tick_and_fps(tick: &MonitorTelemetryTick, fps: Option<&FpsSnapshot>) -> Self {
+        let active_fps = fps
+            .filter(|snap| snap.enabled && matches!(snap.status, FpsState::Running))
+            .and_then(|snap| snap.sample.as_ref());
+
+        Self {
+            timestamp_ms: tick.timestamp_ms,
+            cpu_usage_percent: tick.cpu.usage_percent,
+            cpu_temperature_c: tick.cpu.temperature_c,
+            cpu_power_watts: tick.cpu.power_watts,
+            ram_usage_percent: tick.ram.usage_percent,
+            ram_used_bytes: tick.ram.used_bytes,
+            gpu_usage_percent: tick.gpu.as_ref().and_then(|g| g.usage_percent),
+            gpu_temperature_c: tick.gpu.as_ref().and_then(|g| g.temperature_c),
+            gpu_vram_used_bytes: tick.gpu.as_ref().and_then(|g| g.memory_used_bytes),
+            fps: active_fps.map(|s| s.fps).filter(|v| v.is_finite()),
+            frame_time_ms: active_fps
+                .map(|s| s.frame_time_ms)
+                .filter(|v| v.is_finite()),
+            fps_1_percent_low: active_fps
+                .and_then(|s| s.fps_1_percent_low)
+                .filter(|v| v.is_finite()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct MonitorSnapshot {
     pub tick: MonitorTelemetryTick,
+    pub history: Vec<TelemetryHistoryPoint>,
     pub system_info: SystemHardwareInfo,
     pub fps: FpsSnapshot,
     pub prometheus: PrometheusStatus,
@@ -255,6 +300,20 @@ mod tests {
                 hostname: "WORKSTATION".to_string(),
                 uptime_seconds: 12_345.0,
             },
+            history: vec![TelemetryHistoryPoint {
+                timestamp_ms: 1_765_267_477_000.0,
+                cpu_usage_percent: 24.5,
+                cpu_temperature_c: Some(61.2),
+                cpu_power_watts: Some(48.3),
+                ram_usage_percent: 43.75,
+                ram_used_bytes: 15_032_385_536.0,
+                gpu_usage_percent: Some(32.0),
+                gpu_temperature_c: Some(54.0),
+                gpu_vram_used_bytes: Some(4_294_967_296.0),
+                fps: Some(118.4),
+                frame_time_ms: Some(8.45),
+                fps_1_percent_low: Some(94.2),
+            }],
             fps: FpsSnapshot {
                 enabled: true,
                 status: FpsState::IdlePaused { idle_seconds: 120 },
@@ -297,6 +356,9 @@ mod tests {
         );
         assert_eq!(value["tick"]["uptimeSeconds"], json!(12_345.0));
         assert_eq!(value["tick"]["timestampMs"], json!(1_765_267_477_000.0));
+        assert_eq!(value["history"][0]["cpuUsagePercent"], json!(24.5));
+        assert_eq!(value["history"][0]["ramUsedBytes"], json!(15_032_385_536.0));
+        assert_eq!(value["history"][0]["fps1PercentLow"], json!(94.2_f32));
 
         assert_eq!(
             value["fps"]["status"],
@@ -379,6 +441,7 @@ mod tests {
         );
         assert!(exported.contains("export type MonitorSnapshot ="));
         assert!(exported.contains("export type MonitorTelemetryTick ="));
+        assert!(exported.contains("export type TelemetryHistoryPoint ="));
         assert!(exported.contains("idleSeconds: number"));
     }
 }

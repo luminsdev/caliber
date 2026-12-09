@@ -199,6 +199,7 @@ const sampleMonitorSnapshot: MonitorSnapshot = {
     uptimeSeconds: 3660,
     timestampMs: 1_765_200_000_000,
   },
+  history: [],
   systemInfo: {
     cpuName: "AMD Ryzen 7 7800X3D",
     cpuCores: 8,

@@ -7,10 +7,11 @@ import {
   type MonitorConfig,
   type MonitorSnapshot,
   type MonitorTelemetryTick,
+  type TelemetryHistoryPoint,
 } from "@/shared/ipc";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 
-const HISTORY_LIMIT = 60;
+const HISTORY_LIMIT = 120;
 
 function sameMonitorConfig(a: MonitorConfig, b: MonitorConfig): boolean {
   return (
@@ -23,17 +24,70 @@ function sameMonitorConfig(a: MonitorConfig, b: MonitorConfig): boolean {
   );
 }
 
-function appendMetricPoint(
-  prev: readonly number[],
-  value: number | null | undefined,
-): number[] {
-  if (value == null || !Number.isFinite(value)) {
-    return prev.slice();
+function finiteOrNull(value: number | null | undefined): number | null {
+  return value != null && Number.isFinite(value) ? value : null;
+}
+
+function clampPercentOrNull(value: number | null | undefined): number | null {
+  if (value == null || !Number.isFinite(value)) return null;
+  return Math.min(100, Math.max(0, value));
+}
+
+function buildHistoryPoint(
+  tick: MonitorTelemetryTick,
+  fps: FpsSnapshot | null,
+): TelemetryHistoryPoint {
+  const activeSample =
+    fps && fps.enabled && fps.status.state === "running" ? fps.sample : null;
+
+  return {
+    timestampMs: finiteOrNull(tick.timestampMs),
+    cpuUsagePercent: clampPercentOrNull(tick.cpu.usagePercent),
+    cpuTemperatureC: finiteOrNull(tick.cpu.temperatureC),
+    cpuPowerWatts: finiteOrNull(tick.cpu.powerWatts),
+    ramUsagePercent: clampPercentOrNull(tick.ram.usagePercent),
+    ramUsedBytes: finiteOrNull(tick.ram.usedBytes),
+    gpuUsagePercent: clampPercentOrNull(tick.gpu?.usagePercent),
+    gpuTemperatureC: finiteOrNull(tick.gpu?.temperatureC),
+    gpuVramUsedBytes: finiteOrNull(tick.gpu?.memoryUsedBytes),
+    fps: finiteOrNull(activeSample?.fps),
+    frameTimeMs: finiteOrNull(activeSample?.frameTimeMs),
+    fps1PercentLow: finiteOrNull(activeSample?.fps1PercentLow),
+  };
+}
+
+function appendHistoryPoint(
+  prev: readonly TelemetryHistoryPoint[],
+  point: TelemetryHistoryPoint,
+): TelemetryHistoryPoint[] {
+  const last = prev.at(-1);
+  if (
+    last &&
+    last.timestampMs != null &&
+    point.timestampMs != null &&
+    last.timestampMs === point.timestampMs
+  ) {
+    const replaced = prev.slice(0, -1);
+    replaced.push(point);
+    return replaced;
   }
-  const clamped = Math.min(100, Math.max(0, value));
   const next = prev.length >= HISTORY_LIMIT ? prev.slice(1) : prev.slice();
-  next.push(clamped);
+  next.push(point);
   return next;
+}
+
+function mergeBackendHistory(
+  existing: readonly TelemetryHistoryPoint[],
+  incoming: readonly TelemetryHistoryPoint[],
+  effectivePoint: TelemetryHistoryPoint,
+): TelemetryHistoryPoint[] {
+  const base =
+    incoming.length > 0
+      ? incoming.slice(-HISTORY_LIMIT)
+      : existing.slice(-HISTORY_LIMIT);
+
+  const merged = appendHistoryPoint(base, effectivePoint);
+  return merged.slice(-HISTORY_LIMIT);
 }
 
 function isLiveTickPreferred(
@@ -54,9 +108,7 @@ function isLiveTickPreferred(
 export interface UseMonitorStateResult {
   snapshot: MonitorSnapshot | null;
   activeConfig: MonitorConfig;
-  cpuHistory: readonly number[];
-  ramHistory: readonly number[];
-  gpuHistory: readonly number[];
+  history: readonly TelemetryHistoryPoint[];
   paused: boolean;
   loading: boolean;
   loadError: AppError | null;
@@ -67,6 +119,7 @@ export interface UseMonitorStateResult {
   announceStatus: (message: string) => void;
   refresh: () => Promise<void>;
   togglePaused: () => void;
+  resetSessionPeaks: () => void;
   setSampleIntervalMs: (sampleIntervalMs: number) => Promise<void>;
   toggleFpsTracking: (nextEnabled: boolean) => Promise<void>;
   resumeFpsTracking: () => Promise<void>;
@@ -79,9 +132,7 @@ export function useMonitorState(
   const [prevEnabled, setPrevEnabled] = useState(enabled);
   const [prevConfig, setPrevConfig] = useState(config);
   const [snapshot, setSnapshot] = useState<MonitorSnapshot | null>(null);
-  const [cpuHistory, setCpuHistory] = useState<number[]>([]);
-  const [ramHistory, setRamHistory] = useState<number[]>([]);
-  const [gpuHistory, setGpuHistory] = useState<number[]>([]);
+  const [history, setHistory] = useState<TelemetryHistoryPoint[]>([]);
   const [paused, setPaused] = useState(false);
   const [loading, setLoading] = useState(enabled);
   const [loadError, setLoadError] = useState<AppError | null>(null);
@@ -89,15 +140,13 @@ export function useMonitorState(
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
-  // Reset cached telemetry, sparkline history, and paused state synchronously
+  // Reset cached telemetry, history, and paused state synchronously
   // when Monitor flips disabled <-> enabled so re-enable always starts clean.
   if (enabled !== prevEnabled) {
     setPrevEnabled(enabled);
     setPrevConfig(config);
     setSnapshot(null);
-    setCpuHistory([]);
-    setRamHistory([]);
-    setGpuHistory([]);
+    setHistory([]);
     setPaused(false);
     setLoading(enabled);
     setLoadError(null);
@@ -175,14 +224,6 @@ export function useMonitorState(
     configRef.current = config;
   }, [config]);
 
-  const recordTickHistory = useCallback((tick: MonitorTelemetryTick) => {
-    setCpuHistory((prev) => appendMetricPoint(prev, tick.cpu.usagePercent));
-    setRamHistory((prev) => appendMetricPoint(prev, tick.ram.usagePercent));
-    setGpuHistory((prev) =>
-      tick.gpu ? appendMetricPoint(prev, tick.gpu.usagePercent) : prev,
-    );
-  }, []);
-
   const applyHydratedSnapshot = useCallback(
     (
       data: MonitorSnapshot,
@@ -207,11 +248,13 @@ export function useMonitorState(
         fps: effectiveFps,
       });
       setLoadError(null);
-      if (!preferLiveTick) {
-        recordTickHistory(effectiveTick);
-      }
+
+      const effectivePoint = buildHistoryPoint(effectiveTick, effectiveFps);
+      setHistory((prev) =>
+        mergeBackendHistory(prev, data.history ?? [], effectivePoint),
+      );
     },
-    [recordTickHistory],
+    [],
   );
 
   const hydrateSnapshot = useCallback(
@@ -325,7 +368,10 @@ export function useMonitorState(
       if (!enabledRef.current || pausedRef.current) return;
       liveTickSeqRef.current += 1;
       latestLiveTickRef.current = payload.tick;
-      recordTickHistory(payload.tick);
+      const activeFps =
+        latestLiveFpsRef.current ?? snapshotRef.current?.fps ?? null;
+      const point = buildHistoryPoint(payload.tick, activeFps);
+      setHistory((prev) => appendHistoryPoint(prev, point));
       setSnapshot((prev) => (prev ? { ...prev, tick: payload.tick } : prev));
     },
     enabled,
@@ -338,6 +384,25 @@ export function useMonitorState(
       liveFpsSeqRef.current += 1;
       latestLiveFpsRef.current = payload.fps;
       setSnapshot((prev) => (prev ? { ...prev, fps: payload.fps } : prev));
+      if (
+        payload.fps.enabled &&
+        payload.fps.status.state === "running" &&
+        payload.fps.sample
+      ) {
+        const sample = payload.fps.sample;
+        setHistory((prev) => {
+          const last = prev.at(-1);
+          if (!last) return prev;
+          const next = prev.slice(0, -1);
+          next.push({
+            ...last,
+            fps: finiteOrNull(sample.fps),
+            frameTimeMs: finiteOrNull(sample.frameTimeMs),
+            fps1PercentLow: finiteOrNull(sample.fps1PercentLow),
+          });
+          return next;
+        });
+      }
     },
     enabled,
   );
@@ -376,6 +441,17 @@ export function useMonitorState(
       setPaused(true);
     }
   }, [hydrateSnapshot]);
+
+  const resetSessionPeaks = useCallback(() => {
+    if (!enabledRef.current) return;
+    const current = snapshotRef.current;
+    if (current) {
+      setHistory([buildHistoryPoint(current.tick, current.fps)]);
+    } else {
+      setHistory([]);
+    }
+    announceStatus("Session history and peaks reset");
+  }, [announceStatus]);
 
   const setSampleIntervalMs = useCallback(async (sampleIntervalMs: number) => {
     if (!enabledRef.current) return;
@@ -486,9 +562,7 @@ export function useMonitorState(
   return {
     snapshot: enabled ? snapshot : null,
     activeConfig: enabled ? (snapshot?.config ?? config) : config,
-    cpuHistory: enabled ? cpuHistory : [],
-    ramHistory: enabled ? ramHistory : [],
-    gpuHistory: enabled ? gpuHistory : [],
+    history: enabled ? history : [],
     paused: enabled ? paused : false,
     loading: enabled ? loading : false,
     loadError: enabled ? loadError : null,
@@ -499,6 +573,7 @@ export function useMonitorState(
     announceStatus,
     refresh,
     togglePaused,
+    resetSessionPeaks,
     setSampleIntervalMs,
     toggleFpsTracking,
     resumeFpsTracking,

@@ -963,6 +963,8 @@ export function AppShell() {
                 onEnable={() => void handleToggleModule("monitor", true)}
                 onOpenMini={() => void handleToggleWindow("mini")}
                 onOpenSettings={() => navigateTo("settings")}
+                onOpenProcesses={() => navigateTo("processes")}
+                onOpenPower={() => navigateTo("power")}
               />
             ) : active === "power" ? (
               <PowerView

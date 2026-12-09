@@ -4,6 +4,7 @@ pub(crate) mod prometheus;
 pub(crate) mod sensors;
 pub mod types;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -20,12 +21,24 @@ use crate::modules::monitor::prometheus::{PrometheusCache, PrometheusServer};
 use crate::modules::monitor::sensors::{SensorChain, apply_sensor_bundle};
 use crate::modules::monitor::types::{
     FpsSnapshot, FpsState, MonitorSnapshot, MonitorTelemetryTick, PrometheusStatus, SensorStatus,
-    SystemHardwareInfo,
+    SystemHardwareInfo, TelemetryHistoryPoint,
 };
 
 const SAMPLER_THREAD_NAME: &str = "caliber-monitor-sampler";
 const CPU_PRIME_DELAY: Duration = Duration::from_millis(200);
 const TRAY_IDLE_BACKOFF_MS: u64 = 5_000;
+const TELEMETRY_HISTORY_CAPACITY: usize = 120;
+
+fn push_history_point(
+    history: &RwLock<VecDeque<TelemetryHistoryPoint>>,
+    point: TelemetryHistoryPoint,
+) {
+    let mut guard = history.write().unwrap_or_else(|p| p.into_inner());
+    while guard.len() >= TELEMETRY_HISTORY_CAPACITY {
+        guard.pop_front();
+    }
+    guard.push_back(point);
+}
 
 fn now_unix_ms() -> f64 {
     SystemTime::now()
@@ -259,6 +272,7 @@ pub struct MonitorModule {
     sampler_thread: StoppableThread,
     sampler_active: Arc<AtomicBool>,
     cached_tick: Arc<RwLock<Option<MonitorTelemetryTick>>>,
+    history: Arc<RwLock<VecDeque<TelemetryHistoryPoint>>>,
     system_info: Arc<RwLock<Option<SystemHardwareInfo>>>,
     prometheus_cache: Arc<PrometheusCache>,
     prometheus_server: Mutex<Option<PrometheusServer>>,
@@ -289,6 +303,9 @@ impl MonitorModule {
             sampler_thread: StoppableThread::new(),
             sampler_active: Arc::new(AtomicBool::new(false)),
             cached_tick: Arc::new(RwLock::new(None)),
+            history: Arc::new(RwLock::new(VecDeque::with_capacity(
+                TELEMETRY_HISTORY_CAPACITY,
+            ))),
             system_info: Arc::new(RwLock::new(None)),
             prometheus_cache: Arc::new(PrometheusCache::new()),
             prometheus_server: Mutex::new(None),
@@ -378,8 +395,16 @@ impl MonitorModule {
                 .clone();
 
             if let (Some(tick), Some(system_info)) = (cached_tick, cached_info) {
+                let history = self
+                    .history
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .iter()
+                    .cloned()
+                    .collect();
                 return Ok(MonitorSnapshot {
                     tick,
+                    history,
                     system_info,
                     fps: self.fps_engine.snapshot(),
                     prometheus: self.current_prometheus_status(),
@@ -403,12 +428,20 @@ impl MonitorModule {
             .unwrap_or_else(|p| p.into_inner())
             .clone();
 
+        let fps_snapshot = self.fps_engine.snapshot();
         {
             let mut tick_guard = self.cached_tick.write().unwrap_or_else(|p| p.into_inner());
             if tick_guard.is_none() {
                 *tick_guard = Some(tick.clone());
                 self.prometheus_cache
                     .update_telemetry(tick.clone(), latest_cfg.sample_interval_ms);
+                let mut history_guard = self.history.write().unwrap_or_else(|p| p.into_inner());
+                if history_guard.is_empty() {
+                    history_guard.push_back(TelemetryHistoryPoint::from_tick_and_fps(
+                        &tick,
+                        Some(&fps_snapshot),
+                    ));
+                }
             }
         }
         {
@@ -430,11 +463,19 @@ impl MonitorModule {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
             .unwrap_or(system_info);
+        let history = self
+            .history
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .iter()
+            .cloned()
+            .collect();
 
         Ok(MonitorSnapshot {
             tick: final_tick,
+            history,
             system_info: final_info,
-            fps: self.fps_engine.snapshot(),
+            fps: fps_snapshot,
             prometheus: self.current_prometheus_status(),
             config: latest_cfg,
         })
@@ -784,6 +825,7 @@ impl MonitorModule {
         let config = Arc::clone(&self.config);
         let ui_consumers_visible = Arc::clone(&self.ui_consumers_visible);
         let cached_tick = Arc::clone(&self.cached_tick);
+        let history = Arc::clone(&self.history);
         let system_info_slot = Arc::clone(&self.system_info);
         let prometheus_cache = Arc::clone(&self.prometheus_cache);
         let fps_engine = Arc::clone(&self.fps_engine);
@@ -859,14 +901,18 @@ impl MonitorModule {
                         }
                     };
 
+                    let fps_snapshot = fps_engine.snapshot();
+                    let history_point =
+                        TelemetryHistoryPoint::from_tick_and_fps(&tick, Some(&fps_snapshot));
+
                     *cached_tick.write().unwrap_or_else(|p| p.into_inner()) = Some(tick.clone());
+                    push_history_point(&history, history_point);
                     *system_info_slot.write().unwrap_or_else(|p| p.into_inner()) = Some(sys_info);
                     prometheus_cache.update_telemetry(tick, cfg.sample_interval_ms);
 
                     event_bus.publish(CoreEvent::MonitorTelemetryUpdated);
 
-                    let fps_state = fps_engine.snapshot().status;
-                    tracker.update_and_emit(&fps_state, &event_bus);
+                    tracker.update_and_emit(&fps_snapshot.status, &event_bus);
 
                     let cfg_after = config.read().unwrap_or_else(|p| p.into_inner()).clone();
                     let has_active_consumer = ui_consumers_visible.load(Ordering::Acquire)
@@ -1063,6 +1109,10 @@ impl Module for MonitorModule {
         self.prometheus_cache.clear();
 
         *self.cached_tick.write().unwrap_or_else(|p| p.into_inner()) = None;
+        self.history
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .clear();
         *self.system_info.write().unwrap_or_else(|p| p.into_inner()) = None;
         *self.last_health.lock().unwrap_or_else(|p| p.into_inner()) = ModuleHealth::Disabled;
 
@@ -1479,5 +1529,49 @@ mod tests {
 
         module.stop().unwrap();
         assert!(!module.has_active_workers());
+    }
+
+    #[test]
+    fn history_ring_buffer_caps_at_capacity_and_clears_on_stop() {
+        let buffer = RwLock::new(VecDeque::with_capacity(TELEMETRY_HISTORY_CAPACITY));
+        for i in 0..(TELEMETRY_HISTORY_CAPACITY + 25) {
+            push_history_point(
+                &buffer,
+                TelemetryHistoryPoint {
+                    timestamp_ms: i as f64 * 1000.0,
+                    cpu_usage_percent: (i % 100) as f32,
+                    cpu_temperature_c: Some(55.0),
+                    cpu_power_watts: Some(42.0),
+                    ram_usage_percent: 45.0,
+                    ram_used_bytes: 16_000_000_000.0,
+                    gpu_usage_percent: Some(30.0),
+                    gpu_temperature_c: Some(50.0),
+                    gpu_vram_used_bytes: Some(4_000_000_000.0),
+                    fps: None,
+                    frame_time_ms: None,
+                    fps_1_percent_low: None,
+                },
+            );
+        }
+
+        let guard = buffer.read().unwrap();
+        assert_eq!(guard.len(), TELEMETRY_HISTORY_CAPACITY);
+        assert_eq!(guard.front().unwrap().timestamp_ms, 25_000.0);
+        assert_eq!(
+            guard.back().unwrap().timestamp_ms,
+            (TELEMETRY_HISTORY_CAPACITY + 24) as f64 * 1000.0
+        );
+        drop(guard);
+
+        let dir = TempDir::new().unwrap();
+        let ctx = test_ctx(&dir);
+        let module = MonitorModule::new();
+        module.start(&ctx).unwrap();
+        let snap = module.snapshot().unwrap();
+        assert!(!snap.history.is_empty());
+        assert!(snap.history.len() <= TELEMETRY_HISTORY_CAPACITY);
+
+        module.stop().unwrap();
+        assert!(module.history.read().unwrap().is_empty());
     }
 }

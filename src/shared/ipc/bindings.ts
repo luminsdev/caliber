@@ -319,6 +319,7 @@ export type MonitorFpsEvent = {
 
 export type MonitorSnapshot = {
 	tick: MonitorTelemetryTick,
+	history: TelemetryHistoryPoint[],
 	systemInfo: SystemHardwareInfo,
 	fps: FpsSnapshot,
 	prometheus: PrometheusStatus,
@@ -523,6 +524,21 @@ export type SystemHardwareInfo = {
 	osVersion: string,
 	hostname: string,
 	uptimeSeconds: number | null,
+};
+
+export type TelemetryHistoryPoint = {
+	timestampMs: number | null,
+	cpuUsagePercent: number | null,
+	cpuTemperatureC: number | null,
+	cpuPowerWatts: number | null,
+	ramUsagePercent: number | null,
+	ramUsedBytes: number | null,
+	gpuUsagePercent: number | null,
+	gpuTemperatureC: number | null,
+	gpuVramUsedBytes: number | null,
+	fps: number | null,
+	frameTimeMs: number | null,
+	fps1PercentLow: number | null,
 };
 
 export type TemperatureSource = "none" | "hwinfo" | "acpi_thermal_zone";

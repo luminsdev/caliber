@@ -73,6 +73,7 @@ export type {
   StartupSnapshot,
   StartupSource,
   SystemHardwareInfo,
+  TelemetryHistoryPoint,
   TemperatureSource,
   TerminateResult,
   ThemeMode,

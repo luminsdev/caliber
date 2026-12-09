@@ -134,6 +134,7 @@ function makeSnapshot(
 ): MonitorSnapshot {
   return {
     tick,
+    history: [],
     systemInfo: {
       cpuName: "AMD Ryzen 7 7800X3D",
       cpuCores: 8,

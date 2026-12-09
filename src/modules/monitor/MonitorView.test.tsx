@@ -74,7 +74,7 @@ function makeSnapshot(
         perCoreUsage: [22, 41, 64, 30, 18, 52, 85, 19],
         temperatureC: 61.5,
         temperatureSource: "hwinfo",
-        coreTemperaturesC: [60, 61],
+        coreTemperaturesC: [58, 59, 62, 60, 57, 61, 68, 59],
         powerWatts: 54.2,
       },
       ram: {
@@ -104,6 +104,50 @@ function makeSnapshot(
       uptimeSeconds: 90_061,
       timestampMs: 1_765_200_000_000,
     },
+    history: [
+      {
+        timestampMs: 1_765_199_998_000,
+        cpuUsagePercent: 21.0,
+        cpuTemperatureC: 56.0,
+        cpuPowerWatts: 40.0,
+        ramUsagePercent: 42.0,
+        ramUsedBytes: 14_495_514_624,
+        gpuUsagePercent: 30.0,
+        gpuTemperatureC: 51.0,
+        gpuVramUsedBytes: 5_368_709_120,
+        fps: null,
+        frameTimeMs: null,
+        fps1PercentLow: null,
+      },
+      {
+        timestampMs: 1_765_199_999_000,
+        cpuUsagePercent: 74.0,
+        cpuTemperatureC: 71.0,
+        cpuPowerWatts: 81.5,
+        ramUsagePercent: 43.0,
+        ramUsedBytes: 14_763_950_080,
+        gpuUsagePercent: 48.0,
+        gpuTemperatureC: 56.0,
+        gpuVramUsedBytes: 6_000_000_000,
+        fps: null,
+        frameTimeMs: null,
+        fps1PercentLow: null,
+      },
+      {
+        timestampMs: 1_765_200_000_000,
+        cpuUsagePercent: 38.4,
+        cpuTemperatureC: 61.5,
+        cpuPowerWatts: 54.2,
+        ramUsagePercent: 43.8,
+        ramUsedBytes: 15_032_385_536,
+        gpuUsagePercent: 52.0,
+        gpuTemperatureC: 58.0,
+        gpuVramUsedBytes: 6_442_450_944,
+        fps: null,
+        frameTimeMs: null,
+        fps1PercentLow: null,
+      },
+    ],
     systemInfo: {
       cpuName: "AMD Ryzen 7 7800X3D",
       cpuCores: 8,
@@ -168,7 +212,7 @@ function makeAppConfig(monitor: MonitorConfig): AppConfig {
 
 describe("MonitorView", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
     mockEvents.monitorTelemetryEvent.listen.mockResolvedValue(() => {});
     mockEvents.monitorFpsEvent.listen.mockResolvedValue(() => {});
     mockCommands.getMonitorSnapshot.mockResolvedValue({
@@ -207,6 +251,8 @@ describe("MonitorView", () => {
     const onEnable = vi.fn();
     const onOpenMini = vi.fn();
     const onOpenSettings = vi.fn();
+    const onOpenProcesses = vi.fn();
+    const onOpenPower = vi.fn();
 
     // 1. Disabled / Zero-Cost state
     const { rerender, container } = render(
@@ -216,6 +262,8 @@ describe("MonitorView", () => {
         onEnable={onEnable}
         onOpenMini={onOpenMini}
         onOpenSettings={onOpenSettings}
+        onOpenProcesses={onOpenProcesses}
+        onOpenPower={onOpenPower}
       />,
     );
 
@@ -248,34 +296,56 @@ describe("MonitorView", () => {
         onEnable={onEnable}
         onOpenMini={onOpenMini}
         onOpenSettings={onOpenSettings}
+        onOpenProcesses={onOpenProcesses}
+        onOpenPower={onOpenPower}
       />,
     );
 
     const busyRegion = container.querySelector('[aria-busy="true"]');
     expect(busyRegion).not.toBeNull();
-    expect(container.querySelectorAll(".caliber-skeleton").length).toBeGreaterThanOrEqual(
-      3,
-    );
+    expect(
+      container.querySelectorAll(".caliber-skeleton").length,
+    ).toBeGreaterThanOrEqual(4);
     expect(container.querySelector(".animate-spin")).toBeNull();
 
-    // 3. Ready state (CPU/RAM/GPU + sparklines + <meter> elements + footer)
+    // 3. Ready state (Unified Scope + 4-Channel Strip + Focus Lens + Status Bar)
     await act(async () => {
       resolveSnapshot({ status: "ok", data: makeSnapshot() });
       await Promise.resolve();
     });
 
     await waitFor(() => {
-      expect(screen.getByText("38%")).toBeInTheDocument();
+      expect(
+        within(screen.getByRole("tab", { name: /CPU/i })).getByText("38%"),
+      ).toBeInTheDocument();
     });
-    expect(screen.getByText("4.65 GHz")).toBeInTheDocument();
-    expect(screen.getByText("14.0 GB")).toBeInTheDocument();
-    expect(screen.getByText("52%")).toBeInTheDocument();
+    expect(screen.getAllByText("4.65 GHz").length).toBeGreaterThanOrEqual(1);
+    expect(
+      within(screen.getByRole("tab", { name: /GPU/i })).getByText("52%"),
+    ).toBeInTheDocument();
     expect(screen.getByText("1d 1h 1m")).toBeInTheDocument();
     expect(screen.getByText("127.0.0.1:9464/metrics")).toBeInTheDocument();
+    expect(screen.getByTestId("monitor-posture-pill")).toHaveTextContent(
+      "Active Load",
+    );
 
-    const sparklines = screen.getAllByRole("img", { name: /usage history/i });
-    expect(sparklines).toHaveLength(3);
-    expect(container.querySelectorAll("meter").length).toBeGreaterThanOrEqual(3);
+    // Workbench Action Bridge from CPU lens -> Processes
+    fireEvent.click(
+      screen.getByRole("button", { name: /Inspect Processes/i }),
+    );
+    expect(onOpenProcesses).toHaveBeenCalledTimes(1);
+
+    // Switch to GPU channel -> inspect Fan Speed & Memory Clock + Power Plans bridge
+    fireEvent.click(screen.getByRole("tab", { name: /GPU/i }));
+    expect(screen.getByText("11200 MHz")).toBeInTheDocument();
+    expect(screen.getByText("45%")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Power Plans/i }));
+    expect(onOpenPower).toHaveBeenCalledTimes(1);
+
+    // Switch to Memory channel -> inspect allocation meter + Window Drift
+    fireEvent.click(screen.getByRole("tab", { name: /Memory/i }));
+    expect(screen.getByText("+512 MB")).toBeInTheDocument();
+    expect(container.querySelector("meter")).not.toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Mini Mode" }));
     expect(onOpenMini).toHaveBeenCalledTimes(1);
@@ -318,18 +388,18 @@ describe("MonitorView", () => {
     );
 
     await waitFor(() => {
-      expect(
-        screen.getByText(/No supported GPU telemetry detected/i),
-      ).toBeInTheDocument();
+      expect(screen.getByTestId("sensor-degraded-banner")).toBeInTheDocument();
     });
-    const gpuHeading = screen.getByRole("heading", { level: 2, name: "GPU" });
-    const gpuPanel = gpuHeading.closest("section");
-    expect(gpuPanel).not.toBeNull();
-    // Ensure zero nested bordered cards inside the GPU surface
+    fireEvent.click(screen.getByRole("tab", { name: /GPU/i }));
     expect(
-      gpuPanel?.querySelectorAll(".rounded-xl.border, .rounded-lg.border"),
+      screen.getByText(/No supported GPU telemetry detected/i),
+    ).toBeInTheDocument();
+
+    const lensPanel = screen.getByRole("tabpanel");
+    // Ensure zero nested bordered cards inside the Focus Lens panel
+    expect(
+      lensPanel.querySelectorAll(".rounded-xl.border, .rounded-lg.border"),
     ).toHaveLength(0);
-    // Inline sensor notice renders when status.health.state === "running"
     const sensorNotice = screen.getByTestId("sensor-degraded-banner");
     expect(within(sensorNotice).getByText(/HWiNFO64/i)).toBeInTheDocument();
 
@@ -374,6 +444,51 @@ describe("MonitorView", () => {
     ).toBeInTheDocument();
   });
 
+  it("supports_keyboard_time_scrubbing_core_inspection_and_peak_reset", async () => {
+    render(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("38%")).toBeInTheDocument();
+    });
+
+    // Keyboard scrub backward on the Telemetry Scope -> reveals historical spike (74%, 71°C, 81.5 W)
+    const scopeCanvas = screen.getByRole("application", {
+      name: /telemetry scope/i,
+    });
+    fireEvent.keyDown(scopeCanvas, { key: "ArrowLeft" });
+
+    const readout = screen.getByTestId("scope-readout");
+    expect(readout).toHaveTextContent("-1s");
+    expect(readout).toHaveTextContent("CPU 74%");
+    expect(readout).toHaveTextContent("71°C");
+    expect(readout).toHaveTextContent("81.5 W");
+
+    // Escape returns to live readout
+    fireEvent.keyDown(scopeCanvas, { key: "Escape" });
+    expect(readout).not.toHaveTextContent("-1s");
+
+    // Core Matrix shows busiest core (C6 · 85% · 68°C) and responds to focus inspection
+    expect(screen.getByText(/C6 · 85%/i)).toBeInTheDocument();
+    fireEvent.focus(screen.getByRole("button", { name: /Core 2: 64%, 62°C/i }));
+    expect(screen.getByText(/C2 · 64%/i)).toBeInTheDocument();
+
+    // Reset session peaks resets peak marker to current 38%
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reset session peaks" }),
+    );
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Session history and peaks reset",
+    );
+  });
+
   it("does_not_duplicate_degraded_banner_when_module_health_is_degraded", async () => {
     const degradedStatus: ModuleStatus = {
       id: "monitor",
@@ -415,17 +530,14 @@ describe("MonitorView", () => {
       ).toBeInTheDocument();
     });
 
-    // ModuleStateView already renders the single degraded banner;
-    // MonitorView MUST suppress its inline degraded sensor banner.
     expect(
       container.querySelectorAll('[data-testid="sensor-degraded-banner"]'),
     ).toHaveLength(0);
-    expect(screen.getAllByText("Degraded")).toHaveLength(2); // Header badge + ModuleStateView banner only
-    // Live metrics still remain accessible below the module-level degraded banner
+    expect(screen.getAllByText("Degraded")).toHaveLength(2);
     expect(screen.getByText("38%")).toBeInTheDocument();
   });
 
-  it("displays_acpi_approximate_badge_and_accessible_toggletip_without_win32_jargon", async () => {
+  it("displays_acpi_approximate_badge_and_accessible_popovers_without_win32_jargon", async () => {
     const acpiSnapshot = makeSnapshot({
       tick: {
         ...makeSnapshot().tick,
@@ -483,16 +595,29 @@ describe("MonitorView", () => {
     });
     const targetId = toggletipTrigger.getAttribute("popovertarget");
     expect(targetId).toBeTruthy();
-
     const popoverEl = container.querySelector(`#${CSS.escape(targetId!)}`);
     expect(popoverEl).not.toBeNull();
     expect(popoverEl).toHaveAttribute("popover", "auto");
 
-    // Plain-English permission guidance names RTSS and Performance Log Users
+    // Verify Specs popover also uses native [popover="auto"] with distinct ID
+    const specsTrigger = screen.getByRole("button", {
+      name: /System hardware specifications/i,
+    });
+    const specsId = specsTrigger.getAttribute("popovertarget");
+    expect(specsId).toBeTruthy();
+    expect(specsId).not.toBe(targetId);
+    expect(container.querySelector(`#${CSS.escape(specsId!)}`)).toHaveAttribute(
+      "popover",
+      "auto",
+    );
+
+    // Inspect FPS tab for permission guidance
+    fireEvent.click(screen.getByRole("tab", { name: /FPS/i }));
     expect(screen.getByText(/Performance Log Users/i)).toBeInTheDocument();
     expect(screen.getByText(/RTSS/i)).toBeInTheDocument();
 
     // HwinfoOnly GPU with usagePercent == null must never display NaN
+    fireEvent.click(screen.getByRole("tab", { name: /GPU/i }));
     const fullText = container.textContent ?? "";
     expect(fullText).not.toContain("NaN");
 
@@ -578,7 +703,9 @@ describe("MonitorView", () => {
     fireEvent.click(resumeButton);
     await waitFor(() => {
       expect(mockCommands.getMonitorSnapshot).toHaveBeenCalledTimes(2);
-      expect(screen.getByText("77%")).toBeInTheDocument();
+      expect(
+        within(screen.getByRole("tab", { name: /CPU/i })).getByText("77%"),
+      ).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: "Pause" })).not.toHaveAttribute(
       "aria-pressed",
@@ -651,12 +778,15 @@ describe("MonitorView", () => {
     );
 
     await waitFor(() => {
-      expect(
-        screen.getByRole("heading", { level: 2, name: "FPS Tracking" }),
-      ).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: /FPS/i })).toBeInTheDocument();
     });
 
-    // Resume from IdlePaused
+    // Focus FPS channel to inspect IdlePaused & Resume button
+    fireEvent.click(screen.getByRole("tab", { name: /FPS/i }));
+    expect(
+      screen.getByRole("heading", { level: 2, name: "FPS Tracking" }),
+    ).toBeInTheDocument();
+
     const resumeFpsBtn = screen.getByRole("button", {
       name: /Resume Tracking/i,
     });
@@ -690,9 +820,13 @@ describe("MonitorView", () => {
 
     expect(screen.getByText("cyberpunk2077.exe")).toBeInTheDocument();
     expect(screen.getByText("RTSS")).toBeInTheDocument();
-    expect(screen.getByText("118 FPS")).toBeInTheDocument();
+    expect(screen.getAllByText("118 FPS").length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText("8.4 ms")).toBeInTheDocument();
     expect(screen.getByText("92 FPS")).toBeInTheDocument();
+    expect(screen.getByText(/Smooth · 78% floor/i)).toBeInTheDocument();
+    expect(screen.getByTestId("monitor-posture-pill")).toHaveTextContent(
+      "In Game · 118 FPS",
+    );
 
     // Toggle FPS tracking off via Switch
     mockCommands.setFpsTracking.mockResolvedValueOnce({
@@ -760,7 +894,6 @@ describe("MonitorView", () => {
       expect(emitTelemetry).toBeDefined();
     });
 
-    // Live 1Hz tick arrives BEFORE initial getMonitorSnapshot() resolves.
     const newerLiveTick = {
       ...makeSnapshot().tick,
       cpu: {
@@ -773,21 +906,22 @@ describe("MonitorView", () => {
       emitTelemetry?.({ payload: { tick: newerLiveTick } });
     });
 
-    // Loading skeleton must remain visible (must NOT prematurely clear loading while snapshot is null).
     expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
 
-    // Now initial getMonitorSnapshot() resolves with an older tick (38.4%, timestamp 1_765_200_000_000).
     await act(async () => {
       resolveInitialSnapshot({ status: "ok", data: makeSnapshot() });
       await Promise.resolve();
     });
 
-    // View hydrates cleanly with full snapshot metadata AND preserves the newer live tick (64%).
     await waitFor(() => {
-      expect(screen.getByText("64%")).toBeInTheDocument();
+      expect(
+        within(screen.getByRole("tab", { name: /CPU/i })).getByText("64%"),
+      ).toBeInTheDocument();
     });
     expect(screen.getByText("127.0.0.1:9464/metrics")).toBeInTheDocument();
-    expect(screen.getByText("AMD Ryzen 7 7800X3D")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("AMD Ryzen 7 7800X3D").length,
+    ).toBeGreaterThanOrEqual(1);
     expect(container.querySelector('[aria-busy="true"]')).toBeNull();
   });
 
@@ -821,7 +955,6 @@ describe("MonitorView", () => {
       expect(screen.getByText("38%")).toBeInTheDocument();
     });
 
-    // Pause -> Resume (triggers pending getMonitorSnapshot) -> Pause again before it resolves.
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
     fireEvent.click(screen.getByRole("button", { name: "Resume" }));
     expect(mockCommands.getMonitorSnapshot).toHaveBeenCalledTimes(2);
@@ -829,7 +962,6 @@ describe("MonitorView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
     expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
 
-    // Now the stale Resume hydration resolves with 88% CPU -> must be ignored while paused.
     await act(async () => {
       resolveResumeSnapshot({
         status: "ok",
@@ -885,7 +1017,6 @@ describe("MonitorView", () => {
     });
     expect(screen.queryByText("127.0.0.1:9464/metrics")).not.toBeInTheDocument();
 
-    // External config update (e.g., Command Palette "metrics on" or Settings) flips prometheusEnabled -> true
     rerender(
       <MonitorView
         status={runningStatus}
@@ -901,7 +1032,6 @@ describe("MonitorView", () => {
       expect(screen.getByText("127.0.0.1:9464/metrics")).toBeInTheDocument();
     });
 
-    // Re-rendering with the same matching config must not trigger redundant snapshot fetches
     rerender(
       <MonitorView
         status={runningStatus}
@@ -939,13 +1069,18 @@ describe("MonitorView", () => {
         expect(screen.getByText("127.0.0.1:9464/metrics")).toBeInTheDocument();
       });
 
-      fireEvent.click(screen.getByRole("button", { name: /Copy/i }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy URL" }));
 
       expect(screen.getByRole("status")).toHaveTextContent(
         "Unable to copy metrics URL",
       );
       expect(screen.getByRole("status")).not.toHaveTextContent(
         "Metrics URL copied",
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: "Copy snapshot" }));
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Unable to copy hardware snapshot",
       );
     } finally {
       if (originalClipboard) {

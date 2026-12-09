@@ -1,0 +1,776 @@
+import {
+  useCallback,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+} from "react";
+import type { TelemetryHistoryPoint } from "@/shared/ipc";
+import { cn } from "@/shared/ui/cn";
+import {
+  computeSeriesStats,
+  formatBytesGb,
+  formatFps,
+  formatFrameTimeMs,
+  formatPercent,
+  formatRelativeAgeSeconds,
+  formatTemperature,
+  formatWatts,
+} from "../monitorFormatting";
+
+export type ScopeLens = "all" | "cpu" | "memory" | "gpu" | "fps";
+
+export interface TelemetryScopeProps {
+  history: readonly TelemetryHistoryPoint[];
+  lens: ScopeLens;
+  hasGpu: boolean;
+  sampleIntervalMs: number;
+  paused: boolean;
+  onLensChange: (lens: ScopeLens) => void;
+  onTogglePaused: () => void;
+}
+
+const VIEW_WIDTH = 720;
+const VIEW_HEIGHT = 136;
+const PAD_TOP = 10;
+const PAD_BOTTOM = 10;
+const PLOT_HEIGHT = VIEW_HEIGHT - PAD_TOP - PAD_BOTTOM;
+
+const LENS_OPTIONS: readonly { id: ScopeLens; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "cpu", label: "CPU" },
+  { id: "memory", label: "Memory" },
+  { id: "gpu", label: "GPU" },
+  { id: "fps", label: "FPS" },
+];
+
+interface PointCoord {
+  x: number;
+  y: number;
+  index: number;
+  value: number;
+}
+
+function buildCoords(
+  values: readonly (number | null | undefined)[],
+  totalSlots: number,
+  maxValue: number,
+): PointCoord[] {
+  const safeMax = maxValue > 0 ? maxValue : 100;
+  const denom = Math.max(1, totalSlots - 1);
+  const startSlot = totalSlots - values.length;
+  const coords: PointCoord[] = [];
+
+  for (let i = 0; i < values.length; i += 1) {
+    const raw = values[i];
+    if (raw == null || !Number.isFinite(raw)) {
+      continue;
+    }
+    const clamped = Math.min(safeMax, Math.max(0, raw));
+    const slot = startSlot + i;
+    const x = values.length === 1 ? VIEW_WIDTH : (slot / denom) * VIEW_WIDTH;
+    const y = PAD_TOP + (1 - clamped / safeMax) * PLOT_HEIGHT;
+    coords.push({ x, y, index: i, value: raw });
+  }
+  return coords;
+}
+
+function toLinePath(coords: readonly PointCoord[]): string {
+  if (coords.length === 0) return "";
+  if (coords.length === 1) {
+    const pt = coords[0];
+    if (!pt) return "";
+    return `M ${(VIEW_WIDTH - 14).toFixed(1)} ${pt.y.toFixed(1)} L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`;
+  }
+  const segments: string[] = [];
+  for (let i = 0; i < coords.length; i += 1) {
+    const pt = coords[i];
+    const prev = i > 0 ? coords[i - 1] : null;
+    if (!pt) continue;
+    const cmd = prev && pt.index === prev.index + 1 ? "L" : "M";
+    segments.push(`${cmd} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`);
+  }
+  return segments.join(" ");
+}
+
+function toAreaPath(coords: readonly PointCoord[]): string {
+  if (coords.length === 0) return "";
+  const baseY = (VIEW_HEIGHT - PAD_BOTTOM).toFixed(1);
+  if (coords.length === 1) {
+    const pt = coords[0];
+    if (!pt) return "";
+    return `M ${(VIEW_WIDTH - 14).toFixed(1)} ${baseY} L ${(VIEW_WIDTH - 14).toFixed(1)} ${pt.y.toFixed(1)} L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)} L ${pt.x.toFixed(1)} ${baseY} Z`;
+  }
+  const first = coords[0];
+  const last = coords.at(-1);
+  if (!first || !last) return "";
+  const line = coords
+    .map((pt) => `L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+    .join(" ");
+  return `M ${first.x.toFixed(1)} ${baseY} ${line} L ${last.x.toFixed(1)} ${baseY} Z`;
+}
+
+function resolveFpsScaleMax(history: readonly TelemetryHistoryPoint[]): number {
+  let maxVal = 60;
+  for (const pt of history) {
+    if (pt.fps != null && Number.isFinite(pt.fps)) {
+      maxVal = Math.max(maxVal, pt.fps);
+    }
+  }
+  if (maxVal <= 60) return 60;
+  if (maxVal <= 120) return 120;
+  if (maxVal <= 165) return 180;
+  if (maxVal <= 240) return 240;
+  return Math.ceil(maxVal / 60) * 60;
+}
+
+function resolveRelativeAge(
+  history: readonly TelemetryHistoryPoint[],
+  index: number,
+  sampleIntervalMs: number,
+): number {
+  const target = history[index];
+  const latest = history.at(-1);
+  if (
+    target?.timestampMs != null &&
+    latest?.timestampMs != null &&
+    Number.isFinite(target.timestampMs) &&
+    Number.isFinite(latest.timestampMs) &&
+    latest.timestampMs >= target.timestampMs
+  ) {
+    return Math.round((latest.timestampMs - target.timestampMs) / 1000);
+  }
+  const stepsBack = Math.max(0, history.length - 1 - index);
+  return Math.round((stepsBack * Math.max(250, sampleIntervalMs)) / 1000);
+}
+
+export function TelemetryScope({
+  history,
+  lens,
+  hasGpu,
+  sampleIntervalMs,
+  paused,
+  onLensChange,
+  onTogglePaused,
+}: TelemetryScopeProps) {
+  const areaGradId = useId();
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const [scrubIndex, setScrubIndex] = useState<number | null>(null);
+
+  const count = history.length;
+  const totalSlots = Math.max(60, count);
+  const effectiveScrubIndex =
+    scrubIndex !== null && count > 0
+      ? Math.min(count - 1, Math.max(0, scrubIndex))
+      : null;
+
+  const isFpsLens = lens === "fps";
+  const fpsMax = useMemo(
+    () => (isFpsLens ? resolveFpsScaleMax(history) : 100),
+    [history, isFpsLens],
+  );
+
+  const cpuSeries = useMemo(
+    () => history.map((p) => p.cpuUsagePercent),
+    [history],
+  );
+  const ramSeries = useMemo(
+    () => history.map((p) => p.ramUsagePercent),
+    [history],
+  );
+  const gpuSeries = useMemo(
+    () => history.map((p) => p.gpuUsagePercent),
+    [history],
+  );
+  const cpuTempSeries = useMemo(
+    () => history.map((p) => p.cpuTemperatureC),
+    [history],
+  );
+  const gpuTempSeries = useMemo(
+    () => history.map((p) => p.gpuTemperatureC),
+    [history],
+  );
+  const fpsSeries = useMemo(() => history.map((p) => p.fps), [history]);
+  const fps1LowSeries = useMemo(
+    () => history.map((p) => p.fps1PercentLow),
+    [history],
+  );
+
+  const primarySeries =
+    lens === "memory"
+      ? ramSeries
+      : lens === "gpu"
+        ? gpuSeries
+        : lens === "fps"
+          ? fpsSeries
+          : cpuSeries;
+
+  const primaryStats = useMemo(
+    () => computeSeriesStats(primarySeries),
+    [primarySeries],
+  );
+
+  const cpuCoords = useMemo(
+    () => buildCoords(cpuSeries, totalSlots, 100),
+    [cpuSeries, totalSlots],
+  );
+  const ramCoords = useMemo(
+    () => buildCoords(ramSeries, totalSlots, 100),
+    [ramSeries, totalSlots],
+  );
+  const gpuCoords = useMemo(
+    () => (hasGpu ? buildCoords(gpuSeries, totalSlots, 100) : []),
+    [gpuSeries, hasGpu, totalSlots],
+  );
+  const cpuTempCoords = useMemo(
+    () => buildCoords(cpuTempSeries, totalSlots, 100),
+    [cpuTempSeries, totalSlots],
+  );
+  const gpuTempCoords = useMemo(
+    () => buildCoords(gpuTempSeries, totalSlots, 100),
+    [gpuTempSeries, totalSlots],
+  );
+  const fpsCoords = useMemo(
+    () => buildCoords(fpsSeries, totalSlots, fpsMax),
+    [fpsSeries, totalSlots, fpsMax],
+  );
+  const fps1LowCoords = useMemo(
+    () => buildCoords(fps1LowSeries, totalSlots, fpsMax),
+    [fps1LowSeries, totalSlots, fpsMax],
+  );
+
+  const handlePointerScrub = useCallback(
+    (event: PointerEvent<HTMLDivElement>) => {
+      if (count === 0 || !canvasRef.current) return;
+      const rect = canvasRef.current.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const ratio = Math.min(
+        1,
+        Math.max(0, (event.clientX - rect.left) / rect.width),
+      );
+      const slotFloat = ratio * Math.max(1, totalSlots - 1);
+      const startSlot = totalSlots - count;
+      const rawIdx = Math.round(slotFloat - startSlot);
+      if (rawIdx < 0) {
+        setScrubIndex(0);
+      } else {
+        setScrubIndex(Math.min(count - 1, rawIdx));
+      }
+    },
+    [count, totalSlots],
+  );
+
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === " " || event.code === "Space") {
+        event.preventDefault();
+        onTogglePaused();
+        return;
+      }
+      if (count === 0) return;
+
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        setScrubIndex((prev) =>
+          prev === null ? Math.max(0, count - 2) : Math.max(0, prev - 1),
+        );
+      } else if (event.key === "ArrowRight") {
+        event.preventDefault();
+        setScrubIndex((prev) => {
+          if (prev === null) return count - 1;
+          if (prev >= count - 1) return null;
+          return prev + 1;
+        });
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        setScrubIndex(0);
+      } else if (event.key === "End" || event.key === "Escape") {
+        event.preventDefault();
+        setScrubIndex(null);
+      }
+    },
+    [count, onTogglePaused],
+  );
+
+  const scrubbedPoint =
+    effectiveScrubIndex !== null ? (history[effectiveScrubIndex] ?? null) : null;
+  const scrubbedAgeSec =
+    effectiveScrubIndex !== null
+      ? resolveRelativeAge(history, effectiveScrubIndex, sampleIntervalMs)
+      : null;
+
+  const scrubX =
+    effectiveScrubIndex !== null && count > 0
+      ? count === 1
+        ? VIEW_WIDTH
+        : ((totalSlots - count + effectiveScrubIndex) /
+            Math.max(1, totalSlots - 1)) *
+          VIEW_WIDTH
+      : null;
+
+  const latestPoint = history.at(-1) ?? null;
+  const windowSpanSeconds = Math.max(
+    Math.round(((totalSlots - 1) * Math.max(250, sampleIntervalMs)) / 1000),
+    1,
+  );
+  const midSpanSeconds = Math.round(windowSpanSeconds / 2);
+
+  const primaryAreaColor =
+    lens === "fps"
+      ? "var(--signal-ok)"
+      : lens === "gpu"
+        ? "var(--signal-info)"
+        : "var(--ink-primary)";
+
+  const primaryCoordsForArea =
+    lens === "memory"
+      ? ramCoords
+      : lens === "gpu"
+        ? gpuCoords
+        : lens === "fps"
+          ? fpsCoords
+          : cpuCoords;
+
+  const peakCoord =
+    primaryStats.peakIndex !== null
+      ? (primaryCoordsForArea.find(
+          (pt) => pt.index === primaryStats.peakIndex,
+        ) ?? null)
+      : null;
+
+  const baselineRamCoord = lens === "memory" ? (ramCoords[0] ?? null) : null;
+
+  const ariaSummary = useMemo(() => {
+    const scopeName =
+      lens === "all"
+        ? "Combined CPU, memory, and GPU"
+        : lens === "cpu"
+          ? "CPU"
+          : lens === "memory"
+            ? "Memory"
+            : lens === "gpu"
+              ? "GPU"
+              : "FPS";
+    const latestVal =
+      lens === "fps"
+        ? formatFps(latestPoint?.fps)
+        : formatPercent(primarySeries.at(-1));
+    const peakVal =
+      lens === "fps"
+        ? formatFps(primaryStats.peak)
+        : formatPercent(primaryStats.peak);
+    return `${scopeName} telemetry scope: current ${latestVal}, peak ${peakVal}. Use left and right arrow keys to inspect history or space to pause.`;
+  }, [lens, latestPoint?.fps, primarySeries, primaryStats.peak]);
+
+  return (
+    <section aria-label="Live telemetry scope" className="px-4 pt-3.5 pb-3">
+      {/* Scope Header HUD: Lens Switcher + Live/Scrubbed Readout */}
+      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div
+          role="group"
+          aria-label="Scope channel filter"
+          className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] p-0.5"
+        >
+          {LENS_OPTIONS.map((option) => {
+            const active = lens === option.id;
+            return (
+              <button
+                key={option.id}
+                type="button"
+                aria-pressed={active}
+                onClick={() => onLensChange(option.id)}
+                className={cn(
+                  "caliber-pressable cursor-pointer rounded-md px-2 py-0.5 text-[0.75rem] font-medium transition-colors duration-150",
+                  active
+                    ? "bg-[var(--surface-raised)] text-[var(--ink-primary)] shadow-[var(--shadow-control)]"
+                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]",
+                )}
+              >
+                {option.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Synchronized Live / Scrubbed Readout */}
+        <div
+          aria-live="off"
+          data-testid="scope-readout"
+          className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[0.75rem] tabular-nums"
+        >
+          {scrubbedPoint ? (
+            <>
+              <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent)]">
+                {formatRelativeAgeSeconds(scrubbedAgeSec)}
+              </span>
+              <span className="text-[var(--ink-primary)]">
+                CPU {formatPercent(scrubbedPoint.cpuUsagePercent)}
+                {scrubbedPoint.cpuTemperatureC != null
+                  ? ` · ${formatTemperature(scrubbedPoint.cpuTemperatureC)}`
+                  : ""}
+                {scrubbedPoint.cpuPowerWatts != null
+                  ? ` · ${formatWatts(scrubbedPoint.cpuPowerWatts)}`
+                  : ""}
+              </span>
+              <span className="text-[var(--ink-secondary)]">
+                RAM {formatPercent(scrubbedPoint.ramUsagePercent)} (
+                {formatBytesGb(scrubbedPoint.ramUsedBytes)})
+              </span>
+              {hasGpu && scrubbedPoint.gpuUsagePercent != null ? (
+                <span className="text-[var(--signal-info)]">
+                  GPU {formatPercent(scrubbedPoint.gpuUsagePercent)}
+                  {scrubbedPoint.gpuTemperatureC != null
+                    ? ` · ${formatTemperature(scrubbedPoint.gpuTemperatureC)}`
+                    : ""}
+                </span>
+              ) : null}
+              {scrubbedPoint.fps != null ? (
+                <span className="text-[var(--signal-ok)]">
+                  {formatFps(scrubbedPoint.fps)} ·{" "}
+                  {formatFrameTimeMs(scrubbedPoint.frameTimeMs)}
+                </span>
+              ) : null}
+            </>
+          ) : (
+            <>
+              {paused ? (
+                <span className="rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 font-sans text-[0.6875rem] font-medium text-[var(--signal-warn)]">
+                  Paused · Hover or ←/→ to scrub
+                </span>
+              ) : null}
+
+              {lens === "all" ? (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.75rem]">
+                  <span className="inline-flex items-center gap-1.5 text-[var(--ink-primary)]">
+                    <span
+                      aria-hidden="true"
+                      className="inline-block h-[2px] w-3 rounded-full bg-[var(--ink-primary)]"
+                    />
+                    CPU {formatPercent(latestPoint?.cpuUsagePercent)}
+                  </span>
+                  {hasGpu ? (
+                    <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
+                      <span
+                        aria-hidden="true"
+                        className="inline-block h-[2px] w-3 rounded-full bg-[var(--signal-info)]"
+                      />
+                      GPU {formatPercent(latestPoint?.gpuUsagePercent)}
+                    </span>
+                  ) : null}
+                  <span className="inline-flex items-center gap-1.5 text-[var(--ink-muted)]">
+                    <span
+                      aria-hidden="true"
+                      className="inline-block w-3 border-t border-dashed border-[var(--ink-muted)]"
+                    />
+                    RAM {formatPercent(latestPoint?.ramUsagePercent)}
+                  </span>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.75rem]">
+                  <span className="text-[var(--ink-muted)]">
+                    Avg{" "}
+                    <span className="text-[var(--ink-primary)]">
+                      {isFpsLens
+                        ? formatFps(primaryStats.avg)
+                        : formatPercent(primaryStats.avg)}
+                    </span>
+                  </span>
+                  <span className="text-[var(--ink-muted)]">
+                    Peak{" "}
+                    <span className="text-[var(--ink-primary)]">
+                      {isFpsLens
+                        ? formatFps(primaryStats.peak)
+                        : formatPercent(primaryStats.peak)}
+                    </span>
+                  </span>
+                  {lens === "cpu" && cpuTempCoords.length > 0 ? (
+                    <span className="inline-flex items-center gap-1 text-[var(--signal-warn)]">
+                      <span
+                        aria-hidden="true"
+                        className="inline-block w-2.5 border-t border-dashed border-[var(--signal-warn)]"
+                      />
+                      Temp {formatTemperature(latestPoint?.cpuTemperatureC)}
+                    </span>
+                  ) : null}
+                  {lens === "gpu" && gpuTempCoords.length > 0 ? (
+                    <span className="inline-flex items-center gap-1 text-[var(--signal-warn)]">
+                      <span
+                        aria-hidden="true"
+                        className="inline-block w-2.5 border-t border-dashed border-[var(--signal-warn)]"
+                      />
+                      Temp {formatTemperature(latestPoint?.gpuTemperatureC)}
+                    </span>
+                  ) : null}
+                  {lens === "fps" && fps1LowCoords.length > 0 ? (
+                    <span className="inline-flex items-center gap-1 text-[var(--signal-warn)]">
+                      <span
+                        aria-hidden="true"
+                        className="inline-block w-2.5 border-t border-dashed border-[var(--signal-warn)]"
+                      />
+                      1% Low {formatFps(latestPoint?.fps1PercentLow)}
+                    </span>
+                  ) : null}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Interactive SVG Oscilloscope Surface */}
+      <div
+        ref={canvasRef}
+        role="application"
+        aria-roledescription="telemetry timeline"
+        tabIndex={0}
+        aria-label={ariaSummary}
+        onPointerMove={handlePointerScrub}
+        onPointerDown={handlePointerScrub}
+        onPointerLeave={() => setScrubIndex(null)}
+        onKeyDown={handleKeyDown}
+        className="relative cursor-crosshair overflow-hidden rounded-lg bg-[var(--well)]/65 px-2 pt-1.5 pb-1 select-none"
+      >
+        {isFpsLens && fpsCoords.length === 0 ? (
+          <div className="flex h-[136px] flex-col items-center justify-center gap-1 text-center">
+            <p className="text-xs font-medium text-[var(--ink-secondary)]">
+              No active frame-pacing samples in this window
+            </p>
+            <p className="text-[0.75rem] text-[var(--ink-muted)]">
+              Enable FPS tracking below and launch a game to plot live FPS and
+              1% low curves.
+            </p>
+          </div>
+        ) : (
+          <svg
+            aria-hidden="true"
+            viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
+            preserveAspectRatio="none"
+            className="block h-[136px] w-full"
+          >
+            <defs>
+              <linearGradient id={areaGradId} x1="0" y1="0" x2="0" y2="1">
+                <stop
+                  offset="0%"
+                  stopColor={`color-mix(in oklab, ${primaryAreaColor} 16%, transparent)`}
+                />
+                <stop
+                  offset="100%"
+                  stopColor={`color-mix(in oklab, ${primaryAreaColor} 0%, transparent)`}
+                />
+              </linearGradient>
+            </defs>
+
+            {/* Calibrated Horizontal Hairline Grid (25% / 50% / 75%) */}
+            {[0.25, 0.5, 0.75].map((fraction) => {
+              const y = PAD_TOP + (1 - fraction) * PLOT_HEIGHT;
+              return (
+                <line
+                  key={fraction}
+                  x1={0}
+                  y1={y}
+                  x2={VIEW_WIDTH}
+                  y2={y}
+                  stroke="var(--border-subtle)"
+                  strokeWidth="1"
+                  strokeDasharray="2 5"
+                  vectorEffect="non-scaling-stroke"
+                />
+              );
+            })}
+
+            {/* Session Start Baseline for Memory Drift Detection */}
+            {baselineRamCoord ? (
+              <line
+                x1={0}
+                y1={baselineRamCoord.y}
+                x2={VIEW_WIDTH}
+                y2={baselineRamCoord.y}
+                stroke="var(--border-default)"
+                strokeWidth="1"
+                strokeDasharray="3 3"
+                vectorEffect="non-scaling-stroke"
+              />
+            ) : null}
+
+            {/* Primary Subtle Area Wash */}
+            {primaryCoordsForArea.length > 0 ? (
+              <path
+                d={toAreaPath(primaryCoordsForArea)}
+                fill={`url(#${areaGradId})`}
+              />
+            ) : null}
+
+            {/* Series Traces */}
+            {lens === "all" ? (
+              <>
+                {ramCoords.length > 0 ? (
+                  <path
+                    d={toLinePath(ramCoords)}
+                    fill="none"
+                    stroke="var(--ink-muted)"
+                    strokeWidth="1.25"
+                    strokeDasharray="4 3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : null}
+                {gpuCoords.length > 0 ? (
+                  <path
+                    d={toLinePath(gpuCoords)}
+                    fill="none"
+                    stroke="var(--signal-info)"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : null}
+                {cpuCoords.length > 0 ? (
+                  <path
+                    d={toLinePath(cpuCoords)}
+                    fill="none"
+                    stroke="var(--ink-primary)"
+                    strokeWidth="1.75"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : null}
+              </>
+            ) : lens === "cpu" ? (
+              <>
+                {cpuTempCoords.length > 0 ? (
+                  <path
+                    d={toLinePath(cpuTempCoords)}
+                    fill="none"
+                    stroke="var(--signal-warn)"
+                    strokeWidth="1.25"
+                    strokeDasharray="4 3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : null}
+                {cpuCoords.length > 0 ? (
+                  <path
+                    d={toLinePath(cpuCoords)}
+                    fill="none"
+                    stroke="var(--ink-primary)"
+                    strokeWidth="1.85"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : null}
+              </>
+            ) : lens === "memory" ? (
+              ramCoords.length > 0 ? (
+                <path
+                  d={toLinePath(ramCoords)}
+                  fill="none"
+                  stroke="var(--ink-primary)"
+                  strokeWidth="1.85"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  vectorEffect="non-scaling-stroke"
+                />
+              ) : null
+            ) : lens === "gpu" ? (
+              <>
+                {gpuTempCoords.length > 0 ? (
+                  <path
+                    d={toLinePath(gpuTempCoords)}
+                    fill="none"
+                    stroke="var(--signal-warn)"
+                    strokeWidth="1.25"
+                    strokeDasharray="4 3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : null}
+                {gpuCoords.length > 0 ? (
+                  <path
+                    d={toLinePath(gpuCoords)}
+                    fill="none"
+                    stroke="var(--signal-info)"
+                    strokeWidth="1.85"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : null}
+              </>
+            ) : (
+              <>
+                {fps1LowCoords.length > 0 ? (
+                  <path
+                    d={toLinePath(fps1LowCoords)}
+                    fill="none"
+                    stroke="var(--signal-warn)"
+                    strokeWidth="1.35"
+                    strokeDasharray="4 3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : null}
+                {fpsCoords.length > 0 ? (
+                  <path
+                    d={toLinePath(fpsCoords)}
+                    fill="none"
+                    stroke="var(--signal-ok)"
+                    strokeWidth="1.85"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : null}
+              </>
+            )}
+
+            {/* Peak Marker Tick (when not actively scrubbing) */}
+            {scrubX === null && peakCoord && primaryCoordsForArea.length > 2 ? (
+              <line
+                x1={peakCoord.x}
+                y1={Math.max(2, peakCoord.y - 5)}
+                x2={peakCoord.x}
+                y2={Math.min(VIEW_HEIGHT - 2, peakCoord.y + 5)}
+                stroke="var(--accent)"
+                strokeWidth="1.5"
+                vectorEffect="non-scaling-stroke"
+              />
+            ) : null}
+
+            {/* Interactive Vertical Scrub Crosshair */}
+            {scrubX !== null ? (
+              <line
+                x1={scrubX}
+                y1={0}
+                x2={scrubX}
+                y2={VIEW_HEIGHT}
+                stroke="var(--accent)"
+                strokeWidth="1"
+                vectorEffect="non-scaling-stroke"
+              />
+            ) : null}
+          </svg>
+        )}
+
+        {/* Calibrated Scale & Time Axis Footer */}
+        <div className="mt-0.5 flex items-center justify-between font-mono text-[0.6875rem] tabular-nums text-[var(--ink-muted)]">
+          <span>{formatRelativeAgeSeconds(windowSpanSeconds)}</span>
+          <span>{formatRelativeAgeSeconds(midSpanSeconds)}</span>
+          <span className="flex items-center gap-2">
+            <span>{isFpsLens ? `0–${fpsMax} FPS` : "0–100%"}</span>
+            <span aria-hidden="true">·</span>
+            <span>Now</span>
+          </span>
+        </div>
+      </div>
+    </section>
+  );
+}

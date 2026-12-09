@@ -1,12 +1,16 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
+  computeFpsPacingVerdict,
+  computeSeriesStats,
   formatBytesGb,
   formatClockMhz,
   formatFps,
   formatFrameTimeMs,
   formatFrequencyGhz,
   formatPercent,
+  formatRelativeAgeSeconds,
+  formatSignedDeltaBytes,
   formatTemperature,
   formatUptime,
   formatWatts,
@@ -28,6 +32,20 @@ describe("monitorFormatting", () => {
     expect(formatBytesGb(null)).toBe("—");
     expect(formatBytesGb(Number.NaN)).toBe("—");
     expect(formatBytesGb(Number.POSITIVE_INFINITY)).toBe("—");
+
+    expect(formatSignedDeltaBytes(0)).toBe("Steady");
+    expect(formatSignedDeltaBytes(5 * 1_048_576)).toBe("Steady");
+    expect(formatSignedDeltaBytes(256 * 1_048_576)).toBe("+256 MB");
+    expect(formatSignedDeltaBytes(-128 * 1_048_576)).toBe("-128 MB");
+    expect(formatSignedDeltaBytes(1.5 * 1_073_741_824)).toBe("+1.50 GB");
+    expect(formatSignedDeltaBytes(null)).toBe("—");
+    expect(formatSignedDeltaBytes(Number.NaN)).toBe("—");
+
+    expect(formatRelativeAgeSeconds(0)).toBe("Now");
+    expect(formatRelativeAgeSeconds(18)).toBe("-18s");
+    expect(formatRelativeAgeSeconds(60)).toBe("-1m");
+    expect(formatRelativeAgeSeconds(75)).toBe("-1m 15s");
+    expect(formatRelativeAgeSeconds(null)).toBe("Now");
 
     expect(formatPercent(42.6)).toBe("43%");
     expect(formatPercent(42.44, 1)).toBe("42.4%");
@@ -78,6 +96,39 @@ describe("monitorFormatting", () => {
     expect(formatUptime(Number.POSITIVE_INFINITY)).toBe("—");
   });
 
+  it("computes series stats and fps pacing verdicts cleanly", () => {
+    expect(computeSeriesStats([null, 20, 80, 50, undefined])).toEqual({
+      min: 20,
+      avg: 50,
+      peak: 80,
+      peakIndex: 2,
+    });
+    expect(computeSeriesStats([])).toEqual({
+      min: null,
+      avg: null,
+      peak: null,
+      peakIndex: null,
+    });
+
+    expect(computeFpsPacingVerdict(120, 96)).toEqual({
+      label: "Smooth",
+      tone: "ok",
+      ratioPercent: 80,
+    });
+    expect(computeFpsPacingVerdict(120, 72)).toEqual({
+      label: "Variable",
+      tone: "warn",
+      ratioPercent: 60,
+    });
+    expect(computeFpsPacingVerdict(120, 48)).toEqual({
+      label: "Stutter",
+      tone: "danger",
+      ratioPercent: 40,
+    });
+    expect(computeFpsPacingVerdict(0, 0)).toBeNull();
+    expect(computeFpsPacingVerdict(120, null)).toBeNull();
+  });
+
   it("never returns NaN or Infinity for any arbitrary finite or non-finite number", () => {
     const anyNumberArb = fc.option(
       fc.double({ noNaN: false, noDefaultInfinity: false }),
@@ -88,6 +139,8 @@ describe("monitorFormatting", () => {
       formatPercent,
       formatFrequencyGhz,
       formatBytesGb,
+      formatSignedDeltaBytes,
+      formatRelativeAgeSeconds,
       formatTemperature,
       formatWatts,
       formatClockMhz,
