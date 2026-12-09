@@ -435,7 +435,7 @@ impl CoordinatorContext<'_> {
     }
 
     fn probe_rtss(&self) -> RtssReadResult {
-        read_rtss(self.shm_reader, now_unix_ms(), (self.tick_provider)())
+        read_rtss(self.shm_reader, now_unix_ms(), self.tick_provider)
     }
 
     fn presentmon_available(&self) -> bool {

@@ -32,6 +32,7 @@ pub const PIPE_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 const GRACEFUL_EXIT_TIMEOUT: Duration = Duration::from_millis(150);
 const GRACEFUL_POLL_STEP: Duration = Duration::from_millis(15);
+const POST_REAP_DRAIN_TIMEOUT: Duration = Duration::from_millis(150);
 const PIPE_CHANNEL_CAPACITY: usize = 4096;
 const MAX_DRAIN_PER_TICK: usize = 512;
 
@@ -642,13 +643,14 @@ fn spawn_pipe_reader(
         .name(thread_name.to_string())
         .spawn(move || {
             let mut reader = BufReader::new(stream);
-            let mut line = String::new();
+            let mut buf = Vec::with_capacity(256);
             loop {
-                line.clear();
-                match reader.read_line(&mut line) {
+                buf.clear();
+                match reader.read_until(b'\n', &mut buf) {
                     Ok(0) => break,
                     Ok(_) => {
-                        let cleaned = line.trim_end_matches(['\r', '\n']).to_string();
+                        let decoded = String::from_utf8_lossy(&buf);
+                        let cleaned = decoded.trim_end_matches(['\r', '\n']).to_string();
                         let event = if is_stdout {
                             PipeEvent::StdoutLine(cleaned)
                         } else {
@@ -681,6 +683,48 @@ fn merge_stderr_state(slot: &mut Option<FpsState>, incoming: FpsState) {
     match (&*slot, &incoming) {
         (Some(FpsState::PermissionRequired { .. }), _) => {}
         _ => *slot = Some(incoming),
+    }
+}
+
+fn drain_pipe_events_for_stderr(
+    rx: &mpsc::Receiver<PipeEvent>,
+    deadline: Instant,
+    last_stderr_state: &mut Option<FpsState>,
+) {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(remaining.min(GRACEFUL_POLL_STEP)) {
+            Ok(event) => {
+                if let PipeEvent::StderrLine(line) = event {
+                    if !line.trim().is_empty() {
+                        tracing::debug!(stderr = %line, "PresentMon diagnostic line");
+                    }
+                    if let Some(classified) = classify_stderr_line(&line) {
+                        merge_stderr_state(last_stderr_state, classified);
+                    }
+                }
+                for _ in 0..128 {
+                    match rx.try_recv() {
+                        Ok(PipeEvent::StderrLine(line)) => {
+                            if !line.trim().is_empty() {
+                                tracing::debug!(stderr = %line, "PresentMon diagnostic line");
+                            }
+                            if let Some(classified) = classify_stderr_line(&line) {
+                                merge_stderr_state(last_stderr_state, classified);
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(mpsc::TryRecvError::Empty) => break,
+                        Err(mpsc::TryRecvError::Disconnected) => return,
+                    }
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
     }
 }
 
@@ -740,13 +784,19 @@ fn teardown_presentmon_child(
     }
 
     // Step 3: Drop Win32JobObject (killing child if still alive so pipes hit EOF),
-    // reap child handle, drop channel receiver to unblock any sending reader thread,
-    // and join both stdout/stderr reader threads.
+    // reap child handle, drain any remaining stderr diagnostics until Disconnected
+    // (or short timeout budget), then drop rx and join both reader threads.
     if exited_gracefully {
         child.drop_job_and_reap();
     } else {
         child.terminate_and_wait();
     }
+
+    drain_pipe_events_for_stderr(
+        &rx,
+        Instant::now() + POST_REAP_DRAIN_TIMEOUT,
+        last_stderr_state,
+    );
 
     drop(rx);
 
@@ -819,6 +869,7 @@ pub(super) fn run_presentmon_session(
     let mut window_start = Instant::now();
     let mut currently_running_game = false;
     let mut idle_triggered = false;
+    let mut child_exited_at: Option<Instant> = None;
 
     while !stop_signal.is_stopped() {
         match rx.recv_timeout(timing.pipe_poll_interval) {
@@ -856,7 +907,10 @@ pub(super) fn run_presentmon_session(
             break;
         }
         if session.stdout_eof && matches!(child.try_wait(), Ok(Some(_))) {
-            break;
+            let exited_at = *child_exited_at.get_or_insert_with(Instant::now);
+            if exited_at.elapsed() >= GRACEFUL_EXIT_TIMEOUT {
+                break;
+            }
         }
 
         let now = Instant::now();
@@ -1199,6 +1253,210 @@ mod tests {
                 PRESENTMON_SESSION_NAME.to_string(),
                 PRESENTMON_SESSION_NAME.to_string(),
             ]
+        );
+    }
+
+    #[test]
+    fn fast_exit_drains_delayed_stderr_permission_error_without_dropping_it() {
+        use std::io;
+
+        struct DelayedBytesReader {
+            delay: Duration,
+            payload: Option<Vec<u8>>,
+        }
+
+        impl Read for DelayedBytesReader {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                let Some(bytes) = self.payload.take() else {
+                    return Ok(0);
+                };
+                if !self.delay.is_zero() {
+                    thread::sleep(self.delay);
+                }
+                let n = bytes.len().min(out.len());
+                out[..n].copy_from_slice(&bytes[..n]);
+                if n < bytes.len() {
+                    self.payload = Some(bytes[n..].to_vec());
+                }
+                Ok(n)
+            }
+        }
+
+        struct FastExitChild {
+            stdout: Option<Box<dyn Read + Send>>,
+            stderr: Option<Box<dyn Read + Send>>,
+        }
+
+        impl ManagedPresentMonChild for FastExitChild {
+            fn take_stdout(&mut self) -> Option<Box<dyn Read + Send>> {
+                self.stdout.take()
+            }
+            fn take_stderr(&mut self) -> Option<Box<dyn Read + Send>> {
+                self.stderr.take()
+            }
+            fn try_wait(&mut self) -> io::Result<Option<i32>> {
+                Ok(Some(1))
+            }
+            fn terminate_and_wait(&mut self) {}
+            fn drop_job_and_reap(&mut self) {}
+        }
+
+        struct DummyEtw;
+        impl EtwSessionController for DummyEtw {
+            fn stop_session(&self, _session_name: &str) -> Result<(), AppError> {
+                Ok(())
+            }
+        }
+
+        let child = Box::new(FastExitChild {
+            // Stdout hits EOF immediately while stderr delivers Access Denied 25ms later.
+            stdout: Some(Box::new(io::empty())),
+            stderr: Some(Box::new(DelayedBytesReader {
+                delay: Duration::from_millis(25),
+                payload: Some(b"error: access denied starting trace session\r\n".to_vec()),
+            })),
+        });
+
+        let stop = StopSignal::new();
+        let timing = FpsTimingConfig {
+            pipe_poll_interval: Duration::from_millis(10),
+            ..FpsTimingConfig::default()
+        };
+
+        let outcome = run_presentmon_session(child, &DummyEtw, &stop, timing, &|_| {});
+        assert!(
+            matches!(outcome, PresentMonSessionOutcome::PermissionRequired(_)),
+            "expected PermissionRequired even when stdout hits EOF before stderr, got {outcome:?}"
+        );
+    }
+
+    #[test]
+    fn pipe_readers_survive_non_utf8_bytes_on_stdout_and_stderr() {
+        use std::io;
+        use std::sync::Mutex;
+
+        struct ScriptedChunksReader {
+            chunks: Vec<(Duration, Vec<u8>)>,
+            index: usize,
+            current: Vec<u8>,
+            pos: usize,
+        }
+
+        impl Read for ScriptedChunksReader {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                while self.pos >= self.current.len() {
+                    let Some((delay, bytes)) = self.chunks.get(self.index).cloned() else {
+                        return Ok(0);
+                    };
+                    self.index += 1;
+                    if !delay.is_zero() {
+                        thread::sleep(delay);
+                    }
+                    self.current = bytes;
+                    self.pos = 0;
+                }
+                let avail = &self.current[self.pos..];
+                let n = avail.len().min(out.len());
+                out[..n].copy_from_slice(&avail[..n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        struct ScriptedChild {
+            stdout: Option<Box<dyn Read + Send>>,
+            stderr: Option<Box<dyn Read + Send>>,
+        }
+
+        impl ManagedPresentMonChild for ScriptedChild {
+            fn take_stdout(&mut self) -> Option<Box<dyn Read + Send>> {
+                self.stdout.take()
+            }
+            fn take_stderr(&mut self) -> Option<Box<dyn Read + Send>> {
+                self.stderr.take()
+            }
+            fn try_wait(&mut self) -> io::Result<Option<i32>> {
+                Ok(None)
+            }
+            fn terminate_and_wait(&mut self) {}
+            fn drop_job_and_reap(&mut self) {}
+        }
+
+        struct DummyEtw;
+        impl EtwSessionController for DummyEtw {
+            fn stop_session(&self, _session_name: &str) -> Result<(), AppError> {
+                Ok(())
+            }
+        }
+
+        // Case 1: Non-UTF-8 bytes in stdout do not terminate the stdout reader thread.
+        let stdout_reader = ScriptedChunksReader {
+            chunks: vec![
+                (
+                    Duration::ZERO,
+                    b"Application,ProcessID,msBetweenPresents\n".to_vec(),
+                ),
+                // Localized ANSI / invalid UTF-8 bytes in path before valid ASCII game rows:
+                (
+                    Duration::ZERO,
+                    b"C:\\Spiele\\\xFF\xFE\\intro.exe,100,16.0\n".to_vec(),
+                ),
+                (Duration::ZERO, b"game.exe,4242,10.0\n".to_vec()),
+                (Duration::from_millis(45), b"game.exe,4242,10.0\n".to_vec()),
+                (Duration::from_millis(30), Vec::new()),
+            ],
+            index: 0,
+            current: Vec::new(),
+            pos: 0,
+        };
+        let child1 = Box::new(ScriptedChild {
+            stdout: Some(Box::new(stdout_reader)),
+            stderr: Some(Box::new(io::empty())),
+        });
+        let captured = Mutex::new(Vec::<FpsSnapshot>::new());
+        let timing = FpsTimingConfig {
+            presentmon_flush_interval: Duration::from_millis(30),
+            pipe_poll_interval: Duration::from_millis(10),
+            no_game_revert_timeout: Duration::from_secs(5),
+            no_game_idle_timeout: Duration::from_secs(30),
+            ..FpsTimingConfig::default()
+        };
+        let stop = StopSignal::new();
+        let _ = run_presentmon_session(child1, &DummyEtw, &stop, timing, &|snap| {
+            captured.lock().unwrap().push(snap);
+        });
+        let snaps = captured.lock().unwrap();
+        assert!(
+            snaps.iter().any(|s| {
+                s.status == FpsState::Running
+                    && s.sample
+                        .as_ref()
+                        .is_some_and(|sample| sample.process_name == "game.exe")
+            }),
+            "expected stdout reader to survive non-UTF-8 bytes and emit game.exe, got {snaps:?}"
+        );
+
+        // Case 2: Non-UTF-8 bytes in stderr do not terminate the stderr reader thread.
+        let stderr_reader = ScriptedChunksReader {
+            chunks: vec![
+                (Duration::ZERO, b"Hinweis \xE4\xF6\xFC: starting\n".to_vec()),
+                (
+                    Duration::ZERO,
+                    b"Fehler \xFF\xFE: Access Denied starting trace session\n".to_vec(),
+                ),
+            ],
+            index: 0,
+            current: Vec::new(),
+            pos: 0,
+        };
+        let child2 = Box::new(ScriptedChild {
+            stdout: Some(Box::new(io::empty())),
+            stderr: Some(Box::new(stderr_reader)),
+        });
+        let outcome = run_presentmon_session(child2, &DummyEtw, &stop, timing, &|_| {});
+        assert!(
+            matches!(outcome, PresentMonSessionOutcome::PermissionRequired(_)),
+            "expected stderr reader to survive non-UTF-8 bytes and classify Access Denied, got {outcome:?}"
         );
     }
 

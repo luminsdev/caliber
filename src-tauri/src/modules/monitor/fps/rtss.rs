@@ -242,17 +242,24 @@ pub fn parse_rtss_memory(memory: &[u8], timestamp_ms: f64, current_tick: u32) ->
 }
 
 /// Reads and parses `RTSSSharedMemoryV2` via a [`SharedMemoryReader`].
+///
+/// Samples `sample_tick` *after* `read_bounded` finishes copying shared memory so a
+/// concurrent RTSS `dwTime1` update during the read cannot advance past `current_tick`
+/// and trigger spurious 32-bit unsigned underflow staleness.
 pub fn read_rtss(
     reader: &dyn SharedMemoryReader,
     timestamp_ms: f64,
-    current_tick: u32,
+    sample_tick: impl FnOnce() -> u32,
 ) -> RtssReadResult {
     match reader.read_bounded(
         RTSS_SHARED_MEMORY_NAME,
         RTSS_HEADER_METADATA_SIZE,
         &compute_rtss_required_len,
     ) {
-        Ok(bytes) => parse_rtss_memory(&bytes, timestamp_ms, current_tick),
+        Ok(bytes) => {
+            let current_tick = sample_tick();
+            parse_rtss_memory(&bytes, timestamp_ms, current_tick)
+        }
         Err(SharedMemoryError::NotFound | SharedMemoryError::InvalidLayout(_)) => {
             RtssReadResult::Unavailable
         }
@@ -792,6 +799,59 @@ mod tests {
         };
         assert_eq!(sc.fps, 100.0);
         assert_eq!(sc.frame_time_ms, 10.0);
+    }
+
+    #[test]
+    fn read_rtss_samples_tick_count_after_shared_memory_read() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU32, Ordering};
+
+        struct TickAdvancingReader {
+            tick: Arc<AtomicU32>,
+        }
+
+        impl SharedMemoryReader for TickAdvancingReader {
+            fn read_bounded(
+                &self,
+                _name: &str,
+                header_len: usize,
+                compute_len: &dyn Fn(&[u8]) -> Result<usize, SharedMemoryError>,
+            ) -> Result<Vec<u8>, SharedMemoryError> {
+                // Simulate a 16ms GetTickCount tick occurring while mapping/copying SHM.
+                let new_tick = self.tick.fetch_add(16, Ordering::SeqCst) + 16;
+                let mut memory = create_rtss_memory(APP_ENTRY_SIZE, 1);
+                write_u32(&mut memory, 68, 4242);
+                write_app_entry(
+                    &mut memory,
+                    &TestAppEntry {
+                        index: 0,
+                        entry_size: APP_ENTRY_SIZE,
+                        pid: 4242,
+                        name: "toctou.exe",
+                        time0: new_tick - 1000,
+                        time1: new_tick,
+                        frames: 120,
+                        frame_time_micros: 8333,
+                        stat_fps_x10: 1200,
+                        low_1_x10: 0,
+                        low_01_x10: 0,
+                    },
+                );
+                let req = compute_len(&memory[..header_len])?;
+                Ok(memory[..req].to_vec())
+            }
+        }
+
+        let tick = Arc::new(AtomicU32::new(50_000));
+        let reader = TickAdvancingReader {
+            tick: Arc::clone(&tick),
+        };
+        let result = read_rtss(&reader, 1_000.0, || tick.load(Ordering::SeqCst));
+        let RtssReadResult::FpsData(sample) = result else {
+            panic!("expected fresh FpsData when tick sampled after read_bounded, got {result:?}");
+        };
+        assert_eq!(sample.process_name, "toctou.exe");
+        assert_eq!(sample.fps, 120.0);
     }
 
     proptest! {
