@@ -1,0 +1,345 @@
+use nvml_wrapper::Nvml;
+use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
+use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+
+use crate::core::platform::monitor::{CpuFrequencyReader, PdhCpuFrequencyReader};
+use crate::modules::monitor::types::{
+    CpuTelemetry, GpuSource, GpuTelemetry, RamTelemetry, SystemHardwareInfo, TemperatureSource,
+};
+
+/// Computes effective CPU frequency in MHz by scaling `base_mhz` with the Windows
+/// `% Processor Performance` counter (which exceeds 100% under turbo boost and drops
+/// below 100% during idle downclocking). Falls back to `base_mhz` on missing or invalid
+/// performance readings.
+pub fn effective_cpu_frequency_mhz(base_mhz: u64, performance_percent: Option<f64>) -> u32 {
+    if base_mhz == 0 {
+        return 0;
+    }
+
+    let base_clamped = u32::try_from(base_mhz).unwrap_or(u32::MAX);
+    let Some(percent) = performance_percent.filter(|p| p.is_finite() && *p > 0.0) else {
+        return base_clamped;
+    };
+
+    let scaled = (base_mhz as f64 * (percent / 100.0)).round();
+    if scaled.is_finite() && scaled >= 1.0 {
+        scaled.min(f64::from(u32::MAX)) as u32
+    } else {
+        base_clamped
+    }
+}
+
+/// Converts NVML power usage in milliwatts to watts, treating missing or zero values as `None`.
+pub fn nvml_power_watts(milliwatts: Option<u32>) -> Option<f32> {
+    let mw = milliwatts.filter(|&value| value > 0)?;
+    let watts = mw as f32 / 1000.0;
+    watts.is_finite().then_some(watts)
+}
+
+/// Validates an NVML clock frequency in MHz, treating missing or zero values as `None`.
+pub fn nvml_clock_mhz(clock: Option<u32>) -> Option<u32> {
+    clock.filter(|&mhz| mhz > 0)
+}
+
+/// Core hardware collector for CPU (`sysinfo` + PDH boost frequency), RAM (`sysinfo`),
+/// optional NVIDIA GPU (`NVML`), and static system identity.
+///
+/// Strictly avoids scanning OS processes so Monitor's polling footprint stays minimal.
+pub struct HardwareCollector {
+    system: System,
+    freq_reader: Option<Box<dyn CpuFrequencyReader>>,
+    nvml: Option<Nvml>,
+}
+
+impl HardwareCollector {
+    /// Creates a live hardware collector, initializing PDH CPU performance scaling and
+    /// NVML lazily so a disabled Monitor module holds zero OS or GPU driver handles.
+    pub fn new_live() -> Self {
+        let freq_reader = PdhCpuFrequencyReader::new()
+            .map(|reader| Box::new(reader) as Box<dyn CpuFrequencyReader>);
+        Self::with_readers(freq_reader, true)
+    }
+
+    /// Creates a hardware collector with an explicit frequency reader and optional NVML init.
+    pub fn with_readers(
+        freq_reader: Option<Box<dyn CpuFrequencyReader>>,
+        enable_nvml: bool,
+    ) -> Self {
+        let system = System::new_with_specifics(
+            RefreshKind::nothing()
+                .with_cpu(CpuRefreshKind::everything())
+                .with_memory(MemoryRefreshKind::everything()),
+        );
+        let nvml = if enable_nvml { Nvml::init().ok() } else { None };
+
+        Self {
+            system,
+            freq_reader,
+            nvml,
+        }
+    }
+
+    /// Refreshes CPU, RAM, optional NVML GPU telemetry, and system uptime (seconds).
+    pub fn refresh_tick(&mut self) -> (CpuTelemetry, RamTelemetry, Option<GpuTelemetry>, f64) {
+        self.system.refresh_cpu_all();
+        self.system.refresh_memory();
+
+        let performance_percent = self
+            .freq_reader
+            .as_mut()
+            .and_then(|reader| reader.refresh_performance_percent());
+
+        let cpu = self.collect_cpu(performance_percent);
+        let ram = self.collect_ram();
+        let gpu = self.collect_gpu();
+        let uptime_seconds = System::uptime() as f64;
+
+        (cpu, ram, gpu, uptime_seconds)
+    }
+
+    /// Returns static system hardware identity combined with current uptime and optional GPU info.
+    pub fn system_info(&self) -> SystemHardwareInfo {
+        let cpus = self.system.cpus();
+        let cpu_name = cpu_brand_name(cpus);
+        let cpu_cores =
+            u32::try_from(System::physical_core_count().unwrap_or(0)).unwrap_or(u32::MAX);
+        let cpu_threads = u32::try_from(cpus.len()).unwrap_or(u32::MAX);
+        let ram_total_bytes = self.system.total_memory() as f64;
+
+        let gpu = self.collect_gpu();
+        let gpu_name = gpu.as_ref().map(|g| g.name.clone());
+        let gpu_vram_total_bytes = gpu.as_ref().and_then(|g| g.memory_total_bytes);
+
+        let os_name = System::name().unwrap_or_else(|| "Unknown".to_string());
+        let os_version = System::os_version().unwrap_or_default();
+        let hostname = System::host_name().unwrap_or_default();
+        let uptime_seconds = System::uptime() as f64;
+
+        SystemHardwareInfo {
+            cpu_name,
+            cpu_cores,
+            cpu_threads,
+            ram_total_bytes,
+            gpu_name,
+            gpu_vram_total_bytes,
+            os_name,
+            os_version,
+            hostname,
+            uptime_seconds,
+        }
+    }
+
+    fn collect_cpu(&self, performance_percent: Option<f64>) -> CpuTelemetry {
+        let cpus = self.system.cpus();
+        let name = cpu_brand_name(cpus);
+        let per_core_usage: Vec<f32> = cpus
+            .iter()
+            .map(|cpu| sanitize_percent(cpu.cpu_usage()))
+            .collect();
+
+        let usage_percent = if per_core_usage.is_empty() {
+            0.0
+        } else {
+            let sum: f32 = per_core_usage.iter().copied().sum();
+            sanitize_percent(sum / per_core_usage.len() as f32)
+        };
+
+        let base_mhz = cpus.first().map(sysinfo::Cpu::frequency).unwrap_or(0);
+        let frequency_mhz = effective_cpu_frequency_mhz(base_mhz, performance_percent);
+        let physical_cores =
+            u32::try_from(System::physical_core_count().unwrap_or(0)).unwrap_or(u32::MAX);
+        let logical_cores = u32::try_from(cpus.len()).unwrap_or(u32::MAX);
+
+        CpuTelemetry {
+            name,
+            usage_percent,
+            frequency_mhz,
+            physical_cores,
+            logical_cores,
+            per_core_usage,
+            temperature_c: None,
+            temperature_source: TemperatureSource::None,
+            core_temperatures_c: Vec::new(),
+            power_watts: None,
+        }
+    }
+
+    fn collect_ram(&self) -> RamTelemetry {
+        let total = self.system.total_memory();
+        let used = self.system.used_memory();
+        let available = self.system.available_memory();
+
+        let usage_percent = if total > 0 {
+            ((used as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32
+        } else {
+            0.0
+        };
+
+        RamTelemetry {
+            total_bytes: total as f64,
+            used_bytes: used as f64,
+            available_bytes: available as f64,
+            usage_percent,
+        }
+    }
+
+    fn collect_gpu(&self) -> Option<GpuTelemetry> {
+        let nvml = self.nvml.as_ref()?;
+        let device = nvml.device_by_index(0).ok()?;
+
+        let name = device
+            .name()
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "NVIDIA GPU".to_string());
+
+        let usage_percent = device
+            .utilization_rates()
+            .ok()
+            .map(|rates| sanitize_percent(rates.gpu as f32));
+
+        let memory = device.memory_info().ok();
+        let memory_total_bytes = memory.as_ref().map(|mem| mem.total as f64);
+        let memory_used_bytes = memory.as_ref().map(|mem| mem.used as f64);
+
+        let temperature_c = device
+            .temperature(TemperatureSensor::Gpu)
+            .ok()
+            .map(|temp| temp as f32);
+
+        let fan_speed_percent = device
+            .fan_speed(0)
+            .ok()
+            .map(|fan| sanitize_percent(fan as f32));
+
+        let power_watts = nvml_power_watts(device.power_usage().ok());
+        let core_clock_mhz = nvml_clock_mhz(device.clock_info(Clock::Graphics).ok());
+        let memory_clock_mhz = nvml_clock_mhz(device.clock_info(Clock::Memory).ok());
+
+        Some(GpuTelemetry {
+            name,
+            source: GpuSource::Nvml,
+            usage_percent,
+            memory_total_bytes,
+            memory_used_bytes,
+            temperature_c,
+            hotspot_temperature_c: None,
+            fan_speed_percent,
+            power_watts,
+            core_clock_mhz,
+            memory_clock_mhz,
+        })
+    }
+}
+
+fn cpu_brand_name(cpus: &[sysinfo::Cpu]) -> String {
+    cpus.first()
+        .map(|cpu| cpu.brand().trim().to_string())
+        .filter(|brand| !brand.is_empty())
+        .unwrap_or_else(|| "Unknown CPU".to_string())
+}
+
+fn sanitize_percent(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 100.0)
+    } else {
+        0.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::platform::monitor::CpuFrequencyReader;
+    use crate::modules::monitor::types::TemperatureSource;
+
+    struct MockCpuFrequencyReader {
+        percent: Option<f64>,
+    }
+
+    impl CpuFrequencyReader for MockCpuFrequencyReader {
+        fn refresh_performance_percent(&mut self) -> Option<f64> {
+            self.percent
+        }
+    }
+
+    #[test]
+    fn effective_cpu_frequency_scales_turbo_idle_and_falls_back_on_invalid() {
+        assert_eq!(effective_cpu_frequency_mhz(3600, Some(135.0)), 4860);
+        assert_eq!(effective_cpu_frequency_mhz(3600, Some(50.0)), 1800);
+        assert_eq!(effective_cpu_frequency_mhz(3600, None), 3600);
+        assert_eq!(effective_cpu_frequency_mhz(3600, Some(0.0)), 3600);
+        assert_eq!(effective_cpu_frequency_mhz(3600, Some(f64::NAN)), 3600);
+        assert_eq!(effective_cpu_frequency_mhz(3600, Some(f64::INFINITY)), 3600);
+        assert_eq!(effective_cpu_frequency_mhz(3600, Some(-25.0)), 3600);
+        assert_eq!(effective_cpu_frequency_mhz(0, Some(120.0)), 0);
+    }
+
+    #[test]
+    fn nvml_unit_conversions_handle_zero_and_missing_values() {
+        assert_eq!(nvml_power_watts(Some(115_500)), Some(115.5));
+        assert_eq!(nvml_power_watts(Some(0)), None);
+        assert_eq!(nvml_power_watts(None), None);
+        assert_eq!(nvml_clock_mhz(Some(0)), None);
+        assert_eq!(nvml_clock_mhz(None), None);
+        assert_eq!(nvml_clock_mhz(Some(2100)), Some(2100));
+    }
+
+    #[test]
+    fn collector_runs_without_gpu_and_populates_valid_cpu_ram_telemetry() {
+        let mut baseline_collector = HardwareCollector::with_readers(None, false);
+        let (baseline_cpu, _, baseline_gpu, _) = baseline_collector.refresh_tick();
+        assert!(baseline_gpu.is_none());
+
+        let mock_freq = Box::new(MockCpuFrequencyReader {
+            percent: Some(125.0),
+        });
+        let mut collector = HardwareCollector::with_readers(Some(mock_freq), false);
+        let (cpu, ram, gpu, uptime_seconds) = collector.refresh_tick();
+
+        assert!(cpu.logical_cores > 0);
+        assert_eq!(cpu.per_core_usage.len(), cpu.logical_cores as usize);
+        assert!((0.0..=100.0).contains(&cpu.usage_percent));
+        assert_eq!(cpu.temperature_c, None);
+        assert_eq!(cpu.temperature_source, TemperatureSource::None);
+        assert!(cpu.core_temperatures_c.is_empty());
+        assert_eq!(cpu.power_watts, None);
+
+        // When sysinfo reports a positive base frequency, verify mock scaling took effect.
+        if baseline_cpu.frequency_mhz > 0 {
+            let expected =
+                effective_cpu_frequency_mhz(u64::from(baseline_cpu.frequency_mhz), Some(125.0));
+            assert_eq!(cpu.frequency_mhz, expected);
+        }
+
+        assert!(ram.total_bytes > 0.0);
+        assert!(ram.used_bytes >= 0.0);
+        assert!(ram.available_bytes >= 0.0);
+        assert!((0.0..=100.0).contains(&ram.usage_percent));
+        assert!(gpu.is_none());
+        assert!(uptime_seconds >= 0.0);
+
+        let info = collector.system_info();
+        assert_eq!(info.cpu_threads, cpu.logical_cores);
+        assert_eq!(info.ram_total_bytes, ram.total_bytes);
+        assert!(info.gpu_name.is_none());
+        assert!(info.gpu_vram_total_bytes.is_none());
+        assert!(!info.os_name.is_empty());
+    }
+
+    #[test]
+    fn new_live_collector_smoke_refreshes_and_drops_cleanly() {
+        let mut collector = HardwareCollector::new_live();
+        let (cpu, ram, gpu, uptime_seconds) = collector.refresh_tick();
+        assert!(cpu.logical_cores > 0);
+        assert!(ram.total_bytes > 0.0);
+        assert!(uptime_seconds >= 0.0);
+        if let Some(gpu) = gpu {
+            assert_eq!(gpu.source, GpuSource::Nvml);
+            assert!(!gpu.name.is_empty());
+        }
+        let info = collector.system_info();
+        assert_eq!(info.cpu_threads, cpu.logical_cores);
+    }
+}

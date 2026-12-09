@@ -1,0 +1,384 @@
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
+use crate::core::config::MonitorConfig;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum TemperatureSource {
+    #[default]
+    None,
+    Hwinfo,
+    AcpiThermalZone,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CpuTelemetry {
+    pub name: String,
+    pub usage_percent: f32,
+    pub frequency_mhz: u32,
+    pub physical_cores: u32,
+    pub logical_cores: u32,
+    pub per_core_usage: Vec<f32>,
+    pub temperature_c: Option<f32>,
+    pub temperature_source: TemperatureSource,
+    pub core_temperatures_c: Vec<f32>,
+    pub power_watts: Option<f32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RamTelemetry {
+    pub total_bytes: f64,
+    pub used_bytes: f64,
+    pub available_bytes: f64,
+    pub usage_percent: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuSource {
+    Nvml,
+    HwinfoOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GpuTelemetry {
+    pub name: String,
+    pub source: GpuSource,
+    pub usage_percent: Option<f32>,
+    pub memory_total_bytes: Option<f64>,
+    pub memory_used_bytes: Option<f64>,
+    pub temperature_c: Option<f32>,
+    pub hotspot_temperature_c: Option<f32>,
+    pub fan_speed_percent: Option<f32>,
+    pub power_watts: Option<f32>,
+    pub core_clock_mhz: Option<u32>,
+    pub memory_clock_mhz: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemHardwareInfo {
+    pub cpu_name: String,
+    pub cpu_cores: u32,
+    pub cpu_threads: u32,
+    pub ram_total_bytes: f64,
+    pub gpu_name: Option<String>,
+    pub gpu_vram_total_bytes: Option<f64>,
+    pub os_name: String,
+    pub os_version: String,
+    pub hostname: String,
+    pub uptime_seconds: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SensorProviderKind {
+    #[default]
+    None,
+    Hwinfo,
+    AcpiThermalZone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SensorStatus {
+    #[default]
+    Disabled,
+    Running {
+        provider: SensorProviderKind,
+        detail: String,
+    },
+    Degraded {
+        reason: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FpsProviderKind {
+    #[default]
+    None,
+    Rtss,
+    Presentmon,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum FpsState {
+    #[default]
+    Disabled,
+    WaitingForGame,
+    Running,
+    IdlePaused {
+        #[serde(rename = "idleSeconds")]
+        idle_seconds: u32,
+    },
+    Unavailable {
+        reason: String,
+    },
+    PermissionRequired {
+        reason: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FpsSample {
+    pub process_name: String,
+    pub process_id: u32,
+    pub fps: f32,
+    pub frame_time_ms: f32,
+    pub fps_1_percent_low: Option<f32>,
+    pub fps_01_percent_low: Option<f32>,
+    pub timestamp_ms: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FpsSnapshot {
+    pub enabled: bool,
+    pub status: FpsState,
+    pub provider: FpsProviderKind,
+    pub presentmon_available: bool,
+    pub sample: Option<FpsSample>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PrometheusStatus {
+    #[default]
+    Disabled,
+    Listening {
+        url: String,
+        port: u16,
+    },
+    Error {
+        message: String,
+        port: u16,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorTelemetryTick {
+    pub cpu: CpuTelemetry,
+    pub ram: RamTelemetry,
+    pub gpu: Option<GpuTelemetry>,
+    pub sensor_status: SensorStatus,
+    pub uptime_seconds: f64,
+    pub timestamp_ms: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorSnapshot {
+    pub tick: MonitorTelemetryTick,
+    pub system_info: SystemHardwareInfo,
+    pub fps: FpsSnapshot,
+    pub prometheus: PrometheusStatus,
+    pub config: MonitorConfig,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use serde_json::json;
+    use specta_typescript::Typescript;
+    use tauri_specta::Builder;
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::core::config::MonitorConfig;
+
+    #[test]
+    fn monitor_ipc_types_round_trip_serde_json() {
+        let snapshot = MonitorSnapshot {
+            tick: MonitorTelemetryTick {
+                cpu: CpuTelemetry {
+                    name: "AMD Ryzen 9 7950X".to_string(),
+                    usage_percent: 24.5,
+                    frequency_mhz: 4850,
+                    physical_cores: 16,
+                    logical_cores: 32,
+                    per_core_usage: vec![12.5, 36.5],
+                    temperature_c: Some(61.2),
+                    temperature_source: TemperatureSource::Hwinfo,
+                    core_temperatures_c: vec![59.0, 62.0],
+                    power_watts: Some(48.3),
+                },
+                ram: RamTelemetry {
+                    total_bytes: 34_359_738_368.0,
+                    used_bytes: 15_032_385_536.0,
+                    available_bytes: 19_327_352_832.0,
+                    usage_percent: 43.75,
+                },
+                gpu: Some(GpuTelemetry {
+                    name: "NVIDIA GeForce RTX 4080".to_string(),
+                    source: GpuSource::Nvml,
+                    usage_percent: Some(32.0),
+                    memory_total_bytes: Some(17_179_869_184.0),
+                    memory_used_bytes: Some(4_294_967_296.0),
+                    temperature_c: Some(54.0),
+                    hotspot_temperature_c: Some(65.5),
+                    fan_speed_percent: Some(40.0),
+                    power_watts: Some(115.5),
+                    core_clock_mhz: Some(2505),
+                    memory_clock_mhz: Some(11200),
+                }),
+                sensor_status: SensorStatus::Running {
+                    provider: SensorProviderKind::Hwinfo,
+                    detail: "Connected to HWiNFO64 shared memory".to_string(),
+                },
+                uptime_seconds: 12_345.0,
+                timestamp_ms: 1_765_267_477_000.0,
+            },
+            system_info: SystemHardwareInfo {
+                cpu_name: "AMD Ryzen 9 7950X".to_string(),
+                cpu_cores: 16,
+                cpu_threads: 32,
+                ram_total_bytes: 34_359_738_368.0,
+                gpu_name: Some("NVIDIA GeForce RTX 4080".to_string()),
+                gpu_vram_total_bytes: Some(17_179_869_184.0),
+                os_name: "Windows".to_string(),
+                os_version: "11".to_string(),
+                hostname: "WORKSTATION".to_string(),
+                uptime_seconds: 12_345.0,
+            },
+            fps: FpsSnapshot {
+                enabled: true,
+                status: FpsState::IdlePaused { idle_seconds: 120 },
+                provider: FpsProviderKind::Presentmon,
+                presentmon_available: true,
+                sample: Some(FpsSample {
+                    process_name: "cyberpunk2077.exe".to_string(),
+                    process_id: 4242,
+                    fps: 118.4,
+                    frame_time_ms: 8.45,
+                    fps_1_percent_low: Some(94.2),
+                    fps_01_percent_low: Some(81.0),
+                    timestamp_ms: 1_765_267_477_000.0,
+                }),
+            },
+            prometheus: PrometheusStatus::Listening {
+                url: "http://127.0.0.1:9464/metrics".to_string(),
+                port: 9464,
+            },
+            config: MonitorConfig::default(),
+        };
+
+        let value = serde_json::to_value(&snapshot).unwrap();
+
+        assert_eq!(value["tick"]["cpu"]["usagePercent"], json!(24.5));
+        assert_eq!(value["tick"]["cpu"]["frequencyMhz"], json!(4850));
+        assert_eq!(value["tick"]["cpu"]["physicalCores"], json!(16));
+        assert_eq!(value["tick"]["cpu"]["logicalCores"], json!(32));
+        assert_eq!(value["tick"]["cpu"]["temperatureSource"], json!("hwinfo"));
+        assert_eq!(value["tick"]["ram"]["totalBytes"], json!(34_359_738_368.0));
+        assert_eq!(value["tick"]["gpu"]["source"], json!("nvml"));
+        assert_eq!(value["tick"]["gpu"]["hotspotTemperatureC"], json!(65.5));
+        assert_eq!(
+            value["tick"]["sensorStatus"],
+            json!({
+                "state": "running",
+                "provider": "hwinfo",
+                "detail": "Connected to HWiNFO64 shared memory"
+            })
+        );
+        assert_eq!(value["tick"]["uptimeSeconds"], json!(12_345.0));
+        assert_eq!(value["tick"]["timestampMs"], json!(1_765_267_477_000.0));
+
+        assert_eq!(
+            value["fps"]["status"],
+            json!({ "state": "idle_paused", "idleSeconds": 120 })
+        );
+        assert_eq!(value["fps"]["provider"], json!("presentmon"));
+        assert_eq!(value["fps"]["presentmonAvailable"], json!(true));
+        assert_eq!(
+            value["fps"]["sample"]["processName"],
+            json!("cyberpunk2077.exe")
+        );
+        assert_eq!(value["fps"]["sample"]["processId"], json!(4242));
+        assert_eq!(value["fps"]["sample"]["fps1PercentLow"], json!(94.2_f32));
+        assert_eq!(value["fps"]["sample"]["fps01PercentLow"], json!(81.0_f32));
+
+        assert_eq!(
+            value["prometheus"],
+            json!({
+                "state": "listening",
+                "url": "http://127.0.0.1:9464/metrics",
+                "port": 9464
+            })
+        );
+
+        let round_tripped: MonitorSnapshot = serde_json::from_value(value).unwrap();
+        assert_eq!(round_tripped, snapshot);
+
+        // Verify all additional enum variants serialize to exact snake_case tags.
+        assert_eq!(
+            serde_json::to_value(TemperatureSource::AcpiThermalZone).unwrap(),
+            json!("acpi_thermal_zone")
+        );
+        assert_eq!(
+            serde_json::to_value(GpuSource::HwinfoOnly).unwrap(),
+            json!("hwinfo_only")
+        );
+        assert_eq!(
+            serde_json::to_value(SensorStatus::Degraded {
+                reason: "offline".to_string()
+            })
+            .unwrap(),
+            json!({ "state": "degraded", "reason": "offline" })
+        );
+        assert_eq!(
+            serde_json::to_value(FpsState::WaitingForGame).unwrap(),
+            json!({ "state": "waiting_for_game" })
+        );
+        assert_eq!(
+            serde_json::to_value(FpsState::PermissionRequired {
+                reason: "access denied".to_string()
+            })
+            .unwrap(),
+            json!({ "state": "permission_required", "reason": "access denied" })
+        );
+        assert_eq!(
+            serde_json::to_value(PrometheusStatus::Error {
+                message: "port in use".to_string(),
+                port: 9464
+            })
+            .unwrap(),
+            json!({ "state": "error", "message": "port in use", "port": 9464 })
+        );
+    }
+
+    #[test]
+    fn monitor_ipc_types_export_clean_specta_typescript() {
+        let dir = TempDir::new().unwrap();
+        let output_path = dir.path().join("monitor-types.ts");
+
+        Builder::<tauri::Wry>::new()
+            .disable_serde_phases()
+            .typ::<MonitorSnapshot>()
+            .export(Typescript::default(), &output_path)
+            .expect("all monitor types must export cleanly without BigInt errors");
+
+        let exported = fs::read_to_string(&output_path).unwrap();
+        assert!(
+            !exported.contains("_Serialize") && !exported.contains("_Deserialize"),
+            "Monitor types must remain serde-symmetric without phase suffixes:\n{exported}"
+        );
+        assert!(exported.contains("export type MonitorSnapshot ="));
+        assert!(exported.contains("export type MonitorTelemetryTick ="));
+        assert!(exported.contains("idleSeconds: number"));
+    }
+}

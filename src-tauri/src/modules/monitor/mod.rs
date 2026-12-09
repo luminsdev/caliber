@@ -1,3 +1,6 @@
+pub mod collector;
+pub mod types;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::core::error::AppError;
