@@ -6,6 +6,8 @@
 
 #![allow(unsafe_code)]
 
+use std::path::PathBuf;
+
 use thiserror::Error;
 
 use crate::core::error::{AppError, ErrorCode};
@@ -152,14 +154,23 @@ pub trait EtwSessionController: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Win32EtwSessionController;
 
+/// Read-only lookup for a running process's canonical executable path by PID.
+pub trait ProcessImagePathReader: Send + Sync {
+    fn executable_path(&self, pid: u32) -> Option<PathBuf>;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Win32ProcessImagePathReader;
+
 #[cfg(windows)]
 mod win32_impl {
     use std::mem::size_of;
+    use std::path::Path;
     use std::ptr;
 
     use windows::Win32::Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS,
-        ERROR_WMI_INSTANCE_NOT_FOUND, GetLastError, HANDLE,
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
+        ERROR_SUCCESS, ERROR_WMI_INSTANCE_NOT_FOUND, GetLastError, HANDLE,
     };
     use windows::Win32::System::Diagnostics::Etw::{
         CONTROLTRACE_HANDLE, ControlTraceW, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES,
@@ -175,15 +186,20 @@ mod win32_impl {
         PdhOpenQueryW, PdhRemoveCounter,
     };
     use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
     use windows::core::{PCWSTR, PWSTR};
 
     use super::*;
-    use crate::core::platform::to_wide_null;
+    use crate::core::platform::{strip_verbatim_prefix, to_wide_null};
 
     const CPU_PERFORMANCE_COUNTER_PATH: &str =
         r"\Processor Information(_Total)\% Processor Performance";
     const ACPI_THERMAL_WILDCARD_PATH: &str = r"\Thermal Zone Information(*)\Temperature";
     const MAX_EXPANDED_PATH_UTF16_LEN: u32 = 65_536;
+    const MAX_IMAGE_PATH_UTF16_LEN: usize = 32_768;
 
     struct MappingHandleGuard(HANDLE);
 
@@ -635,6 +651,68 @@ mod win32_impl {
             }
         }
     }
+
+    struct ProcessHandleGuard(HANDLE);
+
+    impl Drop for ProcessHandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: `self.0` is an owned process handle returned by `OpenProcess`
+                // and is closed exactly once when this guard drops.
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+                self.0 = HANDLE::default();
+            }
+        }
+    }
+
+    impl ProcessImagePathReader for Win32ProcessImagePathReader {
+        fn executable_path(&self, pid: u32) -> Option<PathBuf> {
+            if pid == 0 {
+                return None;
+            }
+
+            // SAFETY: Read-only `PROCESS_QUERY_LIMITED_INFORMATION` handle with non-inheritable
+            // flag; closed unconditionally by `ProcessHandleGuard`.
+            let handle =
+                unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+            let _guard = ProcessHandleGuard(handle);
+
+            let mut cap: usize = 512;
+            loop {
+                let mut buf = vec![0_u16; cap];
+                let mut size = u32::try_from(buf.len()).unwrap_or(u32::MAX);
+                // SAFETY: `handle` is a valid process handle with `PROCESS_QUERY_LIMITED_INFORMATION`,
+                // and `buf` is writable for `size` UTF-16 code units.
+                match unsafe {
+                    QueryFullProcessImageNameW(
+                        handle,
+                        PROCESS_NAME_WIN32,
+                        PWSTR(buf.as_mut_ptr()),
+                        &mut size,
+                    )
+                } {
+                    Ok(()) => {
+                        let len = (size as usize).min(buf.len());
+                        if len == 0 {
+                            return None;
+                        }
+                        let raw_path = String::from_utf16_lossy(&buf[..len]);
+                        let cleaned = strip_verbatim_prefix(Path::new(&raw_path));
+                        return (!cleaned.is_empty()).then(|| PathBuf::from(cleaned));
+                    }
+                    Err(err) if err.code() == ERROR_INSUFFICIENT_BUFFER.to_hresult() => {
+                        if cap >= MAX_IMAGE_PATH_UTF16_LEN {
+                            return None;
+                        }
+                        cap = cap.saturating_mul(2).min(MAX_IMAGE_PATH_UTF16_LEN);
+                    }
+                    Err(_) => return None,
+                }
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -689,6 +767,12 @@ mod fallback_impl {
         fn stop_session(&self, session_name: &str) -> Result<(), AppError> {
             let _ = encode_etw_session_name(session_name)?;
             Ok(())
+        }
+    }
+
+    impl ProcessImagePathReader for Win32ProcessImagePathReader {
+        fn executable_path(&self, _pid: u32) -> Option<PathBuf> {
+            None
         }
     }
 }
@@ -879,5 +963,25 @@ mod tests {
             oversized,
             Err(SharedMemoryError::InvalidLayout(_))
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_process_image_path_reader_resolves_current_process_and_rejects_pid_zero() {
+        let reader = Win32ProcessImagePathReader;
+        assert!(reader.executable_path(0).is_none());
+
+        let current_path = reader
+            .executable_path(std::process::id())
+            .expect("current test process image path must resolve");
+        assert!(current_path.is_file());
+        assert!(
+            current_path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
+            "expected .exe path, got {}",
+            current_path.display()
+        );
     }
 }

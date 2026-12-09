@@ -11,8 +11,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::core::error::AppError;
 use crate::core::platform::monitor::{
-    EtwSessionController, SharedMemoryReader, Win32EtwSessionController, Win32SharedMemoryReader,
-    monotonic_tick_count_ms,
+    EtwSessionController, ProcessImagePathReader, SharedMemoryReader, Win32EtwSessionController,
+    Win32ProcessImagePathReader, Win32SharedMemoryReader, monotonic_tick_count_ms,
 };
 use crate::core::stoppable_thread::{StopSignal, StoppableThread};
 use crate::modules::monitor::types::{FpsProviderKind, FpsSnapshot, FpsState};
@@ -26,24 +26,114 @@ use self::rtss::{RtssReadResult, read_rtss};
 const FPS_WORKER_THREAD_NAME: &str = "caliber-monitor-fps";
 
 const EXCLUDED_PROCESSES: &[&str] = &[
+    // Caliber & embedded web runtimes
     "caliber.exe",
     "msedgewebview2.exe",
+    "cefsharp.browsersubprocess.exe",
+    // Windows shell, system UI & overlays
     "dwm.exe",
     "csrss.exe",
     "explorer.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "textinputhost.exe",
+    "systemsettings.exe",
+    "applicationframehost.exe",
+    "lockapp.exe",
+    "logonui.exe",
+    "widgets.exe",
+    "widgetservice.exe",
+    "taskmgr.exe",
+    "snippingtool.exe",
+    "screenclippinghost.exe",
+    "phoneexperiencehost.exe",
+    "copilot.exe",
+    "gamebar.exe",
+    "gamebarftserver.exe",
+    "xboxpcapp.exe",
+    "xboxapp.exe",
+    "nvidia overlay.exe",
+    "nvidia share.exe",
+    "nvidia app.exe",
+    "nvcontainer.exe",
+    "rtss.exe",
+    "rtsshooksloader64.exe",
+    "msiafterburner.exe",
+    // Web browsers
     "chrome.exe",
     "msedge.exe",
     "firefox.exe",
     "brave.exe",
     "opera.exe",
-    "searchhost.exe",
-    "shellexperiencehost.exe",
-    "startmenuexperiencehost.exe",
-    "textinputhost.exe",
-    "systemsettings.exe",
+    "opera_gx.exe",
+    "vivaldi.exe",
+    "arc.exe",
+    "zen.exe",
+    "waterfox.exe",
+    // IDEs, code editors & terminals
+    "code.exe",
+    "code - insiders.exe",
+    "cursor.exe",
+    "windsurf.exe",
+    "antigravity.exe",
+    "devenv.exe",
+    "rider64.exe",
+    "idea64.exe",
+    "webstorm64.exe",
+    "pycharm64.exe",
+    "clion64.exe",
+    "goland64.exe",
+    "rustrover64.exe",
+    "zed.exe",
+    "sublime_text.exe",
     "windowsterminal.exe",
     "wt.exe",
+    "alacritty.exe",
+    "wezterm-gui.exe",
+    "kitty.exe",
+    "conhost.exe",
+    // Chat, productivity, media, capture, wallpapers & store launchers
+    "discord.exe",
+    "discordptb.exe",
+    "discordcanary.exe",
+    "slack.exe",
+    "telegram.exe",
+    "zalo.exe",
+    "whatsapp.exe",
+    "messenger.exe",
+    "ms-teams.exe",
+    "msteams.exe",
+    "spotify.exe",
+    "vlc.exe",
+    "mpv.exe",
+    "potplayermini64.exe",
+    "obs64.exe",
+    "obs32.exe",
+    "streamlabs obs.exe",
+    "notion.exe",
+    "obsidian.exe",
+    "figma.exe",
+    "steam.exe",
+    "steamwebhelper.exe",
+    "epicgameslauncher.exe",
+    "epicwebhelper.exe",
+    "eadesktop.exe",
+    "eabackgroundservice.exe",
+    "upc.exe",
+    "battle.net.exe",
+    "riotclientservices.exe",
+    "riotclientux.exe",
+    "riotclientuxrender.exe",
+    "galaxyclient.exe",
+    "playnite.desktopapp.exe",
+    "wallpaper32.exe",
+    "wallpaper64.exe",
+    "lively.exe",
 ];
+
+const EXCLUDED_PROCESS_PREFIXES: &[&str] = &["presentmon", "powertoys."];
 
 pub(super) fn normalize_process_name(raw: &str) -> String {
     let trimmed = raw.trim().trim_matches('"').trim();
@@ -55,9 +145,34 @@ pub(super) fn normalize_process_name(raw: &str) -> String {
 
 pub(super) fn is_excluded_process(name: &str) -> bool {
     let normalized = normalize_process_name(name);
-    EXCLUDED_PROCESSES
+    if normalized.is_empty() {
+        return true;
+    }
+    // Reject PresentMon/OS placeholders (e.g. `<unknown>`, `<error>`) emitted when
+    // Standard User ETW capture encounters protected system processes such as `dwm.exe`.
+    if normalized.starts_with('<') || normalized.ends_with('>') {
+        return true;
+    }
+    let lower = normalized.to_ascii_lowercase();
+    if matches!(lower.as_str(), "unknown" | "system" | "idle") || !lower.ends_with(".exe") {
+        return true;
+    }
+    if EXCLUDED_PROCESS_PREFIXES
         .iter()
-        .any(|excluded| normalized.eq_ignore_ascii_case(excluded))
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        return true;
+    }
+    EXCLUDED_PROCESSES.iter().any(|excluded| lower == *excluded)
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+struct NoopProcessImagePathReader;
+
+impl ProcessImagePathReader for NoopProcessImagePathReader {
+    fn executable_path(&self, _pid: u32) -> Option<PathBuf> {
+        None
+    }
 }
 
 pub(super) fn now_unix_ms() -> f64 {
@@ -123,6 +238,7 @@ pub struct FpsEngine {
     shm_reader: Arc<dyn SharedMemoryReader>,
     etw_controller: Arc<dyn EtwSessionController>,
     launcher: Arc<dyn PresentMonLauncher>,
+    path_reader: Arc<dyn ProcessImagePathReader>,
     tick_provider: Arc<dyn Fn() -> u32 + Send + Sync>,
     timing: FpsTimingConfig,
     lifecycle: Mutex<()>,
@@ -140,6 +256,7 @@ impl FpsEngine {
             Arc::new(monotonic_tick_count_ms),
             FpsTimingConfig::default(),
         )
+        .with_path_reader(Arc::new(Win32ProcessImagePathReader))
     }
 
     pub fn with_dependencies(
@@ -154,6 +271,7 @@ impl FpsEngine {
             shm_reader,
             etw_controller,
             launcher,
+            path_reader: Arc::new(NoopProcessImagePathReader),
             tick_provider,
             timing,
             lifecycle: Mutex::new(()),
@@ -171,6 +289,11 @@ impl FpsEngine {
                 on_update: None,
             })),
         }
+    }
+
+    pub fn with_path_reader(mut self, path_reader: Arc<dyn ProcessImagePathReader>) -> Self {
+        self.path_reader = path_reader;
+        self
     }
 
     pub fn set_resource_dir(&self, dir: Option<PathBuf>) {
@@ -409,6 +532,7 @@ impl FpsEngine {
         let shm_reader = Arc::clone(&self.shm_reader);
         let etw_controller = Arc::clone(&self.etw_controller);
         let launcher = Arc::clone(&self.launcher);
+        let path_reader = Arc::clone(&self.path_reader);
         let tick_provider = Arc::clone(&self.tick_provider);
         let state = Arc::clone(&self.state);
         let worker_active = Arc::clone(&self.worker_active);
@@ -426,6 +550,7 @@ impl FpsEngine {
                     shm_reader: &*shm_reader,
                     etw_controller: &*etw_controller,
                     launcher: &*launcher,
+                    path_reader: &*path_reader,
                     tick_provider: &*tick_provider,
                     timing,
                     state: &state,
@@ -480,6 +605,7 @@ struct CoordinatorContext<'a> {
     shm_reader: &'a dyn SharedMemoryReader,
     etw_controller: &'a dyn EtwSessionController,
     launcher: &'a dyn PresentMonLauncher,
+    path_reader: &'a dyn ProcessImagePathReader,
     tick_provider: &'a (dyn Fn() -> u32 + Send + Sync),
     timing: FpsTimingConfig,
     state: &'a Mutex<FpsEngineState>,
@@ -612,6 +738,7 @@ impl CoordinatorContext<'_> {
             let outcome = run_presentmon_session(
                 child,
                 self.etw_controller,
+                self.path_reader,
                 self.stop_signal,
                 self.timing,
                 &|snap| self.emit(snap),
