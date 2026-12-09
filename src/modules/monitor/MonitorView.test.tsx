@@ -725,4 +725,129 @@ describe("MonitorView", () => {
       );
     });
   });
+
+  it("hydrates_cleanly_when_live_telemetry_arrives_before_initial_snapshot_resolves", async () => {
+    let emitTelemetry:
+      | ((event: { payload: MonitorTelemetryEvent }) => void)
+      | undefined;
+    mockEvents.monitorTelemetryEvent.listen.mockImplementation((cb) => {
+      emitTelemetry = cb;
+      return Promise.resolve(() => {});
+    });
+
+    let resolveInitialSnapshot!: (value: {
+      status: "ok";
+      data: MonitorSnapshot;
+    }) => void;
+    mockCommands.getMonitorSnapshot.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInitialSnapshot = resolve;
+        }),
+    );
+
+    const { container } = render(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(emitTelemetry).toBeDefined();
+    });
+
+    // Live 1Hz tick arrives BEFORE initial getMonitorSnapshot() resolves.
+    const newerLiveTick = {
+      ...makeSnapshot().tick,
+      cpu: {
+        ...makeSnapshot().tick.cpu,
+        usagePercent: 64.0,
+      },
+      timestampMs: 1_765_200_005_000,
+    };
+    act(() => {
+      emitTelemetry?.({ payload: { tick: newerLiveTick } });
+    });
+
+    // Loading skeleton must remain visible (must NOT prematurely clear loading while snapshot is null).
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+
+    // Now initial getMonitorSnapshot() resolves with an older tick (38.4%, timestamp 1_765_200_000_000).
+    await act(async () => {
+      resolveInitialSnapshot({ status: "ok", data: makeSnapshot() });
+      await Promise.resolve();
+    });
+
+    // View hydrates cleanly with full snapshot metadata AND preserves the newer live tick (64%).
+    await waitFor(() => {
+      expect(screen.getByText("64%")).toBeInTheDocument();
+    });
+    expect(screen.getByText("127.0.0.1:9464/metrics")).toBeInTheDocument();
+    expect(screen.getByText("AMD Ryzen 7 7800X3D")).toBeInTheDocument();
+    expect(container.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+
+  it("ignores_inflight_resume_hydration_when_paused_again_before_it_resolves", async () => {
+    const initialSnapshot = makeSnapshot();
+    let resolveResumeSnapshot!: (value: {
+      status: "ok";
+      data: MonitorSnapshot;
+    }) => void;
+
+    mockCommands.getMonitorSnapshot
+      .mockResolvedValueOnce({ status: "ok", data: initialSnapshot })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveResumeSnapshot = resolve;
+          }),
+      );
+
+    render(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("38%")).toBeInTheDocument();
+    });
+
+    // Pause -> Resume (triggers pending getMonitorSnapshot) -> Pause again before it resolves.
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+    expect(mockCommands.getMonitorSnapshot).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
+
+    // Now the stale Resume hydration resolves with 88% CPU -> must be ignored while paused.
+    await act(async () => {
+      resolveResumeSnapshot({
+        status: "ok",
+        data: makeSnapshot({
+          tick: {
+            ...initialSnapshot.tick,
+            cpu: {
+              ...initialSnapshot.tick.cpu,
+              usagePercent: 88.0,
+            },
+          },
+        }),
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("38%")).toBeInTheDocument();
+    expect(screen.queryByText("88%")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
+  });
 });

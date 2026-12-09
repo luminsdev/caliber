@@ -3,6 +3,7 @@ import {
   commands,
   events,
   type AppError,
+  type FpsSnapshot,
   type MonitorConfig,
   type MonitorSnapshot,
   type MonitorTelemetryTick,
@@ -33,6 +34,21 @@ function appendMetricPoint(
   const next = prev.length >= HISTORY_LIMIT ? prev.slice(1) : prev.slice();
   next.push(clamped);
   return next;
+}
+
+function isLiveTickPreferred(
+  snapshotTick: MonitorTelemetryTick,
+  liveTick: MonitorTelemetryTick,
+): boolean {
+  if (
+    liveTick.timestampMs != null &&
+    snapshotTick.timestampMs != null &&
+    Number.isFinite(liveTick.timestampMs) &&
+    Number.isFinite(snapshotTick.timestampMs)
+  ) {
+    return liveTick.timestampMs >= snapshotTick.timestampMs;
+  }
+  return true;
 }
 
 export interface UseMonitorStateResult {
@@ -97,7 +113,11 @@ export function useMonitorState(
   const enabledRef = useRef(enabled);
   const pausedRef = useRef(paused);
   const sessionSeqRef = useRef(0);
-  const seqRef = useRef(0);
+  const hydrationSeqRef = useRef(0);
+  const liveTickSeqRef = useRef(0);
+  const liveFpsSeqRef = useRef(0);
+  const latestLiveTickRef = useRef<MonitorTelemetryTick | null>(null);
+  const latestLiveFpsRef = useRef<FpsSnapshot | null>(null);
   const snapshotRef = useRef(snapshot);
   const configRef = useRef(config);
   const noticeTimerRef = useRef<number | null>(null);
@@ -117,13 +137,17 @@ export function useMonitorState(
     if (!enabled) {
       pausedRef.current = false;
       sessionSeqRef.current += 1;
-      seqRef.current += 1;
+      hydrationSeqRef.current += 1;
+      latestLiveTickRef.current = null;
+      latestLiveFpsRef.current = null;
       return;
     }
 
     return () => {
       sessionSeqRef.current += 1;
-      seqRef.current += 1;
+      hydrationSeqRef.current += 1;
+      latestLiveTickRef.current = null;
+      latestLiveFpsRef.current = null;
     };
   }, [enabled]);
 
@@ -147,11 +171,44 @@ export function useMonitorState(
     );
   }, []);
 
+  const applyHydratedSnapshot = useCallback(
+    (
+      data: MonitorSnapshot,
+      tickSeqBefore: number,
+      fpsSeqBefore: number,
+    ) => {
+      const midFlightTick =
+        liveTickSeqRef.current > tickSeqBefore
+          ? latestLiveTickRef.current
+          : null;
+      const preferLiveTick =
+        midFlightTick !== null && isLiveTickPreferred(data.tick, midFlightTick);
+      const effectiveTick = preferLiveTick ? midFlightTick : data.tick;
+
+      const midFlightFps =
+        liveFpsSeqRef.current > fpsSeqBefore ? latestLiveFpsRef.current : null;
+      const effectiveFps = midFlightFps ?? data.fps;
+
+      setSnapshot({
+        ...data,
+        tick: effectiveTick,
+        fps: effectiveFps,
+      });
+      setLoadError(null);
+      if (!preferLiveTick) {
+        recordTickHistory(effectiveTick);
+      }
+    },
+    [recordTickHistory],
+  );
+
   const hydrateSnapshot = useCallback(
     async (isInitial: boolean) => {
       if (!enabledRef.current) return;
       const session = sessionSeqRef.current;
-      const seq = ++seqRef.current;
+      const seq = ++hydrationSeqRef.current;
+      const tickSeqBefore = liveTickSeqRef.current;
+      const fpsSeqBefore = liveFpsSeqRef.current;
 
       if (isInitial) {
         setLoading(true);
@@ -166,15 +223,14 @@ export function useMonitorState(
           !mountedRef.current ||
           !enabledRef.current ||
           session !== sessionSeqRef.current ||
-          seq !== seqRef.current
+          seq !== hydrationSeqRef.current ||
+          (!isInitial && pausedRef.current)
         ) {
           return;
         }
 
         if (result.status === "ok") {
-          setSnapshot(result.data);
-          setLoadError(null);
-          recordTickHistory(result.data.tick);
+          applyHydratedSnapshot(result.data, tickSeqBefore, fpsSeqBefore);
         } else if (snapshotRef.current === null) {
           setLoadError(result.error);
         } else {
@@ -185,13 +241,13 @@ export function useMonitorState(
           mountedRef.current &&
           enabledRef.current &&
           session === sessionSeqRef.current &&
-          seq === seqRef.current
+          seq === hydrationSeqRef.current
         ) {
           setLoading(false);
         }
       }
     },
-    [recordTickHistory],
+    [applyHydratedSnapshot],
   );
 
   useEffect(() => {
@@ -201,7 +257,9 @@ export function useMonitorState(
 
     let cancelled = false;
     const session = sessionSeqRef.current;
-    const seq = ++seqRef.current;
+    const seq = ++hydrationSeqRef.current;
+    const tickSeqBefore = liveTickSeqRef.current;
+    const fpsSeqBefore = liveFpsSeqRef.current;
 
     const hydrate = async () => {
       const result = await commands.getMonitorSnapshot();
@@ -210,15 +268,13 @@ export function useMonitorState(
         !mountedRef.current ||
         !enabledRef.current ||
         session !== sessionSeqRef.current ||
-        seq !== seqRef.current
+        seq !== hydrationSeqRef.current
       ) {
         return;
       }
 
       if (result.status === "ok") {
-        setSnapshot(result.data);
-        setLoadError(null);
-        recordTickHistory(result.data.tick);
+        applyHydratedSnapshot(result.data, tickSeqBefore, fpsSeqBefore);
       } else {
         setLoadError(result.error);
       }
@@ -230,17 +286,16 @@ export function useMonitorState(
     return () => {
       cancelled = true;
     };
-  }, [enabled, recordTickHistory]);
+  }, [enabled, applyHydratedSnapshot]);
 
   useTauriEvent(
     events.monitorTelemetryEvent,
     (payload) => {
       if (!enabledRef.current || pausedRef.current) return;
-      seqRef.current += 1;
-      setSnapshot((prev) => (prev ? { ...prev, tick: payload.tick } : prev));
+      liveTickSeqRef.current += 1;
+      latestLiveTickRef.current = payload.tick;
       recordTickHistory(payload.tick);
-      setLoadError(null);
-      setLoading(false);
+      setSnapshot((prev) => (prev ? { ...prev, tick: payload.tick } : prev));
     },
     enabled,
   );
@@ -249,6 +304,8 @@ export function useMonitorState(
     events.monitorFpsEvent,
     (payload) => {
       if (!enabledRef.current || pausedRef.current) return;
+      liveFpsSeqRef.current += 1;
+      latestLiveFpsRef.current = payload.fps;
       setSnapshot((prev) => (prev ? { ...prev, fps: payload.fps } : prev));
     },
     enabled,
@@ -274,10 +331,17 @@ export function useMonitorState(
     if (!enabledRef.current) return;
     if (pausedRef.current) {
       pausedRef.current = false;
+      latestLiveTickRef.current = null;
+      latestLiveFpsRef.current = null;
       setPaused(false);
       void hydrateSnapshot(false);
     } else {
       pausedRef.current = true;
+      if (snapshotRef.current !== null) {
+        hydrationSeqRef.current += 1;
+      }
+      latestLiveTickRef.current = null;
+      latestLiveFpsRef.current = null;
       setPaused(true);
     }
   }, [hydrateSnapshot]);
