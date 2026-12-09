@@ -273,6 +273,10 @@ impl MonitorModule {
     }
 
     pub fn with_config(config: MonitorConfig) -> Self {
+        Self::with_config_and_fps_engine(config, Arc::new(FpsEngine::new()))
+    }
+
+    fn with_config_and_fps_engine(config: MonitorConfig, fps_engine: Arc<FpsEngine>) -> Self {
         let sanitized = config.sanitized();
         Self {
             lifecycle: ModuleLifecycle::new(),
@@ -289,7 +293,7 @@ impl MonitorModule {
             prometheus_cache: Arc::new(PrometheusCache::new()),
             prometheus_server: Mutex::new(None),
             prometheus_status: Arc::new(RwLock::new(PrometheusStatus::Disabled)),
-            fps_engine: Arc::new(FpsEngine::new()),
+            fps_engine,
             last_health: Arc::new(Mutex::new(ModuleHealth::Disabled)),
         }
     }
@@ -316,6 +320,7 @@ impl MonitorModule {
     }
 
     pub fn set_resource_dir(&self, dir: Option<PathBuf>) {
+        let _op = self.read_op_gate();
         self.fps_engine.set_resource_dir(dir);
     }
 
@@ -1257,6 +1262,222 @@ mod tests {
 
         module.stop().unwrap();
         drop(occupied);
+        assert!(!module.has_active_workers());
+    }
+
+    #[test]
+    fn set_resource_dir_recovers_active_monitor_module_health_when_fps_started_before_setup() {
+        use std::io::{self, Read};
+        use std::path::Path;
+        use std::sync::mpsc;
+
+        use crate::core::platform::monitor::{
+            EtwSessionController, SharedMemoryError, SharedMemoryReader,
+        };
+        use crate::modules::monitor::fps::FpsTimingConfig;
+        use crate::modules::monitor::fps::presentmon::{
+            ManagedPresentMonChild, PresentMonLauncher,
+        };
+
+        struct EmptyShm;
+        impl SharedMemoryReader for EmptyShm {
+            fn read_bounded(
+                &self,
+                _name: &str,
+                _header_len: usize,
+                _compute_len: &dyn Fn(&[u8]) -> Result<usize, SharedMemoryError>,
+            ) -> Result<Vec<u8>, SharedMemoryError> {
+                Err(SharedMemoryError::NotFound)
+            }
+        }
+
+        struct NoopEtw;
+        impl EtwSessionController for NoopEtw {
+            fn stop_session(&self, _session_name: &str) -> Result<(), AppError> {
+                Ok(())
+            }
+        }
+
+        struct ChannelReader {
+            rx: mpsc::Receiver<Vec<u8>>,
+            buf: Vec<u8>,
+            pos: usize,
+        }
+        impl Read for ChannelReader {
+            fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+                while self.pos >= self.buf.len() {
+                    match self.rx.recv() {
+                        Ok(chunk) => {
+                            self.buf = chunk;
+                            self.pos = 0;
+                        }
+                        Err(_) => return Ok(0),
+                    }
+                }
+                let avail = &self.buf[self.pos..];
+                let n = avail.len().min(out.len());
+                out[..n].copy_from_slice(&avail[..n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        struct MockChild {
+            stdout: Option<Box<dyn Read + Send>>,
+            stderr: Option<Box<dyn Read + Send>>,
+            stdout_tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+            stderr_tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+            exited: AtomicBool,
+        }
+        impl ManagedPresentMonChild for MockChild {
+            fn take_stdout(&mut self) -> Option<Box<dyn Read + Send>> {
+                self.stdout.take()
+            }
+            fn take_stderr(&mut self) -> Option<Box<dyn Read + Send>> {
+                self.stderr.take()
+            }
+            fn try_wait(&mut self) -> io::Result<Option<i32>> {
+                Ok(self.exited.load(Ordering::SeqCst).then_some(0))
+            }
+            fn terminate_and_wait(&mut self) {
+                self.exited.store(true, Ordering::SeqCst);
+                self.stdout_tx.lock().unwrap().take();
+                self.stderr_tx.lock().unwrap().take();
+            }
+            fn drop_job_and_reap(&mut self) {
+                self.terminate_and_wait();
+            }
+        }
+
+        struct PackagedLauncher {
+            expected_dir: PathBuf,
+        }
+        impl PresentMonLauncher for PackagedLauncher {
+            fn find_executable(&self, resource_dir: Option<&Path>) -> Option<PathBuf> {
+                resource_dir
+                    .filter(|d| *d == self.expected_dir.as_path())
+                    .map(|d| d.join("vendor/presentmon/PresentMon-2.4.1-x64.exe"))
+            }
+            fn spawn(&self, _exe: &Path) -> Result<Box<dyn ManagedPresentMonChild>, AppError> {
+                let (out_tx, out_rx) = mpsc::channel();
+                let (err_tx, err_rx) = mpsc::channel();
+                for line in [
+                    "Application,ProcessID,MsBetweenPresents\n",
+                    "caliber_game.exe,9001,10.0\n",
+                    "caliber_game.exe,9001,10.0\n",
+                ] {
+                    let _ = out_tx.send(line.as_bytes().to_vec());
+                }
+                Ok(Box::new(MockChild {
+                    stdout: Some(Box::new(ChannelReader {
+                        rx: out_rx,
+                        buf: Vec::new(),
+                        pos: 0,
+                    })),
+                    stderr: Some(Box::new(ChannelReader {
+                        rx: err_rx,
+                        buf: Vec::new(),
+                        pos: 0,
+                    })),
+                    stdout_tx: Mutex::new(Some(out_tx)),
+                    stderr_tx: Mutex::new(Some(err_tx)),
+                    exited: AtomicBool::new(false),
+                }))
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let ctx = test_ctx(&dir);
+        let mut rx = ctx.event_bus.subscribe();
+        let expected_res_dir = PathBuf::from(r"C:\Installed\Caliber\resources");
+
+        let fps_engine = Arc::new(FpsEngine::with_dependencies(
+            Arc::new(EmptyShm),
+            Arc::new(NoopEtw),
+            Arc::new(PackagedLauncher {
+                expected_dir: expected_res_dir.clone(),
+            }),
+            Arc::new(|| 1_000),
+            FpsTimingConfig {
+                rtss_poll_interval: Duration::from_millis(20),
+                presentmon_flush_interval: Duration::from_millis(40),
+                no_game_revert_timeout: Duration::from_secs(30),
+                no_game_idle_timeout: Duration::from_secs(30),
+                reported_idle_seconds: 30,
+                pipe_poll_interval: Duration::from_millis(10),
+                backoff_delays: [
+                    Duration::from_millis(20),
+                    Duration::from_millis(20),
+                    Duration::from_millis(20),
+                    Duration::from_millis(20),
+                ],
+            },
+        ));
+
+        let module = MonitorModule::with_config_and_fps_engine(
+            MonitorConfig {
+                fps_enabled: true,
+                ..MonitorConfig::default()
+            },
+            fps_engine,
+        );
+
+        // Start BEFORE resource_dir is supplied (simulating AppRuntime::initialize before .setup()).
+        module.start(&ctx).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            if matches!(module.cached_fps().status, FpsState::Unavailable { .. })
+                && matches!(module.health(), ModuleHealth::Degraded { .. })
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            matches!(module.cached_fps().status, FpsState::Unavailable { .. }),
+            "expected initial Unavailable state before set_resource_dir, got {:?}",
+            module.cached_fps().status
+        );
+        assert!(matches!(module.health(), ModuleHealth::Degraded { .. }));
+
+        // Drain earlier events before calling set_resource_dir.
+        while rx.try_recv().is_ok() {}
+
+        // Now Tauri .setup() supplies resource_dir.
+        module.set_resource_dir(Some(expected_res_dir));
+
+        let recover_deadline = Instant::now() + Duration::from_secs(3);
+        let mut saw_running_health_event = false;
+        while Instant::now() < recover_deadline {
+            while let Ok(evt) = rx.try_recv() {
+                if evt
+                    == (CoreEvent::ModuleHealthChanged {
+                        module: ModuleId::Monitor,
+                        health: ModuleHealth::Running,
+                    })
+                {
+                    saw_running_health_event = true;
+                }
+            }
+            if module.cached_fps().status == FpsState::Running
+                && module.health() == ModuleHealth::Running
+                && saw_running_health_event
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        assert_eq!(module.cached_fps().status, FpsState::Running);
+        assert!(module.cached_fps().presentmon_available);
+        assert_eq!(module.health(), ModuleHealth::Running);
+        assert!(
+            saw_running_health_event,
+            "expected ModuleHealthChanged(Running) after set_resource_dir recovery"
+        );
+
+        module.stop().unwrap();
         assert!(!module.has_active_workers());
     }
 }

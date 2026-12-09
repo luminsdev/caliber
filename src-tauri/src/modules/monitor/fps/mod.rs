@@ -4,7 +4,7 @@
 pub mod presentmon;
 pub mod rtss;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -175,12 +175,77 @@ impl FpsEngine {
 
     pub fn set_resource_dir(&self, dir: Option<PathBuf>) {
         let available = self.launcher.find_executable(dir.as_deref()).is_some();
-        let mut guard = self
-            .state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.resource_dir = dir;
-        guard.snapshot.presentmon_available = available;
+
+        let emission = {
+            let _lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            let (should_restart, on_update, previous_snapshot) = {
+                let mut guard = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let prev_snap = guard.snapshot.clone();
+                guard.resource_dir = dir;
+                guard.snapshot.presentmon_available = available;
+
+                let needs_restart = available
+                    && guard.snapshot.enabled
+                    && !matches!(
+                        guard.snapshot.status,
+                        FpsState::Running
+                            | FpsState::IdlePaused { .. }
+                            | FpsState::PermissionRequired { .. }
+                    );
+                (needs_restart, guard.on_update.clone(), prev_snap)
+            };
+
+            if should_restart && let Some(callback) = on_update {
+                // Join any existing worker first so a late `Unavailable` emission from a
+                // pre-resource-dir probe cannot overwrite the recovered state.
+                self.worker.stop();
+
+                let waiting_snapshot = FpsSnapshot {
+                    enabled: true,
+                    status: FpsState::WaitingForGame,
+                    provider: FpsProviderKind::None,
+                    presentmon_available: true,
+                    sample: None,
+                };
+                {
+                    let mut guard = self
+                        .state
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.snapshot = waiting_snapshot.clone();
+                }
+
+                match self.spawn_worker(Arc::clone(&callback)) {
+                    Ok(()) => Some((callback, waiting_snapshot)),
+                    Err(err) => {
+                        tracing::warn!(
+                            error = %err,
+                            "Failed to restart FPS worker after resource_dir became available"
+                        );
+                        let mut guard = self
+                            .state
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        guard.snapshot = previous_snapshot;
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        };
+
+        // Invoke callback strictly outside all locks.
+        if let Some((callback, snapshot)) = emission {
+            callback(snapshot);
+        }
     }
 
     pub fn start(&self, on_update: UpdateCallback) -> Result<(), AppError> {
@@ -192,15 +257,14 @@ impl FpsEngine {
         // Stop any previously active worker cleanly before replacing state.
         self.worker.stop();
 
-        let resource_dir = {
+        {
             let mut guard = self
                 .state
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let resource_dir = guard.resource_dir.clone();
             let presentmon_available = self
                 .launcher
-                .find_executable(resource_dir.as_deref())
+                .find_executable(guard.resource_dir.as_deref())
                 .is_some();
             guard.snapshot = FpsSnapshot {
                 enabled: true,
@@ -210,10 +274,9 @@ impl FpsEngine {
                 sample: None,
             };
             guard.on_update = Some(Arc::clone(&on_update));
-            resource_dir
-        };
+        }
 
-        if let Err(err) = self.spawn_worker(resource_dir, on_update) {
+        if let Err(err) = self.spawn_worker(on_update) {
             let mut guard = self
                 .state
                 .lock()
@@ -318,7 +381,7 @@ impl FpsEngine {
             guard.snapshot = waiting_snapshot.clone();
         }
 
-        if let Err(err) = self.spawn_worker(resource_dir, on_update) {
+        if let Err(err) = self.spawn_worker(on_update) {
             let mut guard = self
                 .state
                 .lock()
@@ -342,11 +405,7 @@ impl FpsEngine {
         self.worker_active.load(Ordering::SeqCst)
     }
 
-    fn spawn_worker(
-        &self,
-        resource_dir: Option<PathBuf>,
-        on_update: UpdateCallback,
-    ) -> Result<(), AppError> {
+    fn spawn_worker(&self, on_update: UpdateCallback) -> Result<(), AppError> {
         let shm_reader = Arc::clone(&self.shm_reader);
         let etw_controller = Arc::clone(&self.etw_controller);
         let launcher = Arc::clone(&self.launcher);
@@ -368,7 +427,6 @@ impl FpsEngine {
                     etw_controller: &*etw_controller,
                     launcher: &*launcher,
                     tick_provider: &*tick_provider,
-                    resource_dir: resource_dir.as_deref(),
                     timing,
                     state: &state,
                     on_update: &on_update,
@@ -423,7 +481,6 @@ struct CoordinatorContext<'a> {
     etw_controller: &'a dyn EtwSessionController,
     launcher: &'a dyn PresentMonLauncher,
     tick_provider: &'a (dyn Fn() -> u32 + Send + Sync),
-    resource_dir: Option<&'a Path>,
     timing: FpsTimingConfig,
     state: &'a Mutex<FpsEngineState>,
     on_update: &'a UpdateCallback,
@@ -438,8 +495,21 @@ impl CoordinatorContext<'_> {
         read_rtss(self.shm_reader, now_unix_ms(), self.tick_provider)
     }
 
+    fn current_resource_dir(&self) -> Option<PathBuf> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .resource_dir
+            .clone()
+    }
+
+    fn find_presentmon(&self) -> Option<PathBuf> {
+        let resource_dir = self.current_resource_dir();
+        self.launcher.find_executable(resource_dir.as_deref())
+    }
+
     fn presentmon_available(&self) -> bool {
-        self.launcher.find_executable(self.resource_dir).is_some()
+        self.find_presentmon().is_some()
     }
 
     fn run_rtss_while_available(&self) {
@@ -496,7 +566,7 @@ impl CoordinatorContext<'_> {
                 return;
             }
 
-            let Some(exe_path) = self.launcher.find_executable(self.resource_dir) else {
+            let Some(exe_path) = self.find_presentmon() else {
                 self.emit(FpsSnapshot {
                     enabled: true,
                     status: FpsState::Unavailable {
@@ -1130,5 +1200,161 @@ mod tests {
         })
         .expect("Disabled snapshot emitted on stop");
         assert!(!disabled.enabled);
+    }
+
+    struct ResourceDirRequiredLauncher {
+        expected_dir: PathBuf,
+        initial_stdout_lines: Vec<String>,
+        exit_flag: Arc<AtomicBool>,
+        spawn_count: Arc<AtomicUsize>,
+    }
+
+    impl PresentMonLauncher for ResourceDirRequiredLauncher {
+        fn find_executable(&self, resource_dir: Option<&Path>) -> Option<PathBuf> {
+            resource_dir
+                .filter(|dir| *dir == self.expected_dir.as_path())
+                .map(|dir| {
+                    dir.join("vendor")
+                        .join("presentmon")
+                        .join("PresentMon-2.4.1-x64.exe")
+                })
+        }
+
+        fn spawn(&self, _exe_path: &Path) -> Result<Box<dyn ManagedPresentMonChild>, AppError> {
+            self.spawn_count.fetch_add(1, Ordering::SeqCst);
+            let (out_tx, out_rx) = mpsc::channel();
+            let (err_tx, err_rx) = mpsc::channel();
+            for line in &self.initial_stdout_lines {
+                let mut bytes = line.as_bytes().to_vec();
+                bytes.push(b'\n');
+                let _ = out_tx.send(bytes);
+            }
+            self.exit_flag.store(false, Ordering::SeqCst);
+            Ok(Box::new(MockPresentMonChild {
+                stdout: Some(Box::new(ChannelPipeReader {
+                    rx: out_rx,
+                    buf: Vec::new(),
+                    pos: 0,
+                })),
+                stderr: Some(Box::new(ChannelPipeReader {
+                    rx: err_rx,
+                    buf: Vec::new(),
+                    pos: 0,
+                })),
+                stdout_tx: Mutex::new(Some(out_tx)),
+                stderr_tx: Mutex::new(Some(err_tx)),
+                exited: Arc::clone(&self.exit_flag),
+            }))
+        }
+    }
+
+    #[test]
+    fn set_resource_dir_recovers_unavailable_worker_and_updates_running_rtss_worker() {
+        let expected_dir = PathBuf::from(r"C:\Program Files\Caliber\resources");
+        let csv_lines = vec![
+            "Application,ProcessID,MsBetweenPresents".to_string(),
+            "packaged_game.exe,5150,8.0".to_string(),
+            "packaged_game.exe,5150,8.0".to_string(),
+        ];
+
+        // Part A: worker starts with resource_dir == None (packaged startup before .setup()),
+        // transitions to Unavailable, then recovers cleanly once set_resource_dir(Some(...)) runs.
+        let shm_absent = Arc::new(SwitchableRtssReader::new(Err(SharedMemoryError::NotFound)));
+        let etw = Arc::new(RecordingEtwController::new(None));
+        let exit_flag = Arc::new(AtomicBool::new(false));
+        let spawn_count = Arc::new(AtomicUsize::new(0));
+        let launcher = Arc::new(ResourceDirRequiredLauncher {
+            expected_dir: expected_dir.clone(),
+            initial_stdout_lines: csv_lines.clone(),
+            exit_flag,
+            spawn_count: Arc::clone(&spawn_count),
+        });
+
+        let engine = FpsEngine::with_dependencies(
+            shm_absent,
+            etw,
+            launcher,
+            Arc::new(|| 1_000),
+            fast_timing(Duration::from_secs(30)),
+        );
+
+        let (tx, rx) = mpsc::channel();
+        engine
+            .start(Arc::new(move |snap| {
+                let _ = tx.send(snap);
+            }))
+            .expect("start engine");
+
+        let unavailable = wait_for_snapshot(&rx, Duration::from_secs(2), |s| {
+            matches!(s.status, FpsState::Unavailable { .. })
+        })
+        .expect("worker should initially enter Unavailable before resource_dir is set");
+        assert!(!unavailable.presentmon_available);
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 0);
+
+        engine.set_resource_dir(Some(expected_dir.clone()));
+
+        let recovered = wait_for_snapshot(&rx, Duration::from_secs(3), |s| {
+            s.provider == FpsProviderKind::Presentmon && s.status == FpsState::Running
+        })
+        .expect("set_resource_dir must recover worker out of Unavailable into PresentMon Running");
+        assert!(recovered.presentmon_available);
+        assert_eq!(
+            recovered.sample.as_ref().map(|s| s.process_name.as_str()),
+            Some("packaged_game.exe")
+        );
+        assert!(spawn_count.load(Ordering::SeqCst) >= 1);
+        engine.stop();
+
+        // Part B: RTSS is running at boot when set_resource_dir arrives, then RTSS exits later;
+        // the live worker reads the updated resource_dir dynamically and falls back to PresentMon.
+        let tick = 55_000u32;
+        let shm_switch = Arc::new(SwitchableRtssReader::new(Ok(build_valid_rtss_mapping(
+            4040,
+            "rtss_game.exe",
+            tick,
+        ))));
+        let etw_b = Arc::new(RecordingEtwController::new(None));
+        let exit_flag_b = Arc::new(AtomicBool::new(false));
+        let spawn_count_b = Arc::new(AtomicUsize::new(0));
+        let launcher_b = Arc::new(ResourceDirRequiredLauncher {
+            expected_dir: expected_dir.clone(),
+            initial_stdout_lines: csv_lines,
+            exit_flag: exit_flag_b,
+            spawn_count: Arc::clone(&spawn_count_b),
+        });
+
+        let engine_b = FpsEngine::with_dependencies(
+            Arc::clone(&shm_switch) as Arc<dyn SharedMemoryReader>,
+            etw_b,
+            launcher_b,
+            Arc::new(move || tick),
+            fast_timing(Duration::from_secs(30)),
+        );
+
+        let (tx_b, rx_b) = mpsc::channel();
+        engine_b
+            .start(Arc::new(move |snap| {
+                let _ = tx_b.send(snap);
+            }))
+            .expect("start engine_b");
+
+        wait_for_snapshot(&rx_b, Duration::from_secs(2), |s| {
+            s.provider == FpsProviderKind::Rtss && s.status == FpsState::Running
+        })
+        .expect("RTSS should initially run");
+
+        engine_b.set_resource_dir(Some(expected_dir));
+        assert!(engine_b.snapshot().presentmon_available);
+
+        // Now RTSS disappears; live worker should dynamically find PresentMon via updated resource_dir.
+        shm_switch.set(Err(SharedMemoryError::NotFound));
+        let fallback = wait_for_snapshot(&rx_b, Duration::from_secs(3), |s| {
+            s.provider == FpsProviderKind::Presentmon && s.status == FpsState::Running
+        })
+        .expect("live worker must see updated resource_dir when falling back from RTSS");
+        assert!(fallback.presentmon_available);
+        assert_eq!(spawn_count_b.load(Ordering::SeqCst), 1);
+        engine_b.stop();
     }
 }
