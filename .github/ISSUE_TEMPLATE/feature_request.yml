@@ -1,0 +1,24 @@
+name: Feature request
+description: Propose an improvement or capability aligned with Caliber's product scope.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before proposing a new feature, please review [`PRODUCT.md`](https://github.com/luminsdev/caliber/blob/main/PRODUCT.md) — Caliber intentionally avoids kernel drivers, registry cleaners, and cloud accounts.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or workflow gap
+      description: What everyday Windows task is slow, scattered, or missing?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: Describe how this should behave in the UI or Command Palette, including safe/reversible behavior if it mutates system state.
+    validations:
+      required: true

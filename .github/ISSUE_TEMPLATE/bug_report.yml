@@ -1,0 +1,53 @@
+name: Bug report
+description: Report unexpected behavior, crashes, or UI regressions in Caliber.
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: module
+    attributes:
+      label: Affected area
+      options:
+        - Monitor
+        - Power
+        - Processes & Ports
+        - Hygiene
+        - Shell / Command Palette / Mini Mode
+        - Settings / Audit Log
+        - Build / Packaging
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open Caliber...
+        2. Run command or click...
+        3. Observe...
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Windows version, display resolution/scaling, and Caliber commit or version.
+      placeholder: "Windows 11 24H2, 1920x1080 @ 125%, Caliber 0.1.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant error codes or logs
+      description: Paste any structured error code or relevant excerpt from `%APPDATA%\Caliber\logs\` (redact personal usernames/paths).
+      render: text
