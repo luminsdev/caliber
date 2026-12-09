@@ -696,7 +696,11 @@ mod tests {
         // root would appear in scan warnings.
         let scan = runtime
             .hygiene()
-            .scan_caches(Some(Vec::new()), true)
+            .scan_caches(crate::modules::hygiene::types::CacheScanOptions {
+                target_ids: Some(Vec::new()),
+                include_project_artifacts: true,
+                include_space_radar: false,
+            })
             .unwrap();
         assert!(
             scan.warnings.is_empty(),
@@ -731,7 +735,11 @@ mod tests {
         assert!(
             runtime
                 .hygiene()
-                .scan_caches(Some(Vec::new()), false)
+                .scan_caches(crate::modules::hygiene::types::CacheScanOptions {
+                    target_ids: Some(Vec::new()),
+                    include_project_artifacts: false,
+                    include_space_radar: false,
+                })
                 .is_ok(),
             "Hygiene module must remain active after rollback"
         );

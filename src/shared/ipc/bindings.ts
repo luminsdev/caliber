@@ -27,8 +27,11 @@ export const commands = {
 	setProcessPriority: (pid: number, expectedName: string, expectedCreationTime: string | null, priority: ProcessPriority, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("set_process_priority", { pid, expectedName, expectedCreationTime, priority }, options)),
 	revealProcessFolder: (pid: number, options?: InvokeOptions) => typedError<string, AppError>(__TAURI_INVOKE("reveal_process_folder", { pid }, options)),
 	getProcessIcons: (exePaths: string[], options?: InvokeOptions) => typedError<{ [key in string]: string | null }, AppError>(__TAURI_INVOKE("get_process_icons", { exePaths }, options)),
-	scanHygieneCaches: (targetIds: string[] | null, includeProjectArtifacts: boolean, options?: InvokeOptions) => typedError<CacheScanReport, AppError>(__TAURI_INVOKE("scan_hygiene_caches", { targetIds, includeProjectArtifacts }, options)),
+	getHygieneStorageOverview: (options?: InvokeOptions) => typedError<DriveStorageOverview, AppError>(__TAURI_INVOKE("get_hygiene_storage_overview", undefined, options)),
+	scanHygieneCaches: (scanOptions: CacheScanOptions, options?: InvokeOptions) => typedError<CacheScanReport, AppError>(__TAURI_INVOKE("scan_hygiene_caches", { scanOptions }, options)),
 	cleanHygieneCaches: (targetIds: string[], artifactPaths: string[], permanent: boolean, options?: InvokeOptions) => typedError<CleanCachesResult, AppError>(__TAURI_INVOKE("clean_hygiene_caches", { targetIds, artifactPaths, permanent }, options)),
+	revealHygienePath: (path: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("reveal_hygiene_path", { path }, options)),
+	openRecycleBin: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("open_recycle_bin", undefined, options)),
 	updateHygieneConfig: (config: HygieneConfig, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_hygiene_config", { config }, options)),
 	listStartupEntries: (options?: InvokeOptions) => typedError<StartupSnapshot, AppError>(__TAURI_INVOKE("list_startup_entries", undefined, options)),
 	setStartupEntryEnabled: (entryId: string, enabled: boolean, options?: InvokeOptions) => typedError<StartupEntry, AppError>(__TAURI_INVOKE("set_startup_entry_enabled", { entryId, enabled }, options)),
@@ -90,12 +93,33 @@ export type AuditLogUpdatedEvent = {
 
 export type AuditOutcome = "success" | "failed" | "dry_run";
 
-export type CacheCategory = "system" | "developer";
+export type CacheCategory = "system" | "browser" | "ide" | "developer";
+
+export type CacheEntryPreview = {
+	name: string,
+	path: string,
+	bytes: number | null,
+	isDir: boolean,
+	daysSinceModified: number,
+};
+
+export type CacheSafetyTier = "safe" | "review";
+
+export type CacheScanOptions = {
+	targetIds: string[] | null,
+	includeProjectArtifacts: boolean,
+	includeSpaceRadar: boolean,
+};
 
 export type CacheScanReport = {
+	storageOverview: DriveStorageOverview | null,
 	targets: CacheTargetSummary[],
 	projectArtifacts: ProjectArtifactSummary[],
+	spaceRadar: SpaceRadarItem[],
 	totalReclaimableBytes: number | null,
+	totalSafeBytes: number | null,
+	totalReviewBytes: number | null,
+	totalActiveArtifactBytes: number | null,
 	scannedAt: string,
 	warnings: string[],
 };
@@ -104,13 +128,17 @@ export type CacheTargetSummary = {
 	id: string,
 	name: string,
 	description: string,
+	impact: string,
+	tier: CacheSafetyTier,
 	category: CacheCategory,
 	rootPath: string,
 	exists: boolean,
 	fileCount: number,
 	totalBytes: number | null,
-	samplePaths: string[],
+	topEntries: CacheEntryPreview[],
 	reparseSkippedCount: number,
+	minAgeHours: number | null,
+	skippedRecentCount: number,
 };
 
 export type CleanCachesResult = {
@@ -138,6 +166,16 @@ export type ConfigUpdatedEvent = {
 	config: AppConfig,
 };
 
+export type DriveStorageOverview = {
+	driveRoot: string,
+	totalBytes: number | null,
+	freeBytes: number | null,
+	usedBytes: number | null,
+	recycleBinBytes: number | null,
+	recycleBinItems: number,
+	capturedAt: string,
+};
+
 export type ErrorCategory = "user" | "permission" | "unavailable" | "internal";
 
 export type ErrorCode = "invalid_input" | "config_corrupt" | "config_unsupported_version" | "config_io" | "audit_io" | "module_not_found" | "module_disabled" | "module_start_failed" | "module_stop_failed" | "shortcut_invalid" | "shortcut_conflict" | "power_api_failed" | "protected_process" | "process_not_found" | "path_not_allowed" | "cleanup_partial" | "registry_error" | "permission_denied" | "unavailable" | "internal";
@@ -151,6 +189,9 @@ export type HotkeyStatusUpdatedEvent = {
 export type HygieneConfig = {
 	projectScanRoots: string[],
 	staleDays: number,
+	tempMinAgeHours: number,
+	radarThresholdMb: number,
+	radarExtraRoots: string[],
 };
 
 export type KeepAwakeMode = "off" | "indefinite" | "timed";
@@ -266,7 +307,7 @@ export type ProcessesSnapshot = {
 	capturedAt: string,
 };
 
-export type ProjectArtifactKind = "node_modules" | "cargo_target";
+export type ProjectArtifactKind = "node_modules" | "cargo_target" | "python_venv" | "next_build" | "nuxt_build" | "dotnet_build" | "local_pnpm_store";
 
 export type ProjectArtifactSummary = {
 	path: string,
@@ -275,7 +316,10 @@ export type ProjectArtifactSummary = {
 	fileCount: number,
 	totalBytes: number | null,
 	daysSinceModified: number,
+	isStale: boolean,
 };
+
+export type RadarItemKind = "tool_managed" | "app_data" | "dotfile_data" | "backup_folder" | "large_installer" | "virtual_disk" | "custom_root_item";
 
 export type SmartIdleAction = "display_off" | "sleep";
 
@@ -308,6 +352,19 @@ export type SmartIdleStatus = {
 	lastIdleSeconds: number | null,
 	lastCpuPercent: number | null,
 	lastNetKbps: number | null,
+};
+
+export type SpaceRadarItem = {
+	id: string,
+	name: string,
+	path: string,
+	bytes: number | null,
+	fileCount: number,
+	kind: RadarItemKind,
+	reason: string,
+	recommendedCommand: string | null,
+	daysSinceModified: number,
+	truncated: boolean,
 };
 
 export type StartupEntry = {

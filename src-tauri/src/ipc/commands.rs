@@ -8,7 +8,8 @@ use crate::core::error::{AppError, ErrorCode};
 use crate::core::event_bus::HotkeyStatus;
 use crate::core::module::{ModuleId, ModuleStatus};
 use crate::modules::hygiene::types::{
-    CacheScanReport, CleanCachesResult, StartupEntry, StartupSnapshot,
+    CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview, StartupEntry,
+    StartupSnapshot,
 };
 use crate::modules::power::types::{PowerSnapshot, SmartIdleDryRunResult};
 use crate::modules::processes::types::{
@@ -317,16 +318,21 @@ pub async fn get_process_icons(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn get_hygiene_storage_overview(
+    state: State<'_, AppRuntime>,
+) -> Result<DriveStorageOverview, AppError> {
+    let hygiene = state.hygiene();
+    run_blocking("Storage overview", move || hygiene.storage_overview()).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn scan_hygiene_caches(
-    target_ids: Option<Vec<String>>,
-    include_project_artifacts: bool,
+    scan_options: CacheScanOptions,
     state: State<'_, AppRuntime>,
 ) -> Result<CacheScanReport, AppError> {
     let hygiene = state.hygiene();
-    run_blocking("Cache scan", move || {
-        hygiene.scan_caches(target_ids, include_project_artifacts)
-    })
-    .await
+    run_blocking("Cache scan", move || hygiene.scan_caches(scan_options)).await
 }
 
 #[tauri::command]
@@ -342,6 +348,23 @@ pub async fn clean_hygiene_caches(
         hygiene.clean_caches(target_ids, artifact_paths, permanent)
     })
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn reveal_hygiene_path(
+    path: String,
+    state: State<'_, AppRuntime>,
+) -> Result<(), AppError> {
+    let hygiene = state.hygiene();
+    run_blocking("Reveal hygiene path", move || hygiene.reveal_path(&path)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn open_recycle_bin(state: State<'_, AppRuntime>) -> Result<(), AppError> {
+    let hygiene = state.hygiene();
+    run_blocking("Open Recycle Bin", move || hygiene.open_recycle_bin()).await
 }
 
 #[tauri::command]
