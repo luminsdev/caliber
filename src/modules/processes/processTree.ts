@@ -18,7 +18,24 @@ export interface DisplayProcessRow {
 
 const MAX_VISUAL_DEPTH = 8;
 
+/**
+ * Windows Desktop Shell launchers whose direct children with a different image
+ * name are independent user-launched apps (e.g. chrome.exe, Code.exe) rather
+ * than sub-processes belonging to the shell itself. Detaching them prevents
+ * explorer.exe from swallowing every desktop app and inflating its rolled-up
+ * RAM/CPU totals.
+ */
+const SHELL_LAUNCHER_NAMES = new Set(["explorer.exe"]);
+
 const NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
+
+function isDetachedShellChild(proc: ProcessInfo, parent: ProcessInfo): boolean {
+  const parentName = parent.name.trim().toLowerCase();
+  if (!SHELL_LAUNCHER_NAMES.has(parentName)) {
+    return false;
+  }
+  return proc.name.trim().toLowerCase() !== parentName;
+}
 
 function tokenizeQuery(normalizedQuery: string): string[] {
   const trimmed = normalizedQuery.trim().toLowerCase();
@@ -139,11 +156,13 @@ export function buildCollapsibleTreeRows(
   const uniqueProcs = Array.from(byPid.values());
   const effectiveParent = new Map<number, number | null>();
   for (const proc of uniqueProcs) {
+    const parent =
+      proc.parentPid !== null && proc.parentPid !== proc.pid
+        ? byPid.get(proc.parentPid)
+        : undefined;
     const validParent =
-      proc.parentPid !== null &&
-      proc.parentPid !== proc.pid &&
-      byPid.has(proc.parentPid)
-        ? proc.parentPid
+      parent !== undefined && !isDetachedShellChild(proc, parent)
+        ? parent.pid
         : null;
     effectiveParent.set(proc.pid, validParent);
   }

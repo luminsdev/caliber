@@ -328,9 +328,76 @@ describe("processTree", () => {
     expect(formatCpuTenths(482)).toBe("48.2%");
     expect(formatCpuTenths(1500)).toBe("100.0%");
   });
+
+  it("detaches desktop apps launched by explorer.exe into top-level roots while preserving each app's own subtree and same-name Explorer children", () => {
+    const procs = [
+      makeProc(500, "Explorer.EXE", { cpuTenths: 10, memoryKb: 80_000 }),
+      makeProc(501, "explorer.exe", {
+        parentPid: 500,
+        cpuTenths: 5,
+        memoryKb: 20_000,
+      }),
+      makeProc(600, "chrome.exe", {
+        parentPid: 500,
+        cpuTenths: 40,
+        memoryKb: 300_000,
+      }),
+      makeProc(601, "chrome.exe", {
+        parentPid: 600,
+        cpuTenths: 60,
+        memoryKb: 500_000,
+      }),
+      makeProc(700, "Code.exe", {
+        parentPid: 500,
+        cpuTenths: 30,
+        memoryKb: 250_000,
+      }),
+      makeProc(701, "node.exe", {
+        parentPid: 700,
+        cpuTenths: 20,
+        memoryKb: 150_000,
+        commandLine: "vite --port 5173",
+      }),
+    ];
+
+    // Collapsed view: chrome.exe, Code.exe, and Explorer.EXE are all top-level roots
+    // with accurate per-app rollups (Explorer does not absorb Chrome or VS Code).
+    const collapsed = buildCollapsibleTreeRows(
+      procs,
+      "",
+      "memory",
+      "desc",
+      true,
+      new Set(),
+    );
+    expect(collapsed.rows.map((r) => r.proc.pid)).toEqual([600, 700, 500]);
+    expect(collapsed.rows.every((r) => r.depth === 0)).toBe(true);
+    expect(collapsed.rows[0]?.displayMemoryKb).toBe(800_000);
+    expect(collapsed.rows[0]?.descendantCount).toBe(1);
+    expect(collapsed.rows[1]?.displayMemoryKb).toBe(400_000);
+    expect(collapsed.rows[1]?.descendantCount).toBe(1);
+    expect(collapsed.rows[2]?.displayMemoryKb).toBe(100_000);
+    expect(collapsed.rows[2]?.descendantCount).toBe(1);
+
+    // Search for a child of a detached app does not pull Explorer.EXE in as context.
+    const search = buildCollapsibleTreeRows(
+      procs,
+      "5173",
+      "memory",
+      "desc",
+      true,
+      new Set(),
+    );
+    expect(search.rows.map((r) => r.proc.pid)).toEqual([700, 701]);
+    expect(search.rows[0]?.depth).toBe(0);
+    expect(search.rows[0]?.isSearchContext).toBe(true);
+    expect(search.rows[1]?.depth).toBe(1);
+    expect(search.rows[1]?.isSearchContext).toBe(false);
+  });
 });
 
 const PROCESS_NAMES = [
+  "explorer.exe",
   "Code.exe",
   "node.exe",
   "chrome.exe",
