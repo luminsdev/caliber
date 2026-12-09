@@ -23,7 +23,7 @@ These rules govern design, implementation, testing, code review, and release eng
 - **No Panics in Production Paths:** Enable workspace/crate lints denying `clippy::unwrap_used`, `clippy::expect_used`, and `clippy::panic` outside `#[cfg(test)]`.
 - **Isolated `unsafe`:** Every `unsafe` block must reside in `core/platform/` (or an explicit OS adapter module) and include a `// SAFETY:` comment explaining the exact Win32/memory invariants upheld.
 - **Minimal Lock Scopes:** Never hold `Mutex`, `RwLock`, or `RefCell` across file IO, network IO, process spawning, `thread::sleep`, or Tauri event emission. Clone small snapshots or use lock-free/watch channels.
-- **No Blocking the UI Thread:** All Win32 enumeration (processes, TCP/UDP tables, disk scans, registry reads) and sidecar IO run on background worker threads or async blocking pools (`spawn_blocking`).
+- **No Blocking the UI Thread:** All Win32 enumeration (processes, TCP/UDP tables, disk scans, registry reads) and external-tool IO (`PresentMon` stdout streaming) run on background worker threads or async blocking pools (`spawn_blocking`).
 - **Typed Errors Only:** Return `Result<T, AppError>` across internal services and IPC commands. Never return raw ad-hoc `String` errors in new code.
 - **Structured Tracing:** Use `tracing::{info, warn, error, debug}` with structured fields. Never commit `println!`, `eprintln!`, or `dbg!`. Never log secrets or unnecessary PII.
 - **Atomic Persistence:** Never write directly over `config.json`. Always write temp → flush → rename.
@@ -47,10 +47,10 @@ Caliber uses a pragmatic four-layer test pyramid:
 
 | Layer | What Must Be Tested | Required Tools |
 | :--- | :--- | :--- |
-| **1. Pure Unit Tests** | Parsers (HWiNFO, RTSS, PresentMon, `netstat`/IP tables), cleanup path allowlist & symlink guards, config migration, hysteresis/idle state machines, UI formatting & hooks | `cargo test`, `vitest` |
-| **2. Contract Tests** | Rust ↔ TypeScript binding parity, sidecar stdout JSON schema (`fps-data`, `no-game`, `error`), `AppConfig` backward-compatibility fixtures | `cargo test`, `dotnet test`, `vitest` |
-| **3. Failure-Mode Tests** | Access Denied / UAC-protected PIDs, locked files during cleanup, corrupt `config.json` recovery, missing GPU, HWiNFO stopped mid-session, PID exiting before kill, malformed sidecar output | `cargo test` (mocked platform traits), `vitest` |
-| **4. Smoke & Manual Runtime Verification** | Single-instance focus, tray hide/restore, Mini Mode transparency & click-through/drag, Command Palette hotkey, clean shutdown leaving zero orphan sidecars | `pnpm tauri dev` / packaged build |
+| **1. Pure Unit Tests** | Parsers (HWiNFO, RTSS, PresentMon CSV, Prometheus HTTP/text, `netstat`/IP tables), cleanup path allowlist & symlink guards, config migration, hysteresis/idle state machines, UI formatting & hooks | `cargo test`, `vitest` |
+| **2. Contract & Property Tests** | Rust ↔ TypeScript binding parity (`ts_bindings_are_up_to_date`), native Rust FPS engine contracts & property tests (RTSS SHM layout, PresentMon CSV parsing, FPS/1% low window invariants), `AppConfig` backward-compatibility fixtures | `cargo test` (`proptest`), `vitest` (`fast-check`) |
+| **3. Failure-Mode Tests** | Access Denied / UAC-protected PIDs, locked files during cleanup, corrupt `config.json` recovery, missing GPU/NVML, HWiNFO stopped mid-session, PID exiting before kill, malformed PresentMon CSV or stale RTSS SHM | `cargo test` (mocked platform traits), `vitest` |
+| **4. Smoke & Manual Runtime Verification** | Single-instance focus, tray hide/restore, Mini Mode transparency & click-through/drag, Command Palette hotkey, clean shutdown leaving zero orphaned `PresentMon` processes | `pnpm tauri dev` / packaged build |
 
 ### Mandatory Testing Invariants
 - Never weaken assertions, skip failing tests, or delete tests to make a build green.
@@ -61,11 +61,11 @@ Caliber uses a pragmatic four-layer test pyramid:
 
 Once Milestone 0 scaffolding lands, every PR and release branch must pass all gates without warnings:
 
-- **Rust:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`
+- **Rust (including native FPS contract & property tests):** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test` *(includes `ts_bindings_are_up_to_date` IPC drift check)*, `cargo build`
 - **Security & Licenses (Rust):** `cargo audit`, `cargo deny check`
-- **Frontend:** `pnpm typecheck`, `pnpm lint`, `pnpm vitest run`, `pnpm build`
-- **Sidecar (.NET):** `dotnet test`
-- **Safe Bundle Check:** Verify no forbidden kernel drivers (e.g., `WinRing0*.sys`, `PawnIO*`) exist in bundled outputs.
+- **Frontend:** `pnpm typecheck`, `pnpm lint`, `pnpm test`, `pnpm build`
+- **Safe Bundle Check:** `pnpm verify:safe-bundle` — verifies zero forbidden kernel drivers (e.g., `WinRing0*.sys`, `PawnIO*`) exist in `src-tauri/vendor`, `src-tauri/binaries`, or bundled outputs.
+- **Vendored Provenance:** Keep vendored MIT Intel `PresentMon-2.4.1-x64.exe` checksum, upstream URL, and license text synchronized in `THIRD_PARTY_NOTICES.md` and `src-tauri/vendor/presentmon/LICENSE-PresentMon.txt`.
 
 ## 5. Code Review Checklist (6-Point Gate)
 

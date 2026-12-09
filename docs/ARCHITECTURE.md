@@ -23,24 +23,25 @@ flowchart TB
 
     subgraph Backend["Backend (Tauri v2 + Rust)"]
         IPC["ipc/ (Thin Command Handlers)"]
-        Runtime["runtime/ (Windows, Tray, Single-Instance, Job Objects)"]
+        Runtime["runtime/ (Windows, Tray, Single-Instance, Lifecycle)"]
         subgraph Core["core/ (Shared Kernel)"]
             Reg["ModuleRegistry"]
             Bus["EventBus (broadcast)"]
-            Cfg["AppConfig (Atomic + Versioned)"]
+            Cfg["AppConfig (Atomic + Versioned v5)"]
             Audit["AuditLog"]
+            Diag["diagnostics (Self-Footprint)"]
             Err["AppError"]
-            Plat["platform/ (Isolated Win32 unsafe)"]
+            Plat["platform/ (Isolated Win32 unsafe, Job Objects)"]
         end
         subgraph Modules["modules/ (Vertical Slices)"]
-            BM["monitor"]
+            BM["monitor (Collector, Sensors, FPS, Prometheus)"]
             BP["power"]
             BPR["processes"]
             BH["hygiene"]
         end
     end
 
-    Ext["External Read-Only & Sidecars (HWiNFO SHM, RTSS SHM, fps-sidecar, PresentMon)"]
+    Ext["External Read-Only & Contained Tools (HWiNFO SHM, RTSS SHM, NVML, PresentMon)"]
 
     Shell --> FM & FP & FPR & FH
     FM & FP & FPR & FH --> IPCClient
@@ -58,36 +59,44 @@ flowchart TB
 caliber/
 ├── AGENTS.md                         # High-signal agent contract & routing map
 ├── PRODUCT.md                        # Product identity, scope, anti-goals, UX principles
+├── THIRD_PARTY_NOTICES.md            # Vendored third-party license notices & SHA-256 provenance
 ├── docs/
 │   ├── ARCHITECTURE.md               # This document
 │   ├── ENGINEERING_RULES.md          # Design, implementation, testing, review, release rules
 │   └── adr/                          # Architecture Decision Records
 │       ├── README.md
 │       ├── template.md
-│       └── 0001-modular-workbench-architecture.md
+│       ├── 0001-modular-workbench-architecture.md
+│       ├── 0002-three-tier-hygiene-and-space-radar.md
+│       └── 0003-native-rust-monitor-and-fps-containment.md
 ├── src/                              # React 19 + TypeScript frontend
-│   ├── app/                          # Shell, Navigation Rail, Command Palette, Window Router
+│   ├── app/                          # Shell, Navigation Rail, Command Palette, MiniShell, Settings, Window Router
 │   ├── shared/
 │   │   ├── ipc/                      # Generated typed bindings & event subscriptions
 │   │   ├── ui/                       # Design tokens, primitives, state wrappers
 │   │   └── hooks/                    # Shared hooks (window type, shortcuts, theme)
 │   └── modules/                      # Lazy-loaded vertical slices (no cross-module imports)
-│       ├── monitor/
+│       ├── monitor/                  # MonitorView, useMonitorState, sparklines, CoreUsageStrip, FpsStrip
 │       ├── power/
 │       ├── processes/
 │       └── hygiene/
 ├── src-tauri/                        # Rust backend + Tauri v2 host
 │   ├── capabilities/                 # Per-window least-privilege Tauri v2 capabilities
-│   ├── sidecar/                      # .NET fps-sidecar + tests (ported from Pulse)
-│   ├── vendor/                       # Vendored third-party assets & license provenance
+│   ├── vendor/
+│   │   └── presentmon/               # Vendored MIT Intel PresentMon-2.4.1-x64.exe + LICENSE (staged via bundle.resources)
 │   └── src/
 │       ├── main.rs                   # Thin entrypoint only
 │       ├── lib.rs                    # App wiring & builder setup
-│       ├── core/                     # Shared kernel (config, error, event_bus, module, audit, platform)
-│       ├── modules/                  # Isolated vertical slices (monitor, power, processes, hygiene)
+│       ├── core/                     # Shared kernel (atomic_io, audit, config, diagnostics, error, event_bus, module, stoppable_thread)
+│       │   └── platform/             # Isolated Win32 unsafe adapters (hygiene, icons, job_object, monitor, power, processes)
+│       ├── modules/                  # Isolated vertical slices
+│       │   ├── monitor/              # types.rs, collector.rs, sensors.rs, prometheus.rs, fps/{mod.rs, rtss.rs, presentmon.rs}
+│       │   ├── power/
+│       │   ├── processes/
+│       │   └── hygiene/
 │       ├── ipc/                      # Thin Tauri commands + specta export
-│       └── runtime/                  # Tray, windows, global shortcuts, shutdown, Job Objects
-├── scripts/                          # PowerShell build, sidecar packaging, verification helpers
+│       └── runtime/                  # Tray, windows, global shortcuts, visibility sync, shutdown
+├── scripts/                          # PowerShell safe-bundle & build verification helpers
 └── .github/workflows/                # CI quality gates & release packaging
 ```
 
@@ -101,7 +110,7 @@ Every feature module implements a uniform lifecycle interface:
 - `stop(&self) -> Result<(), AppError>`
 - `health(&self) -> ModuleHealth` (`Disabled`, `Running`, `Degraded { reason }`, `Error { code, message }`)
 
-**Invariant:** A disabled module must hold **zero active threads, timers, sidecars, or OS hooks**. Toggling a module in Settings starts or stops it cleanly at runtime without restarting Caliber.
+**Invariant:** A disabled module must hold **zero active threads, timers, child processes, or OS hooks**. Toggling a module in Settings starts or stops it cleanly at runtime without restarting Caliber.
 
 ### 3.2 Internal `EventBus`
 - Single producer per telemetry stream. For example, `monitor` publishes merged `TelemetrySnapshot` samples onto the internal bus.
@@ -124,9 +133,10 @@ Every feature module implements a uniform lifecycle interface:
 - Records every mutating action: `timestamp`, `module`, `action`, `target`, `dry_run`, `outcome`, `undo_hint`, `error_code`.
 - Read-only telemetry polling is **never** written to `AuditLog`.
 
-### 3.6 Isolated `platform/` Adapters
-- All Win32 FFI (`windows` crate), shared-memory reads (HWiNFO64, RTSS), registry access, IP Helper APIs (`GetExtendedTcpTable` / `GetExtendedUdpTable`), `SetThreadExecutionState`, and Job Object calls live strictly inside `core/platform/` (or module-local `adapter.rs` depending on `core/platform/`).
-- Business logic (parsers, filters, dry-run planners, idle state machines) depends only on pure Rust traits so it can be unit-tested deterministically without touching live OS state.
+### 3.6 Isolated `platform/` Adapters & Self-Footprint Diagnostics
+- All Win32 FFI (`windows` crate), PDH performance counters, shared-memory reads (HWiNFO64, RTSS), registry access, IP Helper APIs (`GetExtendedTcpTable` / `GetExtendedUdpTable`), `SetThreadExecutionState`, and Job Object calls live strictly inside `core/platform/` (including `core/platform/job_object.rs` and `core/platform/monitor.rs`).
+- Business logic (parsers, filters, dry-run planners, FPS calculators, idle state machines) depends only on pure Rust traits so it can be unit-tested deterministically without touching live OS state.
+- `core/diagnostics.rs` samples Caliber's own process tree (main Rust host, WebView2 children, and any contained `PresentMon` child) to surface live CPU, working set, and thread-count self-footprint telemetry in Settings.
 
 ## 4. IPC & Contract Boundary
 
@@ -146,8 +156,8 @@ Caliber manages three distinct Tauri windows, each with minimal capabilities in 
 
 ### Process Containment & Shutdown
 - **Single Instance:** `tauri-plugin-single-instance` focuses the existing `main` window if Caliber is launched twice.
-- **Windows Job Objects:** All child processes managed by Caliber (`fps-sidecar`, bundled `presentmon`) are assigned to a Win32 Job Object configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Even an abrupt crash guarantees zero orphan processes.
-- **Graceful Shutdown:** Tray "Quit" or OS shutdown stops modules in reverse dependency order with bounded timeouts, restores `Keep Awake` execution state (`ES_CONTINUOUS`), stops the Prometheus exporter, and terminates sidecars cleanly.
+- **Native Rust FPS Engine & Win32 Job Objects:** Caliber contains **zero `.NET` runtime or `fps-sidecar` binary**. The FPS engine lives natively in `src-tauri/src/modules/monitor/fps/` (`mod.rs`, `rtss.rs`, `presentmon.rs`): it prefers read-only RTSS shared memory and, when PresentMon fallback is active, spawns the vendored MIT Intel `PresentMon-2.4.1-x64.exe` (`src-tauri/vendor/presentmon/`, staged via Tauri `bundle.resources`). Every spawned `PresentMon` process is immediately assigned to a Win32 Job Object (`core/platform/job_object.rs`) configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Even an abrupt host crash guarantees zero orphaned `PresentMon` processes.
+- **Graceful Shutdown:** Tray "Quit" or OS shutdown stops modules in reverse dependency order with bounded timeouts, restores `Keep Awake` execution state (`ES_CONTINUOUS`), stops the localhost Prometheus exporter, and terminates/closes the `PresentMon` Job Object cleanly.
 
 ## 6. Security & Privilege Model
 
@@ -161,13 +171,14 @@ Caliber manages three distinct Tauri windows, each with minimal capabilities in 
 
 ## 7. Selective Porting Strategy from Pulse
 
-Rather than rewriting proven Windows telemetry code from scratch, Milestone 3 ports vetted engines from `hardware-monitoring` (Pulse) into `modules/monitor/`:
+Milestone 3 selectively ported proven Windows telemetry capabilities from `hardware-monitoring` (Pulse) directly into native Rust `src-tauri/src/modules/monitor/` (per [ADR-0003](adr/0003-native-rust-monitor-and-fps-containment.md)), eliminating the `.NET` sidecar runtime entirely:
 
-| Pulse Component | Porting Disposition |
+| Pulse Component | Milestone 3 Disposition in Caliber |
 | :--- | :--- |
-| `hwinfo_sensors.rs` (HWiNFO64 shared memory reader & mapping) | Port into `modules/monitor/hwinfo.rs` with `platform/` adapter & existing unit tests |
-| `fps-sidecar` (.NET RTSS + PresentMon fallback) + `build-fps-sidecar.ps1` | Port intact into `src-tauri/sidecar/`, add Win32 Job Object containment in Rust host |
-| `metrics.rs` + `metrics_http.rs` (Prometheus exporter) | Port into `modules/monitor/exporter.rs`, controlled by `AppConfig` instead of env-only toggle |
-| `diagnostics.rs` (Pulse process-tree self-footprint) | Promote to `core/diagnostics.rs` so it monitors the entire Caliber process tree |
-| Cosmos / Frost CSS tokens & instrument charts (`LedVuMeter`, `Sparkline`, `Mini Mode`) | Port design tokens into `src/shared/ui/` and charts into `src/modules/monitor/` |
-| Ad-hoc `AppState` / `Result<_, String>` commands / single-page `Dashboard` | Replace cleanly with `ModuleRegistry`, `AppError`, `tauri-specta`, and the Modular App Shell |
+| Core CPU/RAM/GPU/Disk/Network telemetry | Native Rust `modules/monitor/{types.rs, collector.rs}` + `core/platform/monitor.rs` (PDH boost clock, NVML GPU metrics, bounded history ring) |
+| `hwinfo_sensors.rs` (HWiNFO64 shared memory reader & mapping) | Native Rust `modules/monitor/sensors.rs` + `core/platform/monitor.rs` read-only HWiNFO64 SHM adapter with filtered ACPI thermal fallback |
+| `fps-sidecar` (.NET RTSS + PresentMon fallback) | Replaced with native Rust `modules/monitor/fps/{mod.rs, rtss.rs, presentmon.rs}` (zero `.NET` / zero `src-tauri/sidecar/`): read-only RTSS SHM + vendored MIT `PresentMon-2.4.1-x64.exe` (`src-tauri/vendor/presentmon/`, staged via `bundle.resources`) contained by `core/platform/job_object.rs` |
+| `metrics.rs` + `metrics_http.rs` (Prometheus exporter) | Native Rust `modules/monitor/prometheus.rs` (`127.0.0.1`-only HTTP exporter using `httparse`, controlled by `AppConfig` v5) |
+| `diagnostics.rs` (Pulse process-tree self-footprint) | Promoted to `core/diagnostics.rs` monitoring the entire Caliber process tree and surfaced in Settings |
+| Telemetry widgets & Mini Mode overlay | Swiss Precision Foundry `src/modules/monitor/` (`MonitorView`, `TelemetrySparkline`, `CoreUsageStrip`, `FpsStrip`, `HardwareFooter`) + live `MiniShell` |
+| Ad-hoc `AppState` / `Result<_, String>` commands / single-page `Dashboard` | Replaced cleanly with `ModuleRegistry`, `AppError`, `tauri-specta`, and the Modular App Shell |

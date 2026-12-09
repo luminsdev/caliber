@@ -2,7 +2,7 @@
 
 Execution contract and routing map for coding agents working in **Caliber**.
 
-> **Repository Stage:** `Milestone 2.5 + Cache Cleaner v2 Complete` (Tauri v2 + React 19 + `pnpm` scaffold, hardened `core/` kernel with `atomic_io`, `AppConfig` v4 recovery/sanitization, ring-buffered `AuditLog`, RAII `StoppableThread`, serialized `ModuleRegistry`, lazy `mini` + non-destructive `Alt+F4` + unified `tauri-specta` IPC, Swiss Precision Foundry UI, native Win32 `processes` collector with pinned-handle mutations + windowed Process Tree & Port Finder, `hygiene` 3-Layer Cache Cleaner v2 — live `C:\`/Recycle Bin telemetry, Tier 1/2 dynamic multi-root catalog with `%TEMP%` age guard, 7-kind manifest-verified Project Artifacts, strictly read-only Space Radar, scoped STA Explorer reveal, STA batched Recycle Bin, & Reversible Startup Manager — hardened `power` module, code-split Command Palette, and 6 `proptest`/`fast-check` property-testing suites). Next: Milestone 3 (`monitor` selective port from `../hardware-monitoring` + Win32 Job Object sidecar containment).
+> **Repository Stage:** `Milestone 3 Complete (v1.0 Core Modules Ready)` (Tauri v2 + React 19 + `pnpm` scaffold; hardened `core/` kernel with `atomic_io`, `AppConfig` v5 recovery/sanitization, ring-buffered `AuditLog`, `core/diagnostics.rs` process-tree self-footprint telemetry, RAII `StoppableThread`, serialized `ModuleRegistry`, isolated `core/platform/{job_object.rs, monitor.rs, ...}` Win32 adapters; lazy `mini` + non-destructive `Alt+F4` + unified `tauri-specta` IPC; Swiss Precision Foundry UI with live `MiniShell`, Settings Monitor/Diagnostics panels, and code-split Command Palette with FPS/Metrics commands; native Rust `monitor` module with PDH boost clock, NVML GPU telemetry, read-only HWiNFO64 SHM + filtered ACPI thermal fallback, zero-`.NET` RTSS SHM + Win32 Job Object vendored MIT `PresentMon-2.4.1-x64.exe` FPS engine, and localhost Prometheus exporter; native Win32 `processes` collector with pinned-handle mutations + windowed Process Tree & Port Finder; `hygiene` 3-Layer Cache Cleaner v2 — live `C:\`/Recycle Bin telemetry, Tier 1/2 dynamic multi-root catalog with `%TEMP%` age guard, 7-kind manifest-verified Project Artifacts, strictly read-only Space Radar, scoped STA Explorer reveal, STA batched Recycle Bin, & Reversible Startup Manager; hardened `power` module; and `proptest`/`fast-check` property-testing suites).
 
 ## Sources of Truth
 
@@ -21,11 +21,11 @@ Read the authoritative document before proposing structural changes:
 | Change Type | Primary Owner | Coupled Updates |
 | :--- | :--- | :--- |
 | Product scope or module addition | `PRODUCT.md` + `docs/adr/` | ADR before structural code; update `docs/ARCHITECTURE.md` |
-| Shared kernel (`config`, `error`, `event_bus`, `module`, `audit`, `platform`) | `src-tauri/src/core/` | Unit + failure-mode tests; config migration fixture if schema changes |
+| Shared kernel (`config`, `error`, `event_bus`, `module`, `audit`, `diagnostics`, `platform`) | `src-tauri/src/core/` | Unit + failure-mode tests; config migration fixture if schema changes |
 | Feature domain logic (Rust) | `src-tauri/src/modules/<id>/` | Thin IPC command in `src-tauri/src/ipc/`; regenerate TS bindings; unit + failure-mode tests |
 | Feature UI (React) | `src/modules/<id>/` | Component/hook tests; verify all 5 UI states (`loading`, `ready`, `empty`, `degraded`, `error`) |
 | Shell, Command Palette, tray, windows | `src/app/` + `src-tauri/src/runtime/` | Verify `src-tauri/capabilities/` least-privilege permissions |
-| Sidecar (`fps-sidecar`) or vendored assets | `src-tauri/sidecar/` + `scripts/` | .NET contract tests + `THIRD_PARTY_NOTICES.md` + safe-bundle check |
+| Vendored assets (`vendor/presentmon`) & packaging scripts | `src-tauri/vendor/presentmon/` + `scripts/` | Native Rust FPS contract/property tests + `THIRD_PARTY_NOTICES.md` + safe-bundle check |
 
 ## Non-Negotiable Invariants
 
