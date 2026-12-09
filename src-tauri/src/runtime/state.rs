@@ -342,9 +342,12 @@ impl AppRuntime {
             "hygiene",
             "settings.update",
             format!(
-                "roots={}, stale_days={}",
+                "roots={}, stale_days={}, temp_age_h={}, radar_mb={}, radar_roots={}",
                 sanitized.project_scan_roots.len(),
-                sanitized.stale_days
+                sanitized.stale_days,
+                sanitized.temp_min_age_hours,
+                sanitized.radar_threshold_mb,
+                sanitized.radar_extra_roots.len(),
             ),
             false,
             AuditOutcome::Success,
@@ -681,6 +684,7 @@ mod tests {
             .persist_hygiene_config(HygieneConfig {
                 project_scan_roots: vec![bad_root],
                 stale_days: 30,
+                ..HygieneConfig::default()
             })
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::ConfigIo);

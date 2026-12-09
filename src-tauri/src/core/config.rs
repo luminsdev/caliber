@@ -12,10 +12,13 @@ use crate::core::atomic_io::atomic_write_json;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::ModuleId;
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 3;
+pub const CONFIG_SCHEMA_VERSION: u32 = 4;
 pub const DEFAULT_PALETTE_SHORTCUT: &str = "Alt+Space";
 pub const DEFAULT_HYGIENE_STALE_DAYS: u32 = 14;
 pub const MAX_PROJECT_SCAN_ROOTS: usize = 20;
+pub const DEFAULT_TEMP_MIN_AGE_HOURS: u32 = 24;
+pub const DEFAULT_RADAR_THRESHOLD_MB: u32 = 250;
+pub const MAX_RADAR_EXTRA_ROOTS: usize = 10;
 
 static CORRUPT_BACKUP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const MAX_BACKUP_CREATE_ATTEMPTS: usize = 64;
@@ -92,6 +95,9 @@ impl Default for PowerConfig {
 pub struct HygieneConfig {
     pub project_scan_roots: Vec<String>,
     pub stale_days: u32,
+    pub temp_min_age_hours: u32,
+    pub radar_threshold_mb: u32,
+    pub radar_extra_roots: Vec<String>,
 }
 
 impl Default for HygieneConfig {
@@ -99,30 +105,46 @@ impl Default for HygieneConfig {
         Self {
             project_scan_roots: Vec::new(),
             stale_days: DEFAULT_HYGIENE_STALE_DAYS,
+            temp_min_age_hours: DEFAULT_TEMP_MIN_AGE_HOURS,
+            radar_threshold_mb: DEFAULT_RADAR_THRESHOLD_MB,
+            radar_extra_roots: Vec::new(),
         }
     }
 }
 
-impl HygieneConfig {
-    pub fn sanitized(&self) -> Self {
-        let mut seen = std::collections::HashSet::new();
-        let mut roots = Vec::new();
-        for raw in &self.project_scan_roots {
-            let trimmed = raw.trim().trim_end_matches(['\\', '/']);
-            if trimmed.is_empty() {
-                continue;
-            }
-            let normalized_key = trimmed.replace('/', "\\").to_ascii_lowercase();
-            if seen.insert(normalized_key) {
-                roots.push(trimmed.to_string());
-                if roots.len() >= MAX_PROJECT_SCAN_ROOTS {
-                    break;
-                }
+fn sanitize_root_list(raw_roots: &[String], max_len: usize) -> Vec<String> {
+    if max_len == 0 {
+        return Vec::new();
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut roots = Vec::new();
+    for raw in raw_roots {
+        let trimmed = raw.trim().trim_end_matches(['\\', '/']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        let normalized_key = trimmed.replace('/', "\\").to_ascii_lowercase();
+        if seen.insert(normalized_key) {
+            roots.push(trimmed.to_string());
+            if roots.len() >= max_len {
+                break;
             }
         }
+    }
+    roots
+}
+
+impl HygieneConfig {
+    pub fn sanitized(&self) -> Self {
         Self {
-            project_scan_roots: roots,
+            project_scan_roots: sanitize_root_list(
+                &self.project_scan_roots,
+                MAX_PROJECT_SCAN_ROOTS,
+            ),
             stale_days: self.stale_days.clamp(1, 365),
+            temp_min_age_hours: self.temp_min_age_hours.min(168),
+            radar_threshold_mb: self.radar_threshold_mb.clamp(50, 10_000),
+            radar_extra_roots: sanitize_root_list(&self.radar_extra_roots, MAX_RADAR_EXTRA_ROOTS),
         }
     }
 }
@@ -416,6 +438,46 @@ fn migrate_value(mut value: Value, from_version: u32) -> Result<Value, AppError>
                 }
                 current = 3;
             }
+            3 => {
+                if let Some(obj) = value.as_object_mut() {
+                    let migrated = if let Some(hygiene_obj) =
+                        obj.get_mut("hygiene").and_then(Value::as_object_mut)
+                    {
+                        if hygiene_obj
+                            .get("tempMinAgeHours")
+                            .is_none_or(Value::is_null)
+                        {
+                            hygiene_obj.insert(
+                                "tempMinAgeHours".to_string(),
+                                Value::from(DEFAULT_TEMP_MIN_AGE_HOURS),
+                            );
+                        }
+                        if hygiene_obj
+                            .get("radarThresholdMb")
+                            .is_none_or(Value::is_null)
+                        {
+                            hygiene_obj.insert(
+                                "radarThresholdMb".to_string(),
+                                Value::from(DEFAULT_RADAR_THRESHOLD_MB),
+                            );
+                        }
+                        if hygiene_obj
+                            .get("radarExtraRoots")
+                            .is_none_or(Value::is_null)
+                        {
+                            hygiene_obj
+                                .insert("radarExtraRoots".to_string(), Value::Array(Vec::new()));
+                        }
+                        true
+                    } else {
+                        false
+                    };
+                    if migrated {
+                        obj.insert("schemaVersion".to_string(), Value::from(4_u32));
+                    }
+                }
+                current = 4;
+            }
             other => {
                 return Err(AppError::user(
                     ErrorCode::ConfigUnsupportedVersion,
@@ -536,9 +598,10 @@ mod tests {
         assert!(!loaded.config.modules.hygiene);
         assert_eq!(loaded.config.power, PowerConfig::default());
 
-        // Persisted file is now schemaVersion 2
+        // Persisted file is now schemaVersion 4
         let reloaded = store.load_or_init().unwrap();
         assert_eq!(reloaded.config, loaded.config);
+        assert_eq!(loaded.config.hygiene, HygieneConfig::default());
     }
 
     #[test]
@@ -608,6 +671,7 @@ mod tests {
                 "D:\\Work/".to_string(),
             ],
             stale_days: 0,
+            ..HygieneConfig::default()
         }
         .sanitized();
 
@@ -620,6 +684,7 @@ mod tests {
         let clamped_max = HygieneConfig {
             project_scan_roots: vec![],
             stale_days: 999,
+            ..HygieneConfig::default()
         }
         .sanitized();
         assert_eq!(clamped_max.stale_days, 365);
@@ -636,6 +701,7 @@ mod tests {
                 "d:/work\\sub/".to_string(),
             ],
             stale_days: 14,
+            ..HygieneConfig::default()
         }
         .sanitized();
 
@@ -643,6 +709,148 @@ mod tests {
             cleaned.project_scan_roots,
             vec!["C:/Dev".to_string(), "D:\\Work/Sub".to_string()]
         );
+    }
+
+    #[test]
+    fn migrates_v3_config_to_v4_preserving_existing_hygiene_fields_and_adding_defaults() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let v3_json = r#"{
+            "schemaVersion": 3,
+            "theme": "dark",
+            "startMinimized": false,
+            "paletteShortcut": "Alt+Space",
+            "modules": {
+                "monitor": true,
+                "power": true,
+                "processes": true,
+                "hygiene": true
+            },
+            "power": {
+                "keepDisplayOn": true,
+                "smartIdle": {
+                    "enabled": false,
+                    "idleMinutes": 15,
+                    "maxCpuPercent": 10,
+                    "maxNetKbps": 50,
+                    "action": "display_off"
+                }
+            },
+            "hygiene": {
+                "projectScanRoots": ["C:\\Dev"],
+                "staleDays": 21
+            }
+        }"#;
+        fs::write(&path, v3_json).unwrap();
+
+        let store = ConfigStore::new(path);
+        let loaded = store.load_or_init().unwrap();
+
+        assert!(loaded.notice.is_none());
+        assert_eq!(loaded.config.schema_version, 4);
+        assert_eq!(
+            loaded.config.hygiene.project_scan_roots,
+            vec!["C:\\Dev".to_string()]
+        );
+        assert_eq!(loaded.config.hygiene.stale_days, 21);
+        assert_eq!(
+            loaded.config.hygiene.temp_min_age_hours,
+            DEFAULT_TEMP_MIN_AGE_HOURS
+        );
+        assert_eq!(loaded.config.hygiene.temp_min_age_hours, 24);
+        assert_eq!(
+            loaded.config.hygiene.radar_threshold_mb,
+            DEFAULT_RADAR_THRESHOLD_MB
+        );
+        assert_eq!(loaded.config.hygiene.radar_threshold_mb, 250);
+        assert!(loaded.config.hygiene.radar_extra_roots.is_empty());
+
+        let reloaded = store.load_or_init().unwrap();
+        assert!(reloaded.notice.is_none());
+        assert_eq!(reloaded.config, loaded.config);
+    }
+
+    #[test]
+    fn hygiene_config_sanitized_clamps_v4_fields_and_deduplicates_radar_extra_roots() {
+        let mut extra_roots = vec!["C:\\tmp".to_string(), " c:/tmp/ ".to_string()];
+        for i in 1..=13 {
+            extra_roots.push(format!("D:\\Radar{i:02}"));
+        }
+        assert_eq!(extra_roots.len(), 15);
+
+        let cleaned = HygieneConfig {
+            project_scan_roots: Vec::new(),
+            stale_days: 0,
+            temp_min_age_hours: 999,
+            radar_threshold_mb: 10,
+            radar_extra_roots: extra_roots,
+        }
+        .sanitized();
+
+        assert_eq!(cleaned.stale_days, 1);
+        assert_eq!(cleaned.temp_min_age_hours, 168);
+        assert_eq!(cleaned.radar_threshold_mb, 50);
+        assert_eq!(cleaned.radar_extra_roots.len(), MAX_RADAR_EXTRA_ROOTS);
+        assert_eq!(cleaned.radar_extra_roots[0], "C:\\tmp");
+
+        let upper_and_zero = HygieneConfig {
+            project_scan_roots: Vec::new(),
+            stale_days: 14,
+            temp_min_age_hours: 0,
+            radar_threshold_mb: 50_000,
+            radar_extra_roots: vec!["   ".to_string(), "///".to_string()],
+        }
+        .sanitized();
+
+        assert_eq!(upper_and_zero.temp_min_age_hours, 0);
+        assert_eq!(upper_and_zero.radar_threshold_mb, 10_000);
+        assert!(upper_and_zero.radar_extra_roots.is_empty());
+    }
+
+    #[test]
+    fn v3_config_with_null_or_non_object_hygiene_recovers_as_corrupt() {
+        for raw_hygiene in ["null", r#""not-an-object""#, "42", "[]"] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("config.json");
+            let v3_corrupt = format!(
+                r#"{{
+                    "schemaVersion": 3,
+                    "theme": "dark",
+                    "startMinimized": false,
+                    "paletteShortcut": "Alt+Space",
+                    "modules": {{
+                        "monitor": true,
+                        "power": true,
+                        "processes": true,
+                        "hygiene": true
+                    }},
+                    "power": {{
+                        "keepDisplayOn": true,
+                        "smartIdle": {{
+                            "enabled": false,
+                            "idleMinutes": 15,
+                            "maxCpuPercent": 10,
+                            "maxNetKbps": 50,
+                            "action": "display_off"
+                        }}
+                    }},
+                    "hygiene": {raw_hygiene}
+                }}"#
+            );
+            fs::write(&path, &v3_corrupt).unwrap();
+
+            let store = ConfigStore::new(path);
+            let loaded = store.load_or_init().unwrap();
+
+            assert_eq!(loaded.config, AppConfig::default());
+            let notice = loaded
+                .notice
+                .expect("corrupt v3 hygiene must trigger ConfigCorrupt recovery");
+            assert_eq!(notice.code, ErrorCode::ConfigCorrupt);
+            let backup = PathBuf::from(notice.backup_path.expect("expected backup path"));
+            assert!(backup.exists());
+            assert_eq!(fs::read_to_string(&backup).unwrap(), v3_corrupt);
+        }
     }
 
     #[test]
@@ -819,10 +1027,11 @@ mod tests {
                 2 => Just(json!(0)),
                 2 => Just(json!(1)),
                 2 => Just(json!(2)),
-                3 => Just(json!(3)),
-                2 => (4_u32..=100).prop_map(|v| json!(v)),
+                2 => Just(json!(3)),
+                3 => Just(json!(4)),
+                2 => (5_u32..=100).prop_map(|v| json!(v)),
                 1 => Just(Value::Null),
-                1 => Just(json!("3")),
+                1 => Just(json!("4")),
                 1 => Just(json!(-1)),
             ]
         }
@@ -883,8 +1092,32 @@ mod tests {
                 1 => Just(Some(Value::Null)),
                 1 => Just(None),
             ];
+            let temp_age_strat = prop_oneof![
+                Just(json!(0_u32)),
+                Just(json!(24_u32)),
+                Just(json!(168_u32)),
+                Just(json!(169_u32)),
+                Just(json!(u32::MAX)),
+                (0_u32..=500).prop_map(|v| json!(v)),
+                Just(Value::Null),
+            ];
+            let radar_threshold_strat = prop_oneof![
+                Just(json!(0_u32)),
+                Just(json!(49_u32)),
+                Just(json!(50_u32)),
+                Just(json!(250_u32)),
+                Just(json!(10_000_u32)),
+                Just(json!(10_001_u32)),
+                Just(json!(u32::MAX)),
+                (0_u32..=20_000).prop_map(|v| json!(v)),
+                Just(Value::Null),
+            ];
+            let radar_roots_strat = prop_oneof![
+                4 => prop::collection::vec(scan_root_entry_strategy(), 0..=20).prop_map(|v| json!(v)),
+                1 => Just(Value::Null),
+            ];
             let hygiene_strat = prop_oneof![
-                4 => (
+                3 => (
                     prop::collection::vec(scan_root_entry_strategy(), 0..=35),
                     prop_oneof![Just(0_u32), Just(1), Just(365), Just(366), Just(u32::MAX), 0_u32..=1000],
                 )
@@ -892,6 +1125,22 @@ mod tests {
                         Some(json!({
                             "projectScanRoots": roots,
                             "staleDays": stale_days,
+                        }))
+                    }),
+                4 => (
+                    prop::collection::vec(scan_root_entry_strategy(), 0..=35),
+                    prop_oneof![Just(0_u32), Just(1), Just(365), Just(366), Just(u32::MAX), 0_u32..=1000],
+                    temp_age_strat,
+                    radar_threshold_strat,
+                    radar_roots_strat,
+                )
+                    .prop_map(|(roots, stale_days, temp_age, radar_mb, radar_roots)| {
+                        Some(json!({
+                            "projectScanRoots": roots,
+                            "staleDays": stale_days,
+                            "tempMinAgeHours": temp_age,
+                            "radarThresholdMb": radar_mb,
+                            "radarExtraRoots": radar_roots,
                         }))
                     }),
                 1 => Just(Some(Value::Null)),
@@ -998,18 +1247,37 @@ mod tests {
                     .is_some_and(|a| matches!(a, "display_off" | "sleep"))
         }
 
-        fn is_valid_hygiene_json(val: &Value) -> bool {
+        fn is_valid_u32_json(val: &Value) -> bool {
+            val.as_u64().is_some_and(|n| u32::try_from(n).is_ok())
+        }
+
+        fn is_valid_string_array_json(val: &Value) -> bool {
+            val.as_array()
+                .is_some_and(|arr| arr.iter().all(Value::is_string))
+        }
+
+        fn is_valid_hygiene_json(val: &Value, ver: u32) -> bool {
             let Some(obj) = val.as_object() else {
                 return false;
             };
-            let Some(roots) = obj.get("projectScanRoots").and_then(Value::as_array) else {
+            let base_valid = obj
+                .get("projectScanRoots")
+                .is_some_and(is_valid_string_array_json)
+                && obj.get("staleDays").is_some_and(is_valid_u32_json);
+            if !base_valid {
                 return false;
+            }
+            let check_u32_field = |key: &str| match obj.get(key) {
+                None | Some(Value::Null) => ver <= 3,
+                Some(v) => is_valid_u32_json(v),
             };
-            roots.iter().all(Value::is_string)
-                && obj
-                    .get("staleDays")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|n| u32::try_from(n).is_ok())
+            let check_roots_field = |key: &str| match obj.get(key) {
+                None | Some(Value::Null) => ver <= 3,
+                Some(v) => is_valid_string_array_json(v),
+            };
+            check_u32_field("tempMinAgeHours")
+                && check_u32_field("radarThresholdMb")
+                && check_roots_field("radarExtraRoots")
         }
 
         fn expected_valid_config_fields(value: &Value, ver: u32) -> Option<ExpectedValidFields> {
@@ -1045,7 +1313,7 @@ mod tests {
 
             let expect_default_hygiene = match obj.get("hygiene") {
                 None | Some(Value::Null) if ver <= 2 => true,
-                Some(h) if is_valid_hygiene_json(h) => false,
+                Some(h) if is_valid_hygiene_json(h, ver) => false,
                 _ => return None,
             };
 
@@ -1059,24 +1327,40 @@ mod tests {
             })
         }
 
+        fn assert_roots_sanitized(
+            roots: &[String],
+            max_len: usize,
+            label: &str,
+        ) -> Result<(), TestCaseError> {
+            prop_assert!(roots.len() <= max_len);
+            let mut seen = HashSet::new();
+            for root in roots {
+                prop_assert!(!root.is_empty());
+                prop_assert_eq!(root.trim().trim_end_matches(['\\', '/']), root.as_str());
+                let key = root.replace('/', "\\").to_ascii_lowercase();
+                prop_assert!(seen.insert(key), "duplicate {label} survived sanitization");
+            }
+            Ok(())
+        }
+
         fn assert_config_sanitized(config: &AppConfig) -> Result<(), TestCaseError> {
             prop_assert_eq!(config.schema_version, CONFIG_SCHEMA_VERSION);
             prop_assert!((1..=240).contains(&config.power.smart_idle.idle_minutes));
             prop_assert!((1..=90).contains(&config.power.smart_idle.max_cpu_percent));
             prop_assert!(config.power.smart_idle.max_net_kbps <= 100_000);
             prop_assert!((1..=365).contains(&config.hygiene.stale_days));
-            prop_assert!(config.hygiene.project_scan_roots.len() <= MAX_PROJECT_SCAN_ROOTS);
-
-            let mut seen = HashSet::new();
-            for root in &config.hygiene.project_scan_roots {
-                prop_assert!(!root.is_empty());
-                prop_assert_eq!(root.trim().trim_end_matches(['\\', '/']), root.as_str());
-                let key = root.replace('/', "\\").to_ascii_lowercase();
-                prop_assert!(
-                    seen.insert(key),
-                    "duplicate project scan root survived sanitization"
-                );
-            }
+            prop_assert!(config.hygiene.temp_min_age_hours <= 168);
+            prop_assert!((50..=10_000).contains(&config.hygiene.radar_threshold_mb));
+            assert_roots_sanitized(
+                &config.hygiene.project_scan_roots,
+                MAX_PROJECT_SCAN_ROOTS,
+                "project scan root",
+            )?;
+            assert_roots_sanitized(
+                &config.hygiene.radar_extra_roots,
+                MAX_RADAR_EXTRA_ROOTS,
+                "radar extra root",
+            )?;
             Ok(())
         }
 
@@ -1133,7 +1417,7 @@ mod tests {
                     prop_assert_eq!(fs::read(&path).unwrap(), raw_bytes);
                 } else {
                     let ver = parsed_version
-                        .expect("non-corrupt, non-future branch must have schemaVersion in 1..=3");
+                        .expect("non-corrupt, non-future branch must have schemaVersion in 1..=4");
                     let loaded = result.expect("supported schemaVersion must either load or recover as corrupt");
                     let json_val = parsed_json
                         .as_ref()

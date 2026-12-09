@@ -926,6 +926,7 @@ mod tests {
                 p_root_2.to_string_lossy().into_owned(),
             ],
             stale_days: 0,
+            ..HygieneConfig::default()
         };
 
         let report = scan_caches(&platform, &cfg, None, true);

@@ -492,6 +492,7 @@ mod tests {
         let cfg = HygieneConfig {
             project_scan_roots: vec![project_root.to_string_lossy().into_owned()],
             stale_days: 1,
+            ..HygieneConfig::default()
         };
         let (module, _audit) = start_hygiene(platform, cfg, &data_dir);
 
