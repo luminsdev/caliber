@@ -121,17 +121,23 @@ export function MonitorView({
     };
   }, []);
 
+  const { announceStatus } = monitor;
+
   const handleCopyUrl = useCallback(
     (url: string) => {
-      const writePromise =
-        typeof navigator !== "undefined" && navigator.clipboard?.writeText
-          ? navigator.clipboard.writeText(url)
-          : Promise.resolve();
+      if (
+        typeof navigator === "undefined" ||
+        typeof navigator.clipboard?.writeText !== "function"
+      ) {
+        announceStatus("Unable to copy metrics URL");
+        return;
+      }
 
-      void writePromise
+      void navigator.clipboard
+        .writeText(url)
         .then(() => {
           setCopiedUrl(true);
-          monitor.announceStatus("Metrics URL copied");
+          announceStatus("Metrics URL copied");
           if (copyTimerRef.current !== null) {
             window.clearTimeout(copyTimerRef.current);
           }
@@ -140,10 +146,10 @@ export function MonitorView({
           }, 2000);
         })
         .catch(() => {
-          monitor.announceStatus("Unable to copy metrics URL");
+          announceStatus("Unable to copy metrics URL");
         });
     },
-    [monitor],
+    [announceStatus],
   );
 
   const resolvedUi = resolveModuleUiState(status, {
@@ -324,7 +330,7 @@ export function MonitorView({
                               type="button"
                               popoverTarget={acpiPopoverId}
                               aria-label="About approximate ACPI temperature"
-                              className="caliber-toggletip-anchor caliber-pressable inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                              className="caliber-toggletip-anchor caliber-pressable inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                             >
                               <Info aria-hidden="true" className="h-3.5 w-3.5" />
                             </button>

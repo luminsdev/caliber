@@ -606,7 +606,12 @@ export function SettingsView({
                   value={Math.min(hostBytes, budgetBytes)}
                 />
 
-                <dl className="grid grid-cols-2 gap-3 pt-1 sm:grid-cols-4">
+                <dl
+                  className={cn(
+                    "grid grid-cols-2 gap-3 pt-1",
+                    showPresentMonSummary ? "sm:grid-cols-4" : "sm:grid-cols-3",
+                  )}
+                >
                   <div className="space-y-0.5">
                     <dt className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
                       Host

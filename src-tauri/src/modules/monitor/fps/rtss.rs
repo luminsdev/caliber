@@ -260,15 +260,23 @@ pub fn read_rtss(
             let current_tick = sample_tick();
             parse_rtss_memory(&bytes, timestamp_ms, current_tick)
         }
-        Err(SharedMemoryError::NotFound | SharedMemoryError::InvalidLayout(_)) => {
+        Err(SharedMemoryError::NotFound) => RtssReadResult::Unavailable,
+        Err(SharedMemoryError::InvalidLayout(detail)) => {
+            tracing::warn!(error = %detail, "RTSS shared memory layout is invalid or unsupported");
             RtssReadResult::Unavailable
         }
-        Err(SharedMemoryError::AccessDenied) => RtssReadResult::Error(
-            "RTSS shared memory is available, but Caliber was denied read access.".to_string(),
-        ),
-        Err(SharedMemoryError::OsError(detail)) => RtssReadResult::Error(format!(
-            "RTSS shared memory could not be mapped for reading ({detail}). Restart RTSS and try again."
-        )),
+        Err(SharedMemoryError::AccessDenied) => {
+            tracing::warn!("Permission denied while reading RTSS shared memory");
+            RtssReadResult::Error(
+                "Permission denied while reading RTSS frame-rate data.".to_string(),
+            )
+        }
+        Err(SharedMemoryError::OsError(detail)) => {
+            tracing::warn!(error = %detail, "Failed to read RTSS shared memory");
+            RtssReadResult::Error(
+                "Unable to read RTSS frame-rate data. Restart RTSS and try again.".to_string(),
+            )
+        }
     }
 }
 
@@ -852,6 +860,62 @@ mod tests {
         };
         assert_eq!(sample.process_name, "toctou.exe");
         assert_eq!(sample.fps, 120.0);
+    }
+
+    #[test]
+    fn read_rtss_scrubs_win32_jargon_from_error_messages() {
+        struct ErrorReader(SharedMemoryError);
+        impl SharedMemoryReader for ErrorReader {
+            fn read_bounded(
+                &self,
+                _name: &str,
+                _header_len: usize,
+                _compute_len: &dyn Fn(&[u8]) -> Result<usize, SharedMemoryError>,
+            ) -> Result<Vec<u8>, SharedMemoryError> {
+                Err(self.0.clone())
+            }
+        }
+
+        let os_res = read_rtss(
+            &ErrorReader(SharedMemoryError::OsError(
+                "OpenFileMappingW / MapViewOfFile failed (HRESULT 0x80070005)".to_string(),
+            )),
+            1_000.0,
+            || 2_000,
+        );
+        match os_res {
+            RtssReadResult::Error(message) => {
+                assert_eq!(
+                    message,
+                    "Unable to read RTSS frame-rate data. Restart RTSS and try again."
+                );
+                for forbidden in ["OpenFileMappingW", "MapViewOfFile", "HRESULT", "SHM"] {
+                    assert!(!message.contains(forbidden));
+                }
+            }
+            other => panic!("expected RtssReadResult::Error, got {other:?}"),
+        }
+
+        let access_res = read_rtss(
+            &ErrorReader(SharedMemoryError::AccessDenied),
+            1_000.0,
+            || 2_000,
+        );
+        assert_eq!(
+            access_res,
+            RtssReadResult::Error(
+                "Permission denied while reading RTSS frame-rate data.".to_string()
+            )
+        );
+
+        let layout_res = read_rtss(
+            &ErrorReader(SharedMemoryError::InvalidLayout(
+                "bad MapViewOfFile length".to_string(),
+            )),
+            1_000.0,
+            || 2_000,
+        );
+        assert_eq!(layout_res, RtssReadResult::Unavailable);
     }
 
     proptest! {

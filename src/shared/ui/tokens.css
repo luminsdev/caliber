@@ -507,6 +507,21 @@ dialog.caliber-dialog[open]::backdrop {
     box-shadow: none;
     border-color: ButtonBorder;
   }
+
+  .caliber-meter {
+    border: 1px solid CanvasText;
+    background-color: Canvas;
+  }
+
+  .caliber-meter::-webkit-meter-bar {
+    background: Canvas;
+  }
+
+  .caliber-meter::-webkit-meter-optimum-value,
+  .caliber-meter::-webkit-meter-suboptimum-value,
+  .caliber-meter::-webkit-meter-even-less-good-value {
+    background: Highlight;
+  }
 }
 
 /* Reduced Motion Respect */

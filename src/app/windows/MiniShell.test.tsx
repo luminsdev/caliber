@@ -383,4 +383,69 @@ describe("MiniShell", () => {
     expect(screen.getByText("77%")).toBeInTheDocument();
     expect(screen.getByTestId("mini-slot-fps")).toHaveTextContent("Off");
   });
+
+  it("does_not_mask_initial_degraded_health_when_config_event_races_bootstrap", async () => {
+    const meta = document.createElement("meta");
+    meta.name = "color-scheme";
+    meta.content = "dark";
+    document.head.appendChild(meta);
+
+    try {
+      type BootRes = { status: "ok"; data: AppBootstrap };
+      let resolveBoot!: (res: BootRes) => void;
+      mockCommands.getAppBootstrap.mockImplementationOnce(
+        () =>
+          new Promise<BootRes>((resolve) => {
+            resolveBoot = resolve;
+          }),
+      );
+
+      render(<MiniShell />);
+
+      await waitFor(() => {
+        expect(emitConfig).toBeDefined();
+      });
+
+      // An unrelated configUpdatedEvent (e.g., theme change) arrives BEFORE getAppBootstrap() resolves.
+      act(() => {
+        emitConfig?.({
+          payload: {
+            config: {
+              ...makeBootstrap(true).config,
+              theme: "light",
+            },
+          },
+        });
+      });
+
+      // Bootstrap resolves with Monitor in initial "degraded" health.
+      const degradedBootstrap: AppBootstrap = {
+        ...makeBootstrap(true),
+        modules: [
+          {
+            id: "monitor",
+            name: "Monitor",
+            enabled: true,
+            health: {
+              state: "degraded",
+              reason: "Optional hardware sensors unavailable",
+            },
+          },
+        ],
+      };
+
+      await act(async () => {
+        resolveBoot({ status: "ok", data: degradedBootstrap });
+        await Promise.resolve();
+      });
+
+      // Initial degraded health from bootstrap must NOT be masked as "Running".
+      await waitFor(() => {
+        expect(screen.getByText("Monitor status: Degraded")).toBeInTheDocument();
+      });
+      expect(meta).toHaveAttribute("content", "light");
+    } finally {
+      meta.remove();
+    }
+  });
 });

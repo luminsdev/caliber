@@ -100,6 +100,7 @@ export function MiniShell() {
   const latestLiveFpsRef = useRef<FpsSnapshot | null>(null);
   const liveThemeArrivedRef = useRef(false);
   const liveLifecycleArrivedRef = useRef(false);
+  const liveHealthArrivedRef = useRef(false);
 
   useThemeSync(theme);
 
@@ -167,6 +168,7 @@ export function MiniShell() {
   useTauriEvent(events.moduleHealthEvent, (payload) => {
     if (payload.module !== "monitor") return;
     liveLifecycleArrivedRef.current = true;
+    liveHealthArrivedRef.current = true;
     setMonitorHealth(payload.health);
 
     if (payload.health.state === "disabled") {
@@ -190,6 +192,7 @@ export function MiniShell() {
     setTheme(payload.config.theme);
 
     if (!payload.config.modules.monitor) {
+      liveHealthArrivedRef.current = true;
       monitorEnabledRef.current = false;
       setMonitorEnabled(false);
       setMonitorHealth({ state: "disabled" });
@@ -224,11 +227,19 @@ export function MiniShell() {
       if (!liveThemeArrivedRef.current) {
         setTheme(boot.data.config.theme);
       }
+
+      const monitorMod = boot.data.modules.find((m) => m.id === "monitor");
       if (liveLifecycleArrivedRef.current) {
+        if (
+          !liveHealthArrivedRef.current &&
+          monitorMod &&
+          monitorMod.health.state !== "disabled"
+        ) {
+          setMonitorHealth(monitorMod.health);
+        }
         return;
       }
 
-      const monitorMod = boot.data.modules.find((m) => m.id === "monitor");
       const enabled = monitorMod
         ? monitorMod.enabled && monitorMod.health.state !== "disabled"
         : boot.data.config.modules.monitor;

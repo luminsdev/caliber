@@ -976,12 +976,15 @@ impl SensorChain {
                         },
                     )
                 }
-                Err(err) => (
-                    None,
-                    SensorStatus::Error {
-                        message: err.to_string(),
-                    },
-                ),
+                Err(err) => {
+                    tracing::warn!(error = %err, "Failed to parse HWiNFO64 sensor data");
+                    (
+                        None,
+                        SensorStatus::Error {
+                            message: map_hwinfo_parse_error_message(&err).to_string(),
+                        },
+                    )
+                }
             },
             Err(SharedMemoryError::NotFound) => {
                 if acpi_fallback_enabled && let Some(celsius) = self.poll_acpi(cpu_usage_percent) {
@@ -1006,12 +1009,15 @@ impl SensorChain {
                     },
                 )
             }
-            Err(err) => (
-                None,
-                SensorStatus::Error {
-                    message: err.to_string(),
-                },
-            ),
+            Err(err) => {
+                tracing::warn!(error = %err, "Failed to read HWiNFO64 sensor data");
+                (
+                    None,
+                    SensorStatus::Error {
+                        message: map_hwinfo_error_message(&err).to_string(),
+                    },
+                )
+            }
         }
     }
 
@@ -1034,6 +1040,34 @@ impl SensorChain {
         let reader = self.acpi_reader.as_mut()?;
         let readings = reader.read_zones();
         self.acpi_filter.evaluate(&readings, cpu_usage_percent)
+    }
+}
+
+fn map_hwinfo_parse_error_message(err: &HwinfoParseError) -> &'static str {
+    match err {
+        HwinfoParseError::NoSupportedSensors => {
+            "HWiNFO64 did not report any supported CPU or GPU sensor readings."
+        }
+        HwinfoParseError::TruncatedHeader { .. }
+        | HwinfoParseError::InvalidSignature { .. }
+        | HwinfoParseError::ElementSizeTooSmall { .. }
+        | HwinfoParseError::CountOutOfBounds { .. }
+        | HwinfoParseError::SectionOverflow { .. }
+        | HwinfoParseError::ExceedsMaxSize { .. }
+        | HwinfoParseError::TruncatedBuffer { .. } => {
+            "HWiNFO64 sensor data is unreadable or uses an unsupported layout."
+        }
+    }
+}
+
+fn map_hwinfo_error_message(err: &SharedMemoryError) -> &'static str {
+    match err {
+        SharedMemoryError::AccessDenied => "Permission denied while reading HWiNFO64 sensor data.",
+        SharedMemoryError::InvalidLayout(_) => {
+            "HWiNFO64 sensor data is unreadable or uses an unsupported layout."
+        }
+        SharedMemoryError::OsError(_) => "Unable to read HWiNFO64 sensor data.",
+        SharedMemoryError::NotFound => "HWiNFO64 sensor data is currently unavailable.",
     }
 }
 
@@ -1680,11 +1714,59 @@ mod tests {
         let mut chain = SensorChain::with_readers(Box::new(reader), Some(Box::new(acpi)));
         let (bundle, status) = chain.poll(true, true, 20.0);
         assert!(bundle.is_none());
-        assert!(matches!(status, SensorStatus::Error { .. }));
+        assert_eq!(
+            status,
+            SensorStatus::Error {
+                message: "Permission denied while reading HWiNFO64 sensor data.".to_string(),
+            }
+        );
         assert_eq!(
             queried.lock().unwrap().as_slice(),
             &[HWINFO_GLOBAL_MAP_NAME.to_string()]
         );
+
+        // 4b. HWiNFO OsError / InvalidLayout scrub Win32 jargon from user-facing messages
+        for (raw_err, expected_msg) in [
+            (
+                SharedMemoryError::OsError(
+                    "OpenFileMappingW / MapViewOfFile failed (HRESULT 0x80070005)".to_string(),
+                ),
+                "Unable to read HWiNFO64 sensor data.",
+            ),
+            (
+                SharedMemoryError::InvalidLayout(
+                    "SHM header signature mismatch via PDH/ETW Job Object".to_string(),
+                ),
+                "HWiNFO64 sensor data is unreadable or uses an unsupported layout.",
+            ),
+        ] {
+            let mut responses = HashMap::new();
+            responses.insert(HWINFO_GLOBAL_MAP_NAME.to_string(), Err(raw_err));
+            let (reader, _) = MockSharedMemoryReader::new(responses);
+            let mut chain = SensorChain::with_readers(Box::new(reader), None);
+            let (bundle, status) = chain.poll(true, true, 20.0);
+            assert!(bundle.is_none());
+            match status {
+                SensorStatus::Error { message } => {
+                    assert_eq!(message, expected_msg);
+                    for forbidden in [
+                        "OpenFileMappingW",
+                        "MapViewOfFile",
+                        "HRESULT",
+                        "SHM",
+                        "PDH",
+                        "ETW",
+                        "Job Object",
+                    ] {
+                        assert!(
+                            !message.contains(forbidden),
+                            "user-facing sensor error leaked jargon '{forbidden}': {message}"
+                        );
+                    }
+                }
+                other => panic!("expected SensorStatus::Error, got {other:?}"),
+            }
+        }
 
         // 5. HWiNFO GPU-only + ACPI fallback fills missing CPU temperature
         let gpu_only = build_hwinfo_buffer(

@@ -555,7 +555,7 @@ pub fn classify_stderr_line(line: &str) -> Option<FpsState> {
         || lower.contains("error_already_exists")
     {
         return Some(FpsState::Error {
-            message: "Another PresentMon ETW trace session is already running.".to_string(),
+            message: "Another PresentMon frame-capture session is already running.".to_string(),
         });
     }
 
@@ -1168,10 +1168,16 @@ mod tests {
         );
 
         let conflict = classify_stderr_line("error: trace session 'CaliberFPS' is already running");
-        assert!(
-            matches!(conflict, Some(FpsState::Error { .. })),
-            "expected Error for session conflict, got {conflict:?}"
-        );
+        match conflict {
+            Some(FpsState::Error { message }) => {
+                assert_eq!(
+                    message,
+                    "Another PresentMon frame-capture session is already running."
+                );
+                assert!(!message.contains("ETW"));
+            }
+            other => panic!("expected Error for session conflict, got {other:?}"),
+        }
 
         assert_eq!(
             classify_stderr_line("Started tracing session CaliberFPS"),
@@ -1401,9 +1407,12 @@ mod tests {
                     Duration::ZERO,
                     b"C:\\Spiele\\\xFF\xFE\\intro.exe,100,16.0\n".to_vec(),
                 ),
-                (Duration::ZERO, b"game.exe,4242,10.0\n".to_vec()),
+                (
+                    Duration::ZERO,
+                    b"game.exe,4242,10.0\ngame.exe,4242,10.0\n".to_vec(),
+                ),
                 (Duration::from_millis(45), b"game.exe,4242,10.0\n".to_vec()),
-                (Duration::from_millis(30), Vec::new()),
+                (Duration::from_millis(45), Vec::new()),
             ],
             index: 0,
             current: Vec::new(),

@@ -106,7 +106,19 @@ export function useMonitorState(
     setStatusNotice(null);
   } else if (!sameMonitorConfig(config, prevConfig)) {
     setPrevConfig(config);
-    setSnapshot((prev) => (prev ? { ...prev, config } : prev));
+    setSnapshot((prev) =>
+      prev
+        ? {
+            ...prev,
+            config: {
+              ...prev.config,
+              sampleIntervalMs: config.sampleIntervalMs,
+              sensorsEnabled: config.sensorsEnabled,
+              acpiThermalFallback: config.acpiThermalFallback,
+            },
+          }
+        : prev,
+    );
   }
 
   const mountedRef = useRef(true);
@@ -287,6 +299,25 @@ export function useMonitorState(
       cancelled = true;
     };
   }, [enabled, applyHydratedSnapshot]);
+
+  useEffect(() => {
+    if (!enabled || pausedRef.current) return;
+    const current = snapshotRef.current;
+    if (!current) return;
+    if (
+      config.prometheusEnabled !== current.config.prometheusEnabled ||
+      config.prometheusPort !== current.config.prometheusPort ||
+      config.fpsEnabled !== current.fps.enabled
+    ) {
+      void hydrateSnapshot(false);
+    }
+  }, [
+    enabled,
+    config.prometheusEnabled,
+    config.prometheusPort,
+    config.fpsEnabled,
+    hydrateSnapshot,
+  ]);
 
   useTauriEvent(
     events.monitorTelemetryEvent,

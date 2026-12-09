@@ -850,4 +850,109 @@ describe("MonitorView", () => {
     expect(screen.queryByText("88%")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
   });
+
+  it("rehydrates_prometheus_status_when_external_config_updates_prometheus_enabled", async () => {
+    const initialSnapshot = makeSnapshot({
+      prometheus: { state: "disabled" },
+      config: { ...baseMonitorConfig, prometheusEnabled: false },
+    });
+    const enabledSnapshot = makeSnapshot({
+      prometheus: {
+        state: "listening",
+        url: "http://127.0.0.1:9464/metrics",
+        port: 9464,
+      },
+      config: { ...baseMonitorConfig, prometheusEnabled: true },
+    });
+
+    mockCommands.getMonitorSnapshot
+      .mockResolvedValueOnce({ status: "ok", data: initialSnapshot })
+      .mockResolvedValueOnce({ status: "ok", data: enabledSnapshot });
+
+    const { rerender } = render(
+      <MonitorView
+        status={runningStatus}
+        config={{ ...baseMonitorConfig, prometheusEnabled: false }}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockCommands.getMonitorSnapshot).toHaveBeenCalledTimes(1);
+      expect(screen.getByText("38%")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("127.0.0.1:9464/metrics")).not.toBeInTheDocument();
+
+    // External config update (e.g., Command Palette "metrics on" or Settings) flips prometheusEnabled -> true
+    rerender(
+      <MonitorView
+        status={runningStatus}
+        config={{ ...baseMonitorConfig, prometheusEnabled: true }}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockCommands.getMonitorSnapshot).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("127.0.0.1:9464/metrics")).toBeInTheDocument();
+    });
+
+    // Re-rendering with the same matching config must not trigger redundant snapshot fetches
+    rerender(
+      <MonitorView
+        status={runningStatus}
+        config={{ ...baseMonitorConfig, prometheusEnabled: true }}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    expect(mockCommands.getMonitorSnapshot).toHaveBeenCalledTimes(2);
+  });
+
+  it("announces_copy_failure_when_clipboard_api_is_unavailable", async () => {
+    const originalClipboard = Object.getOwnPropertyDescriptor(
+      navigator,
+      "clipboard",
+    );
+    Object.defineProperty(navigator, "clipboard", {
+      value: undefined,
+      configurable: true,
+    });
+
+    try {
+      render(
+        <MonitorView
+          status={runningStatus}
+          config={baseMonitorConfig}
+          onEnable={vi.fn()}
+          onOpenMini={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText("127.0.0.1:9464/metrics")).toBeInTheDocument();
+      });
+
+      fireEvent.click(screen.getByRole("button", { name: /Copy/i }));
+
+      expect(screen.getByRole("status")).toHaveTextContent(
+        "Unable to copy metrics URL",
+      );
+      expect(screen.getByRole("status")).not.toHaveTextContent(
+        "Metrics URL copied",
+      );
+    } finally {
+      if (originalClipboard) {
+        Object.defineProperty(navigator, "clipboard", originalClipboard);
+      } else {
+        delete (navigator as unknown as Record<string, unknown>).clipboard;
+      }
+    }
+  });
 });

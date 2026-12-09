@@ -1334,4 +1334,176 @@ mod tests {
 
         runtime.shutdown();
     }
+
+    #[test]
+    fn active_set_fps_tracking_persists_audits_and_rolls_back_on_disk_failure() {
+        use crate::modules::monitor::types::FpsState;
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+        let config_path = dir.path().join("config.json");
+        let mut rx = runtime.event_bus().subscribe();
+
+        // Monitor starts enabled by default with FPS tracking disabled.
+        let boot = runtime.bootstrap().unwrap();
+        assert!(boot.config.modules.monitor);
+        assert!(!boot.config.monitor.fps_enabled);
+
+        // Enable FPS tracking on an active MonitorModule.
+        let enabled_snap = runtime.set_fps_tracking(true).unwrap();
+        assert!(enabled_snap.enabled);
+        assert!(runtime.bootstrap().unwrap().config.monitor.fps_enabled);
+        let on_disk_enabled = ConfigStore::new(config_path.clone())
+            .load_or_init()
+            .unwrap()
+            .config;
+        assert!(on_disk_enabled.monitor.fps_enabled);
+
+        let mut saw_enable_event = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let CoreEvent::ConfigUpdated { config } = ev
+                && config.monitor.fps_enabled
+            {
+                saw_enable_event = true;
+            }
+        }
+        assert!(
+            saw_enable_event,
+            "expected CoreEvent::ConfigUpdated after enabling FPS tracking"
+        );
+
+        let entries_after_enable = runtime.list_audit_entries(5).unwrap();
+        assert_eq!(entries_after_enable[0].module, "monitor");
+        assert_eq!(entries_after_enable[0].action, "fps.enable");
+        assert_eq!(entries_after_enable[0].outcome, AuditOutcome::Success);
+
+        // Disable FPS tracking on an active MonitorModule.
+        let disabled_snap = runtime.set_fps_tracking(false).unwrap();
+        assert!(!disabled_snap.enabled);
+        assert_eq!(disabled_snap.status, FpsState::Disabled);
+        assert!(!runtime.bootstrap().unwrap().config.monitor.fps_enabled);
+        let on_disk_disabled = ConfigStore::new(config_path.clone())
+            .load_or_init()
+            .unwrap()
+            .config;
+        assert!(!on_disk_disabled.monitor.fps_enabled);
+
+        let mut saw_disable_event = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let CoreEvent::ConfigUpdated { config } = ev
+                && !config.monitor.fps_enabled
+            {
+                saw_disable_event = true;
+            }
+        }
+        assert!(
+            saw_disable_event,
+            "expected CoreEvent::ConfigUpdated after disabling FPS tracking"
+        );
+
+        let entries_after_disable = runtime.list_audit_entries(5).unwrap();
+        assert_eq!(entries_after_disable[0].module, "monitor");
+        assert_eq!(entries_after_disable[0].action, "fps.disable");
+        assert_eq!(entries_after_disable[0].outcome, AuditOutcome::Success);
+
+        // Disk-write failure leaves both persisted config and live FPS engine rolled back.
+        fs::remove_file(&config_path).unwrap();
+        fs::create_dir(&config_path).unwrap();
+
+        let err = runtime.set_fps_tracking(true).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigIo);
+        assert!(!runtime.bootstrap().unwrap().config.monitor.fps_enabled);
+        assert!(!runtime.monitor().cached_fps().enabled);
+        assert!(!runtime.monitor().snapshot().unwrap().fps.enabled);
+
+        runtime.shutdown();
+        assert!(!runtime.monitor().has_active_workers());
+    }
+
+    #[test]
+    fn active_persist_monitor_config_updates_interval_and_prometheus_live() {
+        use std::net::TcpListener;
+
+        use crate::modules::monitor::types::PrometheusStatus;
+
+        let free_port = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        assert!(free_port >= 1024);
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+        let config_path = dir.path().join("config.json");
+        let mut rx = runtime.event_bus().subscribe();
+
+        let updated = runtime
+            .persist_monitor_config(MonitorConfig {
+                sample_interval_ms: 2_000,
+                sensors_enabled: true,
+                acpi_thermal_fallback: true,
+                fps_enabled: false,
+                prometheus_enabled: true,
+                prometheus_port: free_port,
+            })
+            .unwrap();
+        assert_eq!(updated.monitor.sample_interval_ms, 2_000);
+        assert!(updated.monitor.prometheus_enabled);
+        assert_eq!(updated.monitor.prometheus_port, free_port);
+
+        let on_disk = ConfigStore::new(config_path.clone())
+            .load_or_init()
+            .unwrap()
+            .config;
+        assert_eq!(on_disk.monitor, updated.monitor);
+
+        let mut saw_config_event = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let CoreEvent::ConfigUpdated { config } = ev
+                && config.monitor == updated.monitor
+            {
+                saw_config_event = true;
+            }
+        }
+        assert!(
+            saw_config_event,
+            "expected CoreEvent::ConfigUpdated for active persist_monitor_config"
+        );
+
+        let live = runtime.monitor().snapshot().unwrap();
+        assert_eq!(live.config, updated.monitor);
+        assert_eq!(
+            live.prometheus,
+            PrometheusStatus::Listening {
+                url: format!("http://127.0.0.1:{free_port}/metrics"),
+                port: free_port,
+            }
+        );
+
+        let audit = runtime.list_audit_entries(5).unwrap();
+        assert_eq!(audit[0].module, "monitor");
+        assert_eq!(audit[0].action, "settings.update");
+        assert_eq!(audit[0].outcome, AuditOutcome::Success);
+
+        // Disabling Prometheus and lowering sample interval updates the active module cleanly.
+        let updated_off = runtime
+            .persist_monitor_config(MonitorConfig {
+                sample_interval_ms: 500,
+                sensors_enabled: true,
+                acpi_thermal_fallback: true,
+                fps_enabled: false,
+                prometheus_enabled: false,
+                prometheus_port: free_port,
+            })
+            .unwrap();
+        assert_eq!(updated_off.monitor.sample_interval_ms, 500);
+        assert!(!updated_off.monitor.prometheus_enabled);
+
+        let live_off = runtime.monitor().snapshot().unwrap();
+        assert_eq!(live_off.config, updated_off.monitor);
+        assert_eq!(live_off.prometheus, PrometheusStatus::Disabled);
+
+        runtime.shutdown();
+        assert!(!runtime.monitor().has_active_workers());
+    }
 }

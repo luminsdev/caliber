@@ -136,7 +136,7 @@ Every feature module implements a uniform lifecycle interface:
 ### 3.6 Isolated `platform/` Adapters & Self-Footprint Diagnostics
 - All Win32 FFI (`windows` crate), PDH performance counters, shared-memory reads (HWiNFO64, RTSS), registry access, IP Helper APIs (`GetExtendedTcpTable` / `GetExtendedUdpTable`), `SetThreadExecutionState`, and Job Object calls live strictly inside `core/platform/` (including `core/platform/job_object.rs` and `core/platform/monitor.rs`).
 - Business logic (parsers, filters, dry-run planners, FPS calculators, idle state machines) depends only on pure Rust traits so it can be unit-tested deterministically without touching live OS state.
-- `core/diagnostics.rs` samples Caliber's own process tree (main Rust host, WebView2 children, and any contained `PresentMon` child) to surface live CPU, working set, and thread-count self-footprint telemetry in Settings.
+- `core/diagnostics.rs` samples Caliber's own process tree (main Rust host, WebView2 children, and any contained `PresentMon` child) to surface live CPU and working-set self-footprint telemetry in Settings.
 
 ## 4. IPC & Contract Boundary
 

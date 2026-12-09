@@ -1,6 +1,6 @@
 //! Win32 Job Object containment with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
 //!
-//! Ensures child processes (such as the `fps-sidecar`) are automatically
+//! Ensures child processes (such as `PresentMon-2.4.1-x64.exe`) are automatically
 //! terminated by the Windows kernel if Caliber exits or crashes.
 
 #![allow(unsafe_code)]
