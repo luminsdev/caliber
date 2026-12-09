@@ -7,12 +7,14 @@ use specta::Type;
 
 use crate::core::audit::{AuditEntry, AuditLog, AuditOutcome};
 use crate::core::config::{
-    AppConfig, ConfigNotice, ConfigStore, HygieneConfig, SmartIdleConfig, ThemeMode,
+    AppConfig, ConfigNotice, ConfigStore, HygieneConfig, MonitorConfig, SmartIdleConfig, ThemeMode,
 };
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::event_bus::{CoreEvent, EventBus, HotkeyStatus};
 use crate::core::module::{ModuleContext, ModuleId, ModuleRegistry, ModuleStatus};
 use crate::modules::hygiene::HygieneModule;
+use crate::modules::monitor::MonitorModule;
+use crate::modules::monitor::types::{FpsSnapshot, MonitorTelemetryTick};
 use crate::modules::power::PowerModule;
 use crate::modules::power::types::PowerSnapshot;
 use crate::modules::processes::ProcessesModule;
@@ -32,12 +34,14 @@ pub struct AppBootstrap {
 ///
 /// Lock acquisition order is strictly acyclic across the entire runtime:
 /// `hotkey_update_lock` -> `config_write_lock` -> `ModuleRegistry.transition_lock`
-/// -> `PowerModule.smart_idle_update_lock` -> `PowerModule.op_gate` / `HygieneModule.startup_lock`
+/// -> `PowerModule.smart_idle_update_lock` / `MonitorModule.config_update_lock`
+/// -> `PowerModule.op_gate` / `MonitorModule.op_gate` / `HygieneModule.startup_lock`
 /// -> `{states, config, hotkey_status, module inner locks}` -> `AuditLog` / `EventBus`.
 ///
-/// Note: `PowerModule::stop()` never acquires `smart_idle_update_lock` (only `op_gate.write()`),
+/// Note: `PowerModule::stop()` never acquires `smart_idle_update_lock` and
+/// `MonitorModule::stop()` never acquires `config_update_lock` (only `op_gate.write()`),
 /// keeping `shutdown()` (`transition_lock -> op_gate.write()`) strictly acyclic with
-/// `AppRuntime::update_smart_idle()` (`config_write_lock -> smart_idle_update_lock -> op_gate.read()`).
+/// `AppRuntime::update_smart_idle()`, `persist_monitor_config()`, and `set_fps_tracking()`.
 struct AppRuntimeInner {
     config_store: ConfigStore,
     config: RwLock<AppConfig>,
@@ -46,6 +50,7 @@ struct AppRuntimeInner {
     config_notice: Option<ConfigNotice>,
     hotkey_status: RwLock<HotkeyStatus>,
     registry: ModuleRegistry,
+    monitor: Arc<MonitorModule>,
     power: Arc<PowerModule>,
     processes: Arc<ProcessesModule>,
     hygiene: Arc<HygieneModule>,
@@ -70,6 +75,7 @@ impl AppRuntime {
         let mut registry = ModuleRegistry::new();
         let registered = register_default_modules(
             &mut registry,
+            loaded.config.monitor.clone(),
             loaded.config.power.clone(),
             loaded.config.hygiene.clone(),
             data_dir.to_path_buf(),
@@ -84,6 +90,7 @@ impl AppRuntime {
             config_notice: loaded.notice,
             hotkey_status: RwLock::new(HotkeyStatus::Disabled),
             registry,
+            monitor: registered.monitor,
             power: registered.power,
             processes: registered.processes,
             hygiene: registered.hygiene,
@@ -94,6 +101,10 @@ impl AppRuntime {
 
     pub fn event_bus(&self) -> EventBus {
         self.0.context.event_bus.clone()
+    }
+
+    pub fn monitor(&self) -> Arc<MonitorModule> {
+        Arc::clone(&self.0.monitor)
     }
 
     pub fn power(&self) -> Arc<PowerModule> {
@@ -110,6 +121,14 @@ impl AppRuntime {
 
     pub fn cached_power_snapshot(&self) -> Option<PowerSnapshot> {
         self.0.power.cached_snapshot()
+    }
+
+    pub fn cached_monitor_tick(&self) -> Option<MonitorTelemetryTick> {
+        self.0.monitor.cached_tick()
+    }
+
+    pub fn cached_monitor_fps(&self) -> FpsSnapshot {
+        self.0.monitor.cached_fps()
     }
 
     pub fn hotkey_update_lock(&self) -> MutexGuard<'_, ()> {
@@ -353,6 +372,83 @@ impl AppRuntime {
             AuditOutcome::Success,
         ));
         Ok(updated_config)
+    }
+
+    pub fn persist_monitor_config(
+        &self,
+        monitor_config: MonitorConfig,
+    ) -> Result<AppConfig, AppError> {
+        let sanitized = monitor_config.sanitized();
+        let updated_config = {
+            let config_guard = self.lock_config_write();
+            self.0
+                .monitor
+                .update_config_with_persist(sanitized.clone(), |next| {
+                    self.mutate_config_locked(&config_guard, |cfg| {
+                        cfg.monitor = next.clone();
+                    })
+                })?
+        };
+
+        self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
+            config: updated_config.clone(),
+        });
+        self.0.context.record_audit(AuditEntry::new(
+            "monitor",
+            "settings.update",
+            format!(
+                "interval={}ms, sensors={}, acpi={}, fps={}, prometheus={} (:{})",
+                sanitized.sample_interval_ms,
+                sanitized.sensors_enabled,
+                sanitized.acpi_thermal_fallback,
+                sanitized.fps_enabled,
+                sanitized.prometheus_enabled,
+                sanitized.prometheus_port,
+            ),
+            false,
+            AuditOutcome::Success,
+        ));
+        Ok(updated_config)
+    }
+
+    pub fn set_fps_tracking(&self, enabled: bool) -> Result<FpsSnapshot, AppError> {
+        let mut persisted_config: Option<AppConfig> = None;
+        let snapshot = {
+            let config_guard = self.lock_config_write();
+            self.0
+                .monitor
+                .set_fps_tracking_with_persist(enabled, |next_enabled| {
+                    let updated = self.mutate_config_locked(&config_guard, |cfg| {
+                        cfg.monitor.fps_enabled = next_enabled;
+                    })?;
+                    persisted_config = Some(updated);
+                    Ok(())
+                })?
+        };
+
+        if let Some(updated_config) = persisted_config {
+            self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
+                config: updated_config,
+            });
+        }
+
+        let action = if enabled { "fps.enable" } else { "fps.disable" };
+        let undo_hint = if enabled {
+            "Disable FPS tracking in Monitor"
+        } else {
+            "Enable FPS tracking in Monitor"
+        };
+        self.0.context.record_audit(
+            AuditEntry::new(
+                "monitor",
+                action,
+                format!("fps_enabled={enabled}"),
+                false,
+                AuditOutcome::Success,
+            )
+            .with_undo_hint(undo_hint),
+        );
+        Ok(snapshot)
     }
 
     pub fn persist_palette_shortcut(
@@ -1144,5 +1240,98 @@ mod tests {
                 runtime.shutdown();
             }
         }
+    }
+
+    #[test]
+    fn disabled_monitor_holds_zero_workers_and_allows_config_persistence_without_starting() {
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+        let config_path = dir.path().join("config.json");
+
+        // Disable Monitor and assert zero active workers
+        let disabled = runtime
+            .set_module_enabled(ModuleId::Monitor, false)
+            .unwrap();
+        assert!(!disabled.enabled);
+        assert_eq!(disabled.health, ModuleHealth::Disabled);
+        assert!(!runtime.monitor().has_active_workers());
+
+        // Persisting config while disabled succeeds, sanitizes bounds, writes v5 to disk,
+        // and spawns ZERO workers.
+        let updated = runtime
+            .persist_monitor_config(MonitorConfig {
+                sample_interval_ms: 100, // clamped to 500
+                sensors_enabled: false,
+                acpi_thermal_fallback: false,
+                fps_enabled: true,
+                prometheus_enabled: true,
+                prometheus_port: 80, // clamped to 1024
+            })
+            .unwrap();
+        assert_eq!(
+            updated.schema_version,
+            crate::core::config::CONFIG_SCHEMA_VERSION
+        );
+        assert_eq!(updated.monitor.sample_interval_ms, 500);
+        assert_eq!(updated.monitor.prometheus_port, 1024);
+        assert!(updated.monitor.fps_enabled);
+        assert!(updated.monitor.prometheus_enabled);
+        assert!(
+            !runtime.monitor().has_active_workers(),
+            "Updating Monitor config while disabled must spawn zero workers"
+        );
+
+        let on_disk = ConfigStore::new(config_path).load_or_init().unwrap().config;
+        assert_eq!(on_disk.monitor, updated.monitor);
+
+        // Active-only Monitor operations reject with ModuleDisabled without mutating config.
+        assert_eq!(
+            runtime.monitor().snapshot().unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+        assert_eq!(
+            runtime.set_fps_tracking(false).unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+        assert_eq!(
+            runtime.monitor().resume_fps_tracking().unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+        assert!(runtime.bootstrap().unwrap().config.monitor.fps_enabled);
+
+        runtime.shutdown();
+    }
+
+    #[test]
+    fn persist_monitor_config_does_not_mutate_module_when_disk_write_fails() {
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+        let prior_config = runtime.bootstrap().unwrap().config.monitor;
+        let prior_prometheus = runtime.monitor().snapshot().unwrap().prometheus;
+
+        // Replace config.json with a directory so atomic_write_json fails with ConfigIo.
+        let config_path = dir.path().join("config.json");
+        fs::remove_file(&config_path).unwrap();
+        fs::create_dir(&config_path).unwrap();
+
+        let err = runtime
+            .persist_monitor_config(MonitorConfig {
+                sample_interval_ms: 2_500,
+                sensors_enabled: false,
+                acpi_thermal_fallback: false,
+                fps_enabled: true,
+                prometheus_enabled: true,
+                prometheus_port: 9465,
+            })
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigIo);
+
+        assert_eq!(runtime.bootstrap().unwrap().config.monitor, prior_config);
+        let live_snapshot = runtime.monitor().snapshot().unwrap();
+        assert_eq!(live_snapshot.config, prior_config);
+        assert_eq!(live_snapshot.prometheus, prior_prometheus);
+        assert!(!live_snapshot.fps.enabled);
+
+        runtime.shutdown();
     }
 }

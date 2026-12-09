@@ -35,6 +35,11 @@ export const commands = {
 	updateHygieneConfig: (config: HygieneConfig, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_hygiene_config", { config }, options)),
 	listStartupEntries: (options?: InvokeOptions) => typedError<StartupSnapshot, AppError>(__TAURI_INVOKE("list_startup_entries", undefined, options)),
 	setStartupEntryEnabled: (entryId: string, enabled: boolean, options?: InvokeOptions) => typedError<StartupEntry, AppError>(__TAURI_INVOKE("set_startup_entry_enabled", { entryId, enabled }, options)),
+	getMonitorSnapshot: (options?: InvokeOptions) => typedError<MonitorSnapshot, AppError>(__TAURI_INVOKE("get_monitor_snapshot", undefined, options)),
+	updateMonitorConfig: (monitorConfig: MonitorConfig, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_monitor_config", { monitorConfig }, options)),
+	setFpsTracking: (enabled: boolean, options?: InvokeOptions) => typedError<FpsSnapshot, AppError>(__TAURI_INVOKE("set_fps_tracking", { enabled }, options)),
+	resumeFpsTracking: (options?: InvokeOptions) => typedError<FpsSnapshot, AppError>(__TAURI_INVOKE("resume_fps_tracking", undefined, options)),
+	getSelfDiagnostics: (options?: InvokeOptions) => typedError<SelfDiagnosticsSnapshot, AppError>(__TAURI_INVOKE("get_self_diagnostics", undefined, options)),
 };
 
 /** Events */
@@ -44,6 +49,8 @@ export const events = {
 	hotkeyStatusUpdatedEvent: makeEvent<HotkeyStatusUpdatedEvent, HotkeyStatusUpdatedEvent>("hotkey-status-updated-event"),
 	mainNavigateEvent: makeEvent<MainNavigateEvent, MainNavigateEvent>("main-navigate-event"),
 	moduleHealthEvent: makeEvent<ModuleHealthEvent, ModuleHealthEvent>("module-health-event"),
+	monitorFpsEvent: makeEvent<MonitorFpsEvent, MonitorFpsEvent>("monitor-fps-event"),
+	monitorTelemetryEvent: makeEvent<MonitorTelemetryEvent, MonitorTelemetryEvent>("monitor-telemetry-event"),
 	paletteOpenedEvent: makeEvent<PaletteOpenedEvent, PaletteOpenedEvent>("palette-opened-event"),
 	powerStateEvent: makeEvent<PowerStateEvent, PowerStateEvent>("power-state-event"),
 };
@@ -167,6 +174,29 @@ export type ConfigUpdatedEvent = {
 	config: AppConfig,
 };
 
+export type CpuTelemetry = {
+	name: string,
+	usagePercent: number | null,
+	frequencyMhz: number,
+	physicalCores: number,
+	logicalCores: number,
+	perCoreUsage: (number | null)[],
+	temperatureC: number | null,
+	temperatureSource: TemperatureSource,
+	coreTemperaturesC: (number | null)[],
+	powerWatts: number | null,
+};
+
+export type DiagnosticProcessEntry = {
+	pid: number,
+	name: string,
+	role: DiagnosticProcessRole,
+	memoryBytes: number | null,
+	cpuUsagePercent: number | null,
+};
+
+export type DiagnosticProcessRole = "caliber_host" | "web_view" | "present_mon";
+
 export type DriveStorageOverview = {
 	driveRoot: string,
 	totalBytes: number | null,
@@ -180,6 +210,44 @@ export type DriveStorageOverview = {
 export type ErrorCategory = "user" | "permission" | "unavailable" | "internal";
 
 export type ErrorCode = "invalid_input" | "config_corrupt" | "config_unsupported_version" | "config_io" | "audit_io" | "module_not_found" | "module_disabled" | "module_start_failed" | "module_stop_failed" | "shortcut_invalid" | "shortcut_conflict" | "power_api_failed" | "protected_process" | "process_not_found" | "path_not_allowed" | "cleanup_partial" | "registry_error" | "permission_denied" | "unavailable" | "internal";
+
+export type FpsProviderKind = "none" | "rtss" | "presentmon";
+
+export type FpsSample = {
+	processName: string,
+	processId: number,
+	fps: number | null,
+	frameTimeMs: number | null,
+	fps1PercentLow: number | null,
+	fps01PercentLow: number | null,
+	timestampMs: number | null,
+};
+
+export type FpsSnapshot = {
+	enabled: boolean,
+	status: FpsState,
+	provider: FpsProviderKind,
+	presentmonAvailable: boolean,
+	sample: FpsSample | null,
+};
+
+export type FpsState = { state: "disabled" } | { state: "waiting_for_game" } | { state: "running" } | { state: "idle_paused"; idleSeconds: number } | { state: "unavailable"; reason: string } | { state: "permission_required"; reason: string } | { state: "error"; message: string };
+
+export type GpuSource = "nvml" | "hwinfo_only";
+
+export type GpuTelemetry = {
+	name: string,
+	source: GpuSource,
+	usagePercent: number | null,
+	memoryTotalBytes: number | null,
+	memoryUsedBytes: number | null,
+	temperatureC: number | null,
+	hotspotTemperatureC: number | null,
+	fanSpeedPercent: number | null,
+	powerWatts: number | null,
+	coreClockMhz: number | null,
+	memoryClockMhz: number | null,
+};
 
 export type HotkeyStatus = { state: "registered"; shortcut: string } | { state: "conflict"; shortcut: string; reason: string } | { state: "disabled" };
 
@@ -243,6 +311,31 @@ export type MonitorConfig = {
 	fpsEnabled: boolean,
 	prometheusEnabled: boolean,
 	prometheusPort: number,
+};
+
+export type MonitorFpsEvent = {
+	fps: FpsSnapshot,
+};
+
+export type MonitorSnapshot = {
+	tick: MonitorTelemetryTick,
+	systemInfo: SystemHardwareInfo,
+	fps: FpsSnapshot,
+	prometheus: PrometheusStatus,
+	config: MonitorConfig,
+};
+
+export type MonitorTelemetryEvent = {
+	tick: MonitorTelemetryTick,
+};
+
+export type MonitorTelemetryTick = {
+	cpu: CpuTelemetry,
+	ram: RamTelemetry,
+	gpu: GpuTelemetry | null,
+	sensorStatus: SensorStatus,
+	uptimeSeconds: number | null,
+	timestampMs: number | null,
 };
 
 export type PaletteOpenedEvent = {
@@ -329,7 +422,30 @@ export type ProjectArtifactSummary = {
 	isStale: boolean,
 };
 
+export type PrometheusStatus = { state: "disabled" } | { state: "listening"; url: string; port: number } | { state: "error"; message: string; port: number };
+
 export type RadarItemKind = "tool_managed" | "app_data" | "dotfile_data" | "backup_folder" | "large_installer" | "virtual_disk" | "custom_root_item";
+
+export type RamTelemetry = {
+	totalBytes: number | null,
+	usedBytes: number | null,
+	availableBytes: number | null,
+	usagePercent: number | null,
+};
+
+export type SelfDiagnosticsSnapshot = {
+	processes: DiagnosticProcessEntry[],
+	hostMemoryBytes: number | null,
+	webviewMemoryBytes: number | null,
+	childMemoryBytes: number | null,
+	totalMemoryBytes: number | null,
+	rustBudgetBytes: number | null,
+	capturedAt: string,
+};
+
+export type SensorProviderKind = "none" | "hwinfo" | "acpi_thermal_zone";
+
+export type SensorStatus = { state: "disabled" } | { state: "running"; provider: SensorProviderKind; detail: string } | { state: "degraded"; reason: string } | { state: "error"; message: string };
 
 export type SmartIdleAction = "display_off" | "sleep";
 
@@ -395,6 +511,21 @@ export type StartupSnapshot = {
 };
 
 export type StartupSource = "hkcu_run" | "hklm_run" | "hklm_run_wow64" | "user_startup_folder" | "common_startup_folder";
+
+export type SystemHardwareInfo = {
+	cpuName: string,
+	cpuCores: number,
+	cpuThreads: number,
+	ramTotalBytes: number | null,
+	gpuName: string | null,
+	gpuVramTotalBytes: number | null,
+	osName: string,
+	osVersion: string,
+	hostname: string,
+	uptimeSeconds: number | null,
+};
+
+export type TemperatureSource = "none" | "hwinfo" | "acpi_thermal_zone";
 
 export type TerminateResult = {
 	pid: number,

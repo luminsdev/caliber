@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use tauri::State;
 
 use crate::core::audit::AuditEntry;
-use crate::core::config::{AppConfig, HygieneConfig, SmartIdleConfig, ThemeMode};
+use crate::core::config::{AppConfig, HygieneConfig, MonitorConfig, SmartIdleConfig, ThemeMode};
+use crate::core::diagnostics::{SelfDiagnosticsSnapshot, collect_self_diagnostics};
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::event_bus::HotkeyStatus;
 use crate::core::module::{ModuleId, ModuleStatus};
@@ -11,6 +12,7 @@ use crate::modules::hygiene::types::{
     CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview, StartupEntry,
     StartupSnapshot,
 };
+use crate::modules::monitor::types::{FpsSnapshot, MonitorSnapshot};
 use crate::modules::power::types::{PowerSnapshot, SmartIdleDryRunResult};
 use crate::modules::processes::types::{
     PortBinding, ProcessPriority, ProcessesSnapshot, TerminateResult,
@@ -401,6 +403,54 @@ pub async fn set_startup_entry_enabled(
         hygiene.set_startup_entry_enabled(&entry_id, enabled)
     })
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_monitor_snapshot(
+    state: State<'_, AppRuntime>,
+) -> Result<MonitorSnapshot, AppError> {
+    let monitor = state.monitor();
+    run_blocking("Monitor snapshot", move || monitor.snapshot()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_monitor_config(
+    monitor_config: MonitorConfig,
+    state: State<'_, AppRuntime>,
+) -> Result<AppConfig, AppError> {
+    let runtime = state.inner().clone();
+    run_blocking("Monitor config update", move || {
+        runtime.persist_monitor_config(monitor_config)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_fps_tracking(
+    enabled: bool,
+    state: State<'_, AppRuntime>,
+) -> Result<FpsSnapshot, AppError> {
+    let runtime = state.inner().clone();
+    run_blocking("FPS tracking toggle", move || {
+        runtime.set_fps_tracking(enabled)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn resume_fps_tracking(state: State<'_, AppRuntime>) -> Result<FpsSnapshot, AppError> {
+    let monitor = state.monitor();
+    run_blocking("FPS tracking resume", move || monitor.resume_fps_tracking()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_self_diagnostics() -> Result<SelfDiagnosticsSnapshot, AppError> {
+    run_blocking("Self diagnostics", || Ok(collect_self_diagnostics())).await
 }
 
 #[cfg(test)]

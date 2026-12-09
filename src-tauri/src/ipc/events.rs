@@ -6,6 +6,7 @@ use crate::core::audit::AuditEntry;
 use crate::core::config::AppConfig;
 use crate::core::event_bus::HotkeyStatus;
 use crate::core::module::{ModuleHealth, ModuleId};
+use crate::modules::monitor::types::{FpsSnapshot, MonitorTelemetryTick};
 use crate::modules::power::types::PowerSnapshot;
 use crate::runtime::windows::MainSection;
 
@@ -51,4 +52,16 @@ pub struct PaletteOpenedEvent {
 pub struct MainNavigateEvent {
     pub section: MainSection,
     pub query: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorTelemetryEvent {
+    pub tick: MonitorTelemetryTick,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorFpsEvent {
+    pub fps: FpsSnapshot,
 }

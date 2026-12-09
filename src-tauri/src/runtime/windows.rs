@@ -9,6 +9,7 @@ use tauri_specta::Event;
 
 use crate::core::error::{AppError, ErrorCode};
 use crate::ipc::events::{MainNavigateEvent, PaletteOpenedEvent};
+use crate::runtime::state::AppRuntime;
 
 const PALETTE_BLUR_DEBOUNCE_MS: u64 = 200;
 
@@ -72,13 +73,31 @@ fn is_within_palette_blur_debounce(last_blur_stamp: u64, now_stamp: u64) -> bool
     last_blur_stamp != 0 && now_stamp.saturating_sub(last_blur_stamp) < PALETTE_BLUR_DEBOUNCE_MS
 }
 
+pub fn is_window_actively_visible(app: &AppHandle, label: WindowLabel) -> bool {
+    app.get_webview_window(label.as_str())
+        .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
+}
+
+pub fn sync_monitor_visibility(app: &AppHandle) {
+    let any_visible = is_window_actively_visible(app, WindowLabel::Main)
+        || is_window_actively_visible(app, WindowLabel::Mini);
+    if let Some(runtime) = app.try_state::<AppRuntime>() {
+        runtime.monitor().set_ui_consumers_visible(any_visible);
+    }
+}
+
 fn attach_hide_on_close(window: &WebviewWindow) {
     let window_clone = window.clone();
-    window.on_window_event(move |event| {
-        if let WindowEvent::CloseRequested { api, .. } = event {
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
             let _ = window_clone.hide();
+            sync_monitor_visibility(window_clone.app_handle());
         }
+        WindowEvent::Resized(_) => {
+            sync_monitor_visibility(window_clone.app_handle());
+        }
+        _ => {}
     });
 }
 
@@ -129,6 +148,7 @@ pub fn show_and_focus_main(app: &AppHandle) {
         let _ = window.show();
         let _ = window.set_focus();
     }
+    sync_monitor_visibility(app);
 }
 
 pub fn navigate_main_view(
@@ -153,6 +173,7 @@ pub fn navigate_main_view(
             .with_detail(err.to_string())
     })?;
     let _ = main_window.set_focus();
+    sync_monitor_visibility(app);
 
     MainNavigateEvent {
         section,
@@ -172,6 +193,7 @@ pub fn hide_window(app: &AppHandle, label: WindowLabel) -> Result<(), AppError> 
 
     let Some(window) = app.get_webview_window(label.as_str()) else {
         if label == WindowLabel::Mini {
+            sync_monitor_visibility(app);
             return Ok(());
         }
         return Err(
@@ -188,6 +210,7 @@ pub fn hide_window(app: &AppHandle, label: WindowLabel) -> Result<(), AppError> 
     if label == WindowLabel::Palette {
         LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
     }
+    sync_monitor_visibility(app);
 
     Ok(())
 }
@@ -210,6 +233,7 @@ pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppErr
                 .with_detail(err.to_string())
         })?;
         let _ = window.set_focus();
+        sync_monitor_visibility(app);
         return Ok(true);
     }
 
@@ -226,6 +250,7 @@ pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppErr
         if label == WindowLabel::Palette {
             LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
         }
+        sync_monitor_visibility(app);
         Ok(false)
     } else {
         if label == WindowLabel::Palette {
@@ -248,6 +273,7 @@ pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppErr
             let seq = next_palette_open_seq();
             let _ = PaletteOpenedEvent { seq }.emit_to(app, WindowLabel::Palette.as_str());
         }
+        sync_monitor_visibility(app);
         Ok(true)
     }
 }

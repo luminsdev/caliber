@@ -58,6 +58,11 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::update_hygiene_config,
             commands::list_startup_entries,
             commands::set_startup_entry_enabled,
+            commands::get_monitor_snapshot,
+            commands::update_monitor_config,
+            commands::set_fps_tracking,
+            commands::resume_fps_tracking,
+            commands::get_self_diagnostics,
         ])
         .events(collect_events![
             events::ModuleHealthEvent,
@@ -67,6 +72,8 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             events::HotkeyStatusUpdatedEvent,
             events::PaletteOpenedEvent,
             events::MainNavigateEvent,
+            events::MonitorTelemetryEvent,
+            events::MonitorFpsEvent,
         ])
 }
 

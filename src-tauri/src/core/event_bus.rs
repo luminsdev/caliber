@@ -29,6 +29,8 @@ pub enum CoreEvent {
         entry: AuditEntry,
     },
     PowerStateChanged,
+    MonitorTelemetryUpdated,
+    MonitorFpsUpdated,
     HotkeyStatusChanged {
         status: HotkeyStatus,
     },

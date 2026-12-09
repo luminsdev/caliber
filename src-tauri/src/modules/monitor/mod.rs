@@ -1,23 +1,924 @@
-pub mod collector;
-pub mod fps;
-pub mod sensors;
+pub(crate) mod collector;
+pub(crate) mod fps;
+pub(crate) mod prometheus;
+pub(crate) mod sensors;
 pub mod types;
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::core::config::MonitorConfig;
 use crate::core::error::AppError;
-use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId};
+use crate::core::event_bus::{CoreEvent, EventBus};
+use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
+use crate::core::stoppable_thread::{StopSignal, StoppableThread};
+use crate::modules::monitor::collector::HardwareCollector;
+use crate::modules::monitor::fps::FpsEngine;
+use crate::modules::monitor::prometheus::{PrometheusCache, PrometheusServer};
+use crate::modules::monitor::sensors::{SensorChain, apply_sensor_bundle};
+use crate::modules::monitor::types::{
+    FpsSnapshot, FpsState, MonitorSnapshot, MonitorTelemetryTick, PrometheusStatus, SensorStatus,
+    SystemHardwareInfo,
+};
 
+const SAMPLER_THREAD_NAME: &str = "caliber-monitor-sampler";
+const CPU_PRIME_DELAY: Duration = Duration::from_millis(200);
+const TRAY_IDLE_BACKOFF_MS: u64 = 5_000;
+
+fn now_unix_ms() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
+/// Computes `ModuleHealth` for Monitor following the Spec 5.4.8 priority order:
+/// Stopped -> Disabled
+/// Active + PrometheusStatus::Error -> Degraded
+/// Active + FpsState::{PermissionRequired, Unavailable, Error} -> Degraded
+/// Active + SensorStatus::Error -> Degraded
+/// Otherwise (including SensorStatus::Degraded and missing GPU) -> Running.
+pub(crate) fn compute_monitor_health(
+    active: bool,
+    prometheus: &PrometheusStatus,
+    fps: &FpsState,
+    sensor: &SensorStatus,
+) -> ModuleHealth {
+    if !active {
+        return ModuleHealth::Disabled;
+    }
+
+    if let PrometheusStatus::Error { message, .. } = prometheus {
+        return ModuleHealth::Degraded {
+            reason: message.clone(),
+        };
+    }
+
+    match fps {
+        FpsState::PermissionRequired { reason } | FpsState::Unavailable { reason } => {
+            return ModuleHealth::Degraded {
+                reason: reason.clone(),
+            };
+        }
+        FpsState::Error { message } => {
+            return ModuleHealth::Degraded {
+                reason: message.clone(),
+            };
+        }
+        FpsState::Disabled
+        | FpsState::WaitingForGame
+        | FpsState::Running
+        | FpsState::IdlePaused { .. } => {}
+    }
+
+    if let SensorStatus::Error { message } = sensor {
+        return ModuleHealth::Degraded {
+            reason: message.clone(),
+        };
+    }
+
+    ModuleHealth::Running
+}
+
+struct SamplerWakeState {
+    stopped: bool,
+    generation: u64,
+}
+
+struct SamplerWake {
+    state: Mutex<SamplerWakeState>,
+    cvar: Condvar,
+}
+
+impl SamplerWake {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(SamplerWakeState {
+                stopped: false,
+                generation: 0,
+            }),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn current_generation(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .generation
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .stopped
+    }
+
+    fn notify(&self) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.generation = guard.generation.wrapping_add(1);
+        self.cvar.notify_all();
+    }
+
+    fn stop(&self) {
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.stopped = true;
+        self.cvar.notify_all();
+    }
+
+    fn wait_timeout(&self, stop_signal: &StopSignal, last_gen: u64, dur: Duration) -> (bool, u64) {
+        let Some(deadline) = Instant::now().checked_add(dur) else {
+            let guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            return (guard.stopped || stop_signal.is_stopped(), guard.generation);
+        };
+
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if guard.stopped || stop_signal.is_stopped() {
+                return (true, guard.generation);
+            }
+            if guard.generation != last_gen {
+                return (false, guard.generation);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                return (false, guard.generation);
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let (next_guard, _) = self
+                .cvar
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard = next_guard;
+        }
+    }
+}
+
+struct SamplerActiveGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for SamplerActiveGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+    }
+}
+
+struct HealthTracker {
+    active_flag: Arc<AtomicBool>,
+    prometheus_status: Arc<RwLock<PrometheusStatus>>,
+    cached_tick: Arc<RwLock<Option<MonitorTelemetryTick>>>,
+    last_health: Arc<Mutex<ModuleHealth>>,
+}
+
+impl HealthTracker {
+    fn update_and_emit(&self, fps_state: &FpsState, event_bus: &EventBus) {
+        if !self.active_flag.load(Ordering::Acquire) {
+            return;
+        }
+        let prom = self
+            .prometheus_status
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        let sensor = self
+            .cached_tick
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|t| t.sensor_status.clone())
+            .unwrap_or(SensorStatus::Disabled);
+        let next = compute_monitor_health(true, &prom, fps_state, &sensor);
+
+        let changed = {
+            let mut last = self.last_health.lock().unwrap_or_else(|p| p.into_inner());
+            if *last != next {
+                *last = next.clone();
+                true
+            } else {
+                false
+            }
+        };
+
+        if changed {
+            event_bus.publish(CoreEvent::ModuleHealthChanged {
+                module: ModuleId::Monitor,
+                health: next,
+            });
+        }
+    }
+}
+
+enum FpsToggleOutcome {
+    Updated {
+        ctx: ModuleContext,
+        snapshot: FpsSnapshot,
+        changed_health: Option<ModuleHealth>,
+    },
+    DisabledAfterPersist(AppError),
+    Failed {
+        err: AppError,
+    },
+}
+
+/// Hardware telemetry, read-only sensors, native FPS tracking, and localhost Prometheus exporter.
+///
+/// Lock hierarchy (strictly acyclic with `AppRuntime` and `ModuleRegistry`):
+/// `hotkey_update_lock` -> `config_write_lock` -> `ModuleRegistry.transition_lock`
+/// -> `MonitorModule.config_update_lock` -> `MonitorModule.op_gate`
+/// -> `{inner RwLocks/Mutexes}` -> `AuditLog` / `EventBus`.
+///
+/// Invariants:
+/// - `MonitorModule::stop()` acquires `op_gate.write()` ONLY (never `config_update_lock`).
+/// - Background workers (sampler, FPS engine, Prometheus server) ONLY acquire leaf locks
+///   and publish to `EventBus` — never `op_gate` or `config_update_lock`.
+/// - No lock is ever held across OS polling, SHM reads, process spawns, HTTP I/O, or sleeps.
 pub struct MonitorModule {
-    active: AtomicBool,
+    lifecycle: ModuleLifecycle,
+    active_flag: Arc<AtomicBool>,
+    config_update_lock: Mutex<()>,
+    op_gate: RwLock<()>,
+    config: Arc<RwLock<MonitorConfig>>,
+    ui_consumers_visible: Arc<AtomicBool>,
+    sampler_wake: RwLock<Option<Arc<SamplerWake>>>,
+    sampler_thread: StoppableThread,
+    sampler_active: Arc<AtomicBool>,
+    cached_tick: Arc<RwLock<Option<MonitorTelemetryTick>>>,
+    system_info: Arc<RwLock<Option<SystemHardwareInfo>>>,
+    prometheus_cache: Arc<PrometheusCache>,
+    prometheus_server: Mutex<Option<PrometheusServer>>,
+    prometheus_status: Arc<RwLock<PrometheusStatus>>,
+    fps_engine: Arc<FpsEngine>,
+    last_health: Arc<Mutex<ModuleHealth>>,
 }
 
 impl MonitorModule {
     pub fn new() -> Self {
+        Self::with_config(MonitorConfig::default())
+    }
+
+    pub fn with_config(config: MonitorConfig) -> Self {
+        let sanitized = config.sanitized();
         Self {
-            active: AtomicBool::new(false),
+            lifecycle: ModuleLifecycle::new(),
+            active_flag: Arc::new(AtomicBool::new(false)),
+            config_update_lock: Mutex::new(()),
+            op_gate: RwLock::new(()),
+            config: Arc::new(RwLock::new(sanitized)),
+            ui_consumers_visible: Arc::new(AtomicBool::new(false)),
+            sampler_wake: RwLock::new(None),
+            sampler_thread: StoppableThread::new(),
+            sampler_active: Arc::new(AtomicBool::new(false)),
+            cached_tick: Arc::new(RwLock::new(None)),
+            system_info: Arc::new(RwLock::new(None)),
+            prometheus_cache: Arc::new(PrometheusCache::new()),
+            prometheus_server: Mutex::new(None),
+            prometheus_status: Arc::new(RwLock::new(PrometheusStatus::Disabled)),
+            fps_engine: Arc::new(FpsEngine::new()),
+            last_health: Arc::new(Mutex::new(ModuleHealth::Disabled)),
         }
     }
+
+    fn read_op_gate(&self) -> RwLockReadGuard<'_, ()> {
+        self.op_gate.read().unwrap_or_else(|poisoned| {
+            tracing::error!("MonitorModule op_gate read lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    fn write_op_gate(&self) -> RwLockWriteGuard<'_, ()> {
+        self.op_gate.write().unwrap_or_else(|poisoned| {
+            tracing::error!("MonitorModule op_gate write lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    fn lock_config_update(&self) -> MutexGuard<'_, ()> {
+        self.config_update_lock.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("MonitorModule config_update_lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    pub fn set_resource_dir(&self, dir: Option<PathBuf>) {
+        self.fps_engine.set_resource_dir(dir);
+    }
+
+    pub fn set_ui_consumers_visible(&self, visible: bool) {
+        let prev = self.ui_consumers_visible.swap(visible, Ordering::AcqRel);
+        if visible && !prev {
+            self.wake_sampler();
+        }
+    }
+
+    pub fn cached_tick(&self) -> Option<MonitorTelemetryTick> {
+        if !self.active_flag.load(Ordering::Acquire) {
+            return None;
+        }
+        self.cached_tick
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    pub fn cached_fps(&self) -> FpsSnapshot {
+        self.fps_engine.snapshot()
+    }
+
+    pub fn has_active_workers(&self) -> bool {
+        let prometheus_running = self
+            .prometheus_server
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some();
+        self.sampler_active.load(Ordering::SeqCst)
+            || self.fps_engine.is_running()
+            || prometheus_running
+    }
+
+    pub fn snapshot(&self) -> Result<MonitorSnapshot, AppError> {
+        // Fast path: return cached snapshot if populated.
+        let cfg = {
+            let _op = self.read_op_gate();
+            let _ctx = self.lifecycle.ensure_active("Monitor")?;
+            let cfg = self
+                .config
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            let cached_tick = self
+                .cached_tick
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            let cached_info = self
+                .system_info
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+
+            if let (Some(tick), Some(system_info)) = (cached_tick, cached_info) {
+                return Ok(MonitorSnapshot {
+                    tick,
+                    system_info,
+                    fps: self.fps_engine.snapshot(),
+                    prometheus: self.current_prometheus_status(),
+                    config: cfg,
+                });
+            }
+            cfg
+        };
+
+        // Cache is still warming up: wake the sampler and perform one immediate collection
+        // strictly outside all locks.
+        self.wake_sampler();
+        let (tick, system_info) = collect_single_sample(&cfg);
+
+        // Re-verify active state before populating cache or returning.
+        let _op = self.read_op_gate();
+        let _ctx = self.lifecycle.ensure_active("Monitor")?;
+        let latest_cfg = self
+            .config
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+
+        {
+            let mut tick_guard = self.cached_tick.write().unwrap_or_else(|p| p.into_inner());
+            if tick_guard.is_none() {
+                *tick_guard = Some(tick.clone());
+                self.prometheus_cache
+                    .update_telemetry(tick.clone(), latest_cfg.sample_interval_ms);
+            }
+        }
+        {
+            let mut info_guard = self.system_info.write().unwrap_or_else(|p| p.into_inner());
+            if info_guard.is_none() {
+                *info_guard = Some(system_info.clone());
+            }
+        }
+
+        let final_tick = self
+            .cached_tick
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .unwrap_or(tick);
+        let final_info = self
+            .system_info
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .unwrap_or(system_info);
+
+        Ok(MonitorSnapshot {
+            tick: final_tick,
+            system_info: final_info,
+            fps: self.fps_engine.snapshot(),
+            prometheus: self.current_prometheus_status(),
+            config: latest_cfg,
+        })
+    }
+
+    pub fn update_config(&self, config: MonitorConfig) -> Result<(), AppError> {
+        self.update_config_with_persist(config, |_| Ok(()))
+    }
+
+    pub fn update_config_with_persist<F, T>(
+        &self,
+        config: MonitorConfig,
+        mut persist: F,
+    ) -> Result<T, AppError>
+    where
+        F: FnMut(&MonitorConfig) -> Result<T, AppError>,
+    {
+        let sanitized = config.sanitized();
+
+        let (persisted, post_events) = {
+            let _update_guard = self.lock_config_update();
+
+            // Persist BEFORE mutating live module state or workers, strictly outside `op_gate`.
+            let persisted = persist(&sanitized)?;
+
+            let post_events = {
+                let _op = self.read_op_gate();
+                *self.config.write().unwrap_or_else(|p| p.into_inner()) = sanitized.clone();
+
+                if let Some(ctx) = self.lifecycle.context() {
+                    let mut fps_changed = false;
+                    if sanitized.fps_enabled {
+                        if !self.fps_engine.snapshot().enabled {
+                            if let Err(err) = self.fps_engine.start(self.build_fps_callback(&ctx)) {
+                                tracing::warn!(
+                                    error = %err,
+                                    "Failed to start FPS worker during Monitor config update"
+                                );
+                            } else {
+                                fps_changed = true;
+                            }
+                        }
+                    } else if self.fps_engine.snapshot().enabled || self.fps_engine.is_running() {
+                        self.fps_engine.stop();
+                        self.prometheus_cache.update_fps(self.fps_engine.snapshot());
+                        fps_changed = true;
+                    }
+
+                    self.sync_prometheus_server(&sanitized);
+                    self.wake_sampler();
+                    let changed_health = self.sync_health_transition();
+                    Some((ctx, fps_changed, changed_health))
+                } else {
+                    // Monitor is disabled: config is saved and stored, zero workers spawned.
+                    None
+                }
+            };
+
+            (persisted, post_events)
+        };
+
+        if let Some((ctx, fps_changed, changed_health)) = post_events {
+            if fps_changed {
+                ctx.event_bus.publish(CoreEvent::MonitorFpsUpdated);
+            }
+            if let Some(health) = changed_health {
+                ctx.event_bus.publish(CoreEvent::ModuleHealthChanged {
+                    module: ModuleId::Monitor,
+                    health,
+                });
+            }
+        }
+
+        Ok(persisted)
+    }
+
+    pub fn set_fps_tracking(&self, enabled: bool) -> Result<FpsSnapshot, AppError> {
+        self.set_fps_tracking_with_persist(enabled, |_| Ok(()))
+    }
+
+    pub fn set_fps_tracking_with_persist<F>(
+        &self,
+        enabled: bool,
+        mut persist: F,
+    ) -> Result<FpsSnapshot, AppError>
+    where
+        F: FnMut(bool) -> Result<(), AppError>,
+    {
+        let outcome = {
+            let _update_guard = self.lock_config_update();
+
+            // Pre-check active state under a brief `op_gate.read()` BEFORE touching disk.
+            let previous_enabled = {
+                let _op = self.read_op_gate();
+                let _ctx = self.lifecycle.ensure_active("Monitor")?;
+                self.config
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .fps_enabled
+            };
+
+            // Persist strictly outside `op_gate`.
+            if let Err(err) = persist(enabled) {
+                FpsToggleOutcome::Failed { err }
+            } else {
+                let apply_outcome = {
+                    let _op = self.read_op_gate();
+                    match self.lifecycle.ensure_active("Monitor") {
+                        Ok(ctx) => {
+                            self.config
+                                .write()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .fps_enabled = enabled;
+
+                            let start_result = if enabled {
+                                if !self.fps_engine.snapshot().enabled {
+                                    self.fps_engine.start(self.build_fps_callback(&ctx))
+                                } else {
+                                    Ok(())
+                                }
+                            } else {
+                                self.fps_engine.stop();
+                                Ok(())
+                            };
+
+                            match start_result {
+                                Ok(()) => {
+                                    let snap = self.fps_engine.snapshot();
+                                    self.prometheus_cache.update_fps(snap.clone());
+                                    let changed_health = self.sync_health_transition();
+                                    FpsToggleOutcome::Updated {
+                                        ctx,
+                                        snapshot: snap,
+                                        changed_health,
+                                    }
+                                }
+                                Err(err) => {
+                                    self.config
+                                        .write()
+                                        .unwrap_or_else(|p| p.into_inner())
+                                        .fps_enabled = previous_enabled;
+                                    FpsToggleOutcome::Failed { err }
+                                }
+                            }
+                        }
+                        Err(disabled_err) => FpsToggleOutcome::DisabledAfterPersist(disabled_err),
+                    }
+                };
+
+                // Roll back disk persistence outside `op_gate` if apply failed or module stopped.
+                match &apply_outcome {
+                    FpsToggleOutcome::Updated { .. } => apply_outcome,
+                    FpsToggleOutcome::DisabledAfterPersist(_) | FpsToggleOutcome::Failed { .. } => {
+                        if let Err(rollback_err) = persist(previous_enabled) {
+                            tracing::error!(
+                                error = %rollback_err,
+                                "Failed to roll back monitor.fps_enabled after toggle failure"
+                            );
+                        }
+                        apply_outcome
+                    }
+                }
+            }
+        };
+
+        match outcome {
+            FpsToggleOutcome::Updated {
+                ctx,
+                snapshot,
+                changed_health,
+            } => {
+                ctx.event_bus.publish(CoreEvent::MonitorFpsUpdated);
+                if let Some(health) = changed_health {
+                    ctx.event_bus.publish(CoreEvent::ModuleHealthChanged {
+                        module: ModuleId::Monitor,
+                        health,
+                    });
+                }
+                Ok(snapshot)
+            }
+            FpsToggleOutcome::DisabledAfterPersist(err) | FpsToggleOutcome::Failed { err } => {
+                Err(err)
+            }
+        }
+    }
+
+    pub fn resume_fps_tracking(&self) -> Result<FpsSnapshot, AppError> {
+        let (ctx, snapshot, changed_health) = {
+            let _op = self.read_op_gate();
+            let ctx = self.lifecycle.ensure_active("Monitor")?;
+            let snapshot = self.fps_engine.resume()?;
+            self.prometheus_cache.update_fps(snapshot.clone());
+            let changed_health = self.sync_health_transition();
+            (ctx, snapshot, changed_health)
+        };
+
+        ctx.event_bus.publish(CoreEvent::MonitorFpsUpdated);
+        if let Some(health) = changed_health {
+            ctx.event_bus.publish(CoreEvent::ModuleHealthChanged {
+                module: ModuleId::Monitor,
+                health,
+            });
+        }
+        Ok(snapshot)
+    }
+
+    fn wake_sampler(&self) {
+        let wake = self
+            .sampler_wake
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(wake) = wake {
+            wake.notify();
+        }
+    }
+
+    fn current_prometheus_status(&self) -> PrometheusStatus {
+        let server_status = self
+            .prometheus_server
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(PrometheusServer::status);
+
+        if let Some(status) = server_status {
+            let mut stored = self
+                .prometheus_status
+                .write()
+                .unwrap_or_else(|p| p.into_inner());
+            if *stored != status {
+                *stored = status.clone();
+            }
+            status
+        } else {
+            self.prometheus_status
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+        }
+    }
+
+    fn sync_prometheus_server(&self, cfg: &MonitorConfig) {
+        let mut slot = self
+            .prometheus_server
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+
+        if !cfg.prometheus_enabled {
+            if let Some(server) = slot.take() {
+                server.stop();
+            }
+            *self
+                .prometheus_status
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = PrometheusStatus::Disabled;
+            return;
+        }
+
+        let already_listening = slot.as_ref().is_some_and(|server| {
+            server.port() == cfg.prometheus_port
+                && matches!(server.status(), PrometheusStatus::Listening { .. })
+        });
+        if already_listening {
+            return;
+        }
+
+        if let Some(previous) = slot.take() {
+            previous.stop();
+        }
+
+        match PrometheusServer::start(cfg.prometheus_port, Arc::clone(&self.prometheus_cache)) {
+            Ok(server) => {
+                let status = server.status();
+                *slot = Some(server);
+                *self
+                    .prometheus_status
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner()) = status;
+            }
+            Err(err) => {
+                *self
+                    .prometheus_status
+                    .write()
+                    .unwrap_or_else(|p| p.into_inner()) = PrometheusStatus::Error {
+                    message: err.message,
+                    port: cfg.prometheus_port,
+                };
+            }
+        }
+    }
+
+    fn build_health_tracker(&self) -> HealthTracker {
+        HealthTracker {
+            active_flag: Arc::clone(&self.active_flag),
+            prometheus_status: Arc::clone(&self.prometheus_status),
+            cached_tick: Arc::clone(&self.cached_tick),
+            last_health: Arc::clone(&self.last_health),
+        }
+    }
+
+    fn build_fps_callback(&self, ctx: &ModuleContext) -> Arc<dyn Fn(FpsSnapshot) + Send + Sync> {
+        let prometheus_cache = Arc::clone(&self.prometheus_cache);
+        let event_bus = ctx.event_bus.clone();
+        let active_flag = Arc::clone(&self.active_flag);
+        let tracker = self.build_health_tracker();
+
+        Arc::new(move |fps_snapshot: FpsSnapshot| {
+            prometheus_cache.update_fps(fps_snapshot.clone());
+            if !active_flag.load(Ordering::Acquire) {
+                return;
+            }
+            event_bus.publish(CoreEvent::MonitorFpsUpdated);
+            tracker.update_and_emit(&fps_snapshot.status, &event_bus);
+        })
+    }
+
+    fn compute_current_health(&self) -> ModuleHealth {
+        let active = self.active_flag.load(Ordering::Acquire);
+        if !active {
+            return ModuleHealth::Disabled;
+        }
+        let prometheus = self.current_prometheus_status();
+        let fps = self.fps_engine.snapshot().status;
+        let sensor = self
+            .cached_tick
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|t| t.sensor_status.clone())
+            .unwrap_or(SensorStatus::Disabled);
+        compute_monitor_health(true, &prometheus, &fps, &sensor)
+    }
+
+    fn sync_health_transition(&self) -> Option<ModuleHealth> {
+        let next = self.compute_current_health();
+        let mut last = self.last_health.lock().unwrap_or_else(|p| p.into_inner());
+        if *last != next {
+            *last = next.clone();
+            Some(next)
+        } else {
+            None
+        }
+    }
+
+    fn spawn_sampler(&self, ctx: &ModuleContext, wake: Arc<SamplerWake>) -> Result<(), AppError> {
+        let config = Arc::clone(&self.config);
+        let ui_consumers_visible = Arc::clone(&self.ui_consumers_visible);
+        let cached_tick = Arc::clone(&self.cached_tick);
+        let system_info_slot = Arc::clone(&self.system_info);
+        let prometheus_cache = Arc::clone(&self.prometheus_cache);
+        let fps_engine = Arc::clone(&self.fps_engine);
+        let sampler_active = Arc::clone(&self.sampler_active);
+        let event_bus = ctx.event_bus.clone();
+        let tracker = self.build_health_tracker();
+
+        sampler_active.store(true, Ordering::SeqCst);
+        let result = self
+            .sampler_thread
+            .replace(SAMPLER_THREAD_NAME, move |stop_signal| {
+                let _active_guard = SamplerActiveGuard {
+                    flag: sampler_active,
+                };
+                let mut collector = HardwareCollector::new_live();
+                let mut sensor_chain = SensorChain::new_live();
+
+                // Prime CPU baseline so the first emitted tick does not report a 0% spike.
+                let _ = collector.refresh_tick();
+                let mut last_gen = wake.current_generation();
+                let (stopped, next_gen) =
+                    wake.wait_timeout(&stop_signal, last_gen, CPU_PRIME_DELAY);
+                last_gen = next_gen;
+                if stopped || stop_signal.is_stopped() {
+                    return;
+                }
+
+                let mut base_sys_info: Option<SystemHardwareInfo> = None;
+
+                while !stop_signal.is_stopped() && !wake.is_stopped() {
+                    let cfg = config.read().unwrap_or_else(|p| p.into_inner()).clone();
+                    let (mut cpu, ram, mut gpu, uptime_seconds) = collector.refresh_tick();
+                    let (bundle, sensor_status) = sensor_chain.poll(
+                        cfg.sensors_enabled,
+                        cfg.acpi_thermal_fallback,
+                        cpu.usage_percent,
+                    );
+                    if let Some(bundle) = bundle {
+                        apply_sensor_bundle(&mut cpu, &mut gpu, &bundle);
+                    }
+
+                    let tick = MonitorTelemetryTick {
+                        cpu,
+                        ram,
+                        gpu,
+                        sensor_status,
+                        uptime_seconds,
+                        timestamp_ms: now_unix_ms(),
+                    };
+
+                    let sys_info = match base_sys_info.as_mut() {
+                        Some(info) => {
+                            info.uptime_seconds = uptime_seconds;
+                            if info.gpu_name.is_none()
+                                && let Some(ref g) = tick.gpu
+                            {
+                                info.gpu_name = Some(g.name.clone());
+                                info.gpu_vram_total_bytes = g.memory_total_bytes;
+                            }
+                            info.clone()
+                        }
+                        None => {
+                            let mut info = collector.system_info();
+                            info.uptime_seconds = uptime_seconds;
+                            if info.gpu_name.is_none()
+                                && let Some(ref g) = tick.gpu
+                            {
+                                info.gpu_name = Some(g.name.clone());
+                                info.gpu_vram_total_bytes = g.memory_total_bytes;
+                            }
+                            base_sys_info = Some(info.clone());
+                            info
+                        }
+                    };
+
+                    *cached_tick.write().unwrap_or_else(|p| p.into_inner()) = Some(tick.clone());
+                    *system_info_slot.write().unwrap_or_else(|p| p.into_inner()) = Some(sys_info);
+                    prometheus_cache.update_telemetry(tick, cfg.sample_interval_ms);
+
+                    event_bus.publish(CoreEvent::MonitorTelemetryUpdated);
+
+                    let fps_state = fps_engine.snapshot().status;
+                    tracker.update_and_emit(&fps_state, &event_bus);
+
+                    let cfg_after = config.read().unwrap_or_else(|p| p.into_inner()).clone();
+                    let has_active_consumer = ui_consumers_visible.load(Ordering::Acquire)
+                        || cfg_after.prometheus_enabled;
+                    let sleep_ms = if has_active_consumer {
+                        u64::from(cfg_after.sample_interval_ms)
+                    } else {
+                        TRAY_IDLE_BACKOFF_MS
+                    };
+
+                    let (stopped, next_gen) =
+                        wake.wait_timeout(&stop_signal, last_gen, Duration::from_millis(sleep_ms));
+                    last_gen = next_gen;
+                    if stopped {
+                        break;
+                    }
+                }
+            });
+
+        if result.is_err() {
+            self.sampler_active.store(false, Ordering::SeqCst);
+        }
+        result
+    }
+}
+
+fn collect_single_sample(cfg: &MonitorConfig) -> (MonitorTelemetryTick, SystemHardwareInfo) {
+    let mut collector = HardwareCollector::new_live();
+    let mut sensor_chain = SensorChain::new_live();
+    let (mut cpu, ram, mut gpu, uptime_seconds) = collector.refresh_tick();
+    let (bundle, sensor_status) = sensor_chain.poll(
+        cfg.sensors_enabled,
+        cfg.acpi_thermal_fallback,
+        cpu.usage_percent,
+    );
+    if let Some(bundle) = bundle {
+        apply_sensor_bundle(&mut cpu, &mut gpu, &bundle);
+    }
+
+    let mut sys_info = collector.system_info();
+    sys_info.uptime_seconds = uptime_seconds;
+    if sys_info.gpu_name.is_none()
+        && let Some(ref g) = gpu
+    {
+        sys_info.gpu_name = Some(g.name.clone());
+        sys_info.gpu_vram_total_bytes = g.memory_total_bytes;
+    }
+
+    let tick = MonitorTelemetryTick {
+        cpu,
+        ram,
+        gpu,
+        sensor_status,
+        uptime_seconds,
+        timestamp_ms: now_unix_ms(),
+    };
+    (tick, sys_info)
 }
 
 impl Default for MonitorModule {
@@ -26,28 +927,336 @@ impl Default for MonitorModule {
     }
 }
 
+impl Drop for MonitorModule {
+    fn drop(&mut self) {
+        self.active_flag.store(false, Ordering::SeqCst);
+        if let Some(wake) = self
+            .sampler_wake
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            wake.stop();
+        }
+        self.sampler_thread.stop();
+        self.fps_engine.stop();
+        if let Some(server) = self
+            .prometheus_server
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            server.stop();
+        }
+    }
+}
+
 impl Module for MonitorModule {
     fn id(&self) -> ModuleId {
         ModuleId::Monitor
     }
 
-    fn start(&self, _ctx: &ModuleContext) -> Result<(), AppError> {
-        self.active.store(true, Ordering::SeqCst);
+    fn start(&self, ctx: &ModuleContext) -> Result<(), AppError> {
+        let _op = self.write_op_gate();
+        let cfg = self
+            .config
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+
+        self.lifecycle.start(ctx);
+        self.active_flag.store(true, Ordering::SeqCst);
+
+        // Start Prometheus server (bind failures surface as PrometheusStatus::Error without failing start).
+        self.sync_prometheus_server(&cfg);
+
+        // Start FPS worker if configured.
+        if cfg.fps_enabled
+            && let Err(err) = self.fps_engine.start(self.build_fps_callback(ctx))
+        {
+            self.active_flag.store(false, Ordering::SeqCst);
+            self.lifecycle.stop();
+            if let Some(server) = self
+                .prometheus_server
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                server.stop();
+            }
+            *self
+                .prometheus_status
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = PrometheusStatus::Disabled;
+            return Err(err);
+        }
+
+        let wake = Arc::new(SamplerWake::new());
+        *self.sampler_wake.write().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&wake));
+
+        if let Err(err) = self.spawn_sampler(ctx, wake) {
+            self.active_flag.store(false, Ordering::SeqCst);
+            self.lifecycle.stop();
+            self.sampler_wake
+                .write()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            self.fps_engine.stop();
+            if let Some(server) = self
+                .prometheus_server
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take()
+            {
+                server.stop();
+            }
+            *self
+                .prometheus_status
+                .write()
+                .unwrap_or_else(|p| p.into_inner()) = PrometheusStatus::Disabled;
+            return Err(err);
+        }
+
+        let initial_health = self.compute_current_health();
+        *self.last_health.lock().unwrap_or_else(|p| p.into_inner()) = initial_health;
         Ok(())
     }
 
     fn stop(&self) -> Result<(), AppError> {
-        self.active.store(false, Ordering::SeqCst);
+        // Intentionally acquires only `op_gate.write()` (never `config_update_lock`)
+        // to keep shutdown strictly acyclic with `persist_monitor_config` / `set_fps_tracking`.
+        let _op = self.write_op_gate();
+
+        self.active_flag.store(false, Ordering::SeqCst);
+        self.lifecycle.stop();
+
+        if let Some(wake) = self
+            .sampler_wake
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            wake.stop();
+        }
+        self.sampler_thread.stop();
+        self.sampler_active.store(false, Ordering::SeqCst);
+
+        self.fps_engine.stop();
+
+        if let Some(server) = self
+            .prometheus_server
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            server.stop();
+        }
+        *self
+            .prometheus_status
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = PrometheusStatus::Disabled;
+        self.prometheus_cache.clear();
+
+        *self.cached_tick.write().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.system_info.write().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.last_health.lock().unwrap_or_else(|p| p.into_inner()) = ModuleHealth::Disabled;
+
         Ok(())
     }
 
     fn health(&self) -> ModuleHealth {
-        if self.active.load(Ordering::SeqCst) {
-            ModuleHealth::Degraded {
-                reason: "Hardware & FPS telemetry port scheduled for Milestone 3".into(),
-            }
-        } else {
-            ModuleHealth::Disabled
+        self.compute_current_health()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::TcpListener;
+    use std::sync::Arc;
+
+    use tempfile::TempDir;
+
+    use crate::core::audit::AuditLog;
+    use crate::core::config::MonitorConfig;
+    use crate::core::error::ErrorCode;
+    use crate::core::event_bus::EventBus;
+    use crate::core::module::{Module, ModuleContext, ModuleHealth};
+    use crate::modules::monitor::types::{
+        FpsState, PrometheusStatus, SensorProviderKind, SensorStatus,
+    };
+
+    use super::*;
+
+    fn test_ctx(dir: &TempDir) -> ModuleContext {
+        ModuleContext {
+            event_bus: EventBus::default(),
+            audit_log: Arc::new(AuditLog::new(dir.path().join("audit.jsonl"))),
         }
+    }
+
+    #[test]
+    fn monitor_health_stays_running_when_hwinfo_offline_and_degrades_on_active_feature_fault() {
+        // Disabled overrides everything
+        assert_eq!(
+            compute_monitor_health(
+                false,
+                &PrometheusStatus::Error {
+                    message: "port busy".into(),
+                    port: 9464,
+                },
+                &FpsState::Error {
+                    message: "fps fault".into(),
+                },
+                &SensorStatus::Error {
+                    message: "sensor fault".into(),
+                },
+            ),
+            ModuleHealth::Disabled
+        );
+
+        // HWiNFO offline (SensorStatus::Degraded) + no GPU still reports Running
+        assert_eq!(
+            compute_monitor_health(
+                true,
+                &PrometheusStatus::Disabled,
+                &FpsState::Disabled,
+                &SensorStatus::Degraded {
+                    reason: "HWiNFO64 offline".into(),
+                },
+            ),
+            ModuleHealth::Running
+        );
+
+        // Active feature faults degrade health with strict priority: Prometheus > FPS > Sensor
+        assert_eq!(
+            compute_monitor_health(
+                true,
+                &PrometheusStatus::Error {
+                    message: "port in use".into(),
+                    port: 9464,
+                },
+                &FpsState::PermissionRequired {
+                    reason: "admin needed".into(),
+                },
+                &SensorStatus::Error {
+                    message: "corrupt shm".into(),
+                },
+            ),
+            ModuleHealth::Degraded {
+                reason: "port in use".into(),
+            }
+        );
+
+        assert_eq!(
+            compute_monitor_health(
+                true,
+                &PrometheusStatus::Listening {
+                    url: "http://127.0.0.1:9464/metrics".into(),
+                    port: 9464,
+                },
+                &FpsState::PermissionRequired {
+                    reason: "PresentMon requires elevation".into(),
+                },
+                &SensorStatus::Error {
+                    message: "corrupt shm".into(),
+                },
+            ),
+            ModuleHealth::Degraded {
+                reason: "PresentMon requires elevation".into(),
+            }
+        );
+
+        assert_eq!(
+            compute_monitor_health(
+                true,
+                &PrometheusStatus::Disabled,
+                &FpsState::Running,
+                &SensorStatus::Error {
+                    message: "corrupt shm".into(),
+                },
+            ),
+            ModuleHealth::Degraded {
+                reason: "corrupt shm".into(),
+            }
+        );
+
+        // Normal running sensors, FPS, and Prometheus -> Running
+        assert_eq!(
+            compute_monitor_health(
+                true,
+                &PrometheusStatus::Listening {
+                    url: "http://127.0.0.1:9464/metrics".into(),
+                    port: 9464,
+                },
+                &FpsState::Running,
+                &SensorStatus::Running {
+                    provider: SensorProviderKind::Hwinfo,
+                    detail: "Connected".into(),
+                },
+            ),
+            ModuleHealth::Running
+        );
+    }
+
+    #[test]
+    fn monitor_stop_joins_all_workers_cleanly() {
+        let dir = TempDir::new().unwrap();
+        let ctx = test_ctx(&dir);
+
+        // Allocate a free local port >= 1024 for Prometheus
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let free_port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let module = MonitorModule::with_config(MonitorConfig {
+            prometheus_enabled: true,
+            prometheus_port: free_port,
+            ..MonitorConfig::default()
+        });
+        assert!(!module.has_active_workers());
+
+        module.start(&ctx).unwrap();
+        assert!(module.has_active_workers());
+
+        let snap = module.snapshot().unwrap();
+        assert!(matches!(
+            snap.prometheus,
+            PrometheusStatus::Listening { port, .. } if port == free_port
+        ));
+
+        module.stop().unwrap();
+        assert!(!module.has_active_workers());
+        assert_eq!(module.health(), ModuleHealth::Disabled);
+        assert_eq!(
+            module.snapshot().unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+    }
+
+    #[test]
+    fn prometheus_bind_conflict_degrades_health_without_failing_start() {
+        let dir = TempDir::new().unwrap();
+        let ctx = test_ctx(&dir);
+
+        let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+        let busy_port = occupied.local_addr().unwrap().port();
+
+        let module = MonitorModule::with_config(MonitorConfig {
+            prometheus_enabled: true,
+            prometheus_port: busy_port,
+            ..MonitorConfig::default()
+        });
+
+        module.start(&ctx).unwrap();
+        assert!(matches!(module.health(), ModuleHealth::Degraded { .. }));
+        let snap = module.snapshot().unwrap();
+        assert!(matches!(
+            snap.prometheus,
+            PrometheusStatus::Error { port, .. } if port == busy_port
+        ));
+
+        module.stop().unwrap();
+        drop(occupied);
+        assert!(!module.has_active_workers());
     }
 }
