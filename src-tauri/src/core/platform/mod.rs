@@ -5,6 +5,8 @@
 
 pub mod hygiene;
 pub mod icons;
+pub mod job_object;
+pub mod monitor;
 pub mod power;
 pub mod processes;
 

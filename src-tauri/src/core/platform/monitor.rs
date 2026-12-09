@@ -1,0 +1,883 @@
+//! Isolated Win32 OS adapters for the `monitor` module.
+//!
+//! All `unsafe` Win32 FFI for shared memory, PDH counters, monotonic ticks,
+//! and ETW session control resides exclusively in this file behind safe,
+//! mockable Rust traits.
+
+#![allow(unsafe_code)]
+
+use thiserror::Error;
+
+use crate::core::error::{AppError, ErrorCode};
+
+/// Upper bound (16 MiB) on any single shared memory read to prevent
+/// untrusted headers from triggering unbounded allocations or mappings.
+pub const MAX_SHARED_MEMORY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum number of ACPI thermal zone instances expanded from PDH wildcards.
+#[cfg(any(windows, test))]
+const MAX_ACPI_THERMAL_ZONES: usize = 16;
+
+/// Maximum UTF-16 code units (including NUL terminator) in an ETW session logger name buffer.
+#[cfg(any(windows, test))]
+const MAX_ETW_LOGGER_NAME_UNITS: usize = 128;
+
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum SharedMemoryError {
+    #[error("shared memory mapping not found")]
+    NotFound,
+    #[error("access denied opening shared memory mapping")]
+    AccessDenied,
+    #[error("invalid shared memory layout: {0}")]
+    InvalidLayout(String),
+    #[error("shared memory OS error: {0}")]
+    OsError(String),
+}
+
+/// Validates requested header and total mapping lengths against safe bounds.
+pub fn validate_shared_memory_bounds(
+    header_len: usize,
+    required_len: usize,
+) -> Result<usize, SharedMemoryError> {
+    if header_len == 0 {
+        return Err(SharedMemoryError::InvalidLayout(
+            "shared memory header length must be greater than zero".to_string(),
+        ));
+    }
+    if header_len > MAX_SHARED_MEMORY_BYTES {
+        return Err(SharedMemoryError::InvalidLayout(format!(
+            "shared memory header length ({header_len}) exceeds maximum allowed ({MAX_SHARED_MEMORY_BYTES} bytes)"
+        )));
+    }
+    if required_len == 0 {
+        return Err(SharedMemoryError::InvalidLayout(
+            "shared memory required length must be greater than zero".to_string(),
+        ));
+    }
+    if required_len < header_len {
+        return Err(SharedMemoryError::InvalidLayout(format!(
+            "shared memory required length ({required_len}) is smaller than header length ({header_len})"
+        )));
+    }
+    if required_len > MAX_SHARED_MEMORY_BYTES {
+        return Err(SharedMemoryError::InvalidLayout(format!(
+            "shared memory required length ({required_len}) exceeds maximum allowed ({MAX_SHARED_MEMORY_BYTES} bytes)"
+        )));
+    }
+    Ok(required_len)
+}
+
+/// Decodes a Windows `REG_MULTI_SZ` / PDH multi-string UTF-16 buffer (double-NUL terminated)
+/// into individual strings, stopping at the first empty entry and capping at `max_items`.
+#[cfg(any(windows, test))]
+fn decode_multi_sz(buf: &[u16], max_items: usize) -> Vec<String> {
+    let mut items = Vec::new();
+    for segment in buf.split(|&unit| unit == 0) {
+        if segment.is_empty() {
+            break;
+        }
+        items.push(String::from_utf16_lossy(segment));
+        if items.len() >= max_items {
+            break;
+        }
+    }
+    items
+}
+
+/// Extracts the parenthesized instance name from an expanded PDH counter path
+/// (e.g., `\Thermal Zone Information(\_TZ.THRM)\Temperature` -> `\_TZ.THRM`).
+#[cfg(any(windows, test))]
+fn extract_pdh_instance_name(counter_path: &str) -> String {
+    if let (Some(open), Some(close)) = (counter_path.find('('), counter_path.rfind(')'))
+        && open + 1 < close
+    {
+        return counter_path[open + 1..close].to_string();
+    }
+    counter_path.to_string()
+}
+
+/// Validates and encodes an ETW session name into a NUL-terminated UTF-16 buffer
+/// fitting within `MAX_ETW_LOGGER_NAME_UNITS` (127 UTF-16 code units + NUL).
+#[cfg(any(windows, test))]
+fn encode_etw_session_name(session_name: &str) -> Result<Vec<u16>, AppError> {
+    if session_name.is_empty() || session_name.contains('\0') {
+        return Err(AppError::user(
+            ErrorCode::InvalidInput,
+            "ETW session name must be non-empty and contain no NUL characters",
+        ));
+    }
+    let wide = crate::core::platform::to_wide_null(session_name);
+    if wide.len() > MAX_ETW_LOGGER_NAME_UNITS {
+        return Err(AppError::user(
+            ErrorCode::InvalidInput,
+            format!(
+                "ETW session name exceeds maximum length of {} UTF-16 code units",
+                MAX_ETW_LOGGER_NAME_UNITS - 1
+            ),
+        ));
+    }
+    Ok(wide)
+}
+
+pub trait SharedMemoryReader: Send + Sync {
+    fn read_bounded(
+        &self,
+        name: &str,
+        header_len: usize,
+        compute_len: &dyn Fn(&[u8]) -> Result<usize, SharedMemoryError>,
+    ) -> Result<Vec<u8>, SharedMemoryError>;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Win32SharedMemoryReader;
+
+pub trait CpuFrequencyReader: Send {
+    fn refresh_performance_percent(&mut self) -> Option<f64>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct AcpiZoneReading {
+    pub instance_name: String,
+    pub celsius: f32,
+}
+
+pub trait AcpiThermalReader: Send {
+    fn read_zones(&mut self) -> Vec<AcpiZoneReading>;
+}
+
+pub trait EtwSessionController: Send + Sync {
+    fn stop_session(&self, session_name: &str) -> Result<(), AppError>;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Win32EtwSessionController;
+
+#[cfg(windows)]
+mod win32_impl {
+    use std::mem::size_of;
+    use std::ptr;
+
+    use windows::Win32::Foundation::{
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS,
+        ERROR_WMI_INSTANCE_NOT_FOUND, GetLastError, HANDLE,
+    };
+    use windows::Win32::System::Diagnostics::Etw::{
+        CONTROLTRACE_HANDLE, ControlTraceW, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES,
+        WNODE_FLAG_TRACED_GUID,
+    };
+    use windows::Win32::System::Memory::{
+        FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
+    };
+    use windows::Win32::System::Performance::{
+        PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE,
+        PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddCounterW, PdhAddEnglishCounterW,
+        PdhCloseQuery, PdhCollectQueryData, PdhExpandWildCardPathW, PdhGetFormattedCounterValue,
+        PdhOpenQueryW, PdhRemoveCounter,
+    };
+    use windows::Win32::System::SystemInformation::GetTickCount;
+    use windows::core::{PCWSTR, PWSTR};
+
+    use super::*;
+    use crate::core::platform::to_wide_null;
+
+    const CPU_PERFORMANCE_COUNTER_PATH: &str =
+        r"\Processor Information(_Total)\% Processor Performance";
+    const ACPI_THERMAL_WILDCARD_PATH: &str = r"\Thermal Zone Information(*)\Temperature";
+    const MAX_EXPANDED_PATH_UTF16_LEN: u32 = 65_536;
+
+    struct MappingHandleGuard(HANDLE);
+
+    impl Drop for MappingHandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: `self.0` is an owned file-mapping handle returned by `OpenFileMappingW`
+                // and is closed exactly once when this guard drops.
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+                self.0 = HANDLE::default();
+            }
+        }
+    }
+
+    struct MappedViewGuard(MEMORY_MAPPED_VIEW_ADDRESS);
+
+    impl Drop for MappedViewGuard {
+        fn drop(&mut self) {
+            if !self.0.Value.is_null() {
+                // SAFETY: `self.0` was returned by a successful `MapViewOfFile` call and is
+                // unmapped exactly once when this guard drops.
+                unsafe {
+                    let _ = UnmapViewOfFile(self.0);
+                }
+                self.0.Value = ptr::null_mut();
+            }
+        }
+    }
+
+    impl SharedMemoryReader for Win32SharedMemoryReader {
+        fn read_bounded(
+            &self,
+            name: &str,
+            header_len: usize,
+            compute_len: &dyn Fn(&[u8]) -> Result<usize, SharedMemoryError>,
+        ) -> Result<Vec<u8>, SharedMemoryError> {
+            if name.is_empty() || name.contains('\0') {
+                return Err(SharedMemoryError::InvalidLayout(
+                    "shared memory name must be non-empty and contain no NUL characters"
+                        .to_string(),
+                ));
+            }
+            // Validate header_len up front before touching Win32 APIs.
+            validate_shared_memory_bounds(header_len, header_len)?;
+
+            let wide_name = to_wide_null(name);
+
+            // SAFETY: `wide_name` is a valid NUL-terminated UTF-16 string; opening with
+            // `FILE_MAP_READ` requests read-only access and returns an owned handle wrapped
+            // immediately in `MappingHandleGuard`.
+            let mapping_handle =
+                unsafe { OpenFileMappingW(FILE_MAP_READ.0, false, PCWSTR(wide_name.as_ptr())) }
+                    .map_err(|err| {
+                        let code = err.code();
+                        if code == ERROR_FILE_NOT_FOUND.to_hresult() {
+                            SharedMemoryError::NotFound
+                        } else if code == ERROR_ACCESS_DENIED.to_hresult() {
+                            SharedMemoryError::AccessDenied
+                        } else {
+                            SharedMemoryError::OsError(err.to_string())
+                        }
+                    })?;
+
+            if mapping_handle.is_invalid() {
+                return Err(SharedMemoryError::OsError(
+                    "OpenFileMappingW returned an invalid handle".to_string(),
+                ));
+            }
+            let mapping = MappingHandleGuard(mapping_handle);
+
+            // Phase 1: map only the header, copy it out, and immediately unmap via RAII guard.
+            let header_bytes = {
+                // SAFETY: `mapping.0` is a valid read-only file mapping handle, and `header_len`
+                // has been validated to be in `1..=MAX_SHARED_MEMORY_BYTES`.
+                let header_view =
+                    unsafe { MapViewOfFile(mapping.0, FILE_MAP_READ, 0, 0, header_len) };
+                if header_view.Value.is_null() {
+                    // SAFETY: `GetLastError` reads the calling thread's last Win32 error code.
+                    let err = unsafe { GetLastError() };
+                    return Err(SharedMemoryError::OsError(format!(
+                        "MapViewOfFile(header, {header_len} bytes) failed (win32_error={})",
+                        err.0
+                    )));
+                }
+                let _header_guard = MappedViewGuard(header_view);
+
+                let mut buf = vec![0u8; header_len];
+                // SAFETY: `header_view.Value` is non-null and mapped for at least `header_len`
+                // readable bytes; `buf` is a freshly allocated non-overlapping buffer of `header_len` bytes.
+                unsafe {
+                    ptr::copy_nonoverlapping(
+                        header_view.Value.cast::<u8>(),
+                        buf.as_mut_ptr(),
+                        header_len,
+                    );
+                }
+                buf
+            };
+
+            let required_len = compute_len(&header_bytes)?;
+            let required_len = validate_shared_memory_bounds(header_len, required_len)?;
+
+            // Phase 2: map the validated exact `required_len` bytes and copy into a new `Vec<u8>`.
+            // SAFETY: `mapping.0` is a valid read-only file mapping handle, and `required_len`
+            // has been validated to lie in `header_len..=MAX_SHARED_MEMORY_BYTES`.
+            let body_view = unsafe { MapViewOfFile(mapping.0, FILE_MAP_READ, 0, 0, required_len) };
+            if body_view.Value.is_null() {
+                // SAFETY: `GetLastError` reads the calling thread's last Win32 error code.
+                let err = unsafe { GetLastError() };
+                return Err(SharedMemoryError::OsError(format!(
+                    "MapViewOfFile(body, {required_len} bytes) failed (win32_error={})",
+                    err.0
+                )));
+            }
+            let _body_guard = MappedViewGuard(body_view);
+
+            let mut result = vec![0u8; required_len];
+            // SAFETY: `body_view.Value` is non-null and mapped for at least `required_len`
+            // readable bytes; `result` is a freshly allocated non-overlapping buffer of `required_len` bytes.
+            unsafe {
+                ptr::copy_nonoverlapping(
+                    body_view.Value.cast::<u8>(),
+                    result.as_mut_ptr(),
+                    required_len,
+                );
+            }
+
+            Ok(result)
+        }
+    }
+
+    pub struct PdhCpuFrequencyReader {
+        query: PDH_HQUERY,
+        counter: PDH_HCOUNTER,
+    }
+
+    // SAFETY: `PdhCpuFrequencyReader` exclusively owns its PDH query and counter handles;
+    // all operations require `&mut self`, so handles are never accessed concurrently.
+    unsafe impl Send for PdhCpuFrequencyReader {}
+
+    impl PdhCpuFrequencyReader {
+        pub fn new() -> Option<Self> {
+            let mut query = PDH_HQUERY::default();
+
+            // SAFETY: `PdhOpenQueryW` initializes `query` on `ERROR_SUCCESS`; on success
+            // it is immediately placed in `Self` so `Drop` always closes it.
+            let open_status = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) };
+            if open_status != ERROR_SUCCESS.0 || query.is_invalid() {
+                return None;
+            }
+
+            let mut reader = Self {
+                query,
+                counter: PDH_HCOUNTER::default(),
+            };
+
+            let wide_path = to_wide_null(CPU_PERFORMANCE_COUNTER_PATH);
+            // SAFETY: `reader.query` is an open PDH query handle and `wide_path` is a valid
+            // NUL-terminated UTF-16 English counter path.
+            let add_status = unsafe {
+                PdhAddEnglishCounterW(
+                    reader.query,
+                    PCWSTR(wide_path.as_ptr()),
+                    0,
+                    &mut reader.counter,
+                )
+            };
+            if add_status != ERROR_SUCCESS.0 || reader.counter.is_invalid() {
+                return None;
+            }
+
+            // Prime the two-sample rate counter so the next refresh yields a formatted delta.
+            // SAFETY: `reader.query` is a valid open PDH query with an attached counter.
+            let prime_status = unsafe { PdhCollectQueryData(reader.query) };
+            if prime_status != ERROR_SUCCESS.0 {
+                return None;
+            }
+
+            Some(reader)
+        }
+    }
+
+    impl CpuFrequencyReader for PdhCpuFrequencyReader {
+        fn refresh_performance_percent(&mut self) -> Option<f64> {
+            // SAFETY: `self.query` is a valid open PDH query owned exclusively by `&mut self`.
+            let collect_status = unsafe { PdhCollectQueryData(self.query) };
+            if collect_status != ERROR_SUCCESS.0 {
+                return None;
+            }
+
+            let mut value = PDH_FMT_COUNTERVALUE::default();
+            // SAFETY: `self.counter` is attached to `self.query` and `value` is a valid
+            // stack-allocated output struct for `PDH_FMT_DOUBLE`.
+            let fmt_status = unsafe {
+                PdhGetFormattedCounterValue(self.counter, PDH_FMT_DOUBLE, None, &mut value)
+            };
+            if fmt_status != ERROR_SUCCESS.0 {
+                return None;
+            }
+            if value.CStatus != PDH_CSTATUS_VALID_DATA && value.CStatus != PDH_CSTATUS_NEW_DATA {
+                return None;
+            }
+
+            // SAFETY: `PdhGetFormattedCounterValue` succeeded with `PDH_FMT_DOUBLE`,
+            // initializing the `doubleValue` union variant.
+            let pct = unsafe { value.Anonymous.doubleValue };
+            if pct.is_finite() && pct >= 0.0 {
+                Some(pct)
+            } else {
+                None
+            }
+        }
+    }
+
+    impl Drop for PdhCpuFrequencyReader {
+        fn drop(&mut self) {
+            if !self.counter.is_invalid() {
+                // SAFETY: `self.counter` is an owned PDH counter handle removed once on drop.
+                unsafe {
+                    let _ = PdhRemoveCounter(self.counter);
+                }
+                self.counter = PDH_HCOUNTER::default();
+            }
+            if !self.query.is_invalid() {
+                // SAFETY: `self.query` is an owned PDH query handle closed once on drop.
+                unsafe {
+                    let _ = PdhCloseQuery(self.query);
+                }
+                self.query = PDH_HQUERY::default();
+            }
+        }
+    }
+
+    pub struct PdhAcpiThermalReader {
+        query: PDH_HQUERY,
+        counters: Vec<(String, PDH_HCOUNTER)>,
+    }
+
+    // SAFETY: `PdhAcpiThermalReader` exclusively owns its PDH query and counter handles;
+    // all operations require `&mut self`, so handles are never accessed concurrently.
+    unsafe impl Send for PdhAcpiThermalReader {}
+
+    impl PdhAcpiThermalReader {
+        pub fn new() -> Option<Self> {
+            let expanded_paths = expand_acpi_thermal_paths()?;
+            if expanded_paths.is_empty() {
+                return None;
+            }
+
+            let mut query = PDH_HQUERY::default();
+            // SAFETY: `PdhOpenQueryW` initializes `query` on `ERROR_SUCCESS`; on success
+            // it is immediately placed in `Self` so `Drop` always closes it.
+            let open_status = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) };
+            if open_status != ERROR_SUCCESS.0 || query.is_invalid() {
+                return None;
+            }
+
+            let mut reader = Self {
+                query,
+                counters: Vec::with_capacity(expanded_paths.len()),
+            };
+
+            for path in expanded_paths {
+                let wide_path = to_wide_null(&path);
+                let mut counter = PDH_HCOUNTER::default();
+                // SAFETY: `reader.query` is an open PDH query and `wide_path` is a valid
+                // NUL-terminated UTF-16 counter path returned by `PdhExpandWildCardPathW`.
+                let add_status = unsafe {
+                    PdhAddCounterW(reader.query, PCWSTR(wide_path.as_ptr()), 0, &mut counter)
+                };
+                if add_status == ERROR_SUCCESS.0 && !counter.is_invalid() {
+                    reader
+                        .counters
+                        .push((extract_pdh_instance_name(&path), counter));
+                }
+            }
+
+            if reader.counters.is_empty() {
+                return None;
+            }
+
+            Some(reader)
+        }
+    }
+
+    impl AcpiThermalReader for PdhAcpiThermalReader {
+        fn read_zones(&mut self) -> Vec<AcpiZoneReading> {
+            if self.counters.is_empty() {
+                return Vec::new();
+            }
+
+            // SAFETY: `self.query` is a valid open PDH query owned exclusively by `&mut self`.
+            let collect_status = unsafe { PdhCollectQueryData(self.query) };
+            if collect_status != ERROR_SUCCESS.0 {
+                return Vec::new();
+            }
+
+            let mut readings = Vec::with_capacity(self.counters.len());
+            for (instance_name, counter) in &self.counters {
+                let mut value = PDH_FMT_COUNTERVALUE::default();
+                // SAFETY: `*counter` is attached to `self.query` and `value` is a valid
+                // stack-allocated output struct for `PDH_FMT_DOUBLE`.
+                let fmt_status = unsafe {
+                    PdhGetFormattedCounterValue(*counter, PDH_FMT_DOUBLE, None, &mut value)
+                };
+                if fmt_status != ERROR_SUCCESS.0 {
+                    continue;
+                }
+                if value.CStatus != PDH_CSTATUS_VALID_DATA && value.CStatus != PDH_CSTATUS_NEW_DATA
+                {
+                    continue;
+                }
+
+                // SAFETY: `PdhGetFormattedCounterValue` succeeded with `PDH_FMT_DOUBLE`,
+                // initializing the `doubleValue` union variant.
+                let kelvin = unsafe { value.Anonymous.doubleValue };
+                if kelvin.is_finite() && kelvin > 0.0 {
+                    readings.push(AcpiZoneReading {
+                        instance_name: instance_name.clone(),
+                        celsius: (kelvin - 273.15) as f32,
+                    });
+                }
+            }
+
+            readings
+        }
+    }
+
+    impl Drop for PdhAcpiThermalReader {
+        fn drop(&mut self) {
+            for (_, counter) in self.counters.drain(..) {
+                if !counter.is_invalid() {
+                    // SAFETY: `counter` is an owned PDH counter handle removed once on drop.
+                    unsafe {
+                        let _ = PdhRemoveCounter(counter);
+                    }
+                }
+            }
+            if !self.query.is_invalid() {
+                // SAFETY: `self.query` is an owned PDH query handle closed once on drop.
+                unsafe {
+                    let _ = PdhCloseQuery(self.query);
+                }
+                self.query = PDH_HQUERY::default();
+            }
+        }
+    }
+
+    fn expand_acpi_thermal_paths() -> Option<Vec<String>> {
+        let wildcard = to_wide_null(ACPI_THERMAL_WILDCARD_PATH);
+        let mut required_chars: u32 = 0;
+
+        // First call: probe required UTF-16 character length for the multi-SZ list.
+        // SAFETY: Passing a null output buffer with `required_chars = 0` asks PDH to
+        // write the required buffer length into `required_chars`.
+        let probe_status = unsafe {
+            PdhExpandWildCardPathW(
+                PCWSTR::null(),
+                PCWSTR(wildcard.as_ptr()),
+                None,
+                &mut required_chars,
+                0,
+            )
+        };
+        if probe_status != PDH_MORE_DATA
+            || required_chars == 0
+            || required_chars > MAX_EXPANDED_PATH_UTF16_LEN
+        {
+            return None;
+        }
+
+        // Second call (with one retry if thermal zone list grew between probe and fetch).
+        for _ in 0..2 {
+            let mut buf = vec![0u16; required_chars as usize];
+            let mut cap = required_chars;
+            // SAFETY: `buf` has capacity `cap` UTF-16 code units and remains valid for the
+            // duration of `PdhExpandWildCardPathW`.
+            let status = unsafe {
+                PdhExpandWildCardPathW(
+                    PCWSTR::null(),
+                    PCWSTR(wildcard.as_ptr()),
+                    Some(PWSTR(buf.as_mut_ptr())),
+                    &mut cap,
+                    0,
+                )
+            };
+            if status == ERROR_SUCCESS.0 {
+                let valid_len = (cap as usize).min(buf.len());
+                return Some(decode_multi_sz(&buf[..valid_len], MAX_ACPI_THERMAL_ZONES));
+            }
+            if status == PDH_MORE_DATA && cap > 0 && cap <= MAX_EXPANDED_PATH_UTF16_LEN {
+                required_chars = cap;
+                continue;
+            }
+            return None;
+        }
+
+        None
+    }
+
+    /// Returns the 32-bit monotonic system uptime tick count in milliseconds.
+    pub fn monotonic_tick_count_ms() -> u32 {
+        // SAFETY: `GetTickCount` takes no parameters, has no pointer preconditions,
+        // and returns the 32-bit monotonic system uptime tick counter in milliseconds.
+        unsafe { GetTickCount() }
+    }
+
+    #[repr(C)]
+    pub(super) struct EventTracePropertiesBuf {
+        pub(super) props: EVENT_TRACE_PROPERTIES,
+        pub(super) logger_name: [u16; MAX_ETW_LOGGER_NAME_UNITS],
+    }
+
+    impl EtwSessionController for Win32EtwSessionController {
+        fn stop_session(&self, session_name: &str) -> Result<(), AppError> {
+            let wide_name = encode_etw_session_name(session_name)?;
+
+            let mut buf = EventTracePropertiesBuf {
+                props: EVENT_TRACE_PROPERTIES::default(),
+                logger_name: [0u16; MAX_ETW_LOGGER_NAME_UNITS],
+            };
+            buf.props.Wnode.BufferSize = size_of::<EventTracePropertiesBuf>() as u32;
+            buf.props.Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+            buf.props.LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+
+            // SAFETY: `buf` is a compiler-aligned `#[repr(C)]` struct containing
+            // `EVENT_TRACE_PROPERTIES` immediately followed by `logger_name: [u16; 128]`;
+            // `BufferSize` matches the full struct byte size and `LoggerNameOffset` points
+            // to `buf.logger_name`. `wide_name` is NUL-terminated UTF-16.
+            let status = unsafe {
+                ControlTraceW(
+                    CONTROLTRACE_HANDLE::default(),
+                    PCWSTR(wide_name.as_ptr()),
+                    &mut buf.props,
+                    EVENT_TRACE_CONTROL_STOP,
+                )
+            };
+
+            if status == ERROR_SUCCESS
+                || status == ERROR_WMI_INSTANCE_NOT_FOUND
+                || status == ERROR_ACCESS_DENIED
+            {
+                Ok(())
+            } else {
+                Err(AppError::unavailable("Failed to stop ETW trace session")
+                    .with_detail(format!("session={session_name}, win32_error={}", status.0)))
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+mod fallback_impl {
+    use super::*;
+
+    impl SharedMemoryReader for Win32SharedMemoryReader {
+        fn read_bounded(
+            &self,
+            _name: &str,
+            header_len: usize,
+            _compute_len: &dyn Fn(&[u8]) -> Result<usize, SharedMemoryError>,
+        ) -> Result<Vec<u8>, SharedMemoryError> {
+            validate_shared_memory_bounds(header_len, header_len)?;
+            Err(SharedMemoryError::NotFound)
+        }
+    }
+
+    pub struct PdhCpuFrequencyReader;
+
+    impl PdhCpuFrequencyReader {
+        pub fn new() -> Option<Self> {
+            None
+        }
+    }
+
+    impl CpuFrequencyReader for PdhCpuFrequencyReader {
+        fn refresh_performance_percent(&mut self) -> Option<f64> {
+            None
+        }
+    }
+
+    pub struct PdhAcpiThermalReader;
+
+    impl PdhAcpiThermalReader {
+        pub fn new() -> Option<Self> {
+            None
+        }
+    }
+
+    impl AcpiThermalReader for PdhAcpiThermalReader {
+        fn read_zones(&mut self) -> Vec<AcpiZoneReading> {
+            Vec::new()
+        }
+    }
+
+    pub fn monotonic_tick_count_ms() -> u32 {
+        0
+    }
+
+    impl EtwSessionController for Win32EtwSessionController {
+        fn stop_session(&self, session_name: &str) -> Result<(), AppError> {
+            let _ = encode_etw_session_name(session_name)?;
+            Ok(())
+        }
+    }
+}
+
+#[cfg(windows)]
+pub use win32_impl::{PdhAcpiThermalReader, PdhCpuFrequencyReader, monotonic_tick_count_ms};
+
+#[cfg(not(windows))]
+pub use fallback_impl::{PdhAcpiThermalReader, PdhCpuFrequencyReader, monotonic_tick_count_ms};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_shared_memory_returns_not_found_for_missing_mapping() {
+        let reader = Win32SharedMemoryReader;
+        let result = reader.read_bounded("Local\\CaliberNonexistentMappingTest_99999", 16, &|_| {
+            Ok(16)
+        });
+        assert_eq!(result, Err(SharedMemoryError::NotFound));
+    }
+
+    #[test]
+    fn read_shared_memory_rejects_oversized_length_before_mapping_body() {
+        assert!(matches!(
+            validate_shared_memory_bounds(16, 0),
+            Err(SharedMemoryError::InvalidLayout(_))
+        ));
+        assert!(matches!(
+            validate_shared_memory_bounds(16, 8),
+            Err(SharedMemoryError::InvalidLayout(_))
+        ));
+        assert!(matches!(
+            validate_shared_memory_bounds(16, MAX_SHARED_MEMORY_BYTES + 1),
+            Err(SharedMemoryError::InvalidLayout(_))
+        ));
+        assert!(matches!(
+            validate_shared_memory_bounds(0, 16),
+            Err(SharedMemoryError::InvalidLayout(_))
+        ));
+        assert!(matches!(
+            validate_shared_memory_bounds(MAX_SHARED_MEMORY_BYTES + 1, MAX_SHARED_MEMORY_BYTES + 1),
+            Err(SharedMemoryError::InvalidLayout(_))
+        ));
+        assert_eq!(validate_shared_memory_bounds(16, 16), Ok(16));
+        assert_eq!(
+            validate_shared_memory_bounds(16, MAX_SHARED_MEMORY_BYTES),
+            Ok(MAX_SHARED_MEMORY_BYTES)
+        );
+    }
+
+    #[test]
+    fn stop_etw_trace_session_treats_missing_session_as_ok() {
+        let controller = Win32EtwSessionController;
+        let result = controller.stop_session("CaliberNonexistentEtwSession_99999");
+        assert!(result.is_ok(), "expected Ok(()), got {result:?}");
+    }
+
+    #[test]
+    fn stop_etw_trace_session_rejects_empty_nul_and_oversized_names() {
+        let controller = Win32EtwSessionController;
+        assert!(controller.stop_session("").is_err());
+        assert!(controller.stop_session("bad\0name").is_err());
+
+        let too_long = "A".repeat(MAX_ETW_LOGGER_NAME_UNITS);
+        assert!(controller.stop_session(&too_long).is_err());
+
+        let max_valid = "A".repeat(MAX_ETW_LOGGER_NAME_UNITS - 1);
+        assert!(controller.stop_session(&max_valid).is_ok());
+    }
+
+    #[test]
+    fn pdh_cpu_frequency_and_tick_count_smoke() {
+        let _tick: u32 = monotonic_tick_count_ms();
+        let mut reader = PdhCpuFrequencyReader::new()
+            .expect("expected PdhCpuFrequencyReader::new() to initialize on Windows");
+        let _sample = reader.refresh_performance_percent();
+        drop(reader);
+
+        // ACPI thermal zones may not exist on all VMs/desktops; construction/drop must never panic.
+        if let Some(mut acpi) = PdhAcpiThermalReader::new() {
+            let _zones = acpi.read_zones();
+        }
+    }
+
+    #[test]
+    fn decode_multi_sz_and_instance_name_parsing() {
+        let mut raw: Vec<u16> = Vec::new();
+        for i in 0..20 {
+            let s = format!(r"\Thermal Zone Information(\_TZ.TZ{i:02})\Temperature");
+            raw.extend(s.encode_utf16());
+            raw.push(0);
+        }
+        raw.push(0);
+
+        let decoded = decode_multi_sz(&raw, MAX_ACPI_THERMAL_ZONES);
+        assert_eq!(decoded.len(), MAX_ACPI_THERMAL_ZONES);
+        assert_eq!(extract_pdh_instance_name(&decoded[0]), r"\_TZ.TZ00");
+        assert_eq!(extract_pdh_instance_name(&decoded[15]), r"\_TZ.TZ15");
+        assert_eq!(
+            extract_pdh_instance_name("fallback_no_parens"),
+            "fallback_no_parens"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn event_trace_properties_buf_layout_has_zero_padding_before_logger_name() {
+        use std::mem::{offset_of, size_of};
+        use windows::Win32::System::Diagnostics::Etw::EVENT_TRACE_PROPERTIES;
+
+        assert_eq!(
+            offset_of!(win32_impl::EventTracePropertiesBuf, logger_name),
+            size_of::<EVENT_TRACE_PROPERTIES>()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn read_shared_memory_roundtrip_and_live_oversized_rejection() {
+        use std::ptr;
+        use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows::Win32::System::Memory::{
+            CreateFileMappingW, FILE_MAP_WRITE, MapViewOfFile, PAGE_READWRITE, UnmapViewOfFile,
+        };
+        use windows::core::PCWSTR;
+
+        let name = format!("Local\\CaliberShmTest_{}", std::process::id());
+        let wide_name = crate::core::platform::to_wide_null(&name);
+
+        let mut payload = Vec::with_capacity(64);
+        payload.extend_from_slice(&(64u32).to_le_bytes()); // total length in 4-byte header
+        payload.extend_from_slice(&(0xCAFE_BABEu32).to_le_bytes());
+        for i in 8u8..64u8 {
+            payload.push(i);
+        }
+
+        struct TestHandleGuard(windows::Win32::Foundation::HANDLE);
+        impl Drop for TestHandleGuard {
+            fn drop(&mut self) {
+                if !self.0.is_invalid() {
+                    // SAFETY: Closing the test mapping handle created in this test.
+                    unsafe {
+                        let _ = CloseHandle(self.0);
+                    }
+                }
+            }
+        }
+
+        // SAFETY: Creating a pagefile-backed named section strictly for this test,
+        // wrapped immediately in `TestHandleGuard` for unconditional cleanup.
+        let _mapping_guard = TestHandleGuard(unsafe {
+            CreateFileMappingW(
+                INVALID_HANDLE_VALUE,
+                None,
+                PAGE_READWRITE,
+                0,
+                payload.len() as u32,
+                PCWSTR(wide_name.as_ptr()),
+            )
+            .expect("create local test file mapping")
+        });
+
+        // SAFETY: Writing `payload` into the newly created mapping view and unmapping immediately.
+        unsafe {
+            let view = MapViewOfFile(_mapping_guard.0, FILE_MAP_WRITE, 0, 0, payload.len());
+            assert!(!view.Value.is_null(), "map writable view");
+            ptr::copy_nonoverlapping(payload.as_ptr(), view.Value.cast::<u8>(), payload.len());
+            let _ = UnmapViewOfFile(view);
+        }
+
+        let reader = Win32SharedMemoryReader;
+
+        // Valid two-phase read: 8-byte header -> 64-byte full payload.
+        let read_back = reader
+            .read_bounded(&name, 8, &|header| {
+                let total =
+                    u32::from_le_bytes([header[0], header[1], header[2], header[3]]) as usize;
+                Ok(total)
+            })
+            .expect("read bounded live shared memory");
+        assert_eq!(read_back, payload);
+
+        // Oversized length computed from header must be rejected before Phase 2 mapping.
+        let oversized = reader.read_bounded(&name, 8, &|_| Ok(MAX_SHARED_MEMORY_BYTES + 1));
+        assert!(matches!(
+            oversized,
+            Err(SharedMemoryError::InvalidLayout(_))
+        ));
+    }
+}
