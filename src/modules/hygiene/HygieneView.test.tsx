@@ -6,6 +6,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -557,7 +558,7 @@ describe("HygieneView", () => {
     expect(mockCommands.scanHygieneCaches).toHaveBeenCalledTimes(1);
     expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith({
       targetIds: ["cargo_cache"],
-      includeProjectArtifacts: true,
+      includeProjectArtifacts: false,
       includeSpaceRadar: false,
     });
     expect(onConsume).toHaveBeenCalledTimes(1);
@@ -714,6 +715,598 @@ describe("HygieneView", () => {
     expect(
       screen.queryByText(/Disabled startup entry "DevHelper"/),
     ).not.toBeInTheDocument();
+  });
+
+  it("renders_drive_overview_and_recycle_bin_strip_and_opens_recycle_bin", async () => {
+    const lowSpaceOverview: DriveStorageOverview = {
+      driveRoot: "C:\\",
+      totalBytes: 500_000_000_000,
+      freeBytes: 30_000_000_000, // 6% free -> Low space (< 8%)
+      usedBytes: 470_000_000_000,
+      recycleBinBytes: 1_610_612_736, // 1.5 GB
+      recycleBinItems: 12,
+      capturedAt: "2026-12-09T03:00:00Z",
+    };
+    mockCommands.getHygieneStorageOverview.mockResolvedValueOnce({
+      status: "ok",
+      data: lowSpaceOverview,
+    });
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("C:\\")).toBeInTheDocument();
+    });
+    expect(screen.getByText("Low space")).toBeInTheDocument();
+    expect(screen.getByText(/Recycle Bin:/i)).toBeInTheDocument();
+    expect(screen.getByText(/12 items/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Open Recycle Bin/i }));
+    await waitFor(() => {
+      expect(mockCommands.openRecycleBin).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("select_all_safe_replaces_selection_with_tier_1_only_and_hides_empty_targets_behind_disclosure", async () => {
+    const multiTierScan: CacheScanReport = {
+      storageOverview: sampleOverview,
+      targets: [
+        {
+          id: "windows_temp",
+          name: "Windows Temp",
+          description: "Temporary files.",
+          impact: "Files older than 24h are safe to remove.",
+          tier: "safe",
+          category: "system",
+          rootPath: "C:\\Users\\Test\\AppData\\Local\\Temp",
+          exists: true,
+          fileCount: 25,
+          totalBytes: 104_857_600,
+          topEntries: [],
+          reparseSkippedCount: 0,
+          minAgeHours: 24,
+          skippedRecentCount: 3,
+        },
+        {
+          id: "empty_safe_target",
+          name: "Chrome Code Cache",
+          description: "Empty browser cache.",
+          impact: "Rebuilt automatically.",
+          tier: "safe",
+          category: "browser",
+          rootPath: "C:\\Users\\Test\\AppData\\Local\\Google\\Chrome\\Code Cache",
+          exists: false,
+          fileCount: 0,
+          totalBytes: 0,
+          topEntries: [],
+          reparseSkippedCount: 0,
+          minAgeHours: null,
+          skippedRecentCount: 0,
+        },
+        {
+          id: "nuget_cache",
+          name: "NuGet Global Packages",
+          description: "Cached .NET packages.",
+          impact: "Packages re-download on next dotnet restore.",
+          tier: "review",
+          category: "developer",
+          rootPath: "C:\\Users\\Test\\.nuget\\packages",
+          exists: true,
+          fileCount: 150,
+          totalBytes: 314_572_800,
+          topEntries: [],
+          reparseSkippedCount: 0,
+          minAgeHours: null,
+          skippedRecentCount: 0,
+        },
+      ],
+      projectArtifacts: [
+        {
+          path: "C:\\Dev\\old-app\\node_modules",
+          projectName: "old-app",
+          kind: "node_modules",
+          fileCount: 500,
+          totalBytes: 209_715_200,
+          daysSinceModified: 45,
+          isStale: true,
+        },
+      ],
+      spaceRadar: [],
+      totalReclaimableBytes: 629_145_600,
+      totalSafeBytes: 104_857_600,
+      totalReviewBytes: 524_288_000,
+      totalActiveArtifactBytes: 0,
+      scannedAt: "2026-12-09T03:00:00Z",
+      warnings: [],
+    };
+
+    mockCommands.scanHygieneCaches.mockResolvedValueOnce({
+      status: "ok",
+      data: multiTierScan,
+    });
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Windows Temp")).toBeInTheDocument();
+    });
+
+    // Empty/not-installed safe target is collapsed behind inline disclosure by default.
+    expect(screen.queryByText("Chrome Code Cache")).not.toBeInTheDocument();
+    const disclosure = screen.getByRole("button", {
+      name: /1 empty or not-installed safe target/i,
+    });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+
+    // Pre-select a Tier 2 Review target and a Project Artifact.
+    const reviewCheckbox = screen.getByLabelText("Select NuGet Global Packages");
+    const artifactCheckbox = screen.getByLabelText("Select old-app node_modules");
+    fireEvent.click(reviewCheckbox);
+    fireEvent.click(artifactCheckbox);
+    expect(reviewCheckbox).toBeChecked();
+    expect(artifactCheckbox).toBeChecked();
+
+    // Select All Safe must REPLACE selection with populated Tier 1 safe targets ONLY and clear artifacts.
+    fireEvent.click(screen.getByRole("button", { name: "Select All Safe" }));
+    expect(screen.getByLabelText("Select Windows Temp")).toBeChecked();
+    expect(reviewCheckbox).not.toBeChecked();
+    expect(artifactCheckbox).not.toBeChecked();
+
+    // Expanding disclosure reveals the empty safe target (checkbox disabled).
+    fireEvent.click(disclosure);
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("Chrome Code Cache")).toBeInTheDocument();
+    expect(screen.getByLabelText("Select Chrome Code Cache")).toBeDisabled();
+  });
+
+  it("expands_top_five_entries_and_reveals_folder_in_explorer", async () => {
+    const scanWithEntries: CacheScanReport = {
+      ...sampleScan,
+      targets: [
+        {
+          ...sampleScan.targets[0]!,
+          topEntries: [
+            {
+              name: "tokio-1.40.0.crate",
+              path: "C:\\Users\\Test\\.cargo\\registry\\cache\\tokio-1.40.0.crate",
+              bytes: 12_582_912,
+              isDir: false,
+              daysSinceModified: 19,
+            },
+            {
+              name: "serde-1.0.200.crate",
+              path: "C:\\Users\\Test\\.cargo\\registry\\cache\\serde-1.0.200.crate",
+              bytes: 4_194_304,
+              isDir: false,
+              daysSinceModified: 7,
+            },
+          ],
+        },
+      ],
+    };
+    mockCommands.scanHygieneCaches.mockResolvedValueOnce({
+      status: "ok",
+      data: scanWithEntries,
+    });
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText("tokio-1.40.0.crate")).not.toBeInTheDocument();
+
+    const expandBtn = screen.getByRole("button", { name: /2 items/i });
+    expect(expandBtn).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(expandBtn);
+    expect(expandBtn).toHaveAttribute("aria-expanded", "true");
+
+    expect(screen.getByText("tokio-1.40.0.crate")).toBeInTheDocument();
+    expect(screen.getByText("19d ago")).toBeInTheDocument();
+    expect(screen.getByText("serde-1.0.200.crate")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Open Cargo Registry Cache folder" }),
+    );
+    await waitFor(() => {
+      expect(mockCommands.revealHygienePath).toHaveBeenCalledWith(
+        "C:\\Users\\Test\\.cargo\\registry\\cache",
+      );
+    });
+  });
+
+  it("project_artifacts_stale_vs_all_toggle_updates_subtotals_and_prunes_hidden_active_selection", async () => {
+    const scanWithArtifacts: CacheScanReport = {
+      storageOverview: sampleOverview,
+      targets: [],
+      projectArtifacts: [
+        {
+          path: "C:\\Dev\\stale-app\\node_modules",
+          projectName: "stale-app",
+          kind: "node_modules",
+          fileCount: 300,
+          totalBytes: 104_857_600, // 100.0 MB
+          daysSinceModified: 30,
+          isStale: true,
+        },
+        {
+          path: "C:\\Dev\\active-app\\target",
+          projectName: "active-app",
+          kind: "cargo_target",
+          fileCount: 900,
+          totalBytes: 524_288_000, // 500.0 MB
+          daysSinceModified: 1,
+          isStale: false,
+        },
+      ],
+      spaceRadar: [],
+      totalReclaimableBytes: 104_857_600,
+      totalSafeBytes: 0,
+      totalReviewBytes: 104_857_600,
+      totalActiveArtifactBytes: 524_288_000,
+      scannedAt: "2026-12-09T03:00:00Z",
+      warnings: [],
+    };
+    mockCommands.scanHygieneCaches.mockResolvedValueOnce({
+      status: "ok",
+      data: scanWithArtifacts,
+    });
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText("stale-app")).toBeInTheDocument();
+    });
+
+    // Default is Stale-only: active-app is hidden and Review subtotal reflects 100.0 MB.
+    expect(screen.queryByText("active-app")).not.toBeInTheDocument();
+    const tierFilterGroup = screen.getByRole("group", {
+      name: "Cache tier filter",
+    });
+    expect(
+      within(tierFilterGroup).getByRole("button", { name: /Review/i }),
+    ).toHaveTextContent("100.0 MB");
+
+    // Switch to Show all: active-app appears with Active badge and Review subtotal rises to 600.0 MB.
+    fireEvent.click(screen.getByRole("button", { name: /Show all/i }));
+    expect(screen.getByText("active-app")).toBeInTheDocument();
+    expect(screen.getByText("Active")).toBeInTheDocument();
+    expect(
+      within(tierFilterGroup).getByRole("button", { name: /Review/i }),
+    ).toHaveTextContent("600.0 MB");
+
+    // Select both stale and active artifacts.
+    fireEvent.click(screen.getByLabelText("Select stale-app node_modules"));
+    fireEvent.click(screen.getByLabelText("Select active-app target"));
+    expect(
+      screen.getByRole("button", { name: /Clean Selected/i }),
+    ).toHaveTextContent("600.0 MB");
+
+    // Toggle back to Stale >= 14d -> active-app must be pruned from selection and excluded from Clean dialog!
+    fireEvent.click(screen.getByRole("button", { name: /Stale >= 14d/i }));
+    expect(screen.queryByText("active-app")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Clean Selected/i }),
+    ).toHaveTextContent("100.0 MB");
+
+    // Confirming Clean Selected only submits the stale path, NEVER the pruned active path.
+    fireEvent.click(screen.getByRole("button", { name: /Clean Selected/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Move to Recycle Bin" }),
+    );
+    await waitFor(() => {
+      expect(mockCommands.cleanHygieneCaches).toHaveBeenCalledWith(
+        [],
+        ["C:\\Dev\\stale-app\\node_modules"],
+        false,
+      );
+    });
+  });
+
+  it("space_radar_is_strictly_read_only_with_copy_command_and_open_folder", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    try {
+      const radarScan: CacheScanReport = {
+        storageOverview: sampleOverview,
+        targets: [],
+        projectArtifacts: [],
+        spaceRadar: [
+          {
+            id: "radar:docker",
+            name: "Docker Desktop Disk Image",
+            path: "C:\\Users\\Test\\AppData\\Local\\Docker\\wsl\\disk\\docker_data.vhdx",
+            bytes: 12_884_901_888,
+            fileCount: 1,
+            kind: "virtual_disk",
+            reason: "Managed by Docker Desktop. Prune unused images via CLI.",
+            recommendedCommand: "docker system prune",
+            daysSinceModified: 2,
+            truncated: false,
+          },
+          {
+            id: "radar:installer",
+            name: "CUDAInstaller.exe",
+            path: "C:\\Users\\Test\\Downloads\\CUDAInstaller.exe",
+            bytes: 3_221_225_472,
+            fileCount: 1,
+            kind: "large_installer",
+            reason: "Large installer in Downloads.",
+            recommendedCommand: null,
+            daysSinceModified: 40,
+            truncated: true,
+          },
+        ],
+        totalReclaimableBytes: 0,
+        totalSafeBytes: 0,
+        totalReviewBytes: 0,
+        totalActiveArtifactBytes: 0,
+        scannedAt: "2026-12-09T03:00:00Z",
+        warnings: [],
+      };
+      mockCommands.scanHygieneCaches.mockResolvedValueOnce({
+        status: "ok",
+        data: radarScan,
+      });
+
+      render(
+        <HygieneView
+          status={runningStatus}
+          config={defaultConfig}
+          onEnable={vi.fn()}
+        />,
+      );
+
+      fireEvent.click(screen.getByLabelText("Space Radar"));
+      fireEvent.click(
+        screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      );
+      await waitFor(() => {
+        expect(screen.getByText("Space Radar · Read-Only")).toBeInTheDocument();
+      });
+
+      const radarRegion = screen.getByRole("region", {
+        name: /Space Radar/i,
+      });
+      // Strictly read-only: ZERO checkboxes and ZERO delete/clean buttons inside Space Radar.
+      expect(within(radarRegion).queryAllByRole("checkbox")).toHaveLength(0);
+      expect(
+        within(radarRegion).queryByRole("button", { name: /delete|clean|remove/i }),
+      ).not.toBeInTheDocument();
+
+      expect(screen.getByText("Docker Desktop Disk Image")).toBeInTheDocument();
+      expect(screen.getByText("CUDAInstaller.exe")).toBeInTheDocument();
+      expect(screen.getByText("Installer")).toBeInTheDocument();
+      expect(screen.getByText("Partial count")).toBeInTheDocument();
+
+      // Copy command works via clipboard API.
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "Copy command for Docker Desktop Disk Image",
+        }),
+      );
+      await waitFor(() => {
+        expect(writeText).toHaveBeenCalledWith("docker system prune");
+      });
+
+      // Open folder calls revealHygienePath.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Open CUDAInstaller.exe folder" }),
+      );
+      await waitFor(() => {
+        expect(mockCommands.revealHygienePath).toHaveBeenCalledWith(
+          "C:\\Users\\Test\\Downloads\\CUDAInstaller.exe",
+        );
+      });
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it("clean_confirm_dialog_shows_recycle_bin_space_note_for_large_cleanups_while_keeping_safe_default", async () => {
+    const largeScan: CacheScanReport = {
+      ...sampleScan,
+      targets: [
+        {
+          ...sampleScan.targets[0]!,
+          totalBytes: 2_147_483_648, // 2.0 GB (>= 1 GiB)
+        },
+      ],
+      totalReclaimableBytes: 2_147_483_648,
+      totalSafeBytes: 2_147_483_648,
+    };
+    mockCommands.scanHygieneCaches.mockResolvedValueOnce({
+      status: "ok",
+      data: largeScan,
+    });
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByLabelText("Select Cargo Registry Cache"));
+    fireEvent.click(screen.getByRole("button", { name: /Clean Selected/i }));
+
+    // Safe default: permanent delete checkbox is unchecked.
+    const permanentCheckbox = screen.getByLabelText(
+      "Bypass Recycle Bin and delete permanently",
+    );
+    expect(permanentCheckbox).not.toBeChecked();
+
+    // Shows calm Recycle Bin space notice for >= 1 GiB cleanup, and copy says "project folder(s)" (not "stale project folder(s)").
+    expect(
+      screen.getByText(/still occupy drive space until the Recycle Bin is emptied/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/project folder\(s\)/i)).toBeInTheDocument();
+    expect(screen.queryByText(/stale project folder\(s\)/i)).not.toBeInTheDocument();
+
+    // Toggling permanent delete hides the Recycle Bin space note.
+    fireEvent.click(permanentCheckbox);
+    expect(
+      screen.queryByText(/still occupy drive space until the Recycle Bin is emptied/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("palette_clean_safe_and_clean_radar_work_even_with_controlled_active_tab", async () => {
+    const onTabChange = vi.fn();
+    const dualScan: CacheScanReport = {
+      storageOverview: sampleOverview,
+      targets: [
+        sampleScan.targets[0]!,
+        {
+          id: "nuget_cache",
+          name: "NuGet Global Packages",
+          description: "Cached .NET packages.",
+          impact: "Packages re-download on next restore.",
+          tier: "review",
+          category: "developer",
+          rootPath: "C:\\Users\\Test\\.nuget\\packages",
+          exists: true,
+          fileCount: 20,
+          totalBytes: 104_857_600,
+          topEntries: [],
+          reparseSkippedCount: 0,
+          minAgeHours: null,
+          skippedRecentCount: 0,
+        },
+      ],
+      projectArtifacts: [],
+      spaceRadar: [
+        {
+          id: "radar:wsl",
+          name: "WSL Ubuntu Disk",
+          path: "C:\\Users\\Test\\AppData\\Local\\Packages\\Ubuntu\\ext4.vhdx",
+          bytes: 8_589_934_592,
+          fileCount: 1,
+          kind: "virtual_disk",
+          reason: "Managed by WSL2.",
+          recommendedCommand: "wsl --shutdown",
+          daysSinceModified: 1,
+          truncated: false,
+        },
+      ],
+      totalReclaimableBytes: 157_286_400,
+      totalSafeBytes: 52_428_800,
+      totalReviewBytes: 104_857_600,
+      totalActiveArtifactBytes: 0,
+      scannedAt: "2026-12-09T03:00:00Z",
+      warnings: [],
+    };
+
+    mockCommands.scanHygieneCaches.mockResolvedValue({
+      status: "ok",
+      data: dualScan,
+    });
+
+    const { rerender } = render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+        activeTab="caches"
+        onTabChange={onTabChange}
+        initialQuery="clean:safe"
+        initialQueryNonce={1}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith({
+        targetIds: null,
+        includeProjectArtifacts: false,
+        includeSpaceRadar: false,
+      });
+      expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
+    });
+
+    // Tier filter must have switched to "safe" even though activeTab is controlled by AppShell!
+    const tierFilterGroup = screen.getByRole("group", {
+      name: "Cache tier filter",
+    });
+    expect(
+      within(tierFilterGroup).getByRole("button", { name: /^Safe/i }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("NuGet Global Packages")).not.toBeInTheDocument();
+    expect(screen.queryByText("WSL Ubuntu Disk")).not.toBeInTheDocument();
+
+    // Now navigate to clean:radar with fresh nonce while still controlled.
+    rerender(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+        activeTab="caches"
+        onTabChange={onTabChange}
+        initialQuery="clean:radar"
+        initialQueryNonce={2}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith({
+        targetIds: null,
+        includeProjectArtifacts: true,
+        includeSpaceRadar: true,
+      });
+      expect(screen.getByText("WSL Ubuntu Disk")).toBeInTheDocument();
+    });
+    expect(
+      within(tierFilterGroup).getByRole("button", { name: /^Space Radar/i }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("Cargo Registry Cache")).not.toBeInTheDocument();
   });
 });
 

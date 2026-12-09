@@ -1,12 +1,15 @@
 import { useState } from "react";
-import { AlertTriangle, Trash2 } from "lucide-react";
+import { AlertTriangle, Info, Trash2 } from "lucide-react";
 import { formatBytes } from "@/shared/format";
 import { ConfirmDialog } from "@/shared/ui/ConfirmDialog";
+
+const ONE_GIB_BYTES = 1_073_741_824;
 
 export interface CleanConfirmSummary {
   targetIds: string[];
   targetNames: string[];
   artifactPaths: string[];
+  activeArtifactCount?: number;
   estimatedBytes: number;
 }
 
@@ -35,6 +38,13 @@ export function CleanConfirmDialog({
     }
   }
 
+  const activeArtifactCount = summary?.activeArtifactCount ?? 0;
+  const showRecycleBinSpaceNote =
+    !permanent &&
+    summary !== null &&
+    (summary.estimatedBytes >= ONE_GIB_BYTES ||
+      summary.artifactPaths.length > 0);
+
   return (
     <ConfirmDialog
       open={open}
@@ -55,8 +65,14 @@ export function CleanConfirmDialog({
               <strong className="tabular-nums text-[var(--ink-primary)]">
                 {summary.artifactPaths.length}
               </strong>{" "}
-              stale project folder(s).
+              project folder(s).
             </p>
+            {activeArtifactCount > 0 ? (
+              <p className="font-medium tabular-nums text-[var(--signal-warn)]">
+                Includes {activeArtifactCount} active project folder(s) modified
+                recently.
+              </p>
+            ) : null}
             {summary.targetNames.length > 0 ? (
               <p className="text-[var(--ink-muted)]">
                 Targets: {summary.targetNames.join(", ")}
@@ -102,6 +118,19 @@ export function CleanConfirmDialog({
           </span>
         )}
       </div>
+
+      {showRecycleBinSpaceNote ? (
+        <div className="flex items-start gap-2 rounded-lg bg-[var(--signal-info-soft)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
+          <Info
+            aria-hidden="true"
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--signal-info)]"
+          />
+          <span>
+            Items moved to the Recycle Bin still occupy drive space until the
+            Recycle Bin is emptied.
+          </span>
+        </div>
+      ) : null}
 
       <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ink-secondary)]">
         <input

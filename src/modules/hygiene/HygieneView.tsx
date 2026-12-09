@@ -13,7 +13,7 @@ import {
   type SegmentedOption,
 } from "@/shared/ui/SegmentedControl";
 import { ToastNotice } from "@/shared/ui/ToastNotice";
-import { CacheCleanerTab } from "./CacheCleanerTab";
+import { CacheCleanerTab, type CacheTierFilter } from "./CacheCleanerTab";
 import {
   CleanConfirmDialog,
   type CleanConfirmSummary,
@@ -60,6 +60,7 @@ export function HygieneView({
 
   const [prevActive, setPrevActive] = useState(isModuleActive);
   const [localTab, setLocalTab] = useState<HygieneTab>("caches");
+  const [tierFilter, setTierFilter] = useState<CacheTierFilter>("all");
   const [prevNav, setPrevNav] = useState<{
     query: string | null;
     nonce: number | undefined;
@@ -73,6 +74,7 @@ export function HygieneView({
   if (isModuleActive !== prevActive) {
     setPrevActive(isModuleActive);
     if (!isModuleActive) {
+      setTierFilter("all");
       setSelectedTargetIds([]);
       setSelectedArtifacts([]);
       setPendingClean(null);
@@ -82,24 +84,30 @@ export function HygieneView({
   const isControlledTab = onTabChange !== undefined;
   const tab = activeTab ?? localTab;
 
+  // Render-time deep-link sync (react-hooks/set-state-in-effect compliant).
+  // tierFilter syncs unconditionally even when activeTab is controlled by AppShell.
   const normalizedInitialQuery = initialQuery ?? null;
   if (
-    !isControlledTab &&
     normalizedInitialQuery &&
     (normalizedInitialQuery !== prevNav.query ||
       initialQueryNonce !== prevNav.nonce)
   ) {
     setPrevNav({ query: normalizedInitialQuery, nonce: initialQueryNonce });
-    if (normalizedInitialQuery === "startup") {
-      setLocalTab("startup");
-    } else if (normalizedInitialQuery.startsWith("clean:")) {
-      setLocalTab("caches");
+    if (!isControlledTab) {
+      if (normalizedInitialQuery === "startup") {
+        setLocalTab("startup");
+      } else if (normalizedInitialQuery.startsWith("clean:")) {
+        setLocalTab("caches");
+      }
     }
-  } else if (
-    !isControlledTab &&
-    !normalizedInitialQuery &&
-    prevNav.query !== null
-  ) {
+    if (normalizedInitialQuery === "clean:safe") {
+      setTierFilter("safe");
+    } else if (normalizedInitialQuery === "clean:radar") {
+      setTierFilter("radar");
+    } else if (normalizedInitialQuery.startsWith("clean:")) {
+      setTierFilter("all");
+    }
+  } else if (!normalizedInitialQuery && prevNav.query !== null) {
     setPrevNav({ query: null, nonce: initialQueryNonce });
   }
 
@@ -128,19 +136,29 @@ export function HygieneView({
 
     if (normalizedInitialQuery.startsWith("clean:")) {
       const target = normalizedInitialQuery.slice("clean:".length);
-      if (target === "radar") {
+      if (target === "safe") {
+        void runDryRunScan({
+          targetIds: null,
+          includeProjectArtifacts: false,
+          includeSpaceRadar: false,
+        });
+      } else if (target === "radar" || target === "all") {
         void runDryRunScan({
           targetIds: null,
           includeProjectArtifacts: config.projectScanRoots.length > 0,
           includeSpaceRadar: true,
         });
-      } else {
-        const targetIds =
-          target && target !== "all" && target !== "safe" ? [target] : null;
+      } else if (target) {
         void runDryRunScan({
-          targetIds,
-          includeProjectArtifacts: config.projectScanRoots.length > 0,
+          targetIds: [target],
+          includeProjectArtifacts: false,
           includeSpaceRadar: false,
+        });
+      } else {
+        void runDryRunScan({
+          targetIds: null,
+          includeProjectArtifacts: config.projectScanRoots.length > 0,
+          includeSpaceRadar: true,
         });
       }
     }
@@ -198,6 +216,20 @@ export function HygieneView({
         : [...prev, path],
     );
   }, []);
+
+  const handleSelectAllSafe = useCallback((safeTargetIds: string[]) => {
+    setSelectedTargetIds(safeTargetIds);
+    setSelectedArtifacts([]);
+  }, []);
+
+  const handlePruneSelectedArtifacts = useCallback(
+    (allowedPaths: Set<string>) => {
+      setSelectedArtifacts((prev) =>
+        prev.filter((path) => allowedPaths.has(path)),
+      );
+    },
+    [],
+  );
 
   const handleConfirmClean = async (permanent: boolean) => {
     if (!pendingClean) return;
@@ -258,21 +290,32 @@ export function HygieneView({
           {tab === "caches" ? (
             <CacheCleanerTab
               config={config}
+              storageOverview={state.storageOverview}
+              loadingOverview={state.loadingOverview}
+              overviewError={state.overviewError}
               scanReport={state.scanReport}
               lastIncludeProjects={state.lastIncludeProjects}
+              lastIncludeSpaceRadar={state.lastIncludeSpaceRadar}
               scanning={state.scanning}
               cleaning={state.cleaning}
               savingConfig={state.savingConfig}
               lastCleanResult={state.lastCleanResult}
+              tierFilter={tierFilter}
               selectedTargetIds={selectedTargetIds}
               selectedArtifacts={selectedArtifacts}
+              onTierFilterChange={setTierFilter}
+              onRefreshOverview={() => void state.refreshStorageOverview()}
+              onOpenRecycleBin={() => void state.openRecycleBin()}
+              onRevealPath={(path) => void state.revealPath(path)}
               onToggleTarget={handleToggleTarget}
               onToggleArtifact={handleToggleArtifact}
-              onScan={(includeProjects) =>
+              onSelectAllSafe={handleSelectAllSafe}
+              onPruneSelectedArtifacts={handlePruneSelectedArtifacts}
+              onScan={(includeProjects, includeSpaceRadar) =>
                 void state.runDryRunScan({
                   targetIds: null,
                   includeProjectArtifacts: includeProjects,
-                  includeSpaceRadar: state.lastIncludeSpaceRadar,
+                  includeSpaceRadar,
                 })
               }
               onRequestClean={setPendingClean}
