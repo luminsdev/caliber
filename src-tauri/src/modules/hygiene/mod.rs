@@ -10,6 +10,7 @@ use crate::core::platform::hygiene::{HygienePlatform, Win32HygienePlatform};
 pub mod artifacts;
 pub mod cache;
 pub mod path_guard;
+pub mod radar;
 pub mod startup;
 pub mod types;
 
