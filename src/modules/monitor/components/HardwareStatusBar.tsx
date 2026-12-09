@@ -58,7 +58,7 @@ export function HardwareStatusBar({
   return (
     <footer
       aria-label="System hardware and metrics exporter status"
-      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-3.5 py-2 text-xs"
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-3.5 py-2 text-[0.8125rem]"
     >
       {/* Left: Compact Hardware Identity + Anchored Specs Popover */}
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[var(--ink-secondary)]">
@@ -87,7 +87,7 @@ export function HardwareStatusBar({
           popoverTarget={specsPopoverId}
           aria-label="System hardware specifications"
           style={{ anchorName: specsAnchorName } as CSSProperties}
-          className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--well)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           Specs
           <ChevronDown aria-hidden="true" className="h-3 w-3" />
@@ -97,7 +97,7 @@ export function HardwareStatusBar({
           id={specsPopoverId}
           popover="auto"
           style={{ positionAnchor: specsAnchorName } as CSSProperties}
-          className="caliber-popover caliber-anchored-popover w-80 text-xs"
+          className="caliber-popover caliber-anchored-popover w-80 text-[0.8125rem]"
         >
           <p className="font-semibold text-[var(--ink-primary)]">
             System Specifications
@@ -156,7 +156,7 @@ export function HardwareStatusBar({
       <div className="flex flex-wrap items-center gap-2">
         {prometheus.state === "listening" ? (
           <>
-            <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-0.5 font-mono text-[0.75rem] tabular-nums text-[var(--ink-secondary)]">
+            <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-0.5 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
               <StatusDot tone="running" />
               127.0.0.1:{prometheus.port}/metrics
             </span>

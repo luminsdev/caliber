@@ -14,8 +14,8 @@
       {
         "label": "main",
         "title": "Caliber",
-        "width": 1040,
-        "height": 640,
+        "width": 1200,
+        "height": 720,
         "minWidth": 720,
         "minHeight": 480,
         "center": true,

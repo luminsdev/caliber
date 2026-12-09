@@ -23,7 +23,7 @@ const OUTCOME_FILTERS: readonly { value: FilterOutcome; label: string }[] = [
 function OutcomePill({ outcome }: { outcome: AuditOutcome }) {
   if (outcome === "failed") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--signal-danger-soft)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--signal-danger)]">
+      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--signal-danger-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-danger)]">
         <XCircle aria-hidden="true" className="h-3 w-3" />
         failed
       </span>
@@ -31,14 +31,14 @@ function OutcomePill({ outcome }: { outcome: AuditOutcome }) {
   }
   if (outcome === "dry_run") {
     return (
-      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--signal-info-soft)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--signal-info)]">
+      <span className="inline-flex items-center gap-1 rounded-full bg-[var(--signal-info-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-info)]">
         <Eye aria-hidden="true" className="h-3 w-3" />
         dry_run
       </span>
     );
   }
   return (
-    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--signal-ok-soft)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--signal-ok)]">
+    <span className="inline-flex items-center gap-1 rounded-full bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)]">
       <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
       success
     </span>
@@ -97,14 +97,14 @@ export function AuditLogView({
         <div className="space-y-1.5">
           <h1
             tabIndex={-1}
-            className="text-[1.125rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
+            className="text-[1.25rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
           >
             Audit Log
           </h1>
-          <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+          <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
             Append-only local record of every mutating system or configuration
             action in{" "}
-            <code className="rounded bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
+            <code className="rounded bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)]">
               %APPDATA%\Caliber\audit.jsonl
             </code>
             .
@@ -114,7 +114,7 @@ export function AuditLogView({
           type="button"
           onClick={onRefresh}
           disabled={loading}
-          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
         >
           <RefreshCw
             aria-hidden="true"
@@ -152,14 +152,14 @@ export function AuditLogView({
                     aria-pressed={active}
                     onClick={() => setFilterOutcome(item.value)}
                     className={cn(
-                      "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium",
+                      "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[0.8125rem] font-medium",
                       active
                         ? "border-[var(--border-default)] bg-[var(--surface-raised)] text-[var(--ink-primary)] shadow-[var(--shadow-control)]"
                         : "border-transparent text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]",
                     )}
                   >
                     <span>{item.label}</span>
-                    <span className="font-mono text-[0.6875rem] tabular-nums opacity-75">
+                    <span className="font-mono text-xs tabular-nums opacity-75">
                       {count}
                     </span>
                   </button>
@@ -181,17 +181,17 @@ export function AuditLogView({
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
                 placeholder="Filter action or target..."
-                className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--well)]/70 pr-3 pl-8 text-xs text-[var(--ink-primary)] transition-colors duration-150 placeholder:text-[var(--ink-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:bg-[var(--surface-raised)] focus:outline-none"
+                className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--well)]/70 pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] transition-colors duration-150 placeholder:text-[var(--ink-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:bg-[var(--surface-raised)] focus:outline-none"
               />
             </div>
           </div>
 
           {filteredEntries.length === 0 ? (
             <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/40 px-4 py-8 text-center">
-              <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+              <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                 No matching audit entries
               </p>
-              <p className="mt-1 text-xs text-[var(--ink-muted)]">
+              <p className="mt-1 text-[0.8125rem] text-[var(--ink-muted)]">
                 Try broadening your search query or outcome filter.
               </p>
               <button
@@ -200,18 +200,18 @@ export function AuditLogView({
                   setFilterOutcome("all");
                   setSearchQuery("");
                 }}
-                className="caliber-pressable mt-3 cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                className="caliber-pressable mt-3 cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
               >
                 Clear filters
               </button>
             </div>
           ) : (
             <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
-              <table className="w-full border-collapse text-left text-[0.8125rem]">
+              <table className="w-full border-collapse text-left text-[0.875rem]">
                 <caption className="sr-only">
                   Recent local mutating system actions
                 </caption>
-                <thead className="border-b border-[var(--border-subtle)] bg-[var(--well)]/75 text-[0.6875rem] tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                <thead className="border-b border-[var(--border-subtle)] bg-[var(--well)]/75 text-xs tracking-[0.04em] text-[var(--ink-muted)] uppercase">
                   <tr>
                     <th scope="col" className="px-3.5 py-2.5 font-medium">
                       Timestamp (UTC)
@@ -239,22 +239,22 @@ export function AuditLogView({
                       key={entry.id}
                       className="transition-colors duration-100 hover:bg-[var(--surface-hover)]/60"
                     >
-                      <td className="px-3.5 py-2.5 font-mono text-xs whitespace-nowrap tabular-nums text-[var(--ink-muted)]">
+                      <td className="px-3.5 py-2.5 font-mono text-[0.8125rem] whitespace-nowrap tabular-nums text-[var(--ink-muted)]">
                         {entry.timestamp}
                       </td>
                       <td className="px-3.5 py-2.5 font-medium whitespace-nowrap text-[var(--ink-primary)]">
                         {entry.module}
                       </td>
-                      <td className="px-3.5 py-2.5 font-mono text-xs whitespace-nowrap text-[var(--ink-primary)]">
+                      <td className="px-3.5 py-2.5 font-mono text-[0.8125rem] whitespace-nowrap text-[var(--ink-primary)]">
                         {entry.action}
                       </td>
-                      <td className="max-w-[200px] truncate px-3.5 py-2.5 text-xs text-[var(--ink-secondary)]">
+                      <td className="max-w-[200px] truncate px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]">
                         {entry.target}
                       </td>
                       <td className="px-3.5 py-2.5 whitespace-nowrap">
                         <OutcomePill outcome={entry.outcome} />
                       </td>
-                      <td className="max-w-[240px] truncate px-3.5 py-2.5 text-xs text-[var(--ink-muted)]">
+                      <td className="max-w-[240px] truncate px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-muted)]">
                         {entry.undoHint ?? "—"}
                       </td>
                     </tr>

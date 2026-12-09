@@ -47,35 +47,35 @@ export function CacheTargetRow({
           />
           <div className="min-w-0 space-y-0.5">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+              <span className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                 {target.name}
               </span>
               {!target.exists ? (
-                <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--ink-muted)]">
+                <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
                   Not installed
                 </span>
               ) : null}
               {target.minAgeHours !== null && target.minAgeHours > 0 ? (
-                <span className="rounded-md bg-[var(--signal-info-soft)] px-1.5 py-0.5 text-[0.6875rem] tabular-nums text-[var(--signal-info)]">
+                <span className="rounded-md bg-[var(--signal-info-soft)] px-1.5 py-0.5 text-xs tabular-nums text-[var(--signal-info)]">
                   &gt;{target.minAgeHours}h guard
                 </span>
               ) : null}
               {target.skippedRecentCount > 0 ? (
-                <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] tabular-nums text-[var(--ink-muted)]">
+                <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-xs tabular-nums text-[var(--ink-muted)]">
                   {target.skippedRecentCount.toLocaleString()} recent kept
                 </span>
               ) : null}
               {target.reparseSkippedCount > 0 ? (
-                <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] tabular-nums text-[var(--ink-muted)]">
+                <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-xs tabular-nums text-[var(--ink-muted)]">
                   {target.reparseSkippedCount.toLocaleString()} link(s) skipped
                 </span>
               ) : null}
             </div>
-            <p className="text-xs text-[var(--ink-secondary)]">
+            <p className="text-[0.8125rem] text-[var(--ink-secondary)]">
               {target.impact || target.description}
             </p>
             <p
-              className="truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]"
+              className="truncate font-mono text-xs text-[var(--ink-muted)]"
               title={target.rootPath}
             >
               {target.rootPath}
@@ -85,10 +85,10 @@ export function CacheTargetRow({
 
         <div className="flex shrink-0 items-center gap-2.5">
           <div className="text-right tabular-nums">
-            <p className="font-mono text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+            <p className="font-mono text-[0.875rem] font-medium text-[var(--ink-primary)]">
               {formatBytes(target.totalBytes)}
             </p>
-            <p className="text-[0.6875rem] text-[var(--ink-muted)]">
+            <p className="text-xs text-[var(--ink-muted)]">
               {target.fileCount.toLocaleString()} files
             </p>
           </div>
@@ -99,7 +99,7 @@ export function CacheTargetRow({
                 type="button"
                 aria-expanded={expanded}
                 onClick={() => setExpanded((prev) => !prev)}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-[0.6875rem] font-medium tabular-nums text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-xs font-medium tabular-nums text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 {expanded ? (
                   <ChevronDown aria-hidden="true" className="h-3 w-3" />
@@ -130,7 +130,7 @@ export function CacheTargetRow({
 
       {expanded && hasTopEntries ? (
         <div className="border-t border-[var(--border-subtle)] bg-[var(--well)]/65 px-4 py-2.5 pl-11">
-          <ul className="space-y-1.5 text-xs">
+          <ul className="space-y-1.5 text-[0.8125rem]">
             {target.topEntries.map((entry) => (
               <li
                 key={entry.path}
@@ -149,7 +149,7 @@ export function CacheTargetRow({
                     />
                   )}
                   <span
-                    className="truncate font-mono text-[0.75rem] text-[var(--ink-primary)]"
+                    className="truncate font-mono text-[0.8125rem] text-[var(--ink-primary)]"
                     title={entry.path}
                   >
                     {entry.name}
@@ -157,10 +157,10 @@ export function CacheTargetRow({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-3 tabular-nums">
-                  <span className="text-[0.6875rem] text-[var(--ink-muted)]">
+                  <span className="text-xs text-[var(--ink-muted)]">
                     {entry.daysSinceModified.toLocaleString()}d ago
                   </span>
-                  <span className="min-w-[4.5rem] text-right font-mono text-[0.75rem] text-[var(--ink-secondary)]">
+                  <span className="min-w-[4.5rem] text-right font-mono text-[0.8125rem] text-[var(--ink-secondary)]">
                     {formatBytes(entry.bytes)}
                   </span>
                 </div>

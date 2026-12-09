@@ -231,7 +231,7 @@ function SidebarNavItem({
         }
         onClick={() => onSelect(item.id)}
         className={cn(
-          "caliber-pressable group relative flex w-full cursor-pointer items-center rounded-lg border text-left text-[0.8125rem]",
+          "caliber-pressable group relative flex w-full cursor-pointer items-center rounded-lg border text-left text-[0.875rem]",
           railCollapsed
             ? "justify-center px-0 py-2"
             : "justify-between px-2.5 py-[0.4375rem]",
@@ -267,7 +267,7 @@ function SidebarNavItem({
             />
           )
         ) : !railCollapsed && badgeCount && badgeCount > 0 ? (
-          <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.6875rem] leading-none tabular-nums text-[var(--ink-muted)]">
+          <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)]">
             {badgeCount}
           </span>
         ) : null}
@@ -710,7 +710,7 @@ export function AppShell() {
 
   return (
     <div className="flex h-full w-full flex-col bg-[var(--chassis)] text-[var(--ink-primary)]">
-      {/* Unified Frameless 40px Titlebar */}
+      {/* Unified Frameless 44px Titlebar */}
       <header
         data-tauri-drag-region
         onDoubleClick={(event) => {
@@ -718,14 +718,14 @@ export function AppShell() {
             windowControls.toggleMaximize();
           }
         }}
-        className="caliber-drag-region grid h-10 shrink-0 grid-cols-[minmax(140px,1fr)_minmax(200px,360px)_minmax(140px,1fr)] items-center gap-2 px-2.5"
+        className="caliber-drag-region grid h-11 shrink-0 grid-cols-[minmax(150px,1fr)_minmax(220px,400px)_minmax(150px,1fr)] items-center gap-2 px-2.5"
       >
         <div className="flex min-w-0 items-center gap-2 pl-1">
           <CaliberMark />
-          <span className="truncate text-[0.8125rem] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+          <span className="truncate text-[0.875rem] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
             Caliber
           </span>
-          <span className="hidden rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.6875rem] leading-none tabular-nums text-[var(--ink-muted)] sm:inline-block">
+          <span className="hidden rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)] sm:inline-block">
             v{bootstrap?.appVersion ?? "0.1.0"}
           </span>
           <button
@@ -752,7 +752,7 @@ export function AppShell() {
           type="button"
           onClick={() => void handleToggleWindow("palette")}
           aria-label="Open Command Palette"
-          className="caliber-no-drag caliber-pressable flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)]/90 px-2.5 text-left text-xs text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:bg-[var(--surface-raised)] hover:text-[var(--ink-secondary)]"
+          className="caliber-no-drag caliber-pressable flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)]/90 px-3 text-left text-[0.8125rem] text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:bg-[var(--surface-raised)] hover:text-[var(--ink-secondary)]"
         >
           <span className="flex min-w-0 items-center gap-2">
             <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
@@ -768,7 +768,7 @@ export function AppShell() {
             onClick={() => void handleToggleWindow("mini")}
             aria-label="Toggle Mini Mode overlay"
             title="Toggle Mini Mode"
-            className="caliber-no-drag caliber-pressable flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="caliber-no-drag caliber-pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[0.8125rem] font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
             <span className="hidden lg:inline">Mini</span>
@@ -776,7 +776,7 @@ export function AppShell() {
 
           <span
             aria-hidden="true"
-            className="mx-1 h-3.5 w-px bg-[var(--border-subtle)]"
+            className="mx-1 h-4 w-px bg-[var(--border-subtle)]"
           />
 
           <div
@@ -788,7 +788,7 @@ export function AppShell() {
               type="button"
               aria-label="Minimize window"
               onClick={windowControls.minimize}
-              className="flex h-7 w-8 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="flex h-8 w-9 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               <Minus aria-hidden="true" className="h-3.5 w-3.5" />
             </button>
@@ -800,7 +800,7 @@ export function AppShell() {
                   : "Maximize window"
               }
               onClick={windowControls.toggleMaximize}
-              className="flex h-7 w-8 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="flex h-8 w-9 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               {windowControls.isMaximized ? (
                 <Copy aria-hidden="true" className="h-3 w-3" />
@@ -813,7 +813,7 @@ export function AppShell() {
               aria-label="Close to tray"
               title="Close to tray"
               onClick={windowControls.close}
-              className="flex h-7 w-8 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--signal-danger)] hover:text-white"
+              className="flex h-8 w-9 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--signal-danger)] hover:text-white"
             >
               <X aria-hidden="true" className="h-3.5 w-3.5" />
             </button>
@@ -827,7 +827,7 @@ export function AppShell() {
         <aside
           className={cn(
             "flex shrink-0 flex-col justify-between",
-            railCollapsed ? "w-12" : "w-52",
+            railCollapsed ? "w-12" : "w-56",
           )}
         >
           <nav
@@ -836,7 +836,7 @@ export function AppShell() {
           >
             <div className="space-y-0.5">
               {!railCollapsed ? (
-                <p className="px-2.5 pb-1 text-[0.6875rem] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                <p className="px-2.5 pb-1 text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
                   Workbench
                 </p>
               ) : null}
@@ -861,7 +861,7 @@ export function AppShell() {
 
             <div className="space-y-0.5">
               {!railCollapsed ? (
-                <p className="px-2.5 pb-1 text-[0.6875rem] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                <p className="px-2.5 pb-1 text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
                   System
                 </p>
               ) : (
@@ -890,7 +890,7 @@ export function AppShell() {
           {/* Compact Trust Footer */}
           <footer
             className={cn(
-              "mt-2 flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)]/60 py-2 text-[0.6875rem] text-[var(--ink-muted)]",
+              "mt-2 flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)]/60 py-2 text-xs text-[var(--ink-muted)]",
               railCollapsed ? "justify-center px-0" : "justify-between px-2.5",
             )}
             title="Standard User · Zero Kernel Drivers"
@@ -917,11 +917,11 @@ export function AppShell() {
           ref={mainRef}
           className="caliber-sheet caliber-workspace caliber-workspace-viewport caliber-scroll min-w-0 flex-1"
         >
-          <div className="mx-auto w-full max-w-[980px] px-5 py-5 @2xl:px-7 @2xl:py-6">
+          <div className="mx-auto w-full max-w-[1240px] px-5 py-5 @2xl:px-7 @2xl:py-6">
             {bootstrap?.configNotice ? (
               <div
                 role="alert"
-                className="mb-5 flex items-start gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_32%,transparent)] bg-[var(--signal-warn-soft)] px-4 py-3 text-xs text-[var(--ink-primary)]"
+                className="mb-5 flex items-start gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_32%,transparent)] bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-primary)]"
               >
                 <AlertTriangle
                   aria-hidden="true"

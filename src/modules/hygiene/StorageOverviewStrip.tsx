@@ -48,7 +48,7 @@ export function StorageOverviewStrip({
     return (
       <div
         role="status"
-        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-3 text-xs"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-3 text-[0.8125rem]"
       >
         <div className="flex min-w-0 items-center gap-2 text-[var(--ink-secondary)]">
           <HardDrive
@@ -63,7 +63,7 @@ export function StorageOverviewStrip({
         <button
           type="button"
           onClick={onRefresh}
-          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
         >
           <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
           Retry
@@ -110,22 +110,22 @@ export function StorageOverviewStrip({
       className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-3"
     >
       <div className="min-w-[240px] flex-1 space-y-2">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-baseline justify-between gap-2 text-[0.8125rem]">
           <div className="flex flex-wrap items-center gap-2">
             <HardDrive
               aria-hidden="true"
               className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
             />
-            <span className="font-mono text-[0.8125rem] font-semibold text-[var(--ink-primary)]">
+            <span className="font-mono text-[0.875rem] font-semibold text-[var(--ink-primary)]">
               {overview.driveRoot}
             </span>
             {healthLevel === "danger" ? (
-              <span className="inline-flex items-center gap-1 rounded-md bg-[var(--signal-danger-soft)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--signal-danger)]">
+              <span className="inline-flex items-center gap-1 rounded-md bg-[var(--signal-danger-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--signal-danger)]">
                 <AlertTriangle aria-hidden="true" className="h-3 w-3" />
                 Low space
               </span>
             ) : healthLevel === "warn" ? (
-              <span className="inline-flex items-center gap-1 rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--signal-warn)]">
+              <span className="inline-flex items-center gap-1 rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--signal-warn)]">
                 <AlertTriangle aria-hidden="true" className="h-3 w-3" />
                 Getting full
               </span>
@@ -161,7 +161,7 @@ export function StorageOverviewStrip({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 text-xs sm:border-l sm:border-[var(--border-subtle)] sm:pl-4">
+      <div className="flex flex-wrap items-center gap-3 text-[0.8125rem] sm:border-l sm:border-[var(--border-subtle)] sm:pl-4">
         <span className="tabular-nums text-[var(--ink-secondary)]">
           Recycle Bin:{" "}
           <strong className="font-medium text-[var(--ink-primary)]">
@@ -172,7 +172,7 @@ export function StorageOverviewStrip({
         <button
           type="button"
           onClick={onOpenRecycleBin}
-          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
         >
           <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
           Open Recycle Bin

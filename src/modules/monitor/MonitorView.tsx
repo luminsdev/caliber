@@ -247,7 +247,7 @@ export function MonitorView({
           title={posture.detail}
           data-testid="monitor-posture-pill"
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[0.6875rem] font-medium tabular-nums",
+            "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums",
             posture.tone === "ok"
               ? "bg-[var(--signal-ok-soft)] text-[var(--signal-ok)]"
               : posture.tone === "info"
@@ -264,7 +264,7 @@ export function MonitorView({
       <button
         type="button"
         onClick={monitor.togglePaused}
-        className="caliber-pressable inline-flex min-h-6 min-w-6 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+        className="caliber-pressable inline-flex min-h-6 min-w-6 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
       >
         {monitor.paused ? (
           <Play
@@ -319,7 +319,7 @@ export function MonitorView({
       <button
         type="button"
         onClick={onOpenMini}
-        className="caliber-pressable inline-flex min-h-6 min-w-6 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+        className="caliber-pressable inline-flex min-h-6 min-w-6 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
       >
         <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
         Mini Mode
@@ -360,7 +360,7 @@ export function MonitorView({
               {showInlineSensorNotice ? (
                 <div
                   data-testid="sensor-degraded-banner"
-                  className="flex items-center gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_32%,transparent)] bg-[var(--signal-warn-soft)] px-3.5 py-2 text-xs text-[var(--ink-primary)]"
+                  className="flex items-center gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_32%,transparent)] bg-[var(--signal-warn-soft)] px-3.5 py-2 text-[0.8125rem] text-[var(--ink-primary)]"
                 >
                   <AlertTriangle
                     aria-hidden="true"

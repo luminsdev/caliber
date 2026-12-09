@@ -135,7 +135,7 @@ export function ChannelStrip({
         <div className="flex items-baseline justify-between gap-2">
           <span
             className={cn(
-              "text-xs font-semibold tracking-[-0.01em]",
+              "text-[0.8125rem] font-semibold tracking-[-0.01em]",
               selected === "cpu"
                 ? "text-[var(--ink-primary)]"
                 : "text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]",
@@ -145,7 +145,7 @@ export function ChannelStrip({
           </span>
           <span
             aria-live="off"
-            className="font-mono text-[0.6875rem] tabular-nums text-[var(--ink-muted)]"
+            className="font-mono text-xs tabular-nums text-[var(--ink-muted)]"
           >
             {formatFrequencyGhz(tick.cpu.frequencyMhz)}
           </span>
@@ -163,7 +163,7 @@ export function ChannelStrip({
 
         <span
           aria-live="off"
-          className="truncate font-mono text-[0.6875rem] tabular-nums text-[var(--ink-secondary)]"
+          className="truncate font-mono text-xs tabular-nums text-[var(--ink-secondary)]"
         >
           {tick.cpu.temperatureC != null
             ? `${formatTemperature(tick.cpu.temperatureC)}${tick.cpu.powerWatts != null ? ` · ${formatWatts(tick.cpu.powerWatts)}` : ""}`
@@ -197,7 +197,7 @@ export function ChannelStrip({
         <div className="flex items-baseline justify-between gap-2">
           <span
             className={cn(
-              "text-xs font-semibold tracking-[-0.01em]",
+              "text-[0.8125rem] font-semibold tracking-[-0.01em]",
               selected === "memory"
                 ? "text-[var(--ink-primary)]"
                 : "text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]",
@@ -207,7 +207,7 @@ export function ChannelStrip({
           </span>
           <span
             aria-live="off"
-            className="font-mono text-[0.6875rem] tabular-nums text-[var(--ink-muted)]"
+            className="font-mono text-xs tabular-nums text-[var(--ink-muted)]"
           >
             {formatBytesGb(tick.ram.usedBytes)} /{" "}
             {formatBytesGb(tick.ram.totalBytes)}
@@ -226,7 +226,7 @@ export function ChannelStrip({
 
         <span
           aria-live="off"
-          className="truncate font-mono text-[0.6875rem] tabular-nums text-[var(--ink-secondary)]"
+          className="truncate font-mono text-xs tabular-nums text-[var(--ink-secondary)]"
         >
           {formatBytesGb(tick.ram.availableBytes)} available
         </span>
@@ -258,7 +258,7 @@ export function ChannelStrip({
         <div className="flex items-baseline justify-between gap-2">
           <span
             className={cn(
-              "text-xs font-semibold tracking-[-0.01em]",
+              "text-[0.8125rem] font-semibold tracking-[-0.01em]",
               selected === "gpu"
                 ? "text-[var(--ink-primary)]"
                 : "text-[var(--ink-secondary)] group-hover:text-[var(--ink-primary)]",
@@ -266,7 +266,7 @@ export function ChannelStrip({
           >
             GPU
           </span>
-          <span className="truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]">
+          <span className="truncate font-mono text-xs text-[var(--ink-muted)]">
             {tick.gpu
               ? tick.gpu.source === "nvml"
                 ? "NVIDIA"
@@ -289,7 +289,7 @@ export function ChannelStrip({
 
         <span
           aria-live="off"
-          className="truncate font-mono text-[0.6875rem] tabular-nums text-[var(--ink-secondary)]"
+          className="truncate font-mono text-xs tabular-nums text-[var(--ink-secondary)]"
         >
           {tick.gpu
             ? `${formatTemperature(tick.gpu.temperatureC)}${tick.gpu.memoryUsedBytes != null ? ` · ${formatBytesGb(tick.gpu.memoryUsedBytes)} VRAM` : ""}`
@@ -327,7 +327,7 @@ export function ChannelStrip({
             <StatusDot tone={fpsTone} />
             <span
               className={cn(
-                "text-xs font-semibold tracking-[-0.01em]",
+                "text-[0.8125rem] font-semibold tracking-[-0.01em]",
                 selected === "fps"
                   ? "text-[var(--ink-primary)]"
                   : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
@@ -366,7 +366,7 @@ export function ChannelStrip({
 
           <span
             aria-live="off"
-            className="truncate font-mono text-[0.6875rem] tabular-nums text-[var(--ink-secondary)]"
+            className="truncate font-mono text-xs tabular-nums text-[var(--ink-secondary)]"
           >
             {fpsSecondaryDetail}
           </span>

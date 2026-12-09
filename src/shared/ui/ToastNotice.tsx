@@ -169,7 +169,7 @@ export function ToastNotice({
           onMouseLeave={handleMouseLeave}
           onFocus={handleFocus}
           onBlur={handleBlur}
-          className={`caliber-toast pointer-events-auto m-0 max-w-[420px] rounded-xl bg-[var(--surface-raised)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)] shadow-[var(--shadow-overlay)] ${
+          className={`caliber-toast pointer-events-auto m-0 max-w-[420px] rounded-xl bg-[var(--surface-raised)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-primary)] shadow-[var(--shadow-overlay)] ${
             !supportsPopover
               ? message
                 ? "fixed right-5 bottom-5 z-50"

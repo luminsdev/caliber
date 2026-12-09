@@ -132,10 +132,10 @@ export function FocusLens({
         <div className="space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <h2 className="truncate text-[0.875rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+              <h2 className="truncate text-[0.9375rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
                 {tick.cpu.name || "Processor"}
               </h2>
-              <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+              <span className="font-mono text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
                 {tick.cpu.physicalCores}c / {tick.cpu.logicalCores}t
               </span>
             </div>
@@ -144,7 +144,7 @@ export function FocusLens({
               <button
                 type="button"
                 onClick={onOpenProcesses}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 Inspect Processes
                 <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
@@ -158,7 +158,7 @@ export function FocusLens({
             physicalCores={tick.cpu.physicalCores}
           />
 
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-xs sm:grid-cols-4">
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[0.8125rem] sm:grid-cols-4">
             <div className="space-y-0.5">
               <dt className="text-[var(--ink-muted)]">Clock</dt>
               <dd
@@ -181,7 +181,7 @@ export function FocusLens({
 
                 {tick.cpu.temperatureSource === "acpi_thermal_zone" ? (
                   <>
-                    <span className="rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 font-mono text-[0.6875rem] leading-none text-[var(--signal-warn)]">
+                    <span className="rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 font-mono text-xs leading-none text-[var(--signal-warn)]">
                       ACPI
                     </span>
                     <button
@@ -205,7 +205,7 @@ export function FocusLens({
                           positionAnchor: acpiAnchorName,
                         } as CSSProperties
                       }
-                      className="caliber-popover caliber-anchored-popover text-xs leading-relaxed"
+                      className="caliber-popover caliber-anchored-popover text-[0.8125rem] leading-relaxed"
                     >
                       <p className="font-semibold text-[var(--ink-primary)]">
                         Approximate thermal zone reading
@@ -219,7 +219,7 @@ export function FocusLens({
                     </div>
                   </>
                 ) : tick.cpu.temperatureSource === "hwinfo" ? (
-                  <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.6875rem] leading-none text-[var(--ink-muted)]">
+                  <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none text-[var(--ink-muted)]">
                     HWiNFO
                   </span>
                 ) : null}
@@ -250,7 +250,7 @@ export function FocusLens({
       ) : channel === "memory" ? (
         <div className="space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-[0.875rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+            <h2 className="text-[0.9375rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
               Memory Allocation
             </h2>
 
@@ -258,7 +258,7 @@ export function FocusLens({
               <button
                 type="button"
                 onClick={onOpenProcesses}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 Inspect Processes
                 <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
@@ -267,7 +267,7 @@ export function FocusLens({
           </div>
 
           <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs tabular-nums">
+            <div className="flex items-center justify-between text-[0.8125rem] tabular-nums">
               <span className="text-[var(--ink-secondary)]">
                 <span className="font-mono font-medium text-[var(--ink-primary)]">
                   {formatBytesGb(tick.ram.usedBytes)}
@@ -291,7 +291,7 @@ export function FocusLens({
             />
           </div>
 
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-xs sm:grid-cols-4">
+          <dl className="grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[0.8125rem] sm:grid-cols-4">
             <div className="space-y-0.5">
               <dt className="text-[var(--ink-muted)]">In Use</dt>
               <dd
@@ -334,11 +334,11 @@ export function FocusLens({
         <div className="space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <h2 className="truncate text-[0.875rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+              <h2 className="truncate text-[0.9375rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
                 {tick.gpu ? tick.gpu.name : "GPU"}
               </h2>
               {tick.gpu ? (
-                <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.6875rem] leading-none text-[var(--ink-muted)]">
+                <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none text-[var(--ink-muted)]">
                   {tick.gpu.source === "nvml" ? "NVIDIA" : "HWiNFO"}
                 </span>
               ) : null}
@@ -349,7 +349,7 @@ export function FocusLens({
                 <button
                   type="button"
                   onClick={onOpenPower}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   Power Plans
                   <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
@@ -358,7 +358,7 @@ export function FocusLens({
               <button
                 type="button"
                 onClick={onOpenMini}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
                 Mini HUD
@@ -370,7 +370,7 @@ export function FocusLens({
             <>
               {vramPercent !== null ? (
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs tabular-nums">
+                  <div className="flex items-center justify-between text-[0.8125rem] tabular-nums">
                     <span className="text-[var(--ink-secondary)]">
                       VRAM{" "}
                       <span className="font-mono font-medium text-[var(--ink-primary)]">
@@ -395,7 +395,7 @@ export function FocusLens({
                 </div>
               ) : null}
 
-              <dl className="grid grid-cols-2 gap-x-6 gap-y-2.5 border-t border-[var(--border-subtle)] pt-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
+              <dl className="grid grid-cols-2 gap-x-6 gap-y-2.5 border-t border-[var(--border-subtle)] pt-3 text-[0.8125rem] sm:grid-cols-3 lg:grid-cols-6">
                 <div className="space-y-0.5">
                   <dt className="text-[var(--ink-muted)]">Temperature</dt>
                   <dd
@@ -463,7 +463,7 @@ export function FocusLens({
               </dl>
             </>
           ) : (
-            <p className="max-w-[65ch] text-[0.8125rem] leading-relaxed text-[var(--ink-secondary)]">
+            <p className="max-w-[65ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
               No supported GPU telemetry detected. NVIDIA graphics cards report
               automatically; AMD and Intel GPUs report when HWiNFO64 is running
               with sensor sharing enabled.
@@ -475,26 +475,26 @@ export function FocusLens({
         <div className="space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <h2 className="text-[0.875rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+              <h2 className="text-[0.9375rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
                 FPS Tracking
               </h2>
 
               {fpsDisabled ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--well)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-muted)]">
                   <StatusDot tone="disabled" />
                   Off · Zero Cost
                 </span>
               ) : (
                 <>
                   {providerLabel ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--well)] px-2 py-0.5 font-mono text-[0.6875rem] text-[var(--ink-secondary)]">
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--well)] px-2 py-0.5 font-mono text-xs text-[var(--ink-secondary)]">
                       <StatusDot tone={fpsTone} />
                       {providerLabel}
                     </span>
                   ) : null}
 
                   {fps.status.state === "running" && fps.sample ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
+                    <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)]">
                       <Gamepad2
                         aria-hidden="true"
                         className="h-3.5 w-3.5 text-[var(--signal-ok)]"
@@ -511,7 +511,7 @@ export function FocusLens({
                   {pacingVerdict ? (
                     <span
                       className={cn(
-                        "rounded-full px-2 py-0.5 text-[0.6875rem] font-medium tabular-nums",
+                        "rounded-full px-2 py-0.5 text-xs font-medium tabular-nums",
                         pacingVerdict.tone === "ok"
                           ? "bg-[var(--signal-ok-soft)] text-[var(--signal-ok)]"
                           : pacingVerdict.tone === "warn"
@@ -531,7 +531,7 @@ export function FocusLens({
                 <button
                   type="button"
                   onClick={onOpenPower}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
                   Power Plans
                   <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
@@ -540,7 +540,7 @@ export function FocusLens({
               <button
                 type="button"
                 onClick={onOpenMini}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
                 Mini HUD
@@ -549,65 +549,65 @@ export function FocusLens({
           </div>
 
           {fpsDisabled ? (
-            <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+            <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
               Frame-rate capture starts on demand only. No background capture
               process runs while switched off.
             </p>
           ) : fps.status.state === "running" && fps.sample ? (
             <dl className="grid grid-cols-2 gap-x-6 gap-y-2.5 border-t border-[var(--border-subtle)] pt-3 sm:grid-cols-4">
               <div className="space-y-0.5">
-                <dt className="text-[0.6875rem] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                <dt className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
                   Average FPS
                 </dt>
                 <dd
                   aria-live="off"
-                  className="text-[1.125rem] font-semibold leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]"
+                  className="text-[1.25rem] font-semibold leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]"
                 >
                   {formatFps(fps.sample.fps)}
                 </dd>
               </div>
               <div className="space-y-0.5">
-                <dt className="text-[0.6875rem] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                <dt className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
                   Frame Time
                 </dt>
                 <dd
                   aria-live="off"
-                  className="text-[1.125rem] font-semibold leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]"
+                  className="text-[1.25rem] font-semibold leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]"
                 >
                   {formatFrameTimeMs(fps.sample.frameTimeMs)}
                 </dd>
               </div>
               <div className="space-y-0.5">
-                <dt className="text-[0.6875rem] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                <dt className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
                   1% Low
                 </dt>
                 <dd
                   aria-live="off"
-                  className="text-[1.125rem] font-semibold leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]"
+                  className="text-[1.25rem] font-semibold leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]"
                 >
                   {formatFps(fps.sample.fps1PercentLow)}
                 </dd>
               </div>
               <div className="space-y-0.5">
-                <dt className="text-[0.6875rem] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                <dt className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
                   0.1% Low
                 </dt>
                 <dd
                   aria-live="off"
-                  className="text-[1.125rem] font-semibold leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]"
+                  className="text-[1.25rem] font-semibold leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]"
                 >
                   {formatFps(fps.sample.fps01PercentLow)}
                 </dd>
               </div>
             </dl>
           ) : fps.status.state === "waiting_for_game" ? (
-            <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+            <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
               Waiting for a fullscreen or borderless game window to begin
               reporting live frame pacing.
             </p>
           ) : fps.status.state === "idle_paused" ? (
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
-              <p className="max-w-[60ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+              <p className="max-w-[60ch] text-[0.875rem] text-[var(--ink-secondary)]">
                 Paused automatically after{" "}
                 <span className="font-medium tabular-nums text-[var(--ink-primary)]">
                   {formatUptime(fps.status.idleSeconds)}
@@ -618,7 +618,7 @@ export function FocusLens({
                 type="button"
                 disabled={fpsBusy}
                 onClick={onResumeFps}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Play aria-hidden="true" className="h-3.5 w-3.5" />
                 Resume Tracking
@@ -631,11 +631,11 @@ export function FocusLens({
                   aria-hidden="true"
                   className="mt-0.5 h-4 w-4 shrink-0 text-[var(--signal-warn)]"
                 />
-                <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                   Frame-rate capture requires either RivaTuner Statistics Server
                   (RTSS) running in the background or adding your Windows
                   account to the{" "}
-                  <span className="font-mono text-xs text-[var(--ink-primary)]">
+                  <span className="font-mono text-[0.8125rem] text-[var(--ink-primary)]">
                     Performance Log Users
                   </span>{" "}
                   group, then signing out and back in.
@@ -645,7 +645,7 @@ export function FocusLens({
                 type="button"
                 disabled={fpsBusy}
                 onClick={onResumeFps}
-                className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <RotateCw aria-hidden="true" className="h-3.5 w-3.5" />
                 Retry
@@ -653,7 +653,7 @@ export function FocusLens({
             </div>
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
-              <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+              <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                 {fps.status.state === "unavailable"
                   ? "No supported frame-rate capture provider is currently available on this system. Start RTSS or verify PresentMon is installed."
                   : "Frame-rate capture stopped unexpectedly. Retry to restart tracking."}
@@ -662,7 +662,7 @@ export function FocusLens({
                 type="button"
                 disabled={fpsBusy}
                 onClick={onResumeFps}
-                className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <RotateCw aria-hidden="true" className="h-3.5 w-3.5" />
                 Retry

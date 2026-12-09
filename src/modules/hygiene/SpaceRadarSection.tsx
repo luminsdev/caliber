@@ -91,16 +91,16 @@ export function SpaceRadarSection({
         <div className="flex flex-wrap items-center gap-2">
           <h2
             id="space-radar-heading"
-            className="text-[0.875rem] font-semibold text-[var(--ink-primary)]"
+            className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]"
           >
             Space Radar · Read-Only
           </h2>
-          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--signal-info-soft)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--signal-info)]">
+          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--signal-info-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--signal-info)]">
             <Eye aria-hidden="true" className="h-3 w-3" />
             Never auto-deleted
           </span>
         </div>
-        <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+        <span className="font-mono text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
           {formatBytes(totalBytes)} · {itemCountLabel}
         </span>
       </div>
@@ -108,14 +108,14 @@ export function SpaceRadarSection({
       {copyErrorMessage ? (
         <p
           role="status"
-          className="rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_30%,transparent)] bg-[var(--signal-warn-soft)] px-3.5 py-2 text-xs text-[var(--ink-secondary)]"
+          className="rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_30%,transparent)] bg-[var(--signal-warn-soft)] px-3.5 py-2 text-[0.8125rem] text-[var(--ink-secondary)]"
         >
           {copyErrorMessage}
         </p>
       ) : null}
 
       {items.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-5 py-6 text-center text-xs text-[var(--ink-muted)]">
+        <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-5 py-6 text-center text-[0.8125rem] text-[var(--ink-muted)]">
           {radarRan ? (
             <p>
               No tool-managed stores, installers, or folders above{" "}
@@ -138,10 +138,10 @@ export function SpaceRadarSection({
           {toolManagedItems.length > 0 ? (
             <div className="space-y-2">
               <div className="flex items-baseline justify-between gap-2">
-                <h3 className="text-xs font-semibold text-[var(--ink-secondary)]">
+                <h3 className="text-[0.8125rem] font-semibold text-[var(--ink-secondary)]">
                   Tool-Managed
                 </h3>
-                <span className="font-mono text-[0.6875rem] tabular-nums text-[var(--ink-muted)]">
+                <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
                   {formatBytes(
                     toolManagedItems.reduce(
                       (sum, item) => sum + (item.bytes ?? 0),
@@ -162,27 +162,27 @@ export function SpaceRadarSection({
                     >
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                          <span className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                             {item.name}
                           </span>
                           {item.truncated ? (
-                            <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--ink-muted)]">
+                            <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
                               Partial count
                             </span>
                           ) : null}
                         </div>
-                        <p className="text-xs text-[var(--ink-secondary)]">
+                        <p className="text-[0.8125rem] text-[var(--ink-secondary)]">
                           {item.reason}
                         </p>
                         <p
-                          className="truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]"
+                          className="truncate font-mono text-xs text-[var(--ink-muted)]"
                           title={item.path}
                         >
                           {item.path}
                         </p>
                         {item.recommendedCommand ? (
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                            <code className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-0.5 font-mono text-[0.6875rem] text-[var(--ink-primary)]">
+                            <code className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
                               <Terminal
                                 aria-hidden="true"
                                 className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
@@ -195,7 +195,7 @@ export function SpaceRadarSection({
 
                       <div className="flex shrink-0 items-center gap-2">
                         <div className="text-right font-mono tabular-nums">
-                          <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                          <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                             {formatBytes(item.bytes)}
                           </p>
                         </div>
@@ -210,7 +210,7 @@ export function SpaceRadarSection({
                                 item.recommendedCommand!,
                               )
                             }
-                            className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                            className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
                           >
                             {isCopied ? (
                               <Check
@@ -247,12 +247,12 @@ export function SpaceRadarSection({
           {heavyItems.length > 0 ? (
             <div className="space-y-2">
               <div className="flex items-baseline justify-between gap-2">
-                <h3 className="text-xs font-semibold tabular-nums text-[var(--ink-secondary)]">
+                <h3 className="text-[0.8125rem] font-semibold tabular-nums text-[var(--ink-secondary)]">
                   Heavy Folders (&gt;= {radarThresholdMb.toLocaleString()} MB)
                   &amp; Installers (&gt;={" "}
                   {installerThresholdMb.toLocaleString()} MB)
                 </h3>
-                <span className="font-mono text-[0.6875rem] tabular-nums text-[var(--ink-muted)]">
+                <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
                   {formatBytes(
                     heavyItems.reduce(
                       (sum, item) => sum + (item.bytes ?? 0),
@@ -275,26 +275,26 @@ export function SpaceRadarSection({
                     >
                       <div className="min-w-0 flex-1 space-y-0.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                          <span className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                             {item.name}
                           </span>
-                          <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--ink-secondary)]">
+                          <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
                             {kindLabel}
                           </span>
-                          <span className="text-[0.6875rem] tabular-nums text-[var(--ink-muted)]">
+                          <span className="text-xs tabular-nums text-[var(--ink-muted)]">
                             {item.daysSinceModified.toLocaleString()}d ago
                           </span>
                           {item.truncated ? (
-                            <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--ink-muted)]">
+                            <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
                               Partial count
                             </span>
                           ) : null}
                         </div>
-                        <p className="text-xs text-[var(--ink-secondary)]">
+                        <p className="text-[0.8125rem] text-[var(--ink-secondary)]">
                           {item.reason}
                         </p>
                         <p
-                          className="truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]"
+                          className="truncate font-mono text-xs text-[var(--ink-muted)]"
                           title={item.path}
                         >
                           {item.path}
@@ -303,7 +303,7 @@ export function SpaceRadarSection({
 
                       <div className="flex shrink-0 items-center gap-2">
                         <div className="text-right font-mono tabular-nums">
-                          <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                          <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                             {formatBytes(item.bytes)}
                           </p>
                         </div>
@@ -312,7 +312,7 @@ export function SpaceRadarSection({
                           type="button"
                           aria-label={`Copy path for ${item.name}`}
                           onClick={() => void handleCopyText(pathKey, item.path)}
-                          className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                          className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
                         >
                           {isCopied ? (
                             <Check

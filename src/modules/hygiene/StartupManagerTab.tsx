@@ -38,7 +38,7 @@ export function StartupManagerTab({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] text-[var(--ink-muted)]">
         <span className="tabular-nums">
           {editable.length} user-editable · {systemOnly.length} system-wide
           (read-only)
@@ -47,7 +47,7 @@ export function StartupManagerTab({
           type="button"
           disabled={refreshing}
           onClick={onRefresh}
-          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
         >
           <RefreshCw
             aria-hidden="true"
@@ -61,10 +61,10 @@ export function StartupManagerTab({
 
       {entries.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-10 text-center">
-          <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+          <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
             No startup entries found
           </p>
-          <p className="mt-1 text-xs text-[var(--ink-muted)]">
+          <p className="mt-1 text-[0.8125rem] text-[var(--ink-muted)]">
             No applications are currently registered in Windows startup keys or
             startup folders.
           </p>
@@ -73,7 +73,7 @@ export function StartupManagerTab({
         <div className="space-y-5">
           {editable.length > 0 ? (
             <section className="space-y-2">
-              <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+              <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                 Current User Startup Entries
               </h2>
               <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
@@ -84,14 +84,14 @@ export function StartupManagerTab({
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex min-w-0 items-center gap-2">
-                        <span className="truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                        <span className="truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
                           {entry.name}
                         </span>
-                        <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--ink-secondary)]">
+                        <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
                           {sourceLabel(entry.source)}
                         </span>
                         {!entry.enabled ? (
-                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-info)_35%,transparent)] bg-[var(--signal-info-soft)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--signal-info)]">
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-info)_35%,transparent)] bg-[var(--signal-info-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-info)]">
                             <RotateCcw
                               aria-hidden="true"
                               className="h-2.5 w-2.5"
@@ -101,7 +101,7 @@ export function StartupManagerTab({
                         ) : null}
                       </div>
                       <p
-                        className="truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]"
+                        className="truncate font-mono text-xs text-[var(--ink-muted)]"
                         title={entry.command}
                       >
                         {entry.command}
@@ -128,10 +128,10 @@ export function StartupManagerTab({
           {systemOnly.length > 0 ? (
             <section className="space-y-2">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+                <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                   System-Wide Startup Entries
                 </h2>
-                <span className="text-xs text-[var(--ink-muted)]">
+                <span className="text-[0.8125rem] text-[var(--ink-muted)]">
                   Read-only in Standard User mode
                 </span>
               </div>
@@ -143,15 +143,15 @@ export function StartupManagerTab({
                   >
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                        <span className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                           {entry.name}
                         </span>
-                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--ink-secondary)]">
+                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
                           {sourceLabel(entry.source)}
                         </span>
                       </div>
                       <p
-                        className="truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]"
+                        className="truncate font-mono text-xs text-[var(--ink-muted)]"
                         title={entry.command}
                       >
                         {entry.command}
@@ -163,7 +163,7 @@ export function StartupManagerTab({
                         entry.readOnlyReason ??
                         "Requires administrator privileges"
                       }
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-1 text-[0.6875rem] text-[var(--ink-muted)]"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-1 text-xs text-[var(--ink-muted)]"
                     >
                       <Lock aria-hidden="true" className="h-3 w-3" />
                       Admin required

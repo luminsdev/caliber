@@ -33,31 +33,31 @@ typography:
     letterSpacing: "-0.03em"
   title:
     fontFamily: "Geist Variable, Segoe UI Variable, system-ui, sans-serif"
-    fontSize: "1.125rem"
+    fontSize: "1.25rem"
     fontWeight: 600
     lineHeight: 1.3
     letterSpacing: "-0.02em"
   section:
     fontFamily: "Geist Variable, Segoe UI Variable, system-ui, sans-serif"
-    fontSize: "0.875rem"
+    fontSize: "0.9375rem"
     fontWeight: 600
     lineHeight: 1.4
     letterSpacing: "-0.01em"
   body:
     fontFamily: "Geist Variable, Segoe UI Variable, system-ui, sans-serif"
-    fontSize: "0.8125rem"
+    fontSize: "0.875rem"
     fontWeight: 400
     lineHeight: 1.45
     letterSpacing: "0em"
   label:
     fontFamily: "Geist Variable, Segoe UI Variable, system-ui, sans-serif"
-    fontSize: "0.6875rem"
+    fontSize: "0.75rem"
     fontWeight: 500
     lineHeight: 1.3
     letterSpacing: "0.04em"
   code:
     fontFamily: "Geist Mono Variable, Cascadia Mono, ui-monospace, monospace"
-    fontSize: "0.75rem"
+    fontSize: "0.8125rem"
     fontWeight: 400
     lineHeight: 1.45
     letterSpacing: "0em"
@@ -106,7 +106,7 @@ components:
 
 Caliber is designed like a calibrated desktop instrument—quiet, tactile, and immediately legible under long daily engineering sessions. Rather than decorative SaaS cards or neon-indigo dark themes, visual hierarchy comes from mineral-tinted surface steps, one-device-pixel optical hairlines, crisp tabular typography, and disciplined spatial alignment.
 
-The workspace borrows the structural composure of Linear and Apple Pro tools while remaining unmistakably native to Windows 11. A frameless 40px unified titlebar integrates the centered Command Palette trigger (`Alt+Space`), a collapsible navigation rail adapts automatically for 15.6-inch laptops and half-screen snap layouts, and an elevated inset workspace sheet anchors every module cleanly.
+The workspace borrows the structural composure of Linear and Apple Pro tools while remaining unmistakably native to Windows 11. A frameless 44px unified titlebar integrates the centered Command Palette trigger (`Alt+Space`), a collapsible navigation rail adapts automatically for 15.6-inch laptops and half-screen snap layouts, and an elevated inset workspace sheet anchors every module cleanly.
 
 **Key Characteristics:**
 - Mineral neutral architecture: Basalt dark and Warm Stone light surfaces with zero blue-purple AI cast.
@@ -145,15 +145,15 @@ The palette is built in OKLCH with CSS `light-dark()` and `color-mix(in oklab, .
 **UI Sans:** `Geist Variable` (fallback: `"Segoe UI Variable"`, `"Segoe UI"`, `system-ui`, `sans-serif`)  
 **Technical Mono:** `Geist Mono Variable` (fallback: `"Cascadia Mono"`, `"Consolas"`, `ui-monospace`, `monospace`)
 
-**Character:** Crisp geometric neo-grotesque clarity optimized for Windows ClearType at 12–14px desktop density, paired with a matching monospace voice strictly for technical identifiers, timestamps, paths, error codes, and keycaps.
+**Character:** Crisp geometric neo-grotesque clarity optimized for Windows ClearType at 13–14px desktop density (floor 12px for metadata/badges), paired with a matching monospace voice strictly for technical identifiers, timestamps, paths, error codes, and keycaps.
 
 ### Hierarchy
 - **Metric** (`500`, `1.75rem`, `line-height: 1.15`, `letter-spacing: -0.03em`): Live numeric readouts with `font-variant-numeric: tabular-nums`.
-- **Title** (`600`, `1.125rem`, `line-height: 1.3`, `letter-spacing: -0.02em`): Primary view `<h1>` headings (`tabIndex={-1}` for View Transitions focus routing).
-- **Section** (`600`, `0.875rem`, `line-height: 1.4`): Grouped settings and module sub-headings.
-- **Body / UI** (`400`/`500`, `0.8125rem`, `line-height: 1.45`): Default desktop control density; prose descriptions capped at `65ch`.
-- **Label / Micro** (`500`, `0.6875rem`, `line-height: 1.3`, `letter-spacing: 0.04em`): Rail group headers, table column headers, and keycap labels.
-- **Code / Data** (`400`, `0.75rem`, `line-height: 1.45`): Monospace paths, error codes, audit actions, and timestamps.
+- **Title** (`600`, `1.25rem`, `line-height: 1.3`, `letter-spacing: -0.02em`): Primary view `<h1>` headings (`tabIndex={-1}` for View Transitions focus routing).
+- **Section** (`600`, `0.9375rem`, `line-height: 1.4`): Grouped settings and module sub-headings.
+- **Body / UI** (`400`/`500`, `0.875rem`, `line-height: 1.45`): Default desktop control density; prose descriptions capped at `65ch`; dense table cells and secondary descriptions at `0.8125rem`.
+- **Label / Micro** (`500`, `0.75rem`, `line-height: 1.3`, `letter-spacing: 0.04em`): Rail group headers, table column headers, badges, and keycap labels.
+- **Code / Data** (`400`, `0.8125rem`, `line-height: 1.45`): Monospace paths, error codes, audit actions, and timestamps.
 
 ### Named Rules
 **The No-Eyebrow Rule.** Never place uppercase kicker/eyebrow labels above `<h1>` or `<h2>` headings. Pair status context inline beside the heading instead.
@@ -164,10 +164,10 @@ The palette is built in OKLCH with CSS `light-dark()` and `color-mix(in oklab, .
 
 Caliber targets **15.6-inch laptops (`1920×1080` at `125%–150%` Windows scaling)** as its primary ergonomic baseline while scaling cleanly to ultrawide monitors and half-screen Windows Snap layouts:
 
-- **Default `main` Window:** `1040×640` (`minWidth: 720`, `minHeight: 480`), fitting comfortably above the Windows taskbar even at 150% scaling (`672px` usable height).
-- **Unified Frameless Titlebar:** Fixed `40px` (`h-10`) drag region housing brand mark, sidebar toggle (`Ctrl+B`), centered Command Palette trigger (`Alt+Space` / `Ctrl+K`), quick Mini toggle, and crisp Windows 11 caption controls.
-- **Responsive Navigation Rail:** `208px` (`w-52`) expanded, auto-collapsing smoothly (`180ms`) to `48px` (`w-12`) icon rail below `840px` viewport width (plus manual toggle).
-- **Inset Workspace Sheet:** Floats inside an `8px` outer chassis frame, exposes CSS container context (`container: workspace / inline-size`), caps inner reading/control measure at `980px`, and reserves scrollbar width with `scrollbar-gutter: stable` + `overscroll-behavior: contain`.
+- **Default `main` Window:** `1200×720` (`minWidth: 720`, `minHeight: 480`), calibrated for 15.6" 1080p @ 125% scaling (`1536×816` work area) and automatically clamped to the active monitor work area on startup so 150% displays (`1280×672`) stay cleanly above the taskbar.
+- **Unified Frameless Titlebar:** Fixed `44px` (`h-11`) drag region housing brand mark, sidebar toggle (`Ctrl+B`), centered Command Palette trigger (`Alt+Space` / `Ctrl+K`), quick Mini toggle, and crisp Windows 11 caption controls.
+- **Responsive Navigation Rail:** `224px` (`w-56`) expanded, auto-collapsing smoothly (`180ms`) to `48px` (`w-12`) icon rail below `840px` viewport width (plus manual toggle).
+- **Inset Workspace Sheet:** Floats inside an `8px` outer chassis frame, exposes CSS container context (`container: workspace / inline-size`), caps inner workbench measure at `1240px`, and reserves scrollbar width with `scrollbar-gutter: stable` + `overscroll-behavior: contain`.
 - **Auxiliary Windows:** `palette` (`640×420` centered transparent overlay) and `mini` (`560×64` compact always-on-top instrument pill).
 
 ## Elevation & Depth
@@ -221,7 +221,7 @@ Depth is communicated primarily through **tonal surface steps and 1px optical ha
 - **Do** keep every interactive transition within `120–180ms` and strictly tied to state feedback.
 - **Do** pair every status color with shape, icon, or text so state survives color-vision deficiency and Windows Forced Colors Mode.
 - **Do** use grouped hairline lists (`divide-y`) for preferences and structured tables for logs/processes.
-- **Do** test layouts at `720px` (split-screen snap), `1040×640` (15.6" laptop default), and `1440px+`.
+- **Do** test layouts at `720px` (split-screen snap), `1200×720` (15.6" laptop @ 125% default), and `1440px+`.
 
 ### Don't:
 - **Don't** reintroduce navy-indigo (`#07080f` / `#6366f1`) or hardcode hex colors inside components.

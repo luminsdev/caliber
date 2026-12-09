@@ -81,13 +81,13 @@ export function CoreMatrix({
 
   return (
     <div className={cn("space-y-2", className)}>
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[0.8125rem]">
         <span className="font-medium text-[var(--ink-secondary)]">
           Logical Core Load ({perCoreUsage.length} threads)
         </span>
         <span
           aria-live="off"
-          className="font-mono text-[0.75rem] tabular-nums text-[var(--ink-secondary)]"
+          className="font-mono text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]"
         >
           {hoveredCore !== null ? "Inspecting" : "Busiest"}{" "}
           <span className="font-medium text-[var(--ink-primary)]">
@@ -134,7 +134,7 @@ export function CoreMatrix({
               onBlur={() => setHoveredCore(null)}
               aria-label={`Core ${index}: ${formatPercent(usage)}${coreTemp !== null ? `, ${formatTemperature(coreTemp)}` : ""}`}
               className={cn(
-                "flex h-11 cursor-default items-end gap-1.5 rounded-md bg-[var(--well)]/75 px-1.5 py-1 text-left transition-colors duration-100",
+                "flex h-12 cursor-default items-end gap-1.5 rounded-md bg-[var(--well)]/75 px-1.5 py-1.5 text-left transition-colors duration-100",
                 isFocused
                   ? "ring-1 ring-[var(--accent)]"
                   : isPeak
@@ -156,12 +156,12 @@ export function CoreMatrix({
               </span>
 
               <span className="flex min-w-0 flex-1 flex-col justify-between self-stretch leading-none">
-                <span className="font-mono text-[0.6875rem] tabular-nums text-[var(--ink-muted)]">
+                <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
                   C{index}
                 </span>
                 <span
                   aria-live="off"
-                  className="font-mono text-[0.6875rem] font-medium tabular-nums text-[var(--ink-primary)]"
+                  className="font-mono text-xs font-medium tabular-nums text-[var(--ink-primary)]"
                 >
                   {formatPercent(usage)}
                 </span>

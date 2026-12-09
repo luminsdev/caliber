@@ -70,7 +70,7 @@ const PRIORITY_OPTIONS: readonly {
 const PRIORITY_HEADER_TOOLTIP =
   "CPU scheduling priority tells Windows which processes receive CPU time first when the system is busy. Changes apply only until the process exits.";
 
-const ROW_HEIGHT_PX = 52;
+const ROW_HEIGHT_PX = 54;
 const WINDOW_OVERSCAN = 6;
 
 export interface ProcessExplorerTabProps {
@@ -157,16 +157,16 @@ const ProcessRow = memo(function ProcessRow({
 
   return (
     <tr
-      className={`h-[52px] border-b border-[var(--border-subtle)] transition-colors duration-100 hover:bg-[var(--surface-hover)]/50 ${
+      className={`h-[54px] border-b border-[var(--border-subtle)] transition-colors duration-100 hover:bg-[var(--surface-hover)]/50 ${
         isSearchContext ? "opacity-65" : ""
       }`}
     >
-      <td className="max-w-[340px] px-3.5 py-1.5">
+      <td className="max-w-[380px] px-3.5 py-1.5">
         <div
           style={
             depth > 0 ? { paddingLeft: `${depth * 16 + 4}px` } : undefined
           }
-          className="-mx-1 flex h-[40px] min-w-0 items-center gap-1.5 overflow-hidden px-1"
+          className="-mx-1 flex h-[42px] min-w-0 items-center gap-1.5 overflow-hidden px-1"
         >
           {viewMode === "tree" ? (
             hasChildren ? (
@@ -212,7 +212,7 @@ const ProcessRow = memo(function ProcessRow({
             protectedProcess={proc.protected}
           />
 
-          <div className="flex h-[40px] min-w-0 flex-1 flex-col justify-center overflow-hidden">
+          <div className="flex h-[42px] min-w-0 flex-1 flex-col justify-center overflow-hidden">
             <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
               <span className="truncate leading-tight font-medium text-[var(--ink-primary)]">
                 {proc.name}
@@ -220,7 +220,7 @@ const ProcessRow = memo(function ProcessRow({
               {hasChildren ? (
                 <span
                   title={`${descendantCount} child ${childLabel}`}
-                  className="shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.6875rem] leading-none tabular-nums text-[var(--ink-secondary)]"
+                  className="shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
                 >
                   {descendantCount + 1}
                 </span>
@@ -228,20 +228,20 @@ const ProcessRow = memo(function ProcessRow({
               {proc.listeningPorts.slice(0, 3).map((port) => (
                 <span
                   key={port}
-                  className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1 py-0.5 font-mono text-[0.6875rem] leading-none tabular-nums text-[var(--ink-secondary)]"
+                  className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
                 >
                   :{port}
                 </span>
               ))}
               {proc.listeningPorts.length > 3 ? (
-                <span className="shrink-0 font-mono text-[0.6875rem] leading-none tabular-nums text-[var(--ink-muted)]">
+                <span className="shrink-0 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)]">
                   +{proc.listeningPorts.length - 3}
                 </span>
               ) : null}
               {proc.protected ? (
                 <span
                   title={disabledReason}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] leading-none text-[var(--ink-muted)]"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
                 >
                   <Shield aria-hidden="true" className="h-2.5 w-2.5" />
                   Protected
@@ -249,7 +249,7 @@ const ProcessRow = memo(function ProcessRow({
               ) : proc.accessLimited ? (
                 <span
                   title={disabledReason}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] leading-none text-[var(--ink-muted)]"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
                 >
                   <Lock aria-hidden="true" className="h-2.5 w-2.5" />
                   Read-only
@@ -258,7 +258,7 @@ const ProcessRow = memo(function ProcessRow({
             </div>
             {proc.commandLine || proc.exePath ? (
               <p
-                className="mt-0.5 truncate font-mono text-[0.6875rem] leading-tight text-[var(--ink-muted)]"
+                className="mt-0.5 truncate font-mono text-xs leading-tight text-[var(--ink-muted)]"
                 title={proc.commandLine ?? proc.exePath ?? undefined}
               >
                 {proc.commandLine ?? proc.exePath}
@@ -268,7 +268,7 @@ const ProcessRow = memo(function ProcessRow({
         </div>
       </td>
       <td className="whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
-        <div className="flex h-[40px] flex-col justify-center overflow-hidden">
+        <div className="flex h-[42px] flex-col justify-center overflow-hidden">
           {proc.pid}
         </div>
       </td>
@@ -282,7 +282,7 @@ const ProcessRow = memo(function ProcessRow({
           displayCpuTenths,
         )}`}
       >
-        <div className="flex h-[40px] flex-col justify-center overflow-hidden">
+        <div className="flex h-[42px] flex-col justify-center overflow-hidden">
           {formatCpuTenths(displayCpuTenths)}
         </div>
       </td>
@@ -294,12 +294,12 @@ const ProcessRow = memo(function ProcessRow({
         }
         className="whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums text-[var(--ink-secondary)]"
       >
-        <div className="flex h-[40px] flex-col justify-center overflow-hidden">
+        <div className="flex h-[42px] flex-col justify-center overflow-hidden">
           {formatMemoryKb(displayMemoryKb)}
         </div>
       </td>
       <td className="whitespace-nowrap px-3 py-1.5">
-        <div className="-mx-1 flex h-[40px] flex-col justify-center overflow-hidden px-1">
+        <div className="-mx-1 flex h-[42px] flex-col justify-center overflow-hidden px-1">
           <select
             aria-label={`CPU priority for ${proc.name} PID ${proc.pid}`}
             disabled={readOnly || isBusy}
@@ -313,7 +313,7 @@ const ProcessRow = memo(function ProcessRow({
                 event.target.value as ProcessPriority,
               )
             }
-            className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-[0.75rem] text-[var(--ink-primary)] outline-none focus:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-[0.8125rem] text-[var(--ink-primary)] outline-none focus:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {PRIORITY_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value} title={opt.hint}>
@@ -324,7 +324,7 @@ const ProcessRow = memo(function ProcessRow({
         </div>
       </td>
       <td className="whitespace-nowrap px-3.5 py-1.5 text-right">
-        <div className="-mx-1 flex h-[40px] items-center justify-end gap-1.5 overflow-hidden px-1">
+        <div className="-mx-1 flex h-[42px] items-center justify-end gap-1.5 overflow-hidden px-1">
           <button
             type="button"
             disabled={!proc.exePath || isBusy}
@@ -517,10 +517,10 @@ export function ProcessExplorerTab({
   if (orderedRows.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-10 text-center">
-        <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+        <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
           No matching processes
         </p>
-        <p className="mt-1 text-xs text-[var(--ink-muted)]">
+        <p className="mt-1 text-[0.8125rem] text-[var(--ink-muted)]">
           Adjust your search query to match a process name, PID, command line,
           or listening port.
         </p>
@@ -530,7 +530,7 @@ export function ProcessExplorerTab({
 
   return (
     <div className="space-y-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] text-[var(--ink-muted)]">
         <div className="flex flex-wrap items-center gap-3 tabular-nums">
           <span>
             {orderedRows.length}{" "}
@@ -549,7 +549,7 @@ export function ProcessExplorerTab({
               <button
                 type="button"
                 onClick={expandAll}
-                className="cursor-pointer rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="cursor-pointer rounded px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 Expand all
               </button>
@@ -559,7 +559,7 @@ export function ProcessExplorerTab({
               <button
                 type="button"
                 onClick={collapseAll}
-                className="cursor-pointer rounded px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                className="cursor-pointer rounded px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
                 Collapse all
               </button>
@@ -592,15 +592,15 @@ export function ProcessExplorerTab({
             onPauseChangeRef.current?.(false);
           }
         }}
-        className="caliber-scroll max-h-[min(62vh,560px)] overflow-x-auto overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
+        className="caliber-scroll max-h-[min(64vh,640px)] overflow-x-auto overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
       >
-        <table className="w-full border-collapse text-left text-xs">
+        <table className="w-full border-collapse text-left text-[0.8125rem]">
           <caption className="sr-only">
             Active processes with PID, CPU usage, memory usage, priority, and
             actions
           </caption>
           <thead className="sticky top-0 z-10 bg-[var(--well)] shadow-[inset_0_-1px_0_var(--border-subtle)]">
-            <tr className="text-[0.6875rem] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+            <tr className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
               <th
                 scope="col"
                 className="bg-[var(--well)] px-3.5 py-2.5"

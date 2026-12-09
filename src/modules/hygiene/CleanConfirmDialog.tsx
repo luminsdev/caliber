@@ -96,7 +96,7 @@ export function CleanConfirmDialog({
       onCancel={onCancel}
       onConfirm={() => onConfirm(permanent)}
     >
-      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--well)]/75 px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
+      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--well)]/75 px-3 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]">
         {permanent ? (
           <span className="flex items-start gap-2 text-[var(--signal-warn)]">
             <AlertTriangle
@@ -120,7 +120,7 @@ export function CleanConfirmDialog({
       </div>
 
       {showRecycleBinSpaceNote ? (
-        <div className="flex items-start gap-2 rounded-lg bg-[var(--signal-info-soft)] px-3 py-2 text-xs text-[var(--ink-secondary)]">
+        <div className="flex items-start gap-2 rounded-lg bg-[var(--signal-info-soft)] px-3 py-2 text-[0.8125rem] text-[var(--ink-secondary)]">
           <Info
             aria-hidden="true"
             className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--signal-info)]"
@@ -132,7 +132,7 @@ export function CleanConfirmDialog({
         </div>
       ) : null}
 
-      <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--ink-secondary)]">
+      <label className="flex cursor-pointer items-center gap-2 text-[0.8125rem] text-[var(--ink-secondary)]">
         <input
           type="checkbox"
           checked={permanent}

@@ -65,10 +65,10 @@ export function PowerPlansSection({
     <section className="space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
-          <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+          <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
             Windows Power Plans
           </h2>
-          <p className="text-xs text-[var(--ink-muted)]">
+          <p className="text-[0.8125rem] text-[var(--ink-muted)]">
             Switch your active Windows power profile with one-click undo.
           </p>
         </div>
@@ -79,7 +79,7 @@ export function PowerPlansSection({
               type="button"
               disabled={isBusy}
               onClick={() => onSwitchPlan(previousPlanGuid)}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
               Undo ({previousPlanName})
@@ -91,7 +91,7 @@ export function PowerPlansSection({
             disabled={isBusy}
             onClick={onRefresh}
             aria-label="Refresh Power Plans"
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
             Refresh
@@ -102,7 +102,7 @@ export function PowerPlansSection({
       {modernStandbyLimited ? (
         <div
           role="status"
-          className="flex items-start gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--signal-info)_30%,transparent)] bg-[var(--signal-info-soft)] px-3.5 py-2.5 text-xs text-[var(--ink-secondary)]"
+          className="flex items-start gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--signal-info)_30%,transparent)] bg-[var(--signal-info-soft)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
         >
           <Info
             aria-hidden="true"
@@ -117,7 +117,7 @@ export function PowerPlansSection({
       ) : null}
 
       {plans.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/45 px-4 py-6 text-center text-xs text-[var(--ink-muted)]">
+        <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/45 px-4 py-6 text-center text-[0.8125rem] text-[var(--ink-muted)]">
           No Windows Power Plans were returned by the system.
         </div>
       ) : (
@@ -163,20 +163,20 @@ export function PowerPlansSection({
                   </span>
 
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                    <span className="truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
                       {plan.name}
                     </span>
                     {plan.kind === "custom" ? (
-                      <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] text-[var(--ink-muted)]">
+                      <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
                         Custom
                       </span>
                     ) : null}
                   </div>
                 </div>
 
-                <span className="shrink-0 text-xs font-medium">
+                <span className="shrink-0 text-[0.8125rem] font-medium">
                   {plan.isActive ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_35%,transparent)] bg-[var(--signal-ok-soft)] px-2.5 py-0.5 text-[0.6875rem] text-[var(--signal-ok)]">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_35%,transparent)] bg-[var(--signal-ok-soft)] px-2.5 py-0.5 text-xs text-[var(--signal-ok)]">
                       <Zap aria-hidden="true" className="h-3 w-3" />
                       Active
                     </span>

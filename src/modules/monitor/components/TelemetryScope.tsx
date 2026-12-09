@@ -382,7 +382,7 @@ export function TelemetryScope({
                 aria-pressed={active}
                 onClick={() => onLensChange(option.id)}
                 className={cn(
-                  "caliber-pressable cursor-pointer rounded-md px-2 py-0.5 text-[0.75rem] font-medium transition-colors duration-150",
+                  "caliber-pressable cursor-pointer rounded-md px-2 py-0.5 text-[0.8125rem] font-medium transition-colors duration-150",
                   active
                     ? "bg-[var(--surface-raised)] text-[var(--ink-primary)] shadow-[var(--shadow-control)]"
                     : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]",
@@ -398,7 +398,7 @@ export function TelemetryScope({
         <div
           aria-live="off"
           data-testid="scope-readout"
-          className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[0.75rem] tabular-nums"
+          className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[0.8125rem] tabular-nums"
         >
           {scrubbedPoint ? (
             <>
@@ -436,13 +436,13 @@ export function TelemetryScope({
           ) : (
             <>
               {paused ? (
-                <span className="rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 font-sans text-[0.6875rem] font-medium text-[var(--signal-warn)]">
+                <span className="rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 font-sans text-xs font-medium text-[var(--signal-warn)]">
                   Paused · Hover or ←/→ to scrub
                 </span>
               ) : null}
 
               {lens === "all" ? (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.75rem]">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.8125rem]">
                   <span className="inline-flex items-center gap-1.5 text-[var(--ink-primary)]">
                     <span
                       aria-hidden="true"
@@ -468,7 +468,7 @@ export function TelemetryScope({
                   </span>
                 </div>
               ) : (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.75rem]">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.8125rem]">
                   <span className="text-[var(--ink-muted)]">
                     Avg{" "}
                     <span className="text-[var(--ink-primary)]">
@@ -534,10 +534,10 @@ export function TelemetryScope({
       >
         {isFpsLens && fpsCoords.length === 0 ? (
           <div className="flex h-[136px] flex-col items-center justify-center gap-1 text-center">
-            <p className="text-xs font-medium text-[var(--ink-secondary)]">
+            <p className="text-[0.8125rem] font-medium text-[var(--ink-secondary)]">
               No active frame-pacing samples in this window
             </p>
-            <p className="text-[0.75rem] text-[var(--ink-muted)]">
+            <p className="text-[0.8125rem] text-[var(--ink-muted)]">
               Enable FPS tracking below and launch a game to plot live FPS and
               1% low curves.
             </p>
@@ -761,7 +761,7 @@ export function TelemetryScope({
         )}
 
         {/* Calibrated Scale & Time Axis Footer */}
-        <div className="mt-0.5 flex items-center justify-between font-mono text-[0.6875rem] tabular-nums text-[var(--ink-muted)]">
+        <div className="mt-0.5 flex items-center justify-between font-mono text-xs tabular-nums text-[var(--ink-muted)]">
           <span>{formatRelativeAgeSeconds(windowSpanSeconds)}</span>
           <span>{formatRelativeAgeSeconds(midSpanSeconds)}</span>
           <span className="flex items-center gap-2">

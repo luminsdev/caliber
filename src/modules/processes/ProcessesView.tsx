@@ -260,7 +260,7 @@ export function ProcessesView({
                         ? "Filter by port, protocol, or process..."
                         : "Filter by name, PID, or command..."
                     }
-                    className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] py-1.5 pr-3 pl-8 text-xs text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
+                    className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] py-1.5 pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
                   />
                 </div>
 
@@ -273,7 +273,7 @@ export function ProcessesView({
                       Number(event.target.value) as RefreshSpeedMs,
                     )
                   }
-                  className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
+                  className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
                 >
                   {REFRESH_SPEED_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -286,7 +286,7 @@ export function ProcessesView({
                   type="button"
                   disabled={refreshing}
                   onClick={() => void refresh()}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
                 >
                   <RefreshCw
                     aria-hidden="true"
@@ -300,7 +300,7 @@ export function ProcessesView({
             </div>
 
             {/* Summary Strip (fixed min-h-6 status slot prevents layout shift on state changes) */}
-            <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)] tabular-nums">
+            <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 text-[0.8125rem] text-[var(--ink-muted)] tabular-nums">
               <div className="flex flex-wrap items-center gap-4">
                 <span>
                   <strong className="font-mono text-[var(--ink-primary)]">
@@ -325,7 +325,7 @@ export function ProcessesView({
               {pauseMode === "ctrl" || pauseMode === "editing" ? (
                 <span
                   aria-live="polite"
-                  className="inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--well)] px-2.5 text-[0.6875rem] font-medium text-[var(--ink-primary)]"
+                  className="inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--well)] px-2.5 text-xs font-medium text-[var(--ink-primary)]"
                 >
                   <Pause
                     aria-hidden="true"
@@ -349,8 +349,8 @@ export function ProcessesView({
                   }
                   className={
                     pauseMode === "manual"
-                      ? "caliber-pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--well)] px-2.5 text-[0.6875rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
-                      : "caliber-pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-2.5 text-[0.6875rem] font-medium text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      ? "caliber-pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--well)] px-2.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                      : "caliber-pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                   }
                 >
                   {pauseMode === "manual" ? (

@@ -31,20 +31,20 @@ export function ModuleHeader({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1
           tabIndex={-1}
-          className="text-[1.125rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
+          className="text-[1.25rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
         >
           {title}
         </h1>
         <div className="flex flex-wrap items-center gap-2">
           {actions}
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-secondary)]">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
             <StatusDot tone={badge.tone} />
             {badge.label}
           </span>
         </div>
       </div>
       {description ? (
-        <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+        <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
           {description}
         </p>
       ) : null}

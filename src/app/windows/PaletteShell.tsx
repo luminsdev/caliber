@@ -512,7 +512,7 @@ export function PaletteShell() {
               setError(null);
             }}
             placeholder="Type a command (e.g. fps on, metrics on, port 3000, awake 2h, clean cargo)..."
-            className="w-full bg-transparent text-[0.875rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]"
+            className="w-full bg-transparent text-[0.9375rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]"
           />
           <button
             type="button"
@@ -528,7 +528,7 @@ export function PaletteShell() {
         {error ? (
           <div
             role="alert"
-            className="flex items-center justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-danger)_30%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2 text-xs text-[var(--signal-danger)]"
+            className="flex items-center justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-danger)_30%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2 text-[0.8125rem] text-[var(--signal-danger)]"
           >
             <span className="flex min-w-0 items-center gap-2">
               <AlertCircle
@@ -552,7 +552,7 @@ export function PaletteShell() {
         ) : feedback ? (
           <div
             role="status"
-            className="flex items-center justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-info)_30%,transparent)] bg-[var(--signal-info-soft)] px-4 py-2 text-xs text-[var(--ink-primary)]"
+            className="flex items-center justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-info)_30%,transparent)] bg-[var(--signal-info-soft)] px-4 py-2 text-[0.8125rem] text-[var(--ink-primary)]"
           >
             <span className="min-w-0 truncate">{feedback}</span>
             <button
@@ -570,10 +570,10 @@ export function PaletteShell() {
         <div className="caliber-scroll flex-1 p-2">
           {filtered.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-1 text-center">
-              <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+              <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                 No matching commands
               </p>
-              <p className="text-xs text-[var(--ink-muted)]">
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                 Try <code className="font-mono">port 3000</code>,{" "}
                 <code className="font-mono">awake 45m</code>,{" "}
                 <code className="font-mono">clean cargo</code>, or{" "}
@@ -633,10 +633,10 @@ export function PaletteShell() {
                         <Icon aria-hidden="true" className="h-3.5 w-3.5" />
                       </span>
                       <span className="min-w-0">
-                        <span className="block truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                        <span className="block truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
                           {item.label}
                         </span>
-                        <span className="block truncate text-xs text-[var(--ink-muted)]">
+                        <span className="block truncate text-[0.8125rem] text-[var(--ink-muted)]">
                           {item.description}
                         </span>
                       </span>
@@ -644,7 +644,7 @@ export function PaletteShell() {
 
                     <span className="flex shrink-0 items-center gap-2">
                       {item.badge ? (
-                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[var(--ink-muted)]">
+                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-muted)]">
                           {item.badge}
                         </span>
                       ) : isSelected && !item.disabled ? (
@@ -662,7 +662,7 @@ export function PaletteShell() {
         </div>
 
         {/* Shortcut Legend Footer */}
-        <footer className="flex h-8 shrink-0 items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--well)]/75 px-4 text-[0.6875rem] text-[var(--ink-muted)]">
+        <footer className="flex h-8 shrink-0 items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--well)]/75 px-4 text-xs text-[var(--ink-muted)]">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
               <Kbd>↑↓</Kbd> Navigate

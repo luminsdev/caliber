@@ -53,10 +53,10 @@ export function ModuleStateView({
       >
         <div className="flex items-center justify-between gap-3">
           <div className="space-y-1">
-            <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+            <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
               {title}
             </p>
-            <p className="text-xs text-[var(--ink-muted)]">{loadingLabel}</p>
+            <p className="text-[0.8125rem] text-[var(--ink-muted)]">{loadingLabel}</p>
           </div>
           <div className="caliber-skeleton h-7 w-24 rounded-md" />
         </div>
@@ -92,17 +92,17 @@ export function ModuleStateView({
           </div>
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+              <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                 {error?.message ?? `${title} encountered an error`}
               </h2>
               {error ? (
-                <span className="rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_28%,transparent)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-[0.6875rem] text-[var(--signal-danger)]">
+                <span className="rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_28%,transparent)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-xs text-[var(--signal-danger)]">
                   {error.code}
                 </span>
               ) : null}
             </div>
             {error?.detail ? (
-              <p className="max-w-[65ch] break-words rounded-md bg-[var(--surface)]/80 px-2.5 py-1.5 font-mono text-xs text-[var(--ink-secondary)]">
+              <p className="max-w-[65ch] break-words rounded-md bg-[var(--surface)]/80 px-2.5 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-secondary)]">
                 {error.detail}
               </p>
             ) : null}
@@ -111,7 +111,7 @@ export function ModuleStateView({
                 <button
                   type="button"
                   onClick={onAction}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]"
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.875rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]"
                 >
                   <RotateCw aria-hidden="true" className="h-3.5 w-3.5" />
                   {actionLabel}
@@ -133,14 +133,14 @@ export function ModuleStateView({
           </div>
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+              <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                 {title}
               </h2>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[color-mix(in_oklab,var(--signal-warn)_30%,transparent)] bg-[var(--surface)] px-2 py-0.5 text-[0.6875rem] font-medium text-[var(--signal-warn)]">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-[color-mix(in_oklab,var(--signal-warn)_30%,transparent)] bg-[var(--surface)] px-2 py-0.5 text-xs font-medium text-[var(--signal-warn)]">
                 Degraded
               </span>
             </div>
-            <p className="max-w-[65ch] text-[0.8125rem] leading-relaxed text-[var(--ink-secondary)]">
+            <p className="max-w-[65ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
               {degradedReason}
             </p>
             {actionLabel && onAction ? (
@@ -148,7 +148,7 @@ export function ModuleStateView({
                 <button
                   type="button"
                   onClick={onAction}
-                  className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+                  className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
                 >
                   {actionLabel}
                 </button>
@@ -176,15 +176,15 @@ export function ModuleStateView({
         )}
       </div>
 
-      <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+      <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
         {emptyTitle}
       </h2>
-      <p className="mt-1.5 max-w-[46ch] text-[0.8125rem] leading-relaxed text-[var(--ink-secondary)]">
+      <p className="mt-1.5 max-w-[46ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
         {emptyDescription}
       </p>
 
       {disabled ? (
-        <span className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+        <span className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]">
           Zero threads · Zero timers · Zero OS handles
         </span>
       ) : null}
@@ -193,7 +193,7 @@ export function ModuleStateView({
         <button
           type="button"
           onClick={onAction}
-          className="caliber-pressable mt-4 cursor-pointer rounded-lg bg-[var(--accent-solid)] px-4 py-2 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]"
+          className="caliber-pressable mt-4 cursor-pointer rounded-lg bg-[var(--accent-solid)] px-4 py-2 text-[0.875rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]"
         >
           {actionLabel}
         </button>

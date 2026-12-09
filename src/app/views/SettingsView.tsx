@@ -264,17 +264,17 @@ export function SettingsView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1
             tabIndex={-1}
-            className="text-[1.125rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
+            className="text-[1.25rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
           >
             Settings
           </h1>
-          <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 font-mono text-[0.6875rem] tabular-nums text-[var(--ink-muted)]">
+          <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 font-mono text-xs tabular-nums text-[var(--ink-muted)]">
             schema v{config.schemaVersion}
           </span>
         </div>
-        <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+        <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
           Local-first configuration persisted atomically in{" "}
-          <code className="rounded bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
+          <code className="rounded bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)]">
             %APPDATA%\Caliber\config.json
           </code>
           .
@@ -284,10 +284,10 @@ export function SettingsView({
       {/* Modules Group */}
       <section className="space-y-2.5">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+          <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
             Modules
           </h2>
-          <p className="text-xs text-[var(--ink-muted)]">
+          <p className="text-[0.8125rem] text-[var(--ink-muted)]">
             Disabled modules hold zero threads, timers, or OS handles.
           </p>
         </div>
@@ -310,15 +310,15 @@ export function SettingsView({
                   </div>
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                      <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                         {mod.name}
                       </p>
-                      <span className="inline-flex items-center gap-1.5 text-[0.6875rem] text-[var(--ink-muted)]">
+                      <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
                         <StatusDot tone={health.tone} />
                         {health.label}
                       </span>
                     </div>
-                    <p className="text-xs text-[var(--ink-muted)]">
+                    <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                       {meta.description}
                     </p>
                   </div>
@@ -339,10 +339,10 @@ export function SettingsView({
       {/* Monitor & Exporter Group */}
       <section className="space-y-2.5">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+          <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
             Monitor &amp; Exporter
           </h2>
-          <p className="text-xs text-[var(--ink-muted)]">
+          <p className="text-[0.8125rem] text-[var(--ink-muted)]">
             Saved directly to config and applied whenever Monitor is active.
           </p>
         </div>
@@ -352,11 +352,11 @@ export function SettingsView({
             <div className="space-y-0.5">
               <label
                 htmlFor="monitor-sensors-toggle"
-                className="block cursor-pointer text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
               >
                 Hardware Sensors (HWiNFO64 &amp; ACPI)
               </label>
-              <p className="text-xs text-[var(--ink-muted)]">
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                 Read-only CPU and GPU temperatures, power, and clocks without
                 kernel drivers.
               </p>
@@ -379,11 +379,11 @@ export function SettingsView({
             <div className="space-y-0.5">
               <label
                 htmlFor="monitor-acpi-fallback-toggle"
-                className="block cursor-pointer text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
               >
                 ACPI Thermal Zone Fallback
               </label>
-              <p className="text-xs text-[var(--ink-muted)]">
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                 Fall back to Windows motherboard thermal zones when HWiNFO64 is
                 not running.
               </p>
@@ -408,11 +408,11 @@ export function SettingsView({
             <div className="space-y-0.5">
               <label
                 htmlFor="monitor-fps-toggle"
-                className="block cursor-pointer text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
               >
                 Native FPS Tracking
               </label>
-              <p className="text-xs text-[var(--ink-muted)]">
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                 Capture live frame rate and 1% / 0.1% lows for foreground games
                 using local providers.
               </p>
@@ -435,13 +435,13 @@ export function SettingsView({
             <div className="space-y-0.5">
               <label
                 htmlFor="monitor-prometheus-toggle"
-                className="block cursor-pointer text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
               >
                 Local Prometheus Exporter
               </label>
-              <p className="text-xs text-[var(--ink-muted)]">
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                 Serve read-only telemetry at{" "}
-                <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-[0.6875rem] tabular-nums text-[var(--ink-primary)]">
+                <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs tabular-nums text-[var(--ink-primary)]">
                   http://127.0.0.1:{config.monitor.prometheusPort}/metrics
                 </code>{" "}
                 on localhost only.
@@ -469,16 +469,16 @@ export function SettingsView({
             <div className="space-y-0.5">
               <label
                 htmlFor="monitor-prometheus-port"
-                className="block text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+                className="block text-[0.875rem] font-medium text-[var(--ink-primary)]"
               >
                 Prometheus Port
               </label>
               <p
                 id="monitor-prometheus-port-help"
-                className="text-xs text-[var(--ink-muted)]"
+                className="text-[0.8125rem] text-[var(--ink-muted)]"
               >
                 Binds strictly to{" "}
-                <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-[0.6875rem] text-[var(--ink-primary)]">
+                <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
                   127.0.0.1
                 </code>{" "}
                 (localhost only). Allowed range: 1024–65535.
@@ -487,7 +487,7 @@ export function SettingsView({
                 <p
                   id="monitor-prometheus-port-error"
                   role="alert"
-                  className="pt-0.5 text-xs font-medium text-[var(--signal-danger)]"
+                  className="pt-0.5 text-[0.8125rem] font-medium text-[var(--signal-danger)]"
                 >
                   Enter a whole port number between 1024 and 65535.
                 </p>
@@ -515,7 +515,7 @@ export function SettingsView({
                 }}
                 onBlur={() => setPortInteracted(true)}
                 className={cn(
-                  "w-24 rounded-lg border bg-[var(--surface)] px-2.5 py-1 font-mono text-xs tabular-nums text-[var(--ink-primary)] outline-none",
+                  "w-24 rounded-lg border bg-[var(--surface)] px-2.5 py-1 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-primary)] outline-none",
                   portInvalid
                     ? "border-[var(--signal-danger)] focus:border-[var(--signal-danger)]"
                     : "border-[var(--border-default)] focus:border-[var(--accent)]",
@@ -528,7 +528,7 @@ export function SettingsView({
                   parsedPort === null ||
                   parsedPort === config.monitor.prometheusPort
                 }
-                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
               >
                 Save Port
               </button>
@@ -541,10 +541,10 @@ export function SettingsView({
       <section className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="space-y-0.5">
-            <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+            <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
               Self-Footprint Diagnostics
             </h2>
-            <p className="text-xs text-[var(--ink-muted)]">
+            <p className="text-[0.8125rem] text-[var(--ink-muted)]">
               On-demand memory and CPU snapshot for Caliber&apos;s own process
               tree. Zero background polling.
             </p>
@@ -554,7 +554,7 @@ export function SettingsView({
             type="button"
             onClick={() => void handleRefreshDiagnostics()}
             disabled={loadingDiagnostics}
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RefreshCw
               aria-hidden="true"
@@ -572,7 +572,7 @@ export function SettingsView({
 
         <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
           {!diagnostics ? (
-            <div className="px-4 py-4 text-xs text-[var(--ink-muted)]">
+            <div className="px-4 py-4 text-[0.8125rem] text-[var(--ink-muted)]">
               {loadingDiagnostics
                 ? "Sampling Caliber process footprint..."
                 : "Click Refresh to measure Caliber host working set against the 50 MB budget along with WebView2 and child processes."}
@@ -582,15 +582,15 @@ export function SettingsView({
               <div className="space-y-3 px-4 py-3.5">
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div className="flex flex-wrap items-baseline gap-2">
-                    <span className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                    <span className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                       Caliber Host Budget
                     </span>
-                    <span className="font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
+                    <span className="font-mono text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
                       {formatMegabytes(diagnostics.hostMemoryBytes)} /{" "}
                       {formatMegabytes(budgetBytes)} budget
                     </span>
                   </div>
-                  <span className="font-mono text-[0.6875rem] tabular-nums text-[var(--ink-muted)]">
+                  <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
                     Captured {diagnostics.capturedAt}
                   </span>
                 </div>
@@ -613,36 +613,36 @@ export function SettingsView({
                   )}
                 >
                   <div className="space-y-0.5">
-                    <dt className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                    <dt className="text-xs font-medium text-[var(--ink-muted)]">
                       Host
                     </dt>
-                    <dd className="font-mono text-xs font-medium tabular-nums text-[var(--ink-primary)]">
+                    <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
                       {formatMegabytes(diagnostics.hostMemoryBytes)}
                     </dd>
                   </div>
                   <div className="space-y-0.5">
-                    <dt className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                    <dt className="text-xs font-medium text-[var(--ink-muted)]">
                       WebView2
                     </dt>
-                    <dd className="font-mono text-xs font-medium tabular-nums text-[var(--ink-primary)]">
+                    <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
                       {formatMegabytes(diagnostics.webviewMemoryBytes)}
                     </dd>
                   </div>
                   {showPresentMonSummary ? (
                     <div className="space-y-0.5">
-                      <dt className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                      <dt className="text-xs font-medium text-[var(--ink-muted)]">
                         PresentMon
                       </dt>
-                      <dd className="font-mono text-xs font-medium tabular-nums text-[var(--ink-primary)]">
+                      <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
                         {formatMegabytes(diagnostics.childMemoryBytes)}
                       </dd>
                     </div>
                   ) : null}
                   <div className="space-y-0.5">
-                    <dt className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                    <dt className="text-xs font-medium text-[var(--ink-muted)]">
                       Total Tree
                     </dt>
-                    <dd className="font-mono text-xs font-medium tabular-nums text-[var(--ink-primary)]">
+                    <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
                       {formatMegabytes(diagnostics.totalMemoryBytes)}
                     </dd>
                   </div>
@@ -650,16 +650,16 @@ export function SettingsView({
               </div>
 
               {diagnostics.processes.length === 0 ? (
-                <div className="px-4 py-3 text-xs text-[var(--ink-muted)]">
+                <div className="px-4 py-3 text-[0.8125rem] text-[var(--ink-muted)]">
                   No Caliber processes reported in this snapshot.
                 </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-xs">
+                  <table className="w-full border-collapse text-left text-[0.8125rem]">
                     <caption className="sr-only">
                       Caliber process tree memory and CPU breakdown
                     </caption>
-                    <thead className="border-b border-[var(--border-subtle)] bg-[var(--well)]/75 text-[0.6875rem] tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                    <thead className="border-b border-[var(--border-subtle)] bg-[var(--well)]/75 text-xs tracking-[0.04em] text-[var(--ink-muted)] uppercase">
                       <tr>
                         <th scope="col" className="px-4 py-2 font-medium">
                           Process
@@ -712,17 +712,17 @@ export function SettingsView({
 
       {/* Appearance & Startup Group */}
       <section className="space-y-2.5">
-        <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+        <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
           Appearance &amp; Startup
         </h2>
 
         <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
             <div className="space-y-0.5">
-              <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+              <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                 Color Scheme
               </p>
-              <p className="text-xs text-[var(--ink-muted)]">
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                 Switch between Mineral Basalt dark and Warm Stone light surfaces.
               </p>
             </div>
@@ -741,11 +741,11 @@ export function SettingsView({
             <div className="space-y-0.5">
               <label
                 htmlFor="start-minimized-toggle"
-                className="block cursor-pointer text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
               >
                 Start minimized to system tray
               </label>
-              <p className="text-xs text-[var(--ink-muted)]">
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                 Launch quietly into the Windows notification area without opening
                 the workbench window.
               </p>
@@ -765,14 +765,14 @@ export function SettingsView({
 
       {/* Auxiliary Windows & Global Hotkey Group */}
       <section className="space-y-2.5">
-        <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+        <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
           Auxiliary Windows &amp; Global Hotkey
         </h2>
 
         {hotkeyStatus.state === "conflict" ? (
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-3.5 py-2.5 text-xs text-[var(--ink-primary)]"
+            className="flex items-start gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-primary)]"
           >
             <AlertTriangle
               aria-hidden="true"
@@ -797,10 +797,10 @@ export function SettingsView({
                 <PictureInPicture2 aria-hidden="true" className="h-4 w-4" />
               </div>
               <div className="space-y-0.5">
-                <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                   Mini Mode Overlay
                 </p>
-                <p className="text-xs text-[var(--ink-muted)]">
+                <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                   Always-on-top compact telemetry pill docked to your desktop.
                 </p>
               </div>
@@ -808,7 +808,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={() => onToggleWindow("mini")}
-              className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+              className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
             >
               Toggle Mini Mode
             </button>
@@ -822,18 +822,18 @@ export function SettingsView({
                 </div>
                 <div className="space-y-0.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                    <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                       Command Palette
                     </p>
                     {config.paletteShortcut ? (
                       <Kbd>{config.paletteShortcut}</Kbd>
                     ) : null}
-                    <span className="inline-flex items-center gap-1.5 text-[0.6875rem] text-[var(--ink-muted)]">
+                    <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
                       <StatusDot tone={hotkeyBadge.tone} />
                       {hotkeyBadge.label}
                     </span>
                   </div>
-                  <p className="text-xs text-[var(--ink-muted)]">
+                  <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                     Keyboard-first launcher for Monitor, Keep Awake, Power Plans,
                     and navigation.
                   </p>
@@ -842,7 +842,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={() => onToggleWindow("palette")}
-                className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+                className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
               >
                 Toggle Command Palette
               </button>
@@ -868,8 +868,8 @@ export function SettingsView({
                       }}
                       className={
                         isCurrent
-                          ? "cursor-pointer rounded-md border border-[var(--accent)] bg-[var(--accent-soft)] px-2 py-1 font-mono text-[0.6875rem] font-medium text-[var(--accent)]"
-                          : "cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-1 font-mono text-[0.6875rem] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                          ? "cursor-pointer rounded-md border border-[var(--accent)] bg-[var(--accent-soft)] px-2 py-1 font-mono text-xs font-medium text-[var(--accent)]"
+                          : "cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-1 font-mono text-xs text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                       }
                     >
                       {preset}
@@ -882,7 +882,7 @@ export function SettingsView({
                   onClick={() => {
                     void applyShortcut("");
                   }}
-                  className="cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-[0.6875rem] text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   Disable
                 </button>
@@ -899,7 +899,7 @@ export function SettingsView({
                   disabled={savingHotkey}
                   onChange={(e) => setShortcutOverride(e.target.value)}
                   placeholder="e.g. Ctrl+Alt+Space"
-                  className="w-36 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
+                  className="w-36 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono text-[0.8125rem] text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
                 />
                 <button
                   type="submit"
@@ -907,7 +907,7 @@ export function SettingsView({
                     savingHotkey ||
                     shortcutDraft.trim() === config.paletteShortcut
                   }
-                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   Apply
                 </button>

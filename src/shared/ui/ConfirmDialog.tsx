@@ -103,14 +103,14 @@ export function ConfirmDialog({
             <div className="min-w-0 flex-1 space-y-1.5">
               <h2
                 id={titleId}
-                className="text-sm font-semibold text-[var(--ink-primary)]"
+                className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]"
               >
                 {title}
               </h2>
               {description ? (
                 <div
                   id={descriptionId}
-                  className="text-xs leading-relaxed text-[var(--ink-secondary)]"
+                  className="text-[0.8125rem] leading-relaxed text-[var(--ink-secondary)]"
                 >
                   {description}
                 </div>
@@ -126,7 +126,7 @@ export function ConfirmDialog({
               type="button"
               disabled={busy}
               onClick={onCancel}
-              className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {cancelLabel}
             </button>
@@ -135,7 +135,7 @@ export function ConfirmDialog({
               disabled={busy || confirmDisabled}
               onClick={onConfirm}
               className={cn(
-                "caliber-pressable cursor-pointer rounded-lg px-3.5 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:opacity-50",
+                "caliber-pressable cursor-pointer rounded-lg px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:opacity-50",
                 confirmTone === "danger"
                   ? "bg-[var(--signal-danger-solid)] hover:bg-[var(--signal-danger-solid-hover)]"
                   : "bg-[var(--accent-solid)] hover:bg-[var(--accent-solid-hover)]",

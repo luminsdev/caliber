@@ -96,12 +96,12 @@ export function PortsTab({
   if (keyedRows.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-10 text-center">
-        <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+        <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
           {normalized
             ? `No listening ports match "${query.trim()}"`
             : "No active listening TCP/UDP ports found"}
         </p>
-        <p className="mt-1 text-xs text-[var(--ink-muted)]">
+        <p className="mt-1 text-[0.8125rem] text-[var(--ink-muted)]">
           Try a port number such as <code className="font-mono">3000</code>,{" "}
           <code className="font-mono">5173</code>, or a process name like{" "}
           <code className="font-mono">node</code>.
@@ -127,13 +127,13 @@ export function PortsTab({
       }}
       className="caliber-table-region overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
     >
-      <table className="w-full border-collapse text-left text-xs">
+      <table className="w-full border-collapse text-left text-[0.8125rem]">
         <caption className="sr-only">
           Active listening TCP and UDP ports with address, owner process, PID,
           and actions
         </caption>
         <thead>
-          <tr className="border-b border-[var(--border-subtle)] bg-[var(--well)] text-[0.6875rem] font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+          <tr className="border-b border-[var(--border-subtle)] bg-[var(--well)] text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
             <th scope="col" className="px-3.5 py-2.5">
               Port
             </th>
@@ -168,15 +168,15 @@ export function PortsTab({
               >
                 <td className="whitespace-nowrap px-3.5 py-2.5">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
+                    <span className="font-mono text-[0.875rem] font-medium tabular-nums text-[var(--ink-primary)]">
                       :{binding.localPort}
                     </span>
-                    <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.6875rem] uppercase text-[var(--ink-secondary)]">
+                    <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs uppercase text-[var(--ink-secondary)]">
                       {binding.protocol}
                     </span>
                   </div>
                 </td>
-                <td className="whitespace-nowrap px-3.5 py-2.5 font-mono text-[0.75rem] tabular-nums text-[var(--ink-secondary)]">
+                <td className="whitespace-nowrap px-3.5 py-2.5 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
                   {binding.localAddr}
                 </td>
                 <td className="max-w-[300px] px-3.5 py-2.5">
@@ -197,7 +197,7 @@ export function PortsTab({
                               binding.protectedReason ??
                               "Protected system process"
                             }
-                            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-muted)]"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
                           >
                             <Shield aria-hidden="true" className="h-2.5 w-2.5" />
                             Protected
@@ -205,7 +205,7 @@ export function PortsTab({
                         ) : binding.accessLimited ? (
                           <span
                             title="Requires administrator privileges to modify"
-                            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-[0.6875rem] font-medium text-[var(--ink-muted)]"
+                            className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
                           >
                             <Lock aria-hidden="true" className="h-2.5 w-2.5" />
                             Read-only
@@ -214,7 +214,7 @@ export function PortsTab({
                       </div>
                       {binding.exePath ? (
                         <p
-                          className="mt-0.5 truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]"
+                          className="mt-0.5 truncate font-mono text-xs text-[var(--ink-muted)]"
                           title={binding.exePath}
                         >
                           {binding.exePath}
@@ -256,7 +256,7 @@ export function PortsTab({
                           ports: [binding.localPort],
                         })
                       }
-                      className="caliber-pressable inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_35%,transparent)] bg-[var(--signal-danger-soft)] px-2 text-[0.6875rem] font-medium text-[var(--signal-danger)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--well)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
+                      className="caliber-pressable inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_35%,transparent)] bg-[var(--signal-danger-soft)] px-2 text-xs font-medium text-[var(--signal-danger)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--well)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
                     >
                       <Skull aria-hidden="true" className="h-3 w-3" />
                       Kill

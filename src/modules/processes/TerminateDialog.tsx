@@ -56,7 +56,7 @@ export function TerminateDialog({
           <div className="flex items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-2">
             <ProcessIcon name={target.name} iconSrc={iconSrc} size="md" />
             <div className="min-w-0 flex-1">
-              <p className="truncate text-xs font-medium text-[var(--ink-primary)]">
+              <p className="truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
                 {target.name}{" "}
                 <span className="font-mono tabular-nums text-[var(--ink-muted)]">
                   · PID {target.pid}
@@ -64,7 +64,7 @@ export function TerminateDialog({
               </p>
               {target.exePath ? (
                 <p
-                  className="mt-0.5 truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]"
+                  className="mt-0.5 truncate font-mono text-xs text-[var(--ink-muted)]"
                   title={target.exePath}
                 >
                   {target.exePath}
@@ -74,7 +74,7 @@ export function TerminateDialog({
           </div>
 
           {target.ports.length > 0 ? (
-            <p className="text-xs text-[var(--ink-secondary)]">
+            <p className="text-[0.8125rem] text-[var(--ink-secondary)]">
               Listening ports:{" "}
               <span className="font-mono tabular-nums text-[var(--ink-primary)]">
                 {target.ports.join(", ")}

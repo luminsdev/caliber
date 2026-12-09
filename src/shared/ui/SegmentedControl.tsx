@@ -59,7 +59,7 @@ export function SegmentedControl<T extends string>({
             disabled={disabled}
             onClick={() => onChange(option.value)}
             className={cn(
-              "relative z-10 cursor-pointer rounded-[0.375rem] px-3 py-1.5 text-[0.8125rem] font-medium whitespace-nowrap transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50",
+              "relative z-10 cursor-pointer rounded-[0.375rem] px-3 py-1.5 text-[0.875rem] font-medium whitespace-nowrap transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50",
               selected
                 ? "text-[var(--ink-primary)]"
                 : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]",
@@ -67,7 +67,7 @@ export function SegmentedControl<T extends string>({
           >
             <span>{option.label}</span>
             {option.hint ? (
-              <span className="ml-1 text-[0.6875rem] font-normal text-[var(--ink-muted)]">
+              <span className="ml-1 text-xs font-normal text-[var(--ink-muted)]">
                 ({option.hint})
               </span>
             ) : null}

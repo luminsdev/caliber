@@ -96,10 +96,10 @@ export function KeepAwakeSection({
   return (
     <section className="space-y-2.5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+        <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
           Keep Awake
         </h2>
-        <p className="text-xs text-[var(--ink-muted)]">
+        <p className="text-[0.8125rem] text-[var(--ink-muted)]">
           Prevents sleep while active; uses zero background threads when off.
         </p>
       </div>
@@ -113,22 +113,22 @@ export function KeepAwakeSection({
             </div>
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
-                <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                   Prevent Windows Sleep
                 </p>
                 {keepAwake.active ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_35%,transparent)] bg-[var(--signal-ok-soft)] px-2 py-0.5 font-mono text-[0.6875rem] font-medium tabular-nums text-[var(--signal-ok)]">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_35%,transparent)] bg-[var(--signal-ok-soft)] px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-[var(--signal-ok)]">
                     {remainingClock
                       ? `${remainingClock} remaining`
                       : "Indefinite"}
                   </span>
                 ) : (
-                  <span className="text-[0.6875rem] text-[var(--ink-muted)]">
+                  <span className="text-xs text-[var(--ink-muted)]">
                     Inactive
                   </span>
                 )}
               </div>
-              <p className="text-xs text-[var(--ink-muted)]">
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                 Automatically released when timer expires, module disables, or
                 Caliber exits.
               </p>
@@ -147,16 +147,16 @@ export function KeepAwakeSection({
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="space-y-0.5">
             <div className="flex flex-wrap items-center gap-2">
-              <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+              <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                 Duration Preset
               </p>
               {isCustomDuration ? (
-                <span className="inline-flex items-center rounded-full border border-[color-mix(in_oklab,var(--accent)_35%,transparent)] bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-[0.6875rem] font-medium tabular-nums text-[var(--accent)]">
+                <span className="inline-flex items-center rounded-full border border-[color-mix(in_oklab,var(--accent)_35%,transparent)] bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-[var(--accent)]">
                   Custom ({keepAwake.durationMinutes}m)
                 </span>
               ) : null}
             </div>
-            <p className="text-xs text-[var(--ink-muted)]">
+            <p className="text-[0.8125rem] text-[var(--ink-muted)]">
               Applies immediately when active, or sets the next session
               duration.
             </p>
@@ -180,11 +180,11 @@ export function KeepAwakeSection({
             <div className="space-y-0.5">
               <label
                 htmlFor="keep-display-awake-toggle"
-                className="block cursor-pointer text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
               >
                 Keep display turned on
               </label>
-              <p className="text-xs text-[var(--ink-muted)]">
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                 Keep monitors awake during presentations, videos, or long
                 builds.
               </p>

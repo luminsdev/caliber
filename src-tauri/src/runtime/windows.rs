@@ -4,7 +4,10 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri::{
+    AppHandle, LogicalSize, Manager, Size, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
+};
 use tauri_specta::Event;
 
 use crate::core::error::{AppError, ErrorCode};
@@ -12,6 +15,71 @@ use crate::ipc::events::{MainNavigateEvent, PaletteOpenedEvent};
 use crate::runtime::state::AppRuntime;
 
 const PALETTE_BLUR_DEBOUNCE_MS: u64 = 200;
+const MAIN_DEFAULT_WIDTH: f64 = 1200.0;
+const MAIN_DEFAULT_HEIGHT: f64 = 720.0;
+const MAIN_MIN_WIDTH: f64 = 720.0;
+const MAIN_MIN_HEIGHT: f64 = 480.0;
+const WORK_AREA_MARGIN: f64 = 24.0;
+
+fn compute_clamped_window_size(
+    desired_w: f64,
+    desired_h: f64,
+    min_w: f64,
+    min_h: f64,
+    work_w: f64,
+    work_h: f64,
+) -> (f64, f64) {
+    let max_w = if work_w > WORK_AREA_MARGIN {
+        (work_w - WORK_AREA_MARGIN).max(min_w.min(work_w))
+    } else {
+        work_w.max(min_w)
+    };
+    let max_h = if work_h > WORK_AREA_MARGIN {
+        (work_h - WORK_AREA_MARGIN).max(min_h.min(work_h))
+    } else {
+        work_h.max(min_h)
+    };
+    (desired_w.min(max_w).floor(), desired_h.min(max_h).floor())
+}
+
+fn clamp_main_window_to_work_area(window: &WebviewWindow) {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return;
+    };
+
+    let scale = monitor.scale_factor();
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+
+    let work_size = monitor.work_area().size;
+    let work_w = f64::from(work_size.width) / scale;
+    let work_h = f64::from(work_size.height) / scale;
+    if work_w <= 0.0 || work_h <= 0.0 {
+        return;
+    }
+
+    let (clamped_w, clamped_h) = compute_clamped_window_size(
+        MAIN_DEFAULT_WIDTH,
+        MAIN_DEFAULT_HEIGHT,
+        MAIN_MIN_WIDTH,
+        MAIN_MIN_HEIGHT,
+        work_w,
+        work_h,
+    );
+
+    if (clamped_w - MAIN_DEFAULT_WIDTH).abs() >= 1.0
+        || (clamped_h - MAIN_DEFAULT_HEIGHT).abs() >= 1.0
+    {
+        let _ = window.set_size(Size::Logical(LogicalSize::new(clamped_w, clamped_h)));
+        let _ = window.center();
+    }
+}
 
 /// Serializes lazy creation of the `"mini"` WebviewWindow so concurrent clicks
 /// never collide with `WebviewLabelAlreadyExists`. Never lock this on the Windows
@@ -280,6 +348,7 @@ pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppErr
 
 pub fn attach_window_handlers(app: &AppHandle) {
     if let Some(main_window) = app.get_webview_window(WindowLabel::Main.as_str()) {
+        clamp_main_window_to_work_area(&main_window);
         attach_hide_on_close(&main_window);
     }
 
@@ -360,5 +429,29 @@ mod tests {
             let parsed: MainSection = serde_json::from_str(&serialized).unwrap();
             assert_eq!(parsed, section);
         }
+    }
+
+    #[test]
+    fn clamped_window_size_preserves_default_at_125_percent_and_fits_150_percent_work_area() {
+        // 15.6" 1080p @ 125% scaling -> 1536x816 logical work area: keeps full 1200x720.
+        assert_eq!(
+            compute_clamped_window_size(1200.0, 720.0, 720.0, 480.0, 1536.0, 816.0),
+            (1200.0, 720.0)
+        );
+        // 15.6" 1080p @ 100% scaling -> 1920x1032 logical work area: keeps full 1200x720.
+        assert_eq!(
+            compute_clamped_window_size(1200.0, 720.0, 720.0, 480.0, 1920.0, 1032.0),
+            (1200.0, 720.0)
+        );
+        // 15.6" 1080p @ 150% scaling -> 1280x672 logical work area: fits comfortably above taskbar.
+        assert_eq!(
+            compute_clamped_window_size(1200.0, 720.0, 720.0, 480.0, 1280.0, 672.0),
+            (1200.0, 648.0)
+        );
+        // Very compact display -> clamps smoothly down to minimum bounds.
+        assert_eq!(
+            compute_clamped_window_size(1200.0, 720.0, 720.0, 480.0, 800.0, 500.0),
+            (776.0, 480.0)
+        );
     }
 }
