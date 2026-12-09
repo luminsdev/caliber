@@ -54,6 +54,10 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
+    "resources": {
+      "vendor/presentmon/PresentMon-2.4.1-x64.exe": "vendor/presentmon/PresentMon-2.4.1-x64.exe",
+      "vendor/presentmon/LICENSE-PresentMon.txt": "vendor/presentmon/LICENSE-PresentMon.txt"
+    },
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico",

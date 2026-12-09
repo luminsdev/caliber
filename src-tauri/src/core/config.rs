@@ -12,13 +12,18 @@ use crate::core::atomic_io::atomic_write_json;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::ModuleId;
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 4;
+pub const CONFIG_SCHEMA_VERSION: u32 = 5;
 pub const DEFAULT_PALETTE_SHORTCUT: &str = "Alt+Space";
 pub const DEFAULT_HYGIENE_STALE_DAYS: u32 = 14;
 pub const MAX_PROJECT_SCAN_ROOTS: usize = 20;
 pub const DEFAULT_TEMP_MIN_AGE_HOURS: u32 = 24;
 pub const DEFAULT_RADAR_THRESHOLD_MB: u32 = 250;
 pub const MAX_RADAR_EXTRA_ROOTS: usize = 10;
+pub const DEFAULT_MONITOR_INTERVAL_MS: u32 = 1_000;
+pub const MIN_MONITOR_INTERVAL_MS: u32 = 500;
+pub const MAX_MONITOR_INTERVAL_MS: u32 = 5_000;
+pub const DEFAULT_PROMETHEUS_PORT: u16 = 9464;
+pub const MIN_PROMETHEUS_PORT: u16 = 1024;
 
 static CORRUPT_BACKUP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const MAX_BACKUP_CREATE_ATTEMPTS: usize = 64;
@@ -151,6 +156,45 @@ impl HygieneConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct MonitorConfig {
+    pub sample_interval_ms: u32,
+    pub sensors_enabled: bool,
+    pub acpi_thermal_fallback: bool,
+    pub fps_enabled: bool,
+    pub prometheus_enabled: bool,
+    pub prometheus_port: u16,
+}
+
+impl Default for MonitorConfig {
+    fn default() -> Self {
+        Self {
+            sample_interval_ms: DEFAULT_MONITOR_INTERVAL_MS,
+            sensors_enabled: true,
+            acpi_thermal_fallback: true,
+            fps_enabled: false,
+            prometheus_enabled: false,
+            prometheus_port: DEFAULT_PROMETHEUS_PORT,
+        }
+    }
+}
+
+impl MonitorConfig {
+    pub fn sanitized(&self) -> Self {
+        Self {
+            sample_interval_ms: self
+                .sample_interval_ms
+                .clamp(MIN_MONITOR_INTERVAL_MS, MAX_MONITOR_INTERVAL_MS),
+            sensors_enabled: self.sensors_enabled,
+            acpi_thermal_fallback: self.acpi_thermal_fallback,
+            fps_enabled: self.fps_enabled,
+            prometheus_enabled: self.prometheus_enabled,
+            prometheus_port: self.prometheus_port.max(MIN_PROMETHEUS_PORT),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct ModulesConfig {
     pub monitor: bool,
     pub power: bool,
@@ -199,6 +243,7 @@ pub struct AppConfig {
     pub modules: ModulesConfig,
     pub power: PowerConfig,
     pub hygiene: HygieneConfig,
+    pub monitor: MonitorConfig,
 }
 
 impl Default for AppConfig {
@@ -211,6 +256,7 @@ impl Default for AppConfig {
             modules: ModulesConfig::default(),
             power: PowerConfig::default(),
             hygiene: HygieneConfig::default(),
+            monitor: MonitorConfig::default(),
         }
     }
 }
@@ -348,6 +394,7 @@ impl ConfigStore {
 fn sanitize_app_config(config: &mut AppConfig) {
     config.power.smart_idle = config.power.smart_idle.sanitized();
     config.hygiene = config.hygiene.sanitized();
+    config.monitor = config.monitor.sanitized();
 }
 
 fn write_corrupt_backup(config_path: &Path, raw_bytes: &[u8]) -> Result<PathBuf, AppError> {
@@ -478,6 +525,23 @@ fn migrate_value(mut value: Value, from_version: u32) -> Result<Value, AppError>
                 }
                 current = 4;
             }
+            4 => {
+                if let Some(obj) = value.as_object_mut() {
+                    if obj.get("monitor").is_none_or(Value::is_null) {
+                        let default_monitor = serde_json::to_value(MonitorConfig::default())
+                            .map_err(|err| {
+                                AppError::internal(
+                                    ErrorCode::ConfigIo,
+                                    "Failed to serialize default monitor config during migration",
+                                )
+                                .with_detail(err.to_string())
+                            })?;
+                        obj.insert("monitor".to_string(), default_monitor);
+                    }
+                    obj.insert("schemaVersion".to_string(), Value::from(5_u32));
+                }
+                current = 5;
+            }
             other => {
                 return Err(AppError::user(
                     ErrorCode::ConfigUnsupportedVersion,
@@ -598,10 +662,11 @@ mod tests {
         assert!(!loaded.config.modules.hygiene);
         assert_eq!(loaded.config.power, PowerConfig::default());
 
-        // Persisted file is now schemaVersion 4
+        // Persisted file is now at CONFIG_SCHEMA_VERSION
         let reloaded = store.load_or_init().unwrap();
         assert_eq!(reloaded.config, loaded.config);
         assert_eq!(loaded.config.hygiene, HygieneConfig::default());
+        assert_eq!(loaded.config.monitor, MonitorConfig::default());
     }
 
     #[test]
@@ -747,7 +812,7 @@ mod tests {
         let loaded = store.load_or_init().unwrap();
 
         assert!(loaded.notice.is_none());
-        assert_eq!(loaded.config.schema_version, 4);
+        assert_eq!(loaded.config.schema_version, CONFIG_SCHEMA_VERSION);
         assert_eq!(
             loaded.config.hygiene.project_scan_roots,
             vec!["C:\\Dev".to_string()]
@@ -909,7 +974,8 @@ mod tests {
                 "hygiene": true
             },
             "power": null,
-            "hygiene": null
+            "hygiene": null,
+            "monitor": null
         }"#;
         fs::write(&path, v1_with_nulls).unwrap();
 
@@ -924,6 +990,7 @@ mod tests {
         assert_eq!(loaded.config.palette_shortcut, DEFAULT_PALETTE_SHORTCUT);
         assert_eq!(loaded.config.power, PowerConfig::default());
         assert_eq!(loaded.config.hygiene, HygieneConfig::default());
+        assert_eq!(loaded.config.monitor, MonitorConfig::default());
     }
 
     #[test]
@@ -1007,6 +1074,125 @@ mod tests {
         assert_eq!(fs::read(&backup2).unwrap(), b"{ corrupt second");
     }
 
+    #[test]
+    fn migrates_v4_config_to_v5_adding_default_monitor_config() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let v4_json = r#"{
+            "schemaVersion": 4,
+            "theme": "light",
+            "startMinimized": true,
+            "paletteShortcut": "Ctrl+Alt+Space",
+            "modules": {
+                "monitor": true,
+                "power": false,
+                "processes": true,
+                "hygiene": false
+            },
+            "power": {
+                "keepDisplayOn": false,
+                "smartIdle": {
+                    "enabled": true,
+                    "idleMinutes": 20,
+                    "maxCpuPercent": 12,
+                    "maxNetKbps": 75,
+                    "action": "sleep"
+                }
+            },
+            "hygiene": {
+                "projectScanRoots": ["C:\\Dev"],
+                "staleDays": 21,
+                "tempMinAgeHours": 48,
+                "radarThresholdMb": 500,
+                "radarExtraRoots": ["D:\\Archive"]
+            }
+        }"#;
+        fs::write(&path, v4_json).unwrap();
+
+        let store = ConfigStore::new(path);
+        let loaded = store.load_or_init().unwrap();
+
+        assert!(loaded.notice.is_none());
+        assert_eq!(loaded.config.schema_version, 5);
+        assert_eq!(loaded.config.schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(loaded.config.theme, ThemeMode::Light);
+        assert!(loaded.config.start_minimized);
+        assert_eq!(loaded.config.palette_shortcut, "Ctrl+Alt+Space");
+        assert!(loaded.config.modules.monitor);
+        assert!(!loaded.config.modules.power);
+        assert!(loaded.config.modules.processes);
+        assert!(!loaded.config.modules.hygiene);
+        assert!(!loaded.config.power.keep_display_on);
+        assert_eq!(loaded.config.power.smart_idle.idle_minutes, 20);
+        assert_eq!(
+            loaded.config.power.smart_idle.action,
+            SmartIdleAction::Sleep
+        );
+        assert_eq!(
+            loaded.config.hygiene.project_scan_roots,
+            vec!["C:\\Dev".to_string()]
+        );
+        assert_eq!(loaded.config.hygiene.stale_days, 21);
+        assert_eq!(loaded.config.hygiene.temp_min_age_hours, 48);
+        assert_eq!(loaded.config.hygiene.radar_threshold_mb, 500);
+        assert_eq!(
+            loaded.config.hygiene.radar_extra_roots,
+            vec!["D:\\Archive".to_string()]
+        );
+
+        assert_eq!(loaded.config.monitor, MonitorConfig::default());
+        assert_eq!(loaded.config.monitor.sample_interval_ms, 1_000);
+        assert!(loaded.config.monitor.sensors_enabled);
+        assert!(loaded.config.monitor.acpi_thermal_fallback);
+        assert!(!loaded.config.monitor.fps_enabled);
+        assert!(!loaded.config.monitor.prometheus_enabled);
+        assert_eq!(loaded.config.monitor.prometheus_port, 9464);
+
+        let reloaded = store.load_or_init().unwrap();
+        assert!(reloaded.notice.is_none());
+        assert_eq!(reloaded.config, loaded.config);
+    }
+
+    #[test]
+    fn monitor_config_sanitized_clamps_interval_and_port() {
+        let low = MonitorConfig {
+            sample_interval_ms: 0,
+            sensors_enabled: false,
+            acpi_thermal_fallback: false,
+            fps_enabled: true,
+            prometheus_enabled: true,
+            prometheus_port: 80,
+        }
+        .sanitized();
+
+        assert_eq!(low.sample_interval_ms, 500);
+        assert!(!low.sensors_enabled);
+        assert!(!low.acpi_thermal_fallback);
+        assert!(low.fps_enabled);
+        assert!(low.prometheus_enabled);
+        assert_eq!(low.prometheus_port, 1024);
+
+        let zero_port = MonitorConfig {
+            sample_interval_ms: 99_999,
+            prometheus_port: 0,
+            ..MonitorConfig::default()
+        }
+        .sanitized();
+
+        assert_eq!(zero_port.sample_interval_ms, 5_000);
+        assert_eq!(zero_port.prometheus_port, 1024);
+
+        let max_port = MonitorConfig {
+            sample_interval_ms: 1_500,
+            prometheus_port: 65_535,
+            ..MonitorConfig::default()
+        }
+        .sanitized();
+
+        assert_eq!(max_port.sample_interval_ms, 1_500);
+        assert_eq!(max_port.prometheus_port, 65_535);
+    }
+
     mod prop_tests {
         use std::collections::HashSet;
 
@@ -1028,10 +1214,11 @@ mod tests {
                 2 => Just(json!(1)),
                 2 => Just(json!(2)),
                 2 => Just(json!(3)),
-                3 => Just(json!(4)),
-                2 => (5_u32..=100).prop_map(|v| json!(v)),
+                2 => Just(json!(4)),
+                3 => Just(json!(5)),
+                2 => (6_u32..=100).prop_map(|v| json!(v)),
                 1 => Just(Value::Null),
-                1 => Just(json!("4")),
+                1 => Just(json!("5")),
                 1 => Just(json!(-1)),
             ]
         }
@@ -1147,6 +1334,55 @@ mod tests {
                 1 => Just(None),
             ];
 
+            let monitor_strat = prop_oneof![
+                4 => (
+                    prop_oneof![
+                        Just(0_u32),
+                        Just(499),
+                        Just(500),
+                        Just(1_000),
+                        Just(5_000),
+                        Just(5_001),
+                        Just(u32::MAX),
+                        0_u32..=10_000,
+                    ],
+                    any::<bool>(),
+                    any::<bool>(),
+                    any::<bool>(),
+                    any::<bool>(),
+                    prop_oneof![
+                        Just(0_u16),
+                        Just(80),
+                        Just(1023),
+                        Just(1024),
+                        Just(9464),
+                        Just(65_535),
+                        0_u16..=65_535,
+                    ],
+                )
+                    .prop_map(
+                        |(
+                            sample_interval_ms,
+                            sensors_enabled,
+                            acpi_thermal_fallback,
+                            fps_enabled,
+                            prometheus_enabled,
+                            prometheus_port,
+                        )| {
+                            Some(json!({
+                                "sampleIntervalMs": sample_interval_ms,
+                                "sensorsEnabled": sensors_enabled,
+                                "acpiThermalFallback": acpi_thermal_fallback,
+                                "fpsEnabled": fps_enabled,
+                                "prometheusEnabled": prometheus_enabled,
+                                "prometheusPort": prometheus_port,
+                            }))
+                        },
+                    ),
+                1 => Just(Some(Value::Null)),
+                1 => Just(None),
+            ];
+
             (
                 schema_version_value_strategy(),
                 theme_strat,
@@ -1161,9 +1397,19 @@ mod tests {
                 ),
                 power_strat,
                 hygiene_strat,
+                monitor_strat,
             )
                 .prop_map(
-                    |(schema_version, theme, start_min, shortcut, modules, power, hygiene)| {
+                    |(
+                        schema_version,
+                        theme,
+                        start_min,
+                        shortcut,
+                        modules,
+                        power,
+                        hygiene,
+                        monitor,
+                    )| {
                         let mut obj = Map::new();
                         obj.insert("schemaVersion".to_string(), schema_version);
                         obj.insert("theme".to_string(), theme);
@@ -1187,6 +1433,9 @@ mod tests {
                         }
                         if let Some(h) = hygiene {
                             obj.insert("hygiene".to_string(), h);
+                        }
+                        if let Some(m) = monitor {
+                            obj.insert("monitor".to_string(), m);
                         }
                         Value::Object(obj)
                     },
@@ -1216,6 +1465,7 @@ mod tests {
             modules: ModulesConfig,
             expect_default_power: bool,
             expect_default_hygiene: bool,
+            expect_default_monitor: bool,
         }
 
         fn is_valid_power_json(val: &Value) -> bool {
@@ -1280,6 +1530,24 @@ mod tests {
                 && check_roots_field("radarExtraRoots")
         }
 
+        fn is_valid_u16_json(val: &Value) -> bool {
+            val.as_u64().is_some_and(|n| u16::try_from(n).is_ok())
+        }
+
+        fn is_valid_monitor_json(val: &Value) -> bool {
+            let Some(obj) = val.as_object() else {
+                return false;
+            };
+            obj.get("sampleIntervalMs").is_some_and(is_valid_u32_json)
+                && obj.get("sensorsEnabled").is_some_and(Value::is_boolean)
+                && obj
+                    .get("acpiThermalFallback")
+                    .is_some_and(Value::is_boolean)
+                && obj.get("fpsEnabled").is_some_and(Value::is_boolean)
+                && obj.get("prometheusEnabled").is_some_and(Value::is_boolean)
+                && obj.get("prometheusPort").is_some_and(is_valid_u16_json)
+        }
+
         fn expected_valid_config_fields(value: &Value, ver: u32) -> Option<ExpectedValidFields> {
             let obj = value.as_object()?;
 
@@ -1317,6 +1585,12 @@ mod tests {
                 _ => return None,
             };
 
+            let expect_default_monitor = match obj.get("monitor") {
+                None | Some(Value::Null) if ver <= 4 => true,
+                Some(m) if is_valid_monitor_json(m) => false,
+                _ => return None,
+            };
+
             Some(ExpectedValidFields {
                 theme,
                 start_minimized,
@@ -1324,6 +1598,7 @@ mod tests {
                 modules,
                 expect_default_power,
                 expect_default_hygiene,
+                expect_default_monitor,
             })
         }
 
@@ -1361,6 +1636,11 @@ mod tests {
                 MAX_RADAR_EXTRA_ROOTS,
                 "radar extra root",
             )?;
+            prop_assert!(
+                (MIN_MONITOR_INTERVAL_MS..=MAX_MONITOR_INTERVAL_MS)
+                    .contains(&config.monitor.sample_interval_ms)
+            );
+            prop_assert!(config.monitor.prometheus_port >= MIN_PROMETHEUS_PORT);
             Ok(())
         }
 
@@ -1417,7 +1697,7 @@ mod tests {
                     prop_assert_eq!(fs::read(&path).unwrap(), raw_bytes);
                 } else {
                     let ver = parsed_version
-                        .expect("non-corrupt, non-future branch must have schemaVersion in 1..=4");
+                        .expect("non-corrupt, non-future branch must have schemaVersion in 1..=5");
                     let loaded = result.expect("supported schemaVersion must either load or recover as corrupt");
                     let json_val = parsed_json
                         .as_ref()
@@ -1440,6 +1720,9 @@ mod tests {
                         }
                         if expected.expect_default_hygiene {
                             prop_assert_eq!(&loaded.config.hygiene, &HygieneConfig::default());
+                        }
+                        if expected.expect_default_monitor {
+                            prop_assert_eq!(&loaded.config.monitor, &MonitorConfig::default());
                         }
                     } else {
                         prop_assert!(
@@ -1473,6 +1756,41 @@ mod tests {
                             .is_some_and(|ext| ext.eq_ignore_ascii_case("tmp"))
                     });
                 prop_assert!(!leftover_tmp, "no leftover .tmp files allowed after load_or_init");
+            }
+
+            #[test]
+            fn prop_monitor_config_sanitized_round_trips_through_json(
+                sample_interval_ms in any::<u32>(),
+                sensors_enabled in any::<bool>(),
+                acpi_thermal_fallback in any::<bool>(),
+                fps_enabled in any::<bool>(),
+                prometheus_enabled in any::<bool>(),
+                prometheus_port in any::<u16>(),
+            ) {
+                let raw = MonitorConfig {
+                    sample_interval_ms,
+                    sensors_enabled,
+                    acpi_thermal_fallback,
+                    fps_enabled,
+                    prometheus_enabled,
+                    prometheus_port,
+                };
+                let sanitized = raw.sanitized();
+
+                prop_assert!(
+                    (MIN_MONITOR_INTERVAL_MS..=MAX_MONITOR_INTERVAL_MS)
+                        .contains(&sanitized.sample_interval_ms)
+                );
+                prop_assert!(sanitized.prometheus_port >= MIN_PROMETHEUS_PORT);
+                prop_assert_eq!(sanitized.sensors_enabled, raw.sensors_enabled);
+                prop_assert_eq!(sanitized.acpi_thermal_fallback, raw.acpi_thermal_fallback);
+                prop_assert_eq!(sanitized.fps_enabled, raw.fps_enabled);
+                prop_assert_eq!(sanitized.prometheus_enabled, raw.prometheus_enabled);
+                prop_assert_eq!(&sanitized.sanitized(), &sanitized);
+
+                let encoded = serde_json::to_string(&sanitized).unwrap();
+                let decoded: MonitorConfig = serde_json::from_str(&encoded).unwrap();
+                prop_assert_eq!(decoded, sanitized);
             }
         }
     }

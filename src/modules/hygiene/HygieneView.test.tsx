@@ -431,7 +431,7 @@ describe("HygieneView", () => {
     mockCommands.updateHygieneConfig.mockResolvedValueOnce({
       status: "ok",
       data: {
-        schemaVersion: 4,
+        schemaVersion: 5,
         theme: "dark",
         startMinimized: false,
         paletteShortcut: "Alt+Space",
@@ -458,6 +458,14 @@ describe("HygieneView", () => {
           radarThresholdMb: 250,
           radarExtraRoots: [],
         },
+        monitor: {
+          sampleIntervalMs: 1000,
+          sensorsEnabled: true,
+          acpiThermalFallback: true,
+          fpsEnabled: false,
+          prometheusEnabled: false,
+          prometheusPort: 9464,
+        },
       },
     });
     fireEvent.click(screen.getByRole("button", { name: "Add Folder" }));
@@ -479,7 +487,7 @@ describe("HygieneView", () => {
     mockCommands.updateHygieneConfig.mockResolvedValueOnce({
       status: "ok",
       data: {
-        schemaVersion: 4,
+        schemaVersion: 5,
         theme: "dark",
         startMinimized: false,
         paletteShortcut: "Alt+Space",
@@ -505,6 +513,14 @@ describe("HygieneView", () => {
           tempMinAgeHours: 24,
           radarThresholdMb: 250,
           radarExtraRoots: [],
+        },
+        monitor: {
+          sampleIntervalMs: 1000,
+          sensorsEnabled: true,
+          acpiThermalFallback: true,
+          fpsEnabled: false,
+          prometheusEnabled: false,
+          prometheusPort: 9464,
         },
       },
     });

@@ -31,6 +31,7 @@ export type {
   ModuleId,
   ModulesConfig,
   ModuleStatus,
+  MonitorConfig,
   PaletteOpenedEvent,
   PortBinding,
   PowerConfig,

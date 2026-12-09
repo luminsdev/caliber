@@ -65,6 +65,7 @@ export type AppConfig = {
 	modules: ModulesConfig,
 	power: PowerConfig,
 	hygiene: HygieneConfig,
+	monitor: MonitorConfig,
 };
 
 export type AppError = {
@@ -233,6 +234,15 @@ export type ModulesConfig = {
 	power: boolean,
 	processes: boolean,
 	hygiene: boolean,
+};
+
+export type MonitorConfig = {
+	sampleIntervalMs: number,
+	sensorsEnabled: boolean,
+	acpiThermalFallback: boolean,
+	fpsEnabled: boolean,
+	prometheusEnabled: boolean,
+	prometheusPort: number,
 };
 
 export type PaletteOpenedEvent = {
