@@ -217,8 +217,26 @@ export function HygieneView({
     );
   }, []);
 
-  const handleSelectAllSafe = useCallback((safeTargetIds: string[]) => {
-    setSelectedTargetIds(safeTargetIds);
+  const handleToggleAllSafe = useCallback((safeTargetIds: string[]) => {
+    if (safeTargetIds.length === 0) return;
+    const safeSet = new Set(safeTargetIds);
+    setSelectedTargetIds((prev) => {
+      const allSafeSelected = safeTargetIds.every((id) => prev.includes(id));
+      if (allSafeSelected) {
+        return prev.filter((id) => !safeSet.has(id));
+      }
+      const next = [...prev];
+      for (const id of safeTargetIds) {
+        if (!next.includes(id)) {
+          next.push(id);
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const handleClearSelection = useCallback(() => {
+    setSelectedTargetIds([]);
     setSelectedArtifacts([]);
   }, []);
 
@@ -309,7 +327,8 @@ export function HygieneView({
               onRevealPath={(path) => void state.revealPath(path)}
               onToggleTarget={handleToggleTarget}
               onToggleArtifact={handleToggleArtifact}
-              onSelectAllSafe={handleSelectAllSafe}
+              onToggleAllSafe={handleToggleAllSafe}
+              onClearSelection={handleClearSelection}
               onPruneSelectedArtifacts={handlePruneSelectedArtifacts}
               onScan={(includeProjects, includeSpaceRadar) =>
                 void state.runDryRunScan({

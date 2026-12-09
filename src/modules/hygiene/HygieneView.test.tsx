@@ -769,7 +769,7 @@ describe("HygieneView", () => {
     });
   });
 
-  it("select_all_safe_replaces_selection_with_tier_1_only_and_hides_empty_targets_behind_disclosure", async () => {
+  it("select_all_safe_toggles_tier_1_without_clobbering_review_and_clear_resets_all_selection", async () => {
     const multiTierScan: CacheScanReport = {
       storageOverview: sampleOverview,
       targets: [
@@ -870,6 +870,7 @@ describe("HygieneView", () => {
     expect(disclosure).toHaveAttribute("aria-expanded", "false");
 
     // Pre-select a Tier 2 Review target and a Project Artifact.
+    const safeCheckbox = screen.getByLabelText("Select Windows Temp");
     const reviewCheckbox = screen.getByLabelText("Select NuGet Global Packages");
     const artifactCheckbox = screen.getByLabelText("Select old-app node_modules");
     fireEvent.click(reviewCheckbox);
@@ -877,11 +878,41 @@ describe("HygieneView", () => {
     expect(reviewCheckbox).toBeChecked();
     expect(artifactCheckbox).toBeChecked();
 
-    // Select All Safe must REPLACE selection with populated Tier 1 safe targets ONLY and clear artifacts.
+    // Select All Safe adds populated Tier 1 safe targets without clobbering existing Review/Artifact selections.
+    const selectSafeButton = screen.getByRole("button", {
+      name: "Select All Safe",
+    });
+    expect(selectSafeButton).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(selectSafeButton);
+    expect(safeCheckbox).toBeChecked();
+    expect(reviewCheckbox).toBeChecked();
+    expect(artifactCheckbox).toBeChecked();
+
+    // Clicking the button again toggles Tier 1 safe targets off while keeping Review/Artifact selections intact.
+    const deselectSafeButton = screen.getByRole("button", {
+      name: "Deselect Safe",
+    });
+    expect(deselectSafeButton).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(deselectSafeButton);
+    expect(safeCheckbox).not.toBeChecked();
+    expect(reviewCheckbox).toBeChecked();
+    expect(artifactCheckbox).toBeChecked();
+    expect(
+      screen.getByRole("button", { name: "Select All Safe" }),
+    ).toHaveAttribute("aria-pressed", "false");
+
+    // Re-select safe targets, then Clear resets every selected target and artifact in one click.
     fireEvent.click(screen.getByRole("button", { name: "Select All Safe" }));
-    expect(screen.getByLabelText("Select Windows Temp")).toBeChecked();
+    expect(safeCheckbox).toBeChecked();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Clear selected caches" }),
+    );
+    expect(safeCheckbox).not.toBeChecked();
     expect(reviewCheckbox).not.toBeChecked();
     expect(artifactCheckbox).not.toBeChecked();
+    expect(
+      screen.queryByRole("button", { name: "Clear selected caches" }),
+    ).not.toBeInTheDocument();
 
     // Expanding disclosure reveals the empty safe target (checkbox disabled).
     fireEvent.click(disclosure);
