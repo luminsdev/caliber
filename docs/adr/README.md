@@ -8,6 +8,7 @@ This directory tracks significant architectural decisions for **Caliber**.
 | :--- | :--- | :--- | :--- |
 | [0001](0001-modular-workbench-architecture.md) | Rebrand and Rebuild as a Modular Windows System Workbench | Accepted | 2026-12-07 |
 | [0002](0002-three-tier-hygiene-and-space-radar.md) | Three-Tier Hygiene Trust Model & Read-Only Space Radar | Accepted | 2026-12-08 |
+| [0003](0003-native-rust-monitor-and-fps-containment.md) | Native Rust Monitor & FPS Engine with Win32 Job Object Containment | Accepted | 2026-12-09 |
 
 ## Creating a New ADR
 
