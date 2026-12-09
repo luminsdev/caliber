@@ -2,6 +2,9 @@
 name = "caliber"
 version = "0.1.0"
 description = "Caliber — Local-first Windows System Workbench"
+license = "MIT"
+repository = "https://github.com/luminsdev/caliber"
+homepage = "https://github.com/luminsdev/caliber"
 authors = ["Caliber Contributors"]
 edition = "2024"
 rust-version = "1.90"
