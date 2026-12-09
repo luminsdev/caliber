@@ -387,7 +387,7 @@ All structs derive `Debug, Clone, PartialEq, Serialize, Deserialize, Type` with 
 
 #### 5.4.5 Vendored PresentMon Staging & Provenance
 
-- Copy official Intel `PresentMon-2.4.1-x64.exe` (927,304 bytes, SHA-256 `D74183E7AE630F72CD3690BE0373ECBFDC6CBB86578148AAB8FA2A7166068F34`) + `LICENSE-PresentMon.txt` + `README.md` from `../hardware-monitoring/src-tauri/vendor/presentmon/` into `c:\Dev\Project\caliber\src-tauri\vendor\presentmon\`.
+- Copy official Intel `PresentMon-2.4.1-x64.exe` (927,304 bytes, SHA-256 `D74183E7AE630F72CD3690BE0373ECBFDC6CBB86578148AAB8FA2A7166068F34`) + `LICENSE-PresentMon.txt` + `README.md` from `../hardware-monitoring/src-tauri/vendor/presentmon/` into `src-tauri/vendor/presentmon/`.
 - Add `THIRD_PARTY_NOTICES.md` at repository root documenting Intel PresentMon (MIT License) and SHA-256 provenance.
 - Add to `src-tauri/tauri.conf.json` under `"bundle"`:
   ```json

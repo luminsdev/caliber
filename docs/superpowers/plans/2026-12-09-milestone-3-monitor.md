@@ -18,7 +18,7 @@
 - **Isolated `unsafe` & strict Rust lints:** Crate-wide `unsafe_code = "deny"`, `clippy::{unwrap_used, expect_used, panic, todo, dbg_macro, print_stdout, print_stderr} = "deny"` outside `#[cfg(test)]`. All Win32 `unsafe` lives strictly in `core/platform/{job_object.rs, monitor.rs}` with explicit `// SAFETY:` comments.
 - **Lock order (strictly acyclic):** `hotkey_update_lock` -> `config_write_lock` -> `ModuleRegistry.transition_lock` -> `MonitorModule.config_update_lock` -> `MonitorModule.op_gate` -> `{inner RwLocks/Mutexes}` -> `AuditLog`/`EventBus`. `MonitorModule::stop()` acquires `op_gate.write()` only (never `config_update_lock`), and background worker callbacks only touch leaf inner locks / `EventBus` (never `op_gate` or `config_update_lock`). Never hold locks across OS polling, SHM reads, process spawns, HTTP I/O, or sleeps.
 - **Contract-first IPC (`tauri-specta =2.0.0-rc.29`):** Never name any Rust IPC command parameter `options`; keep IPC structs serde-symmetric; use `f64` for all byte counts and Unix ms timestamps (`BigIntExportBehavior::Fail`); never hand-edit `src/shared/ipc/bindings.ts`; never call raw Tauri `invoke()` inside feature modules.
-- **UI/UX craft (`DESIGN.md` + Impeccable `Operate` mode + Modern Web Guidance):** Read `C:\Users\Huy Gia\.agents\skills\impeccable\reference\craft-floor.md` immediately before any UI edit (Tasks 8–9). Follow Swiss Precision Foundry OKLCH tokens (`color-mix(in oklab, ...)`), Action-Only Precision Cobalt accent, zero eyebrow kickers, zero nested bordered cards, zero Win32 jargon (`PDH`, `SHM`, `ETW`, `Job Object`, `OpenFileMappingW`), `tabular-nums`, `@container workspace` responsive layout (`720px` / `1040×640` / `1440px+`), `aria-live="off"` on 1Hz counters, WCAG 2.2.2 Pause/Live stream control, native `[popover="auto"]` toggletips with progressive `@supports (position-area: ...)` anchor positioning, compositor-only transitions (`120–180ms`), and `prefers-reduced-motion` + Windows Forced Colors support. Run Impeccable mechanical detector (`& 'C:\Users\Huy Gia\.agents\skills\impeccable\scripts\impeccable.cmd' detect --json --changed`) after UI tasks.
+- **UI/UX craft (`DESIGN.md` + Impeccable `Operate` mode + Modern Web Guidance):** Read `%USERPROFILE%\.agents\skills\impeccable\reference\craft-floor.md` immediately before any UI edit (Tasks 8–9). Follow Swiss Precision Foundry OKLCH tokens (`color-mix(in oklab, ...)`), Action-Only Precision Cobalt accent, zero eyebrow kickers, zero nested bordered cards, zero Win32 jargon (`PDH`, `SHM`, `ETW`, `Job Object`, `OpenFileMappingW`), `tabular-nums`, `@container workspace` responsive layout (`720px` / `1040×640` / `1440px+`), `aria-live="off"` on 1Hz counters, WCAG 2.2.2 Pause/Live stream control, native `[popover="auto"]` toggletips with progressive `@supports (position-area: ...)` anchor positioning, compositor-only transitions (`120–180ms`), and `prefers-reduced-motion` + Windows Forced Colors support. Run Impeccable mechanical detector (`& "$env:USERPROFILE\.agents\skills\impeccable\scripts\impeccable.cmd" detect --json --changed`) after UI tasks.
 - **Shell & gates:** `pnpm` only (never `npm`/`npx`); PowerShell 5.1 (`;` + `$LASTEXITCODE`, never `&&`/`||`); prefix Cargo with `$env:RUSTC_WRAPPER=''` if local `sccache` stalls; run all 9 gates sequentially.
 
 ## Review Focus
@@ -391,7 +391,7 @@
 
 ### Task 8: Monitor Frontend State, Formatting, & Swiss Precision Foundry `MonitorView` (`src/modules/monitor/`)
 
-**Pre-requisite before editing UI:** Read `C:\Users\Huy Gia\.agents\skills\impeccable\reference\craft-floor.md`!
+**Pre-requisite before editing UI:** Read `%USERPROFILE%\.agents\skills\impeccable\reference\craft-floor.md`!
 
 **Files:**
 - Modify: `src/shared/ui/tokens.css` (add `@container workspace` Monitor grid utilities & progressive `@supports (position-area: block-start)` toggletip positioning rules — keeping `:root` and `@starting-style` top-level)
@@ -413,7 +413,7 @@
   - `MonitorViewProps`: `{ status: ModuleStatus; config: MonitorConfig; onEnable: () => void; onOpenMini: () => void; onOpenSettings: () => void }`
   - Pure formatters in `monitorFormatting.ts`: `formatPercent`, `formatFrequencyGhz`, `formatBytesGb`, `formatTemperature`, `formatWatts`, `formatClockMhz`, `formatFps`, `formatFrameTimeMs`, `formatUptime`
 
-- [ ] **Step 1: Read `C:\Users\Huy Gia\.agents\skills\impeccable\reference\craft-floor.md` and write failing formatter & `MonitorView` tests**
+- [ ] **Step 1: Read `%USERPROFILE%\.agents\skills\impeccable\reference\craft-floor.md` and write failing formatter & `MonitorView` tests**
   - In `monitorFormatting.test.ts`:
     - Unit tests for exact formatting (`4650` MHz → `"4.65 GHz"`, `15_032_385_536` → `"14.0 GB"`, `None`/`NaN`/`Infinity` → `"—"`, `90_061`s → `"1d 1h 1m"`).
     - `fast-check` property tests verifying every formatter never returns `"NaN"` or `"Infinity"` for any arbitrary finite or non-finite number.
@@ -489,7 +489,7 @@
   - `commandParser.ts` + `PaletteShell.tsx`: add `"Monitor"` to `PaletteCommandItem.group` and `"monitor"` (`Activity` icon) to `PaletteIconKind`; emit both `fps on`/`fps off` and `metrics on`/`metrics off` when `monitorEnabled` (marking current no-op state `disabled: true`), wire `monitorEnabled` + `fpsEnabled` + `prometheusEnabled` into `PaletteContextState`, and execute `fps_toggle` (`setFpsTracking`) and `prometheus_toggle` (`updateMonitorConfig`) inside `PaletteShell`.
 
 - [ ] **Step 4: Run Impeccable mechanical design detector and frontend gates**
-  - Run: `& 'C:\Users\Huy Gia\.agents\skills\impeccable\scripts\impeccable.cmd' detect --json --changed` (fix any genuine craft/token/a11y violations found).
+  - Run: `& "$env:USERPROFILE\.agents\skills\impeccable\scripts\impeccable.cmd" detect --json --changed` (fix any genuine craft/token/a11y violations found).
   - Run: `pnpm typecheck; pnpm lint; pnpm test; pnpm build`
   - Expected: PASS (all frontend tests green, zero lint warnings, clean production bundle).
 
