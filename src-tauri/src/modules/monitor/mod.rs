@@ -1,4 +1,5 @@
 pub mod collector;
+pub mod sensors;
 pub mod types;
 
 use std::sync::atomic::{AtomicBool, Ordering};
