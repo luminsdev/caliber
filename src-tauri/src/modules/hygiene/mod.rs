@@ -7,6 +7,7 @@ use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
 use crate::core::platform::hygiene::{HygienePlatform, Win32HygienePlatform};
 
+pub mod artifacts;
 pub mod cache;
 pub mod path_guard;
 pub mod startup;

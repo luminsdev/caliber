@@ -11,6 +11,17 @@ use crate::core::platform::strip_verbatim_prefix;
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+#[cfg(windows)]
+const CLOUD_OR_REPARSE_ATTRS: u32 = FILE_ATTRIBUTE_REPARSE_POINT
+    | FILE_ATTRIBUTE_OFFLINE
+    | FILE_ATTRIBUTE_RECALL_ON_OPEN
+    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
 
 /// Returns `true` if the provided non-following metadata describes a symlink
 /// or a Windows NTFS reparse point (junction/mount point).
@@ -25,6 +36,60 @@ pub fn metadata_is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
         if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
             return true;
         }
+    }
+
+    false
+}
+
+/// Returns `true` if the provided non-following metadata describes a symlink,
+/// a Windows NTFS reparse point, or a cloud placeholder / offline file
+/// (`REPARSE_POINT`, `OFFLINE`, `RECALL_ON_OPEN`, `RECALL_ON_DATA_ACCESS`).
+pub fn metadata_is_cloud_or_reparse(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if (meta.file_attributes() & CLOUD_OR_REPARSE_ATTRS) != 0 {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn is_verbatim_drive_prefix(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 6
+        && &bytes[..4] == br"\\?\"
+        && bytes[4].is_ascii_alphabetic()
+        && bytes[5] == b':'
+        && (bytes.len() == 6 || bytes[6] == b'\\' || bytes[6] == b'/')
+}
+
+/// Returns `true` if `path` is a UNC, verbatim-UNC, device namespace, or raw `\\`/`//`
+/// network/special path (excluding local verbatim drive paths `\\?\<Drive>:\...`).
+pub fn is_unc_path(path: &Path) -> bool {
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        match prefix.kind() {
+            Prefix::UNC(..)
+            | Prefix::VerbatimUNC(..)
+            | Prefix::DeviceNS(..)
+            | Prefix::Verbatim(_) => return true,
+            Prefix::Disk(_) | Prefix::VerbatimDisk(_) => {}
+        }
+    }
+
+    let raw = path.to_string_lossy();
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2
+        && matches!(bytes[0], b'\\' | b'/')
+        && matches!(bytes[1], b'\\' | b'/')
+        && !is_verbatim_drive_prefix(&raw)
+    {
+        return true;
     }
 
     false
@@ -530,6 +595,214 @@ pub fn validate_destination_under_root(root: &Path, dest: &Path) -> Result<PathB
     Ok(canon_dest)
 }
 
+/// Validates that `candidate` is safe to reveal in Explorer within `allowed_roots`
+/// and outside every `denied_subtrees` entry, with zero UNC/drive-relative/`..`
+/// escapes and zero reparse/cloud ancestors between `candidate` and the matched root.
+///
+/// Both equal-root directories (e.g. a `KnownCacheSpec::display_path`) and regular files
+/// or subdirectories strictly inside an allowed root are permitted.
+pub fn validate_reveal_path_in_scope(
+    candidate: &Path,
+    allowed_roots: &[PathBuf],
+    denied_subtrees: &[PathBuf],
+) -> Result<PathBuf, AppError> {
+    if candidate.as_os_str().is_empty() || candidate.to_string_lossy().trim().is_empty() {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            "Refused reveal target: path is empty.",
+        ));
+    }
+
+    if is_unc_path(candidate) {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused reveal target '{}': UNC and device paths are not allowed.",
+                candidate.display()
+            ),
+        ));
+    }
+
+    if is_drive_relative(candidate) {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused reveal target '{}': drive-relative paths are forbidden.",
+                candidate.display()
+            ),
+        ));
+    }
+
+    for component in candidate.components() {
+        if matches!(component, Component::ParentDir) {
+            return Err(AppError::user(
+                ErrorCode::PathNotAllowed,
+                format!(
+                    "Refused reveal target '{}': parent traversal ('..') is forbidden.",
+                    candidate.display()
+                ),
+            ));
+        }
+    }
+
+    let cand_clean = path_for_symlink_metadata(candidate);
+    let cand_meta = fs::symlink_metadata(&cand_clean).map_err(|err| {
+        AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Unable to inspect filesystem metadata for reveal target '{}'",
+                candidate.display()
+            ),
+        )
+        .with_detail(err.to_string())
+    })?;
+    if metadata_is_cloud_or_reparse(&cand_meta) {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused reveal target '{}': symlinks, junctions, and cloud placeholders are not allowed.",
+                candidate.display()
+            ),
+        ));
+    }
+
+    let canon_candidate = fs::canonicalize(&cand_clean).map_err(|err| {
+        AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Failed to canonicalize reveal target '{}'",
+                candidate.display()
+            ),
+        )
+        .with_detail(err.to_string())
+    })?;
+
+    if is_unc_path(&canon_candidate) {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused reveal target '{}': resolved path is a UNC or device path.",
+                candidate.display()
+            ),
+        ));
+    }
+
+    for denied in denied_subtrees {
+        if denied.as_os_str().is_empty() {
+            continue;
+        }
+        let is_denied = match fs::canonicalize(denied) {
+            Ok(canon_denied) => {
+                path_is_same_or_under_comparable(&canon_candidate, &canon_denied)
+                    || path_is_same_or_under_comparable(&canon_candidate, denied)
+            }
+            Err(_) => path_is_same_or_under_comparable(&canon_candidate, denied),
+        };
+        if is_denied {
+            return Err(AppError::user(
+                ErrorCode::PathNotAllowed,
+                format!(
+                    "Refused reveal target '{}': path is inside a protected or denylisted subtree.",
+                    candidate.display()
+                ),
+            ));
+        }
+    }
+
+    for root in allowed_roots {
+        if root.as_os_str().is_empty() || is_unc_path(root) || is_drive_relative(root) {
+            continue;
+        }
+
+        let root_clean = path_for_symlink_metadata(root);
+        let Ok(root_meta) = fs::symlink_metadata(&root_clean) else {
+            continue;
+        };
+        if metadata_is_cloud_or_reparse(&root_meta) {
+            continue;
+        }
+
+        let Ok(canon_root) = fs::canonicalize(&root_clean) else {
+            continue;
+        };
+        if !path_is_same_or_under_comparable(&canon_candidate, &canon_root) {
+            continue;
+        }
+
+        // Equal-root short-circuit: if candidate resolves to the validated non-reparse root itself,
+        // succeed unless the lexical path descended through a junction bouncing back to the root.
+        if paths_equal_comparable(&canon_candidate, &canon_root) {
+            if paths_equal_comparable(&cand_clean, &canon_root)
+                || paths_equal_comparable(&cand_clean, &root_clean)
+            {
+                return Ok(canon_candidate);
+            }
+
+            if !path_is_strict_descendant_comparable(&cand_clean, &canon_root)
+                && !path_is_strict_descendant_comparable(&cand_clean, &root_clean)
+            {
+                let mut hit_reparse = false;
+                for anc in cand_clean.ancestors().skip(1) {
+                    if path_is_same_or_under_comparable(&canon_root, anc) {
+                        break;
+                    }
+                    let anc_clean = path_for_symlink_metadata(anc);
+                    match fs::symlink_metadata(&anc_clean) {
+                        Ok(meta) if !metadata_is_cloud_or_reparse(&meta) => {}
+                        _ => {
+                            hit_reparse = true;
+                            break;
+                        }
+                    }
+                }
+                if !hit_reparse {
+                    return Ok(canon_candidate);
+                }
+                continue;
+            }
+        }
+
+        // Strictly inside root (or lexical bounce-back): walk every intermediate ancestor from
+        // `cand_clean` upward until reaching `canon_root`, rejecting any reparse/cloud ancestor.
+        let mut reached_root = false;
+        let mut cursor = cand_clean.parent();
+        while let Some(ancestor) = cursor {
+            let anc_clean = path_for_symlink_metadata(ancestor);
+            let Ok(anc_meta) = fs::symlink_metadata(&anc_clean) else {
+                break;
+            };
+            if metadata_is_cloud_or_reparse(&anc_meta) {
+                break;
+            }
+
+            let Ok(canon_anc) = fs::canonicalize(&anc_clean) else {
+                break;
+            };
+            if paths_equal_comparable(&canon_anc, &canon_root) {
+                reached_root = true;
+                break;
+            }
+            if !path_is_strict_descendant_comparable(&canon_anc, &canon_root) {
+                break;
+            }
+
+            cursor = ancestor.parent();
+        }
+
+        if reached_root {
+            return Ok(canon_candidate);
+        }
+    }
+
+    Err(AppError::user(
+        ErrorCode::PathNotAllowed,
+        format!(
+            "Refused reveal target '{}': path is outside allowed hygiene roots or traverses a symlink/junction.",
+            candidate.display()
+        ),
+    ))
+}
+
 fn normalize_segment(segment: &str) -> String {
     #[cfg(windows)]
     {
@@ -608,7 +881,7 @@ fn has_component_prefix(path: &str, base: &str) -> bool {
         .is_some_and(|&byte| byte == b'\\' || byte == b'/')
 }
 
-fn path_is_same_or_under_comparable(candidate: &Path, root: &Path) -> bool {
+pub(crate) fn path_is_same_or_under_comparable(candidate: &Path, root: &Path) -> bool {
     let cand = normalize_comparable(candidate);
     let base = normalize_comparable(root);
     !base.is_empty() && (cand == base || has_component_prefix(&cand, &base))
@@ -620,7 +893,7 @@ fn path_is_strict_descendant_comparable(candidate: &Path, root: &Path) -> bool {
     has_component_prefix(&cand, &base)
 }
 
-fn normalize_comparable(path: &Path) -> String {
+pub(crate) fn normalize_comparable(path: &Path) -> String {
     let comps = comparable_components(path);
     if comps.is_empty() {
         return String::new();
@@ -1101,6 +1374,191 @@ mod tests {
 
             let _ = fs::remove_dir(&dest_junction);
             let _ = fs::remove_dir(&loop_parent);
+        }
+    }
+
+    #[test]
+    fn validate_reveal_path_rejects_unc_drive_relative_outside_scope_denied_and_junction_ancestors()
+    {
+        let dir = TempDir::new().unwrap();
+        let allowed_root = dir.path().join("allowed");
+        let nested_dir = allowed_root.join("sub");
+        let nested_file = nested_dir.join("large.iso");
+        let denied_microsoft = allowed_root.join("Microsoft");
+        let denied_programs = allowed_root.join("Programs");
+        let denied_file = denied_microsoft.join("Edge").join("state.db");
+        let denied_prog_file = denied_programs.join("tool.exe");
+        let outside_dir = dir.path().join("outside");
+        let outside_file = outside_dir.join("secret.txt");
+
+        fs::create_dir_all(&nested_dir).unwrap();
+        fs::create_dir_all(denied_file.parent().unwrap()).unwrap();
+        fs::create_dir_all(&denied_programs).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        fs::write(&nested_file, b"iso-bytes").unwrap();
+        fs::write(&denied_file, b"state").unwrap();
+        fs::write(&denied_prog_file, b"exe").unwrap();
+        fs::write(&outside_file, b"secret").unwrap();
+
+        let allowed_roots = vec![allowed_root.clone()];
+        let denied_subtrees = vec![denied_microsoft.clone(), denied_programs.clone()];
+
+        // Equal-root directory (e.g. KnownCacheSpec display_path) succeeds — both raw and canonical forms
+        let canon_allowed_root = fs::canonicalize(&allowed_root).unwrap();
+        let ok_root =
+            validate_reveal_path_in_scope(&allowed_root, &allowed_roots, &denied_subtrees).unwrap();
+        assert!(paths_equal_comparable(&ok_root, &canon_allowed_root));
+        let ok_root_cross = validate_reveal_path_in_scope(
+            &allowed_root,
+            std::slice::from_ref(&canon_allowed_root),
+            &denied_subtrees,
+        )
+        .unwrap();
+        assert!(paths_equal_comparable(&ok_root_cross, &canon_allowed_root));
+
+        // Regular file strictly inside scope succeeds
+        let ok_file =
+            validate_reveal_path_in_scope(&nested_file, &allowed_roots, &denied_subtrees).unwrap();
+        assert!(paths_equal_comparable(
+            &ok_file,
+            &fs::canonicalize(&nested_file).unwrap()
+        ));
+
+        // Empty path, parent traversal, UNC, Verbatim UNC, forward-slash UNC, DeviceNS, drive-relative rejected
+        for invalid in [
+            Path::new(""),
+            Path::new("   "),
+            &allowed_root.join("..").join("outside").join("secret.txt"),
+            Path::new(r"\\server\share\x"),
+            Path::new(r"\\?\UNC\server\share\x"),
+            Path::new("//server/share/x"),
+            Path::new(r"\\.\PhysicalDrive0"),
+            Path::new("C:rel"),
+        ] {
+            let err = validate_reveal_path_in_scope(invalid, &allowed_roots, &denied_subtrees)
+                .unwrap_err();
+            assert_eq!(
+                err.code,
+                ErrorCode::PathNotAllowed,
+                "expected PathNotAllowed for '{}'",
+                invalid.display()
+            );
+        }
+
+        // Verify is_unc_path helper directly
+        assert!(is_unc_path(Path::new(r"\\server\share\x")));
+        assert!(is_unc_path(Path::new(r"\\?\UNC\server\share\x")));
+        assert!(is_unc_path(Path::new("//server/share/x")));
+        assert!(is_unc_path(Path::new(r"\\.\PhysicalDrive0")));
+        assert!(!is_unc_path(Path::new(r"\\?\C:\Windows\System32")));
+        assert!(!is_unc_path(Path::new(r"C:\Windows\System32")));
+
+        // Out-of-scope paths (sibling and system path) rejected
+        assert_eq!(
+            validate_reveal_path_in_scope(&outside_file, &allowed_roots, &denied_subtrees)
+                .unwrap_err()
+                .code,
+            ErrorCode::PathNotAllowed
+        );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                validate_reveal_path_in_scope(
+                    Path::new(r"C:\Windows\System32"),
+                    &allowed_roots,
+                    &denied_subtrees
+                )
+                .unwrap_err()
+                .code,
+                ErrorCode::PathNotAllowed
+            );
+        }
+
+        // Denylisted AppData subtrees (Microsoft / Programs) rejected
+        for denied in [
+            &denied_microsoft,
+            &denied_file,
+            &denied_programs,
+            &denied_prog_file,
+        ] {
+            assert_eq!(
+                validate_reveal_path_in_scope(denied, &allowed_roots, &denied_subtrees)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::PathNotAllowed,
+                "expected denied subtree '{}' to be rejected",
+                denied.display()
+            );
+        }
+
+        // NTFS junctions inside allowed root (pointing outside OR bouncing back inside) rejected
+        #[cfg(windows)]
+        {
+            let junc_outside = allowed_root.join("junc-outside");
+            let junc_inside = allowed_root.join("junc-inside");
+            let junc_parent = allowed_root.join("junc-parent");
+
+            let mk_junction = |link: &Path, target: &Path| {
+                let status = std::process::Command::new("cmd")
+                    .args([
+                        "/C",
+                        "mklink",
+                        "/J",
+                        &link.to_string_lossy(),
+                        &target.to_string_lossy(),
+                    ])
+                    .status()
+                    .unwrap();
+                assert!(status.success(), "mklink /J must succeed");
+            };
+            mk_junction(&junc_outside, &outside_dir);
+            mk_junction(&junc_inside, &nested_dir);
+            mk_junction(&junc_parent, dir.path());
+
+            // Junction itself
+            assert_eq!(
+                validate_reveal_path_in_scope(&junc_outside, &allowed_roots, &denied_subtrees)
+                    .unwrap_err()
+                    .code,
+                ErrorCode::PathNotAllowed
+            );
+            // File traversed via junction pointing outside
+            assert_eq!(
+                validate_reveal_path_in_scope(
+                    &junc_outside.join("secret.txt"),
+                    &allowed_roots,
+                    &denied_subtrees
+                )
+                .unwrap_err()
+                .code,
+                ErrorCode::PathNotAllowed
+            );
+            // File traversed via intra-root junction pointing back inside allowed root
+            assert_eq!(
+                validate_reveal_path_in_scope(
+                    &junc_inside.join("large.iso"),
+                    &allowed_roots,
+                    &denied_subtrees
+                )
+                .unwrap_err()
+                .code,
+                ErrorCode::PathNotAllowed
+            );
+            // Equal-root bounce-back via junction pointing to parent dir
+            assert_eq!(
+                validate_reveal_path_in_scope(
+                    &junc_parent.join("allowed"),
+                    &allowed_roots,
+                    &denied_subtrees
+                )
+                .unwrap_err()
+                .code,
+                ErrorCode::PathNotAllowed
+            );
+
+            let _ = fs::remove_dir(&junc_parent);
+            let _ = fs::remove_dir(&junc_inside);
+            let _ = fs::remove_dir(&junc_outside);
         }
     }
 

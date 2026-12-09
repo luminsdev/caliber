@@ -1,0 +1,1108 @@
+//! Manifest-verified project build & dependency artifact discovery and clean validation.
+//!
+//! Supports all 7 safe-to-rebuild project artifact kinds (`node_modules`, `target`,
+//! `.venv`/`venv`, `.next`, `.nuxt`, `bin`/`obj`, and project-local `.pnpm-store`) with
+//! strict regular-file sibling manifest verification and global pnpm store exclusion.
+
+use std::collections::HashSet;
+use std::fs;
+use std::num::NonZeroUsize;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime};
+
+use crate::core::error::{AppError, ErrorCode};
+use crate::core::platform::strip_verbatim_prefix;
+use crate::modules::hygiene::path_guard::{
+    is_drive_relative, is_unc_path, metadata_is_cloud_or_reparse, normalize_comparable,
+    path_is_same_or_under_comparable, validate_allowlisted_root,
+    validate_candidate_under_canonical_root,
+};
+use crate::modules::hygiene::types::{ProjectArtifactKind, ProjectArtifactSummary};
+
+const MAX_PROJECT_SCAN_DEPTH: usize = 6;
+const MAX_ARTIFACT_MEASURE_DEPTH: usize = 32;
+
+/// VCS and generic non-manifest output directories skipped during project traversal.
+/// Note: `.venv` and `.next` MUST NOT appear here because they are handled directly as
+/// recognized manifest-verified artifact directories.
+const SKIP_PROJECT_SUBDIRS: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    "dist",
+    "build",
+    "vendor",
+    "__pycache__",
+    ".gradle",
+    ".vs",
+];
+
+const PROJECT_ACTIVITY_MARKERS: &[&str] = &[
+    "package.json",
+    "Cargo.toml",
+    "pyproject.toml",
+    "requirements.txt",
+    "Pipfile",
+    "pnpm-lock.yaml",
+    "package-lock.json",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "Cargo.lock",
+    "uv.lock",
+    "poetry.lock",
+    "src",
+];
+
+/// Returns `true` if `dir_name_lower` matches one of the recognized project artifact directory
+/// names (case-insensitively).
+pub fn is_recognized_artifact_dirname(dir_name_lower: &str) -> bool {
+    [
+        "node_modules",
+        "target",
+        ".venv",
+        "venv",
+        ".next",
+        ".nuxt",
+        "bin",
+        "obj",
+        ".pnpm-store",
+    ]
+    .iter()
+    .any(|candidate| dir_name_lower.eq_ignore_ascii_case(candidate))
+}
+
+fn has_regular_manifest_file(parent_dir: &Path, filename: &str) -> bool {
+    let candidate = parent_dir.join(filename);
+    fs::symlink_metadata(&candidate)
+        .is_ok_and(|meta| !metadata_is_cloud_or_reparse(&meta) && meta.is_file())
+}
+
+fn is_dotnet_project_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            ext.eq_ignore_ascii_case("csproj")
+                || ext.eq_ignore_ascii_case("fsproj")
+                || ext.eq_ignore_ascii_case("vbproj")
+        })
+}
+
+fn has_dotnet_project_manifest(parent_dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(parent_dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !is_dotnet_project_extension(&path) {
+            continue;
+        }
+        if fs::symlink_metadata(&path)
+            .is_ok_and(|meta| !metadata_is_cloud_or_reparse(&meta) && meta.is_file())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Verifies whether `dir_name_lower` inside `parent_dir` corresponds to a manifest-verified
+/// project artifact kind. Every manifest check requires a regular non-reparse, non-cloud file.
+pub fn match_project_artifact_kind(
+    dir_name_lower: &str,
+    parent_dir: &Path,
+) -> Option<ProjectArtifactKind> {
+    let lower = dir_name_lower.to_ascii_lowercase();
+    match lower.as_str() {
+        "node_modules" if has_regular_manifest_file(parent_dir, "package.json") => {
+            Some(ProjectArtifactKind::NodeModules)
+        }
+        "target" if has_regular_manifest_file(parent_dir, "Cargo.toml") => {
+            Some(ProjectArtifactKind::CargoTarget)
+        }
+        ".venv" | "venv"
+            if has_regular_manifest_file(parent_dir, "pyproject.toml")
+                || has_regular_manifest_file(parent_dir, "requirements.txt")
+                || has_regular_manifest_file(parent_dir, "Pipfile") =>
+        {
+            Some(ProjectArtifactKind::PythonVenv)
+        }
+        ".next" if has_regular_manifest_file(parent_dir, "package.json") => {
+            Some(ProjectArtifactKind::NextBuild)
+        }
+        ".nuxt" if has_regular_manifest_file(parent_dir, "package.json") => {
+            Some(ProjectArtifactKind::NuxtBuild)
+        }
+        "bin" | "obj" if has_dotnet_project_manifest(parent_dir) => {
+            Some(ProjectArtifactKind::DotnetBuild)
+        }
+        ".pnpm-store" if has_regular_manifest_file(parent_dir, "package.json") => {
+            Some(ProjectArtifactKind::LocalPnpmStore)
+        }
+        _ => None,
+    }
+}
+
+fn expand_global_pnpm_stores(stores: &[PathBuf]) -> Vec<PathBuf> {
+    let mut expanded = Vec::with_capacity(stores.len() * 2);
+    for store in stores {
+        if store.as_os_str().is_empty() {
+            continue;
+        }
+        expanded.push(store.clone());
+        if let Ok(canon) = fs::canonicalize(store) {
+            expanded.push(canon);
+        }
+    }
+    expanded
+}
+
+fn is_excluded_pnpm_store(candidate: &Path, expanded_stores: &[PathBuf]) -> bool {
+    if expanded_stores.is_empty() {
+        return false;
+    }
+    let canon_candidate = fs::canonicalize(candidate).ok();
+    for store in expanded_stores {
+        if path_is_same_or_under_comparable(candidate, store)
+            || path_is_same_or_under_comparable(store, candidate)
+        {
+            return true;
+        }
+        if let Some(ref canon) = canon_candidate
+            && (path_is_same_or_under_comparable(canon, store)
+                || path_is_same_or_under_comparable(store, canon))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Default)]
+struct ArtifactStats {
+    file_count: u32,
+    total_bytes: u64,
+}
+
+fn measure_artifact_dir(dir: &Path, depth: usize, stats: &mut ArtifactStats) {
+    if depth > MAX_ARTIFACT_MEASURE_DEPTH {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if metadata_is_cloud_or_reparse(&meta) {
+            continue;
+        }
+        if meta.is_dir() {
+            let path = entry.path();
+            measure_artifact_dir(&path, depth + 1, stats);
+        } else if meta.is_file() {
+            stats.file_count = stats.file_count.saturating_add(1);
+            stats.total_bytes = stats.total_bytes.saturating_add(meta.len());
+        }
+    }
+}
+
+fn days_since_modified_meta(meta: &fs::Metadata, now: SystemTime) -> u32 {
+    let modified = meta.modified().unwrap_or(now);
+    let elapsed = now.duration_since(modified).unwrap_or(Duration::ZERO);
+    u32::try_from(elapsed.as_secs() / 86_400).unwrap_or(u32::MAX)
+}
+
+fn days_since_modified(path: &Path, now: SystemTime) -> u32 {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if !metadata_is_cloud_or_reparse(&meta) => days_since_modified_meta(&meta, now),
+        _ => 0,
+    }
+}
+
+fn project_activity_days(parent_dir: &Path, artifact_dir: &Path, now: SystemTime) -> u32 {
+    let mut freshest = days_since_modified(artifact_dir, now);
+
+    for marker in PROJECT_ACTIVITY_MARKERS {
+        let candidate = parent_dir.join(marker);
+        if let Ok(meta) = fs::symlink_metadata(&candidate)
+            && !metadata_is_cloud_or_reparse(&meta)
+        {
+            freshest = freshest.min(days_since_modified_meta(&meta, now));
+        }
+    }
+
+    if let Ok(entries) = fs::read_dir(parent_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if is_dotnet_project_extension(&path)
+                && let Ok(meta) = fs::symlink_metadata(&path)
+                && !metadata_is_cloud_or_reparse(&meta)
+                && meta.is_file()
+            {
+                freshest = freshest.min(days_since_modified_meta(&meta, now));
+            }
+        }
+    }
+
+    freshest
+}
+
+struct DiscoveredArtifact {
+    comparable_key: String,
+    summary: ProjectArtifactSummary,
+}
+
+fn walk_project_dir(
+    dir: &Path,
+    depth: usize,
+    stale_days: u32,
+    expanded_pnpm_stores: &[PathBuf],
+    now: SystemTime,
+    out: &mut Vec<DiscoveredArtifact>,
+) {
+    if depth > MAX_PROJECT_SCAN_DEPTH {
+        return;
+    }
+
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+
+    for entry in entries.flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if metadata_is_cloud_or_reparse(&meta) || !meta.is_dir() {
+            continue;
+        }
+
+        let file_name = entry.file_name();
+        let Some(dir_name) = file_name.to_str() else {
+            continue;
+        };
+        let lower = dir_name.to_ascii_lowercase();
+
+        if is_recognized_artifact_dirname(&lower) {
+            if let Some(kind) = match_project_artifact_kind(&lower, dir) {
+                let path = entry.path();
+                let excluded = kind == ProjectArtifactKind::LocalPnpmStore
+                    && is_excluded_pnpm_store(&path, expanded_pnpm_stores);
+                if !excluded {
+                    let mut stats = ArtifactStats::default();
+                    measure_artifact_dir(&path, 0, &mut stats);
+                    if stats.total_bytes > 0 {
+                        let days_since_modified = project_activity_days(dir, &path, now);
+                        let is_stale = days_since_modified >= stale_days;
+                        let project_name = dir
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("project")
+                            .to_string();
+                        let canon_for_key =
+                            fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                        out.push(DiscoveredArtifact {
+                            comparable_key: normalize_comparable(&canon_for_key),
+                            summary: ProjectArtifactSummary {
+                                path: strip_verbatim_prefix(&canon_for_key),
+                                project_name,
+                                kind,
+                                file_count: stats.file_count,
+                                total_bytes: stats.total_bytes as f64,
+                                days_since_modified,
+                                is_stale,
+                            },
+                        });
+                    }
+                }
+            }
+            // NEVER recurse into recognized artifact directories (whether matched or unmarked).
+            continue;
+        }
+
+        if SKIP_PROJECT_SUBDIRS.contains(&lower.as_str()) {
+            continue;
+        }
+
+        let path = entry.path();
+        walk_project_dir(&path, depth + 1, stale_days, expanded_pnpm_stores, now, out);
+    }
+}
+
+fn deduplicate_nested_roots(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    roots.sort_by_key(|p| normalize_comparable(p).len());
+    let mut deduped: Vec<PathBuf> = Vec::with_capacity(roots.len());
+    for root in roots {
+        if deduped
+            .iter()
+            .any(|existing| path_is_same_or_under_comparable(&root, existing))
+        {
+            continue;
+        }
+        deduped.push(root);
+    }
+    deduped
+}
+
+fn map_bounded_parallel<T, R, F>(items: &[T], work: F) -> Vec<R>
+where
+    T: Sync,
+    R: Send,
+    F: Fn(&T) -> R + Sync,
+{
+    if items.is_empty() {
+        return Vec::new();
+    }
+    if items.len() == 1 {
+        return vec![work(&items[0])];
+    }
+
+    let worker_count = std::thread::available_parallelism()
+        .map(NonZeroUsize::get)
+        .unwrap_or(4)
+        .clamp(2, 6)
+        .min(items.len());
+    let next_index = AtomicUsize::new(0);
+
+    let mut indexed: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            handles.push(scope.spawn(|| {
+                let mut local = Vec::new();
+                loop {
+                    let idx = next_index.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(idx) else {
+                        break;
+                    };
+                    local.push((idx, work(item)));
+                }
+                local
+            }));
+        }
+
+        let mut merged = Vec::with_capacity(items.len());
+        for handle in handles {
+            if let Ok(mut local) = handle.join() {
+                merged.append(&mut local);
+            }
+        }
+        merged
+    });
+
+    indexed.sort_by_key(|(idx, _)| *idx);
+    indexed.into_iter().map(|(_, res)| res).collect()
+}
+
+/// Discovers all non-empty, manifest-verified project artifacts (both stale and active)
+/// under `scan_roots`, deduplicating overlapping roots and discovered artifacts, and
+/// excluding any `.pnpm-store` overlapping `global_pnpm_stores`.
+pub fn discover_project_artifacts(
+    scan_roots: &[String],
+    stale_days: u32,
+    global_pnpm_stores: &[PathBuf],
+    now: SystemTime,
+) -> (Vec<ProjectArtifactSummary>, Vec<String>) {
+    let mut validated_roots: Vec<PathBuf> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+
+    for raw_root in scan_roots {
+        let trimmed = raw_root.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match validate_allowlisted_root(Path::new(trimmed)) {
+            Ok(canon) => validated_roots.push(canon),
+            Err(err) => warnings.push(format!(
+                "Skipped project scan root '{raw_root}': {}",
+                err.message
+            )),
+        }
+    }
+
+    let deduped_roots = deduplicate_nested_roots(validated_roots);
+    let expanded_pnpm_stores = expand_global_pnpm_stores(global_pnpm_stores);
+
+    let per_root = map_bounded_parallel(&deduped_roots, |root| {
+        let mut found = Vec::new();
+        walk_project_dir(root, 0, stale_days, &expanded_pnpm_stores, now, &mut found);
+        found
+    });
+
+    let mut seen_keys: HashSet<String> = HashSet::new();
+    let mut artifacts: Vec<ProjectArtifactSummary> = Vec::new();
+    for found in per_root {
+        for item in found {
+            if seen_keys.insert(item.comparable_key) {
+                artifacts.push(item.summary);
+            }
+        }
+    }
+
+    artifacts.sort_by(|a, b| {
+        b.total_bytes
+            .total_cmp(&a.total_bytes)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+
+    (artifacts, warnings)
+}
+
+fn normalized_for_metadata(path: &Path) -> PathBuf {
+    if path.as_os_str().is_empty() {
+        return PathBuf::new();
+    }
+    path.components().collect()
+}
+
+/// Validates that `raw_artifact` is a cleanable, manifest-verified project artifact strictly
+/// contained inside at least one `valid_project_roots` directory and not excluded by
+/// `global_pnpm_stores`.
+pub fn validate_artifact_for_clean(
+    raw_artifact: &str,
+    valid_project_roots: &[PathBuf],
+    global_pnpm_stores: &[PathBuf],
+) -> Result<(PathBuf, PathBuf, ProjectArtifactKind), AppError> {
+    let trimmed = raw_artifact.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            "Refused artifact: path is empty.",
+        ));
+    }
+
+    let artifact = PathBuf::from(trimmed);
+    if is_unc_path(&artifact) {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': UNC and device paths are forbidden.",
+                artifact.display()
+            ),
+        ));
+    }
+    if is_drive_relative(&artifact) {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': drive-relative paths are forbidden.",
+                artifact.display()
+            ),
+        ));
+    }
+    for comp in artifact.components() {
+        if matches!(comp, Component::ParentDir) {
+            return Err(AppError::user(
+                ErrorCode::PathNotAllowed,
+                format!(
+                    "Refused artifact '{}': parent traversal ('..') is forbidden.",
+                    artifact.display()
+                ),
+            ));
+        }
+    }
+
+    let raw_dir_name_lower = artifact
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|name| is_recognized_artifact_dirname(name))
+        .ok_or_else(|| {
+            AppError::user(
+                ErrorCode::PathNotAllowed,
+                format!(
+                    "Refused artifact '{}': directory name is not a recognized project artifact.",
+                    artifact.display()
+                ),
+            )
+        })?;
+
+    let meta_target = normalized_for_metadata(&artifact);
+    let raw_meta = fs::symlink_metadata(&meta_target).map_err(|err| {
+        AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': unable to inspect filesystem metadata.",
+                artifact.display()
+            ),
+        )
+        .with_detail(err.to_string())
+    })?;
+    if metadata_is_cloud_or_reparse(&raw_meta) {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': symlinks, junctions, and cloud placeholders are not allowed.",
+                artifact.display()
+            ),
+        ));
+    }
+
+    let mut matched: Option<(PathBuf, PathBuf)> = None;
+    for root in valid_project_roots {
+        let Ok(canon_root) = validate_allowlisted_root(root) else {
+            continue;
+        };
+        if let Ok(canon_artifact) = validate_candidate_under_canonical_root(&canon_root, &artifact)
+        {
+            matched = Some((canon_root, canon_artifact));
+            break;
+        }
+    }
+
+    let (matched_root, canon_artifact) = matched.ok_or_else(|| {
+        AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': path is outside configured project scan roots or traverses a symlink/junction.",
+                artifact.display()
+            ),
+        )
+    })?;
+
+    let canon_meta = fs::symlink_metadata(&canon_artifact).map_err(|err| {
+        AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': unable to inspect canonical metadata.",
+                artifact.display()
+            ),
+        )
+        .with_detail(err.to_string())
+    })?;
+    if metadata_is_cloud_or_reparse(&canon_meta) || !canon_meta.is_dir() {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': target must be a local non-reparse directory.",
+                artifact.display()
+            ),
+        ));
+    }
+
+    let canon_dir_name_lower = canon_artifact
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|name| name == &raw_dir_name_lower)
+        .ok_or_else(|| {
+            AppError::user(
+                ErrorCode::PathNotAllowed,
+                format!(
+                    "Refused artifact '{}': canonical directory name mismatch.",
+                    artifact.display()
+                ),
+            )
+        })?;
+
+    let parent_dir = canon_artifact.parent().ok_or_else(|| {
+        AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': parent directory is missing.",
+                artifact.display()
+            ),
+        )
+    })?;
+
+    let kind = match_project_artifact_kind(&canon_dir_name_lower, parent_dir).ok_or_else(|| {
+        AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': parent directory is missing a regular sibling project manifest.",
+                artifact.display()
+            ),
+        )
+    })?;
+
+    if kind == ProjectArtifactKind::LocalPnpmStore {
+        let expanded_stores = expand_global_pnpm_stores(global_pnpm_stores);
+        if is_excluded_pnpm_store(&canon_artifact, &expanded_stores)
+            || is_excluded_pnpm_store(&artifact, &expanded_stores)
+        {
+            return Err(AppError::user(
+                ErrorCode::PathNotAllowed,
+                format!(
+                    "Refused artifact '{}': global pnpm store paths cannot be cleaned as project artifacts.",
+                    artifact.display()
+                ),
+            ));
+        }
+    }
+
+    Ok((matched_root, canon_artifact, kind))
+}
+
+/// Re-validates a previously validated project artifact immediately before deletion to defend
+/// against TOCTOU swaps, manifest removal, or global pnpm store overlap.
+pub fn revalidate_artifact_for_clean(
+    matched_root: &Path,
+    artifact: &Path,
+    kind: ProjectArtifactKind,
+    global_pnpm_stores: &[PathBuf],
+) -> Result<PathBuf, AppError> {
+    if is_unc_path(artifact) || is_drive_relative(artifact) {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': UNC or drive-relative paths are forbidden.",
+                artifact.display()
+            ),
+        ));
+    }
+
+    let canon_root = validate_allowlisted_root(matched_root)?;
+
+    let meta_target = normalized_for_metadata(artifact);
+    let raw_meta = fs::symlink_metadata(&meta_target).map_err(|err| {
+        AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': unable to re-inspect metadata before deletion.",
+                artifact.display()
+            ),
+        )
+        .with_detail(err.to_string())
+    })?;
+    if metadata_is_cloud_or_reparse(&raw_meta) {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': symlinks, junctions, and cloud placeholders are not allowed.",
+                artifact.display()
+            ),
+        ));
+    }
+
+    let canon_artifact = validate_candidate_under_canonical_root(&canon_root, artifact)?;
+    let canon_meta = fs::symlink_metadata(&canon_artifact).map_err(|err| {
+        AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': unable to inspect canonical metadata before deletion.",
+                artifact.display()
+            ),
+        )
+        .with_detail(err.to_string())
+    })?;
+    if metadata_is_cloud_or_reparse(&canon_meta) || !canon_meta.is_dir() {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': target is no longer a local non-reparse directory.",
+                artifact.display()
+            ),
+        ));
+    }
+
+    let dir_name_lower = canon_artifact
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| {
+            AppError::user(
+                ErrorCode::PathNotAllowed,
+                format!(
+                    "Refused artifact '{}': invalid directory name.",
+                    artifact.display()
+                ),
+            )
+        })?;
+
+    let parent_dir = canon_artifact.parent().ok_or_else(|| {
+        AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': parent directory is missing.",
+                artifact.display()
+            ),
+        )
+    })?;
+
+    let rechecked_kind = match_project_artifact_kind(&dir_name_lower, parent_dir);
+    if rechecked_kind != Some(kind) {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused artifact '{}': sibling project manifest is missing or changed before deletion.",
+                artifact.display()
+            ),
+        ));
+    }
+
+    if kind == ProjectArtifactKind::LocalPnpmStore {
+        let expanded_stores = expand_global_pnpm_stores(global_pnpm_stores);
+        if is_excluded_pnpm_store(&canon_artifact, &expanded_stores)
+            || is_excluded_pnpm_store(artifact, &expanded_stores)
+        {
+            return Err(AppError::user(
+                ErrorCode::PathNotAllowed,
+                format!(
+                    "Refused artifact '{}': global pnpm store paths cannot be cleaned as project artifacts.",
+                    artifact.display()
+                ),
+            ));
+        }
+    }
+
+    Ok(canon_artifact)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::Duration;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn set_file_mtime(path: &Path, mtime: SystemTime) {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    }
+
+    #[test]
+    fn discovers_all_seven_manifest_verified_kinds_with_stale_and_active_flags_and_deduplicates_nested_roots()
+     {
+        let dir = TempDir::new().unwrap();
+        let workspace = dir.path().join("workspace");
+        let base_now = SystemTime::now();
+        let future_now = base_now + Duration::from_secs(45 * 86_400);
+        let recent_mtime = future_now - Duration::from_secs(2 * 86_400);
+
+        // 1. NodeModules (stale: untouched since base_now => ~45 days old >= 14)
+        let web_dir = workspace.join("web");
+        let nm_dir = web_dir.join("node_modules");
+        fs::create_dir_all(&nm_dir).unwrap();
+        fs::write(web_dir.join("package.json"), b"{}").unwrap();
+        fs::write(nm_dir.join("pkg.js"), vec![1_u8; 700]).unwrap();
+
+        // 2. CargoTarget (active: Cargo.lock modified 2 days before future_now)
+        let rust_dir = workspace.join("crate-app");
+        let target_dir = rust_dir.join("target");
+        fs::create_dir_all(&target_dir).unwrap();
+        fs::write(
+            rust_dir.join("Cargo.toml"),
+            b"[package]\nname = \"crate-app\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let cargo_lock = rust_dir.join("Cargo.lock");
+        fs::write(&cargo_lock, b"# lock").unwrap();
+        set_file_mtime(&cargo_lock, recent_mtime);
+        fs::write(target_dir.join("app.rlib"), vec![2_u8; 600]).unwrap();
+
+        // 3. PythonVenv (stale, verified via pyproject.toml)
+        let py_dir = workspace.join("py-service");
+        let venv_dir = py_dir.join(".venv");
+        fs::create_dir_all(&venv_dir).unwrap();
+        fs::write(py_dir.join("pyproject.toml"), b"[project]\nname = \"py\"\n").unwrap();
+        fs::write(venv_dir.join("site.py"), vec![3_u8; 500]).unwrap();
+
+        // 4. NextBuild (active: pnpm-lock.yaml modified recently)
+        let next_dir = workspace.join("next-site");
+        let next_build = next_dir.join(".next");
+        fs::create_dir_all(&next_build).unwrap();
+        fs::write(next_dir.join("package.json"), b"{}").unwrap();
+        let pnpm_lock = next_dir.join("pnpm-lock.yaml");
+        fs::write(&pnpm_lock, b"lockfileVersion: '9.0'").unwrap();
+        set_file_mtime(&pnpm_lock, recent_mtime);
+        fs::write(next_build.join("chunk.js"), vec![4_u8; 400]).unwrap();
+
+        // 5. NuxtBuild (stale)
+        let nuxt_dir = workspace.join("nuxt-site");
+        let nuxt_build = nuxt_dir.join(".nuxt");
+        fs::create_dir_all(&nuxt_build).unwrap();
+        fs::write(nuxt_dir.join("package.json"), b"{}").unwrap();
+        fs::write(nuxt_build.join("nitro.mjs"), vec![5_u8; 300]).unwrap();
+
+        // 6. DotnetBuild (stale, verified via *.csproj)
+        let dotnet_dir = workspace.join("dotnet-svc");
+        let dotnet_obj = dotnet_dir.join("obj");
+        fs::create_dir_all(&dotnet_obj).unwrap();
+        fs::write(dotnet_dir.join("Service.csproj"), b"<Project />").unwrap();
+        fs::write(dotnet_obj.join("Service.dll"), vec![6_u8; 200]).unwrap();
+
+        // 7. LocalPnpmStore (stale, verified via sibling package.json)
+        let pnpm_local_dir = workspace.join("worktree-app");
+        let local_store = pnpm_local_dir.join(".pnpm-store");
+        fs::create_dir_all(&local_store).unwrap();
+        fs::write(pnpm_local_dir.join("package.json"), b"{}").unwrap();
+        fs::write(local_store.join("v3.tar"), vec![7_u8; 100]).unwrap();
+
+        // 8. Empty artifact dir (valid manifest, 0 bytes) MUST be omitted
+        let empty_dir = workspace.join("empty-app");
+        let empty_nm = empty_dir.join("node_modules");
+        fs::create_dir_all(&empty_nm).unwrap();
+        fs::write(empty_dir.join("package.json"), b"{}").unwrap();
+
+        // Pass overlapping roots: [workspace/web, workspace] (child before parent AND parent)
+        let scan_roots = vec![
+            web_dir.to_string_lossy().into_owned(),
+            workspace.to_string_lossy().into_owned(),
+        ];
+
+        let (artifacts, warnings) = discover_project_artifacts(&scan_roots, 14, &[], future_now);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert_eq!(
+            artifacts.len(),
+            7,
+            "expected all 7 kinds exactly once (empty omitted, nested root deduped), got: {artifacts:?}"
+        );
+
+        // Verify descending byte order
+        let expected_kinds = [
+            ProjectArtifactKind::NodeModules,
+            ProjectArtifactKind::CargoTarget,
+            ProjectArtifactKind::PythonVenv,
+            ProjectArtifactKind::NextBuild,
+            ProjectArtifactKind::NuxtBuild,
+            ProjectArtifactKind::DotnetBuild,
+            ProjectArtifactKind::LocalPnpmStore,
+        ];
+        let actual_kinds: Vec<ProjectArtifactKind> = artifacts.iter().map(|a| a.kind).collect();
+        assert_eq!(actual_kinds, expected_kinds);
+
+        // Verify stale vs active flags
+        assert!(artifacts[0].is_stale, "NodeModules should be stale");
+        assert!(!artifacts[1].is_stale, "CargoTarget should be active");
+        assert_eq!(artifacts[1].days_since_modified, 2);
+        assert!(artifacts[2].is_stale, "PythonVenv should be stale");
+        assert!(!artifacts[3].is_stale, "NextBuild should be active");
+        assert_eq!(artifacts[3].days_since_modified, 2);
+        assert!(artifacts[4].is_stale, "NuxtBuild should be stale");
+        assert!(artifacts[5].is_stale, "DotnetBuild should be stale");
+        assert!(artifacts[6].is_stale, "LocalPnpmStore should be stale");
+
+        // Verify validate_artifact_for_clean + revalidate_artifact_for_clean succeed for all 7
+        let valid_roots = vec![fs::canonicalize(&workspace).unwrap()];
+        for artifact in &artifacts {
+            let (matched_root, canon, kind) =
+                validate_artifact_for_clean(&artifact.path, &valid_roots, &[]).unwrap();
+            assert_eq!(kind, artifact.kind);
+            let revalidated =
+                revalidate_artifact_for_clean(&matched_root, &canon, kind, &[]).unwrap();
+            assert_eq!(revalidated, canon);
+        }
+    }
+
+    #[test]
+    fn ignores_and_refuses_unmarked_artifacts_shared_pnpm_store_and_global_pnpm_store() {
+        let dir = TempDir::new().unwrap();
+        let workspace = dir.path().join("workspace");
+
+        // Unmarked artifact dirs — each also contains a nested marked project inside it
+        // to prove we NEVER recurse into unmarked recognized artifact dirs!
+        let unmarked_names = [
+            "bin",
+            "obj",
+            ".venv",
+            "venv",
+            "node_modules",
+            "target",
+            ".next",
+            ".nuxt",
+        ];
+        let mut unmarked_paths = Vec::new();
+        for name in unmarked_names {
+            let unmarked = workspace.join(format!("plain-{name}")).join(name);
+            let nested_inner = unmarked.join("nested-app").join("node_modules");
+            fs::create_dir_all(&nested_inner).unwrap();
+            fs::write(unmarked.join("data.bin"), vec![9_u8; 256]).unwrap();
+            fs::write(unmarked.join("nested-app").join("package.json"), b"{}").unwrap();
+            fs::write(nested_inner.join("inner.js"), vec![9_u8; 256]).unwrap();
+            unmarked_paths.push(unmarked);
+        }
+
+        // Manifest-less shared workspace .pnpm-store (no sibling package.json), with nested app inside
+        let shared_pnpm_store = workspace.join(".pnpm-store");
+        let nested_in_pnpm = shared_pnpm_store.join("nested-pkg").join("node_modules");
+        fs::create_dir_all(&nested_in_pnpm).unwrap();
+        fs::write(shared_pnpm_store.join("index.json"), vec![1_u8; 512]).unwrap();
+        fs::write(
+            shared_pnpm_store.join("nested-pkg").join("package.json"),
+            b"{}",
+        )
+        .unwrap();
+        fs::write(nested_in_pnpm.join("dep.js"), vec![1_u8; 512]).unwrap();
+
+        // Fake global pnpm store that ALSO happens to have a sibling package.json — MUST still be excluded!
+        let global_pnpm_parent = workspace.join("global-pnpm-home");
+        let fake_global_pnpm_store = global_pnpm_parent.join(".pnpm-store");
+        fs::create_dir_all(&fake_global_pnpm_store).unwrap();
+        fs::write(global_pnpm_parent.join("package.json"), b"{}").unwrap();
+        fs::write(fake_global_pnpm_store.join("store.bin"), vec![2_u8; 512]).unwrap();
+
+        // Fake directory named `package.json` (not a regular file!) must NOT satisfy manifest check
+        let dir_manifest_app = workspace.join("dir-manifest-app");
+        let dir_manifest_nm = dir_manifest_app.join("node_modules");
+        fs::create_dir_all(&dir_manifest_nm).unwrap();
+        fs::create_dir_all(dir_manifest_app.join("package.json")).unwrap();
+        fs::write(dir_manifest_nm.join("x.js"), vec![3_u8; 256]).unwrap();
+
+        let global_stores = vec![fake_global_pnpm_store.clone()];
+        let scan_roots = vec![workspace.to_string_lossy().into_owned()];
+
+        let (artifacts, warnings) =
+            discover_project_artifacts(&scan_roots, 0, &global_stores, SystemTime::now());
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert!(
+            artifacts.is_empty(),
+            "expected 0 discovered artifacts for unmarked/shared/global stores, found: {artifacts:?}"
+        );
+
+        let valid_roots = vec![fs::canonicalize(&workspace).unwrap()];
+
+        // Every unmarked path must be rejected with ErrorCode::PathNotAllowed
+        for unmarked in &unmarked_paths {
+            let err = validate_artifact_for_clean(
+                &unmarked.to_string_lossy(),
+                &valid_roots,
+                &global_stores,
+            )
+            .unwrap_err();
+            assert_eq!(
+                err.code,
+                ErrorCode::PathNotAllowed,
+                "expected PathNotAllowed for unmarked '{}'",
+                unmarked.display()
+            );
+        }
+
+        // Directory masquerading as package.json must be rejected
+        assert_eq!(
+            validate_artifact_for_clean(
+                &dir_manifest_nm.to_string_lossy(),
+                &valid_roots,
+                &global_stores
+            )
+            .unwrap_err()
+            .code,
+            ErrorCode::PathNotAllowed
+        );
+
+        // Manifest-less shared .pnpm-store must be rejected
+        let shared_err = validate_artifact_for_clean(
+            &shared_pnpm_store.to_string_lossy(),
+            &valid_roots,
+            &global_stores,
+        )
+        .unwrap_err();
+        assert_eq!(shared_err.code, ErrorCode::PathNotAllowed);
+
+        // Global pnpm store must be rejected even with sibling package.json
+        let global_err = validate_artifact_for_clean(
+            &fake_global_pnpm_store.to_string_lossy(),
+            &valid_roots,
+            &global_stores,
+        )
+        .unwrap_err();
+        assert_eq!(global_err.code, ErrorCode::PathNotAllowed);
+
+        // NTFS junction masquerading as `node_modules` next to real `package.json` must be ignored & refused
+        #[cfg(windows)]
+        {
+            let outside_target = dir.path().join("outside-keep");
+            fs::create_dir_all(&outside_target).unwrap();
+            fs::write(outside_target.join("keep.txt"), vec![7_u8; 256]).unwrap();
+
+            let junc_app = workspace.join("junction-app");
+            fs::create_dir_all(&junc_app).unwrap();
+            fs::write(junc_app.join("package.json"), b"{}").unwrap();
+            let junc_nm = junc_app.join("node_modules");
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &junc_nm.to_string_lossy(),
+                    &outside_target.to_string_lossy(),
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J must succeed");
+
+            let (junc_artifacts, _) =
+                discover_project_artifacts(&scan_roots, 0, &global_stores, SystemTime::now());
+            assert!(
+                junc_artifacts.is_empty(),
+                "junction node_modules must never be discovered: {junc_artifacts:?}"
+            );
+            let junc_err =
+                validate_artifact_for_clean(&junc_nm.to_string_lossy(), &valid_roots, &[])
+                    .unwrap_err();
+            assert_eq!(junc_err.code, ErrorCode::PathNotAllowed);
+
+            let _ = fs::remove_dir(&junc_nm);
+        }
+    }
+
+    #[test]
+    fn supports_alternate_manifests_future_timestamps_and_revalidation_manifest_removal() {
+        let dir = TempDir::new().unwrap();
+        let workspace = dir.path().join("workspace");
+
+        // venv + requirements.txt
+        let py_req = workspace.join("py-req");
+        let venv = py_req.join("venv");
+        fs::create_dir_all(&venv).unwrap();
+        fs::write(py_req.join("requirements.txt"), b"flask==3.0\n").unwrap();
+        fs::write(venv.join("pyvenv.cfg"), vec![1_u8; 64]).unwrap();
+
+        // bin + *.fsproj
+        let fsharp = workspace.join("fsharp-app");
+        let bin = fsharp.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let fsproj = fsharp.join("App.fsproj");
+        fs::write(&fsproj, b"<Project />").unwrap();
+        fs::write(bin.join("App.dll"), vec![2_u8; 128]).unwrap();
+
+        // Set mtime in the future relative to `now` -> days_since_modified clamps to 0
+        let now = SystemTime::now();
+        set_file_mtime(&fsproj, now + Duration::from_secs(7 * 86_400));
+
+        // Missing scan root produces a calm warning without failing valid root
+        let missing = dir.path().join("does-not-exist");
+        let (artifacts, warnings) = discover_project_artifacts(
+            &[
+                workspace.to_string_lossy().into_owned(),
+                missing.to_string_lossy().into_owned(),
+            ],
+            14,
+            &[],
+            now,
+        );
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("does-not-exist"));
+        assert_eq!(artifacts.len(), 2);
+
+        let fsharp_art = artifacts
+            .iter()
+            .find(|a| a.kind == ProjectArtifactKind::DotnetBuild)
+            .unwrap();
+        assert_eq!(fsharp_art.days_since_modified, 0);
+        assert!(!fsharp_art.is_stale);
+
+        let py_art = artifacts
+            .iter()
+            .find(|a| a.kind == ProjectArtifactKind::PythonVenv)
+            .unwrap();
+        assert_eq!(py_art.project_name, "py-req");
+
+        // Validate, then delete manifest -> revalidate_artifact_for_clean MUST reject!
+        let valid_roots = vec![workspace.clone()];
+        let (matched_root, canon_bin, kind) =
+            validate_artifact_for_clean(&fsharp_art.path, &valid_roots, &[]).unwrap();
+        assert_eq!(kind, ProjectArtifactKind::DotnetBuild);
+
+        fs::remove_file(&fsproj).unwrap();
+        let reval_err =
+            revalidate_artifact_for_clean(&matched_root, &canon_bin, kind, &[]).unwrap_err();
+        assert_eq!(reval_err.code, ErrorCode::PathNotAllowed);
+    }
+}
