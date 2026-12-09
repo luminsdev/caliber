@@ -900,4 +900,65 @@ describe("useHygieneState v2", () => {
     });
     expect(result.current.actionError?.code).toBe("unavailable");
   });
+
+  it("clears loadingOverview when runDryRunScan supersedes an in-flight refreshStorageOverview", async () => {
+    type OverviewResult = { status: "ok"; data: DriveStorageOverview };
+    let resolveManualRefresh!: (value: OverviewResult) => void;
+
+    const scanOverview: DriveStorageOverview = {
+      ...sampleOverview,
+      freeBytes: 130_000_000_000,
+    };
+    const staleManualOverview: DriveStorageOverview = {
+      ...sampleOverview,
+      freeBytes: 99_000_000_000,
+    };
+
+    mockCommands.getHygieneStorageOverview
+      .mockResolvedValueOnce({ status: "ok", data: sampleOverview })
+      .mockImplementationOnce(
+        () =>
+          new Promise<OverviewResult>((resolve) => {
+            resolveManualRefresh = resolve;
+          }),
+      );
+    mockCommands.scanHygieneCaches.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...sampleScan,
+        storageOverview: scanOverview,
+      },
+    });
+
+    const { result } = renderHook(() => useHygieneState(true, false));
+    await waitFor(() => {
+      expect(result.current.storageOverview).toEqual(sampleOverview);
+      expect(result.current.loadingOverview).toBe(false);
+    });
+
+    let manualRefreshPromise!: Promise<void>;
+    act(() => {
+      manualRefreshPromise = result.current.refreshStorageOverview();
+    });
+    expect(result.current.loadingOverview).toBe(true);
+
+    await act(async () => {
+      await result.current.runDryRunScan({
+        targetIds: null,
+        includeProjectArtifacts: false,
+        includeSpaceRadar: false,
+      });
+    });
+
+    expect(result.current.loadingOverview).toBe(false);
+    expect(result.current.storageOverview).toEqual(scanOverview);
+
+    await act(async () => {
+      resolveManualRefresh({ status: "ok", data: staleManualOverview });
+      await manualRefreshPromise;
+    });
+
+    expect(result.current.loadingOverview).toBe(false);
+    expect(result.current.storageOverview).toEqual(scanOverview);
+  });
 });

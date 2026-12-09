@@ -357,6 +357,7 @@ export function useHygieneState(
             overviewSeqRef.current += 1;
             overviewSettledRef.current = true;
             setOverviewSettled(true);
+            setLoadingOverviewManual(false);
             setRawOverviewError(null);
             patch.storageOverview = res.data.storageOverview;
           }
@@ -449,6 +450,7 @@ export function useHygieneState(
               overviewSeqRef.current += 1;
               overviewSettledRef.current = true;
               setOverviewSettled(true);
+              setLoadingOverviewManual(false);
               setRawOverviewError(null);
               patch.storageOverview = refreshed.data.storageOverview;
             }
