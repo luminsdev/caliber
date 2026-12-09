@@ -1,4 +1,5 @@
 pub mod collector;
+pub mod fps;
 pub mod sensors;
 pub mod types;
 

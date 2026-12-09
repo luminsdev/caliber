@@ -1,0 +1,1134 @@
+//! Native Rust FPS telemetry engine coordinating RTSS shared memory (primary)
+//! and Intel PresentMon CSV pipe with Win32 Job Object containment (fallback).
+
+pub mod presentmon;
+pub mod rtss;
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::core::error::AppError;
+use crate::core::platform::monitor::{
+    EtwSessionController, SharedMemoryReader, Win32EtwSessionController, Win32SharedMemoryReader,
+    monotonic_tick_count_ms,
+};
+use crate::core::stoppable_thread::{StopSignal, StoppableThread};
+use crate::modules::monitor::types::{FpsProviderKind, FpsSnapshot, FpsState};
+
+use self::presentmon::{
+    NO_GAME_IDLE_TIMEOUT, NO_GAME_REVERT_TIMEOUT, PIPE_POLL_INTERVAL, PresentMonLauncher,
+    PresentMonSessionOutcome, Win32PresentMonLauncher, run_presentmon_session,
+};
+use self::rtss::{RtssReadResult, read_rtss};
+
+const FPS_WORKER_THREAD_NAME: &str = "caliber-monitor-fps";
+
+const EXCLUDED_PROCESSES: &[&str] = &[
+    "caliber.exe",
+    "msedgewebview2.exe",
+    "dwm.exe",
+    "csrss.exe",
+    "explorer.exe",
+    "chrome.exe",
+    "msedge.exe",
+    "firefox.exe",
+    "brave.exe",
+    "opera.exe",
+    "searchhost.exe",
+    "shellexperiencehost.exe",
+    "startmenuexperiencehost.exe",
+    "textinputhost.exe",
+    "systemsettings.exe",
+    "windowsterminal.exe",
+    "wt.exe",
+];
+
+pub(super) fn normalize_process_name(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    match trimmed.rfind(['\\', '/']) {
+        Some(idx) => trimmed.get(idx + 1..).unwrap_or("").trim().to_string(),
+        None => trimmed.to_string(),
+    }
+}
+
+pub(super) fn is_excluded_process(name: &str) -> bool {
+    let normalized = normalize_process_name(name);
+    EXCLUDED_PROCESSES
+        .iter()
+        .any(|excluded| normalized.eq_ignore_ascii_case(excluded))
+}
+
+pub(super) fn now_unix_ms() -> f64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs_f64() * 1000.0)
+        .unwrap_or(0.0)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct FpsTimingConfig {
+    pub rtss_poll_interval: Duration,
+    pub presentmon_flush_interval: Duration,
+    pub no_game_revert_timeout: Duration,
+    pub no_game_idle_timeout: Duration,
+    pub reported_idle_seconds: u32,
+    pub pipe_poll_interval: Duration,
+    pub backoff_delays: [Duration; 4],
+}
+
+impl Default for FpsTimingConfig {
+    fn default() -> Self {
+        Self {
+            rtss_poll_interval: Duration::from_secs(1),
+            presentmon_flush_interval: Duration::from_secs(1),
+            no_game_revert_timeout: NO_GAME_REVERT_TIMEOUT,
+            no_game_idle_timeout: NO_GAME_IDLE_TIMEOUT,
+            reported_idle_seconds: NO_GAME_IDLE_TIMEOUT.as_secs() as u32,
+            pipe_poll_interval: PIPE_POLL_INTERVAL,
+            backoff_delays: [
+                Duration::from_secs(2),
+                Duration::from_secs(4),
+                Duration::from_secs(8),
+                Duration::from_secs(15),
+            ],
+        }
+    }
+}
+
+type UpdateCallback = Arc<dyn Fn(FpsSnapshot) + Send + Sync>;
+
+struct FpsEngineState {
+    snapshot: FpsSnapshot,
+    resource_dir: Option<PathBuf>,
+    on_update: Option<UpdateCallback>,
+}
+
+struct WorkerActiveGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for WorkerActiveGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Native Rust FPS engine managing RTSS shared-memory polling and PresentMon fallback.
+///
+/// Lock hierarchy (strict DAG — callbacks are NEVER invoked while holding any lock):
+/// `lifecycle` -> `worker` -> `state` (leaf lock).
+pub struct FpsEngine {
+    shm_reader: Arc<dyn SharedMemoryReader>,
+    etw_controller: Arc<dyn EtwSessionController>,
+    launcher: Arc<dyn PresentMonLauncher>,
+    tick_provider: Arc<dyn Fn() -> u32 + Send + Sync>,
+    timing: FpsTimingConfig,
+    lifecycle: Mutex<()>,
+    worker: StoppableThread,
+    worker_active: Arc<AtomicBool>,
+    state: Arc<Mutex<FpsEngineState>>,
+}
+
+impl FpsEngine {
+    pub fn new() -> Self {
+        Self::with_dependencies(
+            Arc::new(Win32SharedMemoryReader),
+            Arc::new(Win32EtwSessionController),
+            Arc::new(Win32PresentMonLauncher),
+            Arc::new(monotonic_tick_count_ms),
+            FpsTimingConfig::default(),
+        )
+    }
+
+    pub fn with_dependencies(
+        shm_reader: Arc<dyn SharedMemoryReader>,
+        etw_controller: Arc<dyn EtwSessionController>,
+        launcher: Arc<dyn PresentMonLauncher>,
+        tick_provider: Arc<dyn Fn() -> u32 + Send + Sync>,
+        timing: FpsTimingConfig,
+    ) -> Self {
+        let presentmon_available = launcher.find_executable(None).is_some();
+        Self {
+            shm_reader,
+            etw_controller,
+            launcher,
+            tick_provider,
+            timing,
+            lifecycle: Mutex::new(()),
+            worker: StoppableThread::new(),
+            worker_active: Arc::new(AtomicBool::new(false)),
+            state: Arc::new(Mutex::new(FpsEngineState {
+                snapshot: FpsSnapshot {
+                    enabled: false,
+                    status: FpsState::Disabled,
+                    provider: FpsProviderKind::None,
+                    presentmon_available,
+                    sample: None,
+                },
+                resource_dir: None,
+                on_update: None,
+            })),
+        }
+    }
+
+    pub fn set_resource_dir(&self, dir: Option<PathBuf>) {
+        let available = self.launcher.find_executable(dir.as_deref()).is_some();
+        let mut guard = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.resource_dir = dir;
+        guard.snapshot.presentmon_available = available;
+    }
+
+    pub fn start(&self, on_update: UpdateCallback) -> Result<(), AppError> {
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        // Stop any previously active worker cleanly before replacing state.
+        self.worker.stop();
+
+        let resource_dir = {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let resource_dir = guard.resource_dir.clone();
+            let presentmon_available = self
+                .launcher
+                .find_executable(resource_dir.as_deref())
+                .is_some();
+            guard.snapshot = FpsSnapshot {
+                enabled: true,
+                status: FpsState::WaitingForGame,
+                provider: FpsProviderKind::None,
+                presentmon_available,
+                sample: None,
+            };
+            guard.on_update = Some(Arc::clone(&on_update));
+            resource_dir
+        };
+
+        if let Err(err) = self.spawn_worker(resource_dir, on_update) {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.snapshot.enabled = false;
+            guard.snapshot.status = FpsState::Disabled;
+            guard.snapshot.provider = FpsProviderKind::None;
+            guard.snapshot.sample = None;
+            guard.on_update = None;
+            return Err(err);
+        }
+
+        Ok(())
+    }
+
+    pub fn stop(&self) {
+        let emission = {
+            let _lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            self.worker.stop();
+            self.worker_active.store(false, Ordering::SeqCst);
+
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let was_enabled = guard.snapshot.enabled;
+            let presentmon_available = self
+                .launcher
+                .find_executable(guard.resource_dir.as_deref())
+                .is_some();
+            let disabled = FpsSnapshot {
+                enabled: false,
+                status: FpsState::Disabled,
+                provider: FpsProviderKind::None,
+                presentmon_available,
+                sample: None,
+            };
+            guard.snapshot = disabled.clone();
+            let callback = guard.on_update.take();
+            if was_enabled {
+                callback.map(|cb| (cb, disabled))
+            } else {
+                None
+            }
+        };
+
+        // Invoke callback strictly outside all locks.
+        if let Some((callback, disabled_snapshot)) = emission {
+            callback(disabled_snapshot);
+        }
+    }
+
+    pub fn resume(&self) -> Result<FpsSnapshot, AppError> {
+        let _lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let (enabled, resource_dir, callback, current_snapshot) = {
+            let guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (
+                guard.snapshot.enabled,
+                guard.resource_dir.clone(),
+                guard.on_update.clone(),
+                guard.snapshot.clone(),
+            )
+        };
+
+        if !enabled {
+            return Ok(current_snapshot);
+        }
+
+        let Some(on_update) = callback else {
+            return Ok(current_snapshot);
+        };
+
+        self.worker.stop();
+
+        let presentmon_available = self
+            .launcher
+            .find_executable(resource_dir.as_deref())
+            .is_some();
+        let waiting_snapshot = FpsSnapshot {
+            enabled: true,
+            status: FpsState::WaitingForGame,
+            provider: FpsProviderKind::None,
+            presentmon_available,
+            sample: None,
+        };
+        {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.snapshot = waiting_snapshot.clone();
+        }
+
+        if let Err(err) = self.spawn_worker(resource_dir, on_update) {
+            let mut guard = self
+                .state
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.snapshot = current_snapshot;
+            return Err(err);
+        }
+
+        Ok(waiting_snapshot)
+    }
+
+    pub fn snapshot(&self) -> FpsSnapshot {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .snapshot
+            .clone()
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.worker_active.load(Ordering::SeqCst)
+    }
+
+    fn spawn_worker(
+        &self,
+        resource_dir: Option<PathBuf>,
+        on_update: UpdateCallback,
+    ) -> Result<(), AppError> {
+        let shm_reader = Arc::clone(&self.shm_reader);
+        let etw_controller = Arc::clone(&self.etw_controller);
+        let launcher = Arc::clone(&self.launcher);
+        let tick_provider = Arc::clone(&self.tick_provider);
+        let state = Arc::clone(&self.state);
+        let worker_active = Arc::clone(&self.worker_active);
+        let timing = self.timing;
+
+        worker_active.store(true, Ordering::SeqCst);
+        let spawn_result = self
+            .worker
+            .replace(FPS_WORKER_THREAD_NAME, move |stop_signal| {
+                let _active_guard = WorkerActiveGuard {
+                    flag: worker_active,
+                };
+                let coordinator = CoordinatorContext {
+                    stop_signal: &stop_signal,
+                    shm_reader: &*shm_reader,
+                    etw_controller: &*etw_controller,
+                    launcher: &*launcher,
+                    tick_provider: &*tick_provider,
+                    resource_dir: resource_dir.as_deref(),
+                    timing,
+                    state: &state,
+                    on_update: &on_update,
+                };
+                coordinator.run();
+            });
+
+        if spawn_result.is_err() {
+            self.worker_active.store(false, Ordering::SeqCst);
+        }
+        spawn_result
+    }
+}
+
+impl Default for FpsEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Drop for FpsEngine {
+    fn drop(&mut self) {
+        self.worker.stop();
+        self.worker_active.store(false, Ordering::SeqCst);
+    }
+}
+
+fn publish_snapshot(
+    state: &Mutex<FpsEngineState>,
+    on_update: &UpdateCallback,
+    snapshot: FpsSnapshot,
+) {
+    let should_emit = {
+        let mut guard = state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.snapshot == snapshot {
+            false
+        } else {
+            guard.snapshot = snapshot.clone();
+            true
+        }
+    };
+    if should_emit {
+        on_update(snapshot);
+    }
+}
+
+struct CoordinatorContext<'a> {
+    stop_signal: &'a StopSignal,
+    shm_reader: &'a dyn SharedMemoryReader,
+    etw_controller: &'a dyn EtwSessionController,
+    launcher: &'a dyn PresentMonLauncher,
+    tick_provider: &'a (dyn Fn() -> u32 + Send + Sync),
+    resource_dir: Option<&'a Path>,
+    timing: FpsTimingConfig,
+    state: &'a Mutex<FpsEngineState>,
+    on_update: &'a UpdateCallback,
+}
+
+impl CoordinatorContext<'_> {
+    fn emit(&self, snapshot: FpsSnapshot) {
+        publish_snapshot(self.state, self.on_update, snapshot);
+    }
+
+    fn probe_rtss(&self) -> RtssReadResult {
+        read_rtss(self.shm_reader, now_unix_ms(), (self.tick_provider)())
+    }
+
+    fn presentmon_available(&self) -> bool {
+        self.launcher.find_executable(self.resource_dir).is_some()
+    }
+
+    fn run_rtss_while_available(&self) {
+        while !self.stop_signal.is_stopped() {
+            match self.probe_rtss() {
+                RtssReadResult::FpsData(sample) => {
+                    self.emit(FpsSnapshot {
+                        enabled: true,
+                        status: FpsState::Running,
+                        provider: FpsProviderKind::Rtss,
+                        presentmon_available: self.presentmon_available(),
+                        sample: Some(sample),
+                    });
+                }
+                RtssReadResult::NoGame => {
+                    self.emit(FpsSnapshot {
+                        enabled: true,
+                        status: FpsState::WaitingForGame,
+                        provider: FpsProviderKind::Rtss,
+                        presentmon_available: self.presentmon_available(),
+                        sample: None,
+                    });
+                }
+                RtssReadResult::Error(message) => {
+                    self.emit(FpsSnapshot {
+                        enabled: true,
+                        status: FpsState::Error { message },
+                        provider: FpsProviderKind::Rtss,
+                        presentmon_available: self.presentmon_available(),
+                        sample: None,
+                    });
+                }
+                RtssReadResult::Unavailable => {
+                    return;
+                }
+            }
+
+            if self
+                .stop_signal
+                .wait_timeout(self.timing.rtss_poll_interval)
+            {
+                return;
+            }
+        }
+    }
+
+    fn run(&self) {
+        let mut backoff_index: usize = 0;
+
+        while !self.stop_signal.is_stopped() {
+            // Always prefer RTSS shared memory whenever available (including before PresentMon respawns).
+            self.run_rtss_while_available();
+            if self.stop_signal.is_stopped() {
+                return;
+            }
+
+            let Some(exe_path) = self.launcher.find_executable(self.resource_dir) else {
+                self.emit(FpsSnapshot {
+                    enabled: true,
+                    status: FpsState::Unavailable {
+                        reason: "PresentMon executable was not found. Start RTSS for non-admin FPS tracking or reinstall Caliber.".to_string(),
+                    },
+                    provider: FpsProviderKind::None,
+                    presentmon_available: false,
+                    sample: None,
+                });
+                return;
+            };
+
+            self.emit(FpsSnapshot {
+                enabled: true,
+                status: FpsState::WaitingForGame,
+                provider: FpsProviderKind::Presentmon,
+                presentmon_available: true,
+                sample: None,
+            });
+
+            let child = match self.launcher.spawn(&exe_path) {
+                Ok(child) => child,
+                Err(err) => {
+                    self.emit(FpsSnapshot {
+                        enabled: true,
+                        status: FpsState::Error {
+                            message: format!("Failed to start PresentMon: {}", err.message),
+                        },
+                        provider: FpsProviderKind::Presentmon,
+                        presentmon_available: true,
+                        sample: None,
+                    });
+
+                    let delay = self.timing.backoff_delays[backoff_index];
+                    backoff_index = (backoff_index + 1).min(self.timing.backoff_delays.len() - 1);
+                    if self.stop_signal.wait_timeout(delay) {
+                        return;
+                    }
+                    continue;
+                }
+            };
+
+            let outcome = run_presentmon_session(
+                child,
+                self.etw_controller,
+                self.stop_signal,
+                self.timing,
+                &|snap| self.emit(snap),
+            );
+
+            match outcome {
+                PresentMonSessionOutcome::Stopped => return,
+                PresentMonSessionOutcome::IdlePaused => {
+                    self.emit(FpsSnapshot {
+                        enabled: true,
+                        status: FpsState::IdlePaused {
+                            idle_seconds: self.timing.reported_idle_seconds,
+                        },
+                        provider: FpsProviderKind::Presentmon,
+                        presentmon_available: true,
+                        sample: None,
+                    });
+                    return;
+                }
+                PresentMonSessionOutcome::PermissionRequired(reason) => {
+                    self.emit(FpsSnapshot {
+                        enabled: true,
+                        status: FpsState::PermissionRequired { reason },
+                        provider: FpsProviderKind::Presentmon,
+                        presentmon_available: true,
+                        sample: None,
+                    });
+                    return;
+                }
+                PresentMonSessionOutcome::TransientError { message, had_data } => {
+                    if had_data {
+                        backoff_index = 0;
+                    }
+                    self.emit(FpsSnapshot {
+                        enabled: true,
+                        status: FpsState::Error { message },
+                        provider: FpsProviderKind::Presentmon,
+                        presentmon_available: true,
+                        sample: None,
+                    });
+                }
+                PresentMonSessionOutcome::UnexpectedExit { had_data } => {
+                    if had_data {
+                        backoff_index = 0;
+                    }
+                    self.emit(FpsSnapshot {
+                        enabled: true,
+                        status: FpsState::WaitingForGame,
+                        provider: FpsProviderKind::Presentmon,
+                        presentmon_available: true,
+                        sample: None,
+                    });
+                }
+            }
+
+            let delay = self.timing.backoff_delays[backoff_index];
+            backoff_index = (backoff_index + 1).min(self.timing.backoff_delays.len() - 1);
+            if self.stop_signal.wait_timeout(delay) {
+                return;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Read};
+    use std::path::Path;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
+
+    use super::*;
+    use crate::core::platform::monitor::SharedMemoryError;
+    use crate::modules::monitor::fps::presentmon::{
+        ManagedPresentMonChild, PRESENTMON_SESSION_NAME,
+    };
+    use crate::modules::monitor::fps::rtss::RTSS_VALID_SIGNATURE;
+
+    struct SwitchableRtssReader {
+        data: Mutex<Result<Vec<u8>, SharedMemoryError>>,
+    }
+
+    impl SwitchableRtssReader {
+        fn new(initial: Result<Vec<u8>, SharedMemoryError>) -> Self {
+            Self {
+                data: Mutex::new(initial),
+            }
+        }
+
+        fn set(&self, next: Result<Vec<u8>, SharedMemoryError>) {
+            *self.data.lock().unwrap() = next;
+        }
+    }
+
+    impl SharedMemoryReader for SwitchableRtssReader {
+        fn read_bounded(
+            &self,
+            _name: &str,
+            header_len: usize,
+            compute_len: &dyn Fn(&[u8]) -> Result<usize, SharedMemoryError>,
+        ) -> Result<Vec<u8>, SharedMemoryError> {
+            let guard = self.data.lock().unwrap();
+            let bytes = guard.as_ref().map_err(Clone::clone)?;
+            if bytes.len() < header_len {
+                return Err(SharedMemoryError::InvalidLayout("short header".to_string()));
+            }
+            let req = compute_len(&bytes[..header_len])?;
+            if bytes.len() < req {
+                return Err(SharedMemoryError::InvalidLayout("truncated".to_string()));
+            }
+            Ok(bytes[..req].to_vec())
+        }
+    }
+
+    type StopSessionCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
+    struct RecordingEtwController {
+        stopped_sessions: Mutex<Vec<String>>,
+        on_stop: Option<StopSessionCallback>,
+    }
+
+    impl RecordingEtwController {
+        fn new(on_stop: Option<StopSessionCallback>) -> Self {
+            Self {
+                stopped_sessions: Mutex::new(Vec::new()),
+                on_stop,
+            }
+        }
+
+        fn recorded(&self) -> Vec<String> {
+            self.stopped_sessions.lock().unwrap().clone()
+        }
+    }
+
+    impl EtwSessionController for RecordingEtwController {
+        fn stop_session(&self, session_name: &str) -> Result<(), AppError> {
+            self.stopped_sessions
+                .lock()
+                .unwrap()
+                .push(session_name.to_string());
+            if let Some(cb) = &self.on_stop {
+                cb(session_name);
+            }
+            Ok(())
+        }
+    }
+
+    struct ChannelPipeReader {
+        rx: mpsc::Receiver<Vec<u8>>,
+        buf: Vec<u8>,
+        pos: usize,
+    }
+
+    impl Read for ChannelPipeReader {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            while self.pos >= self.buf.len() {
+                match self.rx.recv() {
+                    Ok(chunk) => {
+                        self.buf = chunk;
+                        self.pos = 0;
+                    }
+                    Err(_) => return Ok(0),
+                }
+            }
+            let avail = &self.buf[self.pos..];
+            let n = avail.len().min(out.len());
+            out[..n].copy_from_slice(&avail[..n]);
+            self.pos += n;
+            Ok(n)
+        }
+    }
+
+    struct MockPresentMonChild {
+        stdout: Option<Box<dyn Read + Send>>,
+        stderr: Option<Box<dyn Read + Send>>,
+        stdout_tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+        stderr_tx: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
+        exited: Arc<AtomicBool>,
+    }
+
+    impl ManagedPresentMonChild for MockPresentMonChild {
+        fn take_stdout(&mut self) -> Option<Box<dyn Read + Send>> {
+            self.stdout.take()
+        }
+
+        fn take_stderr(&mut self) -> Option<Box<dyn Read + Send>> {
+            self.stderr.take()
+        }
+
+        fn try_wait(&mut self) -> io::Result<Option<i32>> {
+            if self.exited.load(Ordering::SeqCst) {
+                Ok(Some(0))
+            } else {
+                Ok(None)
+            }
+        }
+
+        fn terminate_and_wait(&mut self) {
+            self.exited.store(true, Ordering::SeqCst);
+            self.stdout_tx.lock().unwrap().take();
+            self.stderr_tx.lock().unwrap().take();
+        }
+
+        fn drop_job_and_reap(&mut self) {
+            self.exited.store(true, Ordering::SeqCst);
+            self.stdout_tx.lock().unwrap().take();
+            self.stderr_tx.lock().unwrap().take();
+        }
+    }
+
+    struct MockLauncher {
+        available: bool,
+        initial_stdout_lines: Vec<String>,
+        initial_stderr_lines: Vec<String>,
+        close_pipes_immediately: bool,
+        exit_flag: Arc<AtomicBool>,
+        spawn_count: Arc<AtomicUsize>,
+    }
+
+    impl MockLauncher {
+        fn with_stdout(lines: Vec<String>, exit_flag: Arc<AtomicBool>) -> Self {
+            Self {
+                available: true,
+                initial_stdout_lines: lines,
+                initial_stderr_lines: Vec::new(),
+                close_pipes_immediately: false,
+                exit_flag,
+                spawn_count: Arc::new(AtomicUsize::new(0)),
+            }
+        }
+    }
+
+    impl PresentMonLauncher for MockLauncher {
+        fn find_executable(&self, _resource_dir: Option<&Path>) -> Option<PathBuf> {
+            self.available
+                .then(|| PathBuf::from(r"C:\Mock\PresentMon-2.4.1-x64.exe"))
+        }
+
+        fn spawn(&self, _exe_path: &Path) -> Result<Box<dyn ManagedPresentMonChild>, AppError> {
+            self.spawn_count.fetch_add(1, Ordering::SeqCst);
+            let (out_tx, out_rx) = mpsc::channel();
+            let (err_tx, err_rx) = mpsc::channel();
+            for line in &self.initial_stdout_lines {
+                let mut bytes = line.as_bytes().to_vec();
+                bytes.push(b'\n');
+                let _ = out_tx.send(bytes);
+            }
+            for line in &self.initial_stderr_lines {
+                let mut bytes = line.as_bytes().to_vec();
+                bytes.push(b'\n');
+                let _ = err_tx.send(bytes);
+            }
+            self.exit_flag
+                .store(self.close_pipes_immediately, Ordering::SeqCst);
+            let stored_out = if self.close_pipes_immediately {
+                drop(out_tx);
+                None
+            } else {
+                Some(out_tx)
+            };
+            let stored_err = if self.close_pipes_immediately {
+                drop(err_tx);
+                None
+            } else {
+                Some(err_tx)
+            };
+            Ok(Box::new(MockPresentMonChild {
+                stdout: Some(Box::new(ChannelPipeReader {
+                    rx: out_rx,
+                    buf: Vec::new(),
+                    pos: 0,
+                })),
+                stderr: Some(Box::new(ChannelPipeReader {
+                    rx: err_rx,
+                    buf: Vec::new(),
+                    pos: 0,
+                })),
+                stdout_tx: Mutex::new(stored_out),
+                stderr_tx: Mutex::new(stored_err),
+                exited: Arc::clone(&self.exit_flag),
+            }))
+        }
+    }
+
+    fn build_valid_rtss_mapping(pid: u32, name: &str, tick: u32) -> Vec<u8> {
+        let entry_size = 10_240usize;
+        let array_offset = 512usize;
+        let mut memory = vec![0u8; array_offset + entry_size];
+        memory[0..4].copy_from_slice(&RTSS_VALID_SIGNATURE.to_le_bytes());
+        memory[4..8].copy_from_slice(&0x0002_0010u32.to_le_bytes());
+        memory[8..12].copy_from_slice(&(entry_size as u32).to_le_bytes());
+        memory[12..16].copy_from_slice(&(array_offset as u32).to_le_bytes());
+        memory[16..20].copy_from_slice(&1u32.to_le_bytes());
+        memory[68..72].copy_from_slice(&pid.to_le_bytes());
+        memory[array_offset..array_offset + 4].copy_from_slice(&pid.to_le_bytes());
+        memory[array_offset + 4..array_offset + 4 + name.len()].copy_from_slice(name.as_bytes());
+        memory[array_offset + 268..array_offset + 272]
+            .copy_from_slice(&(tick.wrapping_sub(1000)).to_le_bytes());
+        memory[array_offset + 272..array_offset + 276].copy_from_slice(&tick.to_le_bytes());
+        memory[array_offset + 276..array_offset + 280].copy_from_slice(&120u32.to_le_bytes());
+        memory[array_offset + 280..array_offset + 284].copy_from_slice(&8333u32.to_le_bytes());
+        memory[array_offset + 5024..array_offset + 5028].copy_from_slice(&1200u32.to_le_bytes());
+        memory
+    }
+
+    fn fast_timing(idle_timeout: Duration) -> FpsTimingConfig {
+        FpsTimingConfig {
+            rtss_poll_interval: Duration::from_millis(20),
+            presentmon_flush_interval: Duration::from_millis(40),
+            no_game_revert_timeout: Duration::from_millis(80),
+            no_game_idle_timeout: idle_timeout,
+            reported_idle_seconds: 120,
+            pipe_poll_interval: Duration::from_millis(15),
+            backoff_delays: [
+                Duration::from_millis(20),
+                Duration::from_millis(40),
+                Duration::from_millis(80),
+                Duration::from_millis(120),
+            ],
+        }
+    }
+
+    fn wait_for_snapshot(
+        rx: &mpsc::Receiver<FpsSnapshot>,
+        timeout: Duration,
+        predicate: impl Fn(&FpsSnapshot) -> bool,
+    ) -> Option<FpsSnapshot> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(rem.min(Duration::from_millis(50))) {
+                Ok(snap) if predicate(&snap) => return Some(snap),
+                Ok(_) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn prefers_rtss_over_presentmon_and_falls_back_when_rtss_disappears() {
+        let tick = 50_000u32;
+        let shm = Arc::new(SwitchableRtssReader::new(Ok(build_valid_rtss_mapping(
+            4242,
+            "rtss_game.exe",
+            tick,
+        ))));
+        let etw = Arc::new(RecordingEtwController::new(None));
+        let exit_flag = Arc::new(AtomicBool::new(false));
+        let launcher = Arc::new(MockLauncher::with_stdout(
+            vec![
+                "Application,ProcessID,msBetweenPresents".to_string(),
+                "pm_game.exe,9001,10.0".to_string(),
+                "pm_game.exe,9001,10.0".to_string(),
+            ],
+            exit_flag,
+        ));
+
+        let engine = FpsEngine::with_dependencies(
+            Arc::clone(&shm) as Arc<dyn SharedMemoryReader>,
+            Arc::clone(&etw) as Arc<dyn EtwSessionController>,
+            launcher,
+            Arc::new(move || tick),
+            fast_timing(Duration::from_secs(30)),
+        );
+
+        let (tx, rx) = mpsc::channel();
+        engine
+            .start(Arc::new(move |snap| {
+                let _ = tx.send(snap);
+            }))
+            .expect("engine start");
+
+        let rtss_snap = wait_for_snapshot(&rx, Duration::from_secs(2), |s| {
+            s.provider == FpsProviderKind::Rtss && s.status == FpsState::Running
+        })
+        .expect("should report RTSS Running first");
+        assert_eq!(
+            rtss_snap.sample.as_ref().map(|s| s.process_name.as_str()),
+            Some("rtss_game.exe")
+        );
+
+        // Now RTSS disappears -> engine must fall back cleanly to PresentMon.
+        shm.set(Err(SharedMemoryError::NotFound));
+
+        let pm_snap = wait_for_snapshot(&rx, Duration::from_secs(2), |s| {
+            s.provider == FpsProviderKind::Presentmon && s.status == FpsState::Running
+        })
+        .expect("should fall back to PresentMon Running");
+        assert_eq!(
+            pm_snap.sample.as_ref().map(|s| s.process_name.as_str()),
+            Some("pm_game.exe")
+        );
+
+        engine.stop();
+        assert!(!engine.is_running());
+    }
+
+    #[test]
+    fn graceful_stop_invokes_etw_stop_session_for_caliber_fps() {
+        // Case 1: Explicit StopSignal invokes etw.stop_session("CaliberFPS")
+        let shm = Arc::new(SwitchableRtssReader::new(Err(SharedMemoryError::NotFound)));
+        let exit_flag = Arc::new(AtomicBool::new(false));
+        let exit_flag_for_etw = Arc::clone(&exit_flag);
+        let etw = Arc::new(RecordingEtwController::new(Some(Arc::new(move |_| {
+            exit_flag_for_etw.store(true, Ordering::SeqCst);
+        }))));
+        let launcher = Arc::new(MockLauncher::with_stdout(
+            vec!["Application,ProcessID,msBetweenPresents".to_string()],
+            Arc::clone(&exit_flag),
+        ));
+
+        let engine = FpsEngine::with_dependencies(
+            Arc::clone(&shm) as Arc<dyn SharedMemoryReader>,
+            Arc::clone(&etw) as Arc<dyn EtwSessionController>,
+            launcher,
+            Arc::new(|| 1000),
+            fast_timing(Duration::from_secs(30)),
+        );
+
+        let (tx, rx) = mpsc::channel();
+        engine
+            .start(Arc::new(move |snap| {
+                let _ = tx.send(snap);
+            }))
+            .expect("start engine");
+
+        wait_for_snapshot(&rx, Duration::from_secs(2), |s| {
+            s.provider == FpsProviderKind::Presentmon && s.status == FpsState::WaitingForGame
+        })
+        .expect("PresentMon waiting for game");
+
+        engine.stop();
+        assert!(
+            etw.recorded().iter().any(|s| s == PRESENTMON_SESSION_NAME),
+            "expected stop_session({PRESENTMON_SESSION_NAME}) on explicit stop, got {:?}",
+            etw.recorded()
+        );
+
+        // Case 2: 120s idle pause transition (accelerated in test via timing config) with ZERO CSV rows
+        let exit_flag2 = Arc::new(AtomicBool::new(false));
+        let exit_flag2_for_etw = Arc::clone(&exit_flag2);
+        let etw2 = Arc::new(RecordingEtwController::new(Some(Arc::new(move |_| {
+            exit_flag2_for_etw.store(true, Ordering::SeqCst);
+        }))));
+        let launcher2 = Arc::new(MockLauncher::with_stdout(
+            Vec::new(), // Zero CSV rows arrive!
+            Arc::clone(&exit_flag2),
+        ));
+
+        let engine2 = FpsEngine::with_dependencies(
+            Arc::clone(&shm) as Arc<dyn SharedMemoryReader>,
+            Arc::clone(&etw2) as Arc<dyn EtwSessionController>,
+            launcher2,
+            Arc::new(|| 1000),
+            fast_timing(Duration::from_millis(120)),
+        );
+
+        let (tx2, rx2) = mpsc::channel();
+        engine2
+            .start(Arc::new(move |snap| {
+                let _ = tx2.send(snap);
+            }))
+            .expect("start engine2");
+
+        let idle_snap = wait_for_snapshot(&rx2, Duration::from_secs(2), |s| {
+            s.status == FpsState::IdlePaused { idle_seconds: 120 }
+        })
+        .expect("expected IdlePaused { idle_seconds: 120 } even with zero CSV rows");
+        assert!(idle_snap.enabled);
+        assert_eq!(idle_snap.sample, None);
+        assert!(
+            etw2.recorded().iter().any(|s| s == PRESENTMON_SESSION_NAME),
+            "expected stop_session({PRESENTMON_SESSION_NAME}) on idle pause, got {:?}",
+            etw2.recorded()
+        );
+
+        engine2.stop();
+    }
+
+    #[test]
+    fn resume_from_idle_pause_rechecks_rtss_first_and_permission_required_stops_permanently() {
+        let tick = 20_000u32;
+        let shm = Arc::new(SwitchableRtssReader::new(Err(SharedMemoryError::NotFound)));
+        let exit_flag = Arc::new(AtomicBool::new(false));
+        let etw = Arc::new(RecordingEtwController::new(None));
+        let spawn_count = Arc::new(AtomicUsize::new(0));
+        let launcher = Arc::new(MockLauncher {
+            available: true,
+            initial_stdout_lines: Vec::new(),
+            initial_stderr_lines: vec!["error: access denied starting trace session".to_string()],
+            close_pipes_immediately: true,
+            exit_flag: Arc::clone(&exit_flag),
+            spawn_count: Arc::clone(&spawn_count),
+        });
+
+        let engine = FpsEngine::with_dependencies(
+            Arc::clone(&shm) as Arc<dyn SharedMemoryReader>,
+            Arc::clone(&etw) as Arc<dyn EtwSessionController>,
+            launcher,
+            Arc::new(move || tick),
+            fast_timing(Duration::from_secs(30)),
+        );
+
+        let (tx, rx) = mpsc::channel();
+        engine
+            .start(Arc::new(move |snap| {
+                let _ = tx.send(snap);
+            }))
+            .expect("start engine");
+
+        let perm_snap = wait_for_snapshot(&rx, Duration::from_secs(2), |s| {
+            matches!(s.status, FpsState::PermissionRequired { .. })
+        })
+        .expect("must stop on PermissionRequired");
+        assert!(perm_snap.enabled);
+
+        // Give a short window to verify it stays stopped permanently (no respawn loop).
+        std::thread::sleep(Duration::from_millis(80));
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+
+        // Now RTSS comes online and user calls resume() -> must pick up RTSS without spawning PresentMon again.
+        shm.set(Ok(build_valid_rtss_mapping(7777, "resumed.exe", tick)));
+        let _ = engine.resume().expect("resume engine");
+
+        let rtss_snap = wait_for_snapshot(&rx, Duration::from_secs(2), |s| {
+            s.provider == FpsProviderKind::Rtss && s.status == FpsState::Running
+        })
+        .expect("resume must recheck RTSS first");
+        assert_eq!(
+            rtss_snap.sample.as_ref().map(|s| s.process_name.as_str()),
+            Some("resumed.exe")
+        );
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+
+        engine.stop();
+        assert_eq!(engine.snapshot().status, FpsState::Disabled);
+        assert!(!engine.is_running());
+    }
+
+    #[test]
+    fn on_update_callback_can_reentrantly_read_snapshot_without_deadlocking() {
+        let tick = 40_000u32;
+        let shm = Arc::new(SwitchableRtssReader::new(Ok(build_valid_rtss_mapping(
+            3131,
+            "reentrant.exe",
+            tick,
+        ))));
+        let etw = Arc::new(RecordingEtwController::new(None));
+        let exit_flag = Arc::new(AtomicBool::new(false));
+        let launcher = Arc::new(MockLauncher::with_stdout(Vec::new(), exit_flag));
+
+        let engine = Arc::new(FpsEngine::with_dependencies(
+            shm,
+            etw,
+            launcher,
+            Arc::new(move || tick),
+            fast_timing(Duration::from_secs(30)),
+        ));
+
+        let (tx, rx) = mpsc::channel();
+        let engine_ref = Arc::clone(&engine);
+        engine
+            .start(Arc::new(move |snap| {
+                // Must never deadlock when querying engine.snapshot() inside on_update.
+                let queried = engine_ref.snapshot();
+                assert_eq!(queried.enabled, snap.enabled);
+                let _ = tx.send(snap);
+            }))
+            .expect("start engine");
+
+        let running = wait_for_snapshot(&rx, Duration::from_secs(2), |s| {
+            s.provider == FpsProviderKind::Rtss && s.status == FpsState::Running
+        })
+        .expect("RTSS running snapshot");
+        assert_eq!(
+            running.sample.as_ref().map(|s| s.process_name.as_str()),
+            Some("reentrant.exe")
+        );
+
+        engine.stop();
+        let disabled = wait_for_snapshot(&rx, Duration::from_secs(2), |s| {
+            s.status == FpsState::Disabled
+        })
+        .expect("Disabled snapshot emitted on stop");
+        assert!(!disabled.enabled);
+    }
+}
