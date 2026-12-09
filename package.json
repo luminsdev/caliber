@@ -30,9 +30,9 @@
     "verify:safe-bundle": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-safe-bundle.ps1"
   },
   "dependencies": {
-    "@fontsource-variable/geist": "^5.3.0",
-    "@fontsource-variable/geist-mono": "^5.3.0",
-    "@tauri-apps/api": "~2.12.5",
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@tauri-apps/api": "~2.13.0",
     "clsx": "^2.1.1",
     "lucide-react": "^1.88.0",
     "react": "^19.3.1",
@@ -42,7 +42,7 @@
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@tailwindcss/vite": "^4.3.5",
-    "@tauri-apps/cli": "~2.12.6",
+    "@tauri-apps/cli": "~2.13.0",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^24.0.0",
