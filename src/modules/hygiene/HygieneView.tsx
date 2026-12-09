@@ -128,8 +128,21 @@ export function HygieneView({
 
     if (normalizedInitialQuery.startsWith("clean:")) {
       const target = normalizedInitialQuery.slice("clean:".length);
-      const targetIds = target && target !== "all" ? [target] : null;
-      void runDryRunScan(targetIds, config.projectScanRoots.length > 0);
+      if (target === "radar") {
+        void runDryRunScan({
+          targetIds: null,
+          includeProjectArtifacts: config.projectScanRoots.length > 0,
+          includeSpaceRadar: true,
+        });
+      } else {
+        const targetIds =
+          target && target !== "all" && target !== "safe" ? [target] : null;
+        void runDryRunScan({
+          targetIds,
+          includeProjectArtifacts: config.projectScanRoots.length > 0,
+          includeSpaceRadar: false,
+        });
+      }
     }
     onConsumeInitialQuery?.();
   }, [
@@ -256,7 +269,11 @@ export function HygieneView({
               onToggleTarget={handleToggleTarget}
               onToggleArtifact={handleToggleArtifact}
               onScan={(includeProjects) =>
-                void state.runDryRunScan(null, includeProjects)
+                void state.runDryRunScan({
+                  targetIds: null,
+                  includeProjectArtifacts: includeProjects,
+                  includeSpaceRadar: state.lastIncludeSpaceRadar,
+                })
               }
               onRequestClean={setPendingClean}
               onSaveConfig={async (next) => {

@@ -17,7 +17,10 @@ const mockCommands = vi.hoisted(() => ({
   toggleWindow: vi.fn(),
   getProcessesSnapshot: vi.fn(),
   getProcessIcons: vi.fn(),
+  getHygieneStorageOverview: vi.fn(),
   scanHygieneCaches: vi.fn(),
+  revealHygienePath: vi.fn(),
+  openRecycleBin: vi.fn(),
   listStartupEntries: vi.fn(),
 }));
 
@@ -39,7 +42,7 @@ import { AppShell } from "./AppShell";
 const baseBootstrap: AppBootstrap = {
   appVersion: "0.1.0",
   config: {
-    schemaVersion: 3,
+    schemaVersion: 4,
     theme: "dark",
     startMinimized: false,
     paletteShortcut: "Alt+Space",
@@ -62,6 +65,9 @@ const baseBootstrap: AppBootstrap = {
     hygiene: {
       projectScanRoots: [],
       staleDays: 14,
+      tempMinAgeHours: 24,
+      radarThresholdMb: 250,
+      radarExtraRoots: [],
     },
   },
   configNotice: {
@@ -171,6 +177,26 @@ describe("AppShell", () => {
     mockCommands.getProcessIcons.mockResolvedValue({
       status: "ok",
       data: {},
+    });
+    mockCommands.getHygieneStorageOverview.mockResolvedValue({
+      status: "ok",
+      data: {
+        driveRoot: "C:\\",
+        totalBytes: 500_000_000_000,
+        freeBytes: 120_000_000_000,
+        usedBytes: 380_000_000_000,
+        recycleBinBytes: 12_582_912,
+        recycleBinItems: 4,
+        capturedAt: "2026-12-08T12:00:00Z",
+      },
+    });
+    mockCommands.revealHygienePath.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
+    mockCommands.openRecycleBin.mockResolvedValue({
+      status: "ok",
+      data: null,
     });
   });
 
@@ -609,22 +635,39 @@ describe("AppShell", () => {
     mockCommands.scanHygieneCaches.mockResolvedValue({
       status: "ok",
       data: {
+        storageOverview: {
+          driveRoot: "C:\\",
+          totalBytes: 500_000_000_000,
+          freeBytes: 120_000_000_000,
+          usedBytes: 380_000_000_000,
+          recycleBinBytes: 12_582_912,
+          recycleBinItems: 4,
+          capturedAt: "2026-12-08T12:00:00Z",
+        },
         targets: [
           {
             id: "cargo_cache",
             name: "Cargo Registry Cache",
             description: "Downloaded Rust crate archives.",
+            impact: "Crates re-download on next cargo build.",
+            tier: "safe",
             category: "developer",
             rootPath: "C:\\Users\\Test\\.cargo\\registry\\cache",
             exists: true,
             fileCount: 42,
             totalBytes: 52_428_800,
-            samplePaths: [],
+            topEntries: [],
             reparseSkippedCount: 0,
+            minAgeHours: null,
+            skippedRecentCount: 0,
           },
         ],
         projectArtifacts: [],
+        spaceRadar: [],
         totalReclaimableBytes: 52_428_800,
+        totalSafeBytes: 52_428_800,
+        totalReviewBytes: 0,
+        totalActiveArtifactBytes: 0,
         scannedAt: "2026-12-08T12:00:00Z",
         warnings: [],
       },

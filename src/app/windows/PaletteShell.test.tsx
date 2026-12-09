@@ -101,7 +101,7 @@ const samplePowerSnapshot: PowerSnapshot = {
 const sampleBootstrap: AppBootstrap = {
   appVersion: "0.1.0",
   config: {
-    schemaVersion: 3,
+    schemaVersion: 4,
     theme: "dark",
     startMinimized: false,
     paletteShortcut: "Alt+Space",
@@ -118,6 +118,9 @@ const sampleBootstrap: AppBootstrap = {
     hygiene: {
       projectScanRoots: [],
       staleDays: 14,
+      tempMinAgeHours: 24,
+      radarThresholdMb: 250,
+      radarExtraRoots: [],
     },
   },
   configNotice: null,

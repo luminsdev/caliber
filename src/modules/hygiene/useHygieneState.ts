@@ -3,22 +3,28 @@ import {
   commands,
   type AppConfig,
   type AppError,
+  type CacheScanOptions,
   type CacheScanReport,
   type CleanCachesResult,
+  type DriveStorageOverview,
   type HygieneConfig,
   type StartupSnapshot,
 } from "@/shared/ipc";
 
 export interface HygieneCacheState {
+  storageOverview: DriveStorageOverview | null;
   scanReport: CacheScanReport | null;
   lastCleanResult: CleanCachesResult | null;
   lastIncludeProjects: boolean;
+  lastIncludeSpaceRadar: boolean;
 }
 
 export const EMPTY_HYGIENE_CACHE_STATE: HygieneCacheState = {
+  storageOverview: null,
   scanReport: null,
   lastCleanResult: null,
   lastIncludeProjects: false,
+  lastIncludeSpaceRadar: false,
 };
 
 export interface UseHygieneStateOptions {
@@ -27,8 +33,12 @@ export interface UseHygieneStateOptions {
 }
 
 export interface UseHygieneStateResult {
+  storageOverview: DriveStorageOverview | null;
+  loadingOverview: boolean;
+  overviewError: string | null;
   scanReport: CacheScanReport | null;
   lastIncludeProjects: boolean;
+  lastIncludeSpaceRadar: boolean;
   scanning: boolean;
   cleaning: boolean;
   lastCleanResult: CleanCachesResult | null;
@@ -41,15 +51,15 @@ export interface UseHygieneStateResult {
   actionError: AppError | null;
   actionNotice: string | null;
   noticeKey: number;
-  runDryRunScan: (
-    targetIds: string[] | null,
-    includeProjectArtifacts: boolean,
-  ) => Promise<void>;
+  refreshStorageOverview: () => Promise<void>;
+  runDryRunScan: (options: CacheScanOptions) => Promise<void>;
   cleanSelected: (
     targetIds: string[],
     artifactPaths: string[],
     permanent: boolean,
   ) => Promise<boolean>;
+  revealPath: (path: string) => Promise<void>;
+  openRecycleBin: () => Promise<void>;
   updateHygieneConfig: (config: HygieneConfig) => Promise<AppConfig | null>;
   refreshStartup: () => Promise<void>;
   toggleStartupEntry: (entryId: string, enabled: boolean) => Promise<void>;
@@ -69,6 +79,9 @@ export function useHygieneState(
   const [localCacheState, setLocalCacheState] = useState<HygieneCacheState>(
     () => persistedCacheState ?? EMPTY_HYGIENE_CACHE_STATE,
   );
+  const [overviewSettled, setOverviewSettled] = useState(false);
+  const [loadingOverviewManual, setLoadingOverviewManual] = useState(false);
+  const [rawOverviewError, setRawOverviewError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [cleaning, setCleaning] = useState(false);
 
@@ -88,6 +101,9 @@ export function useHygieneState(
     setPrevActive(active);
     if (!active) {
       setLocalCacheState(EMPTY_HYGIENE_CACHE_STATE);
+      setOverviewSettled(false);
+      setLoadingOverviewManual(false);
+      setRawOverviewError(null);
       setScanning(false);
       setCleaning(false);
       setRawStartup(null);
@@ -109,6 +125,9 @@ export function useHygieneState(
   const cacheStateRef = useRef(cacheState);
   const onCacheStateChangeRef = useRef(onCacheStateChange);
   const rawStartupRef = useRef(rawStartup);
+  const overviewSeqRef = useRef(0);
+  const overviewFetchedRef = useRef(false);
+  const overviewSettledRef = useRef(false);
   const scanSeqRef = useRef(0);
   const startupSeqRef = useRef(0);
   const startupFetchedRef = useRef(false);
@@ -125,6 +144,9 @@ export function useHygieneState(
     activeRef.current = active;
     if (!active) {
       sessionSeqRef.current += 1;
+      overviewSeqRef.current += 1;
+      overviewFetchedRef.current = false;
+      overviewSettledRef.current = false;
       scanSeqRef.current += 1;
       startupSeqRef.current += 1;
       startupFetchedRef.current = false;
@@ -134,6 +156,9 @@ export function useHygieneState(
 
     return () => {
       sessionSeqRef.current += 1;
+      overviewSeqRef.current += 1;
+      overviewFetchedRef.current = false;
+      overviewSettledRef.current = false;
       scanSeqRef.current += 1;
       startupSeqRef.current += 1;
       startupFetchedRef.current = false;
@@ -170,6 +195,44 @@ export function useHygieneState(
       setLocalCacheState(next);
     }
   }, []);
+
+  // Fetch lightweight C: drive & Recycle Bin overview when the Cache Cleaner tab is active.
+  useEffect(() => {
+    if (!active || startupTabActive) return;
+    if (overviewFetchedRef.current) return;
+
+    overviewFetchedRef.current = true;
+    let cancelled = false;
+    const session = sessionSeqRef.current;
+    const seq = ++overviewSeqRef.current;
+
+    void commands.getHygieneStorageOverview().then((res) => {
+      if (
+        cancelled ||
+        !mountedRef.current ||
+        !activeRef.current ||
+        session !== sessionSeqRef.current ||
+        seq !== overviewSeqRef.current
+      ) {
+        return;
+      }
+      if (res.status === "ok") {
+        updateCacheState({ storageOverview: res.data });
+        setRawOverviewError(null);
+      } else {
+        setRawOverviewError(res.error.message);
+      }
+      overviewSettledRef.current = true;
+      setOverviewSettled(true);
+    });
+
+    return () => {
+      cancelled = true;
+      if (!overviewSettledRef.current) {
+        overviewFetchedRef.current = false;
+      }
+    };
+  }, [active, startupTabActive, updateCacheState]);
 
   // Defer startup enumeration until the user actually opens the Startup tab.
   useEffect(() => {
@@ -209,6 +272,16 @@ export function useHygieneState(
     };
   }, [active, startupTabActive]);
 
+  const storageOverview = active ? cacheState.storageOverview : null;
+  const overviewError = active ? rawOverviewError : null;
+  const loadingOverview =
+    active &&
+    (loadingOverviewManual ||
+      (!startupTabActive &&
+        !overviewSettled &&
+        storageOverview === null &&
+        overviewError === null));
+
   const startupSnapshot = active ? rawStartup : null;
   const startupLoadError = active ? rawStartupError : null;
   const loadingStartup =
@@ -218,11 +291,46 @@ export function useHygieneState(
     startupSnapshot === null &&
     startupLoadError === null;
 
+  const refreshStorageOverview = useCallback(async () => {
+    if (!activeRef.current) return;
+    overviewFetchedRef.current = true;
+    const session = sessionSeqRef.current;
+    const seq = ++overviewSeqRef.current;
+    setLoadingOverviewManual(true);
+    setRawOverviewError(null);
+
+    try {
+      const res = await commands.getHygieneStorageOverview();
+      if (
+        !mountedRef.current ||
+        !activeRef.current ||
+        session !== sessionSeqRef.current ||
+        seq !== overviewSeqRef.current
+      ) {
+        return;
+      }
+      if (res.status === "ok") {
+        updateCacheState({ storageOverview: res.data });
+        setRawOverviewError(null);
+      } else {
+        setRawOverviewError(res.error.message);
+      }
+      overviewSettledRef.current = true;
+      setOverviewSettled(true);
+    } finally {
+      if (
+        mountedRef.current &&
+        activeRef.current &&
+        session === sessionSeqRef.current &&
+        seq === overviewSeqRef.current
+      ) {
+        setLoadingOverviewManual(false);
+      }
+    }
+  }, [updateCacheState]);
+
   const runDryRunScan = useCallback(
-    async (
-      targetIds: string[] | null,
-      includeProjectArtifacts: boolean,
-    ) => {
+    async (scanOptions: CacheScanOptions) => {
       if (!activeRef.current) return;
       const session = sessionSeqRef.current;
       const seq = ++scanSeqRef.current;
@@ -230,10 +338,7 @@ export function useHygieneState(
       setActionError(null);
 
       try {
-        const res = await commands.scanHygieneCaches(
-          targetIds,
-          includeProjectArtifacts,
-        );
+        const res = await commands.scanHygieneCaches(scanOptions);
         if (
           !mountedRef.current ||
           !activeRef.current ||
@@ -243,10 +348,19 @@ export function useHygieneState(
           return;
         }
         if (res.status === "ok") {
-          updateCacheState({
+          const patch: Partial<HygieneCacheState> = {
             scanReport: res.data,
-            lastIncludeProjects: includeProjectArtifacts,
-          });
+            lastIncludeProjects: scanOptions.includeProjectArtifacts,
+            lastIncludeSpaceRadar: scanOptions.includeSpaceRadar,
+          };
+          if (res.data.storageOverview !== null) {
+            overviewSeqRef.current += 1;
+            overviewSettledRef.current = true;
+            setOverviewSettled(true);
+            setRawOverviewError(null);
+            patch.storageOverview = res.data.storageOverview;
+          }
+          updateCacheState(patch);
         } else {
           setActionError(res.error);
         }
@@ -304,15 +418,17 @@ export function useHygieneState(
         );
 
         // Refresh dry-run totals after cleanup while keeping cleaning busy and
-        // preserving lastIncludeProjects.
+        // preserving lastIncludeProjects / lastIncludeSpaceRadar.
         const includeProjects =
           cacheStateRef.current.lastIncludeProjects ||
           artifactPaths.length > 0;
+        const includeSpaceRadar = cacheStateRef.current.lastIncludeSpaceRadar;
         const seq = ++scanSeqRef.current;
-        const refreshed = await commands.scanHygieneCaches(
-          null,
-          includeProjects,
-        );
+        const refreshed = await commands.scanHygieneCaches({
+          targetIds: null,
+          includeProjectArtifacts: includeProjects,
+          includeSpaceRadar,
+        });
         if (
           !mountedRef.current ||
           !activeRef.current ||
@@ -323,11 +439,23 @@ export function useHygieneState(
 
         if (seq === scanSeqRef.current) {
           if (refreshed.status === "ok") {
-            updateCacheState({
+            const patch: Partial<HygieneCacheState> = {
               scanReport: refreshed.data,
               lastCleanResult: res.data,
               lastIncludeProjects: includeProjects,
-            });
+              lastIncludeSpaceRadar: includeSpaceRadar,
+            };
+            if (refreshed.data.storageOverview !== null) {
+              overviewSeqRef.current += 1;
+              overviewSettledRef.current = true;
+              setOverviewSettled(true);
+              setRawOverviewError(null);
+              patch.storageOverview = refreshed.data.storageOverview;
+            }
+            updateCacheState(patch);
+            if (refreshed.data.storageOverview === null) {
+              await refreshStorageOverview();
+            }
           } else {
             setActionError(refreshed.error);
           }
@@ -343,8 +471,42 @@ export function useHygieneState(
         }
       }
     },
-    [emitNotice, updateCacheState],
+    [emitNotice, refreshStorageOverview, updateCacheState],
   );
+
+  const revealPath = useCallback(async (path: string) => {
+    if (!activeRef.current) return;
+    const session = sessionSeqRef.current;
+    setActionError(null);
+    const res = await commands.revealHygienePath(path);
+    if (
+      !mountedRef.current ||
+      !activeRef.current ||
+      session !== sessionSeqRef.current
+    ) {
+      return;
+    }
+    if (res.status === "error") {
+      setActionError(res.error);
+    }
+  }, []);
+
+  const openRecycleBin = useCallback(async () => {
+    if (!activeRef.current) return;
+    const session = sessionSeqRef.current;
+    setActionError(null);
+    const res = await commands.openRecycleBin();
+    if (
+      !mountedRef.current ||
+      !activeRef.current ||
+      session !== sessionSeqRef.current
+    ) {
+      return;
+    }
+    if (res.status === "error") {
+      setActionError(res.error);
+    }
+  }, []);
 
   const updateHygieneConfig = useCallback(
     async (config: HygieneConfig): Promise<AppConfig | null> => {
@@ -367,7 +529,7 @@ export function useHygieneState(
           setActionError(res.error);
           return null;
         }
-        emitNotice("Saved project scan settings.");
+        emitNotice("Saved scanner settings.");
         return res.data;
       } finally {
         if (
@@ -485,8 +647,12 @@ export function useHygieneState(
   const clearActionNotice = useCallback(() => setActionNotice(null), []);
 
   return {
+    storageOverview,
+    loadingOverview,
+    overviewError,
     scanReport: active ? cacheState.scanReport : null,
     lastIncludeProjects: active ? cacheState.lastIncludeProjects : false,
+    lastIncludeSpaceRadar: active ? cacheState.lastIncludeSpaceRadar : false,
     scanning: active ? scanning : false,
     cleaning: active ? cleaning : false,
     lastCleanResult: active ? cacheState.lastCleanResult : null,
@@ -499,8 +665,11 @@ export function useHygieneState(
     actionError: active ? actionError : null,
     actionNotice: active ? actionNotice : null,
     noticeKey,
+    refreshStorageOverview,
     runDryRunScan,
     cleanSelected,
+    revealPath,
+    openRecycleBin,
     updateHygieneConfig,
     refreshStartup,
     toggleStartupEntry,

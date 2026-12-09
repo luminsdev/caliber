@@ -58,12 +58,32 @@ const PLAN_ALIASES: Record<PowerPlan["kind"], string> = {
   custom: "power",
 };
 
-const CLEAN_TARGET_ALIASES: Record<string, { id: string | null; name: string }> = {
+const CLEAN_TARGET_ALIASES: Record<
+  string,
+  { id: string | null; name: string; description?: string }
+> = {
+  safe: {
+    id: "safe",
+    name: "Safe Cleanup",
+    description: "Preview zero-risk Tier 1 caches in Hygiene",
+  },
+  radar: {
+    id: "radar",
+    name: "Space Radar",
+    description:
+      "Inspect heavy folders & tool-managed stores in Hygiene Space Radar",
+  },
+  pnpm: {
+    id: "radar",
+    name: "pnpm store",
+    description:
+      "Inspect pnpm store in Hygiene Space Radar (`pnpm store prune`)",
+  },
   cargo: { id: "cargo_cache", name: "Cargo Registry Cache" },
-  pnpm: { id: "pnpm_store", name: "pnpm Store Cache" },
   npm: { id: "npm_cache", name: "npm Cache" },
   pip: { id: "pip_cache", name: "pip Cache" },
   nuget: { id: "nuget_cache", name: "NuGet HTTP Cache" },
+  uv: { id: "uv_cache", name: "uv cache" },
   temp: { id: "windows_temp", name: "Windows User Temp" },
   shaders: { id: "directx_shaders", name: "DirectX Shader Cache" },
   dx: { id: "directx_shaders", name: "DirectX Shader Cache" },
@@ -135,7 +155,7 @@ export function parseDynamicPortQuery(
 }
 
 /**
- * Parses dry-run cache clean queries such as `clean cargo`, `clean pnpm`, `clean temp`, `clean all`.
+ * Parses dry-run cache clean queries such as `clean safe`, `clean radar`, `clean cargo`, `clean pnpm`, `clean temp`, `clean all`.
  */
 export function parseDynamicCleanQuery(
   rawQuery: string,
@@ -150,7 +170,9 @@ export function parseDynamicCleanQuery(
   return {
     targetId: alias.id,
     label: `clean ${match[1]}`,
-    description: `Run safe dry-run scan on ${alias.name} in Hygiene (no files deleted automatically)`,
+    description:
+      alias.description ??
+      `Run safe dry-run scan on ${alias.name} in Hygiene (no files deleted automatically)`,
   };
 }
 
@@ -341,7 +363,7 @@ export function buildPaletteCommands(
       label: "Enable Hygiene module",
       description:
         "Hygiene is currently disabled (Zero Cost). Enable to scan caches and manage Windows Startup.",
-      keywords: `clean cache hygiene cargo pnpm temp startup enable start ${dynClean ? normalized : ""}`,
+      keywords: `clean cache hygiene safe radar cargo pnpm uv temp startup enable start ${dynClean ? normalized : ""}`,
       group: "Hygiene",
       icon: "hygiene",
       badge: "Disabled",
@@ -375,6 +397,12 @@ export function buildPaletteCommands(
       desc: string;
     }> = [
       {
+        id: "clean-safe",
+        cmd: "clean safe",
+        targetId: "safe",
+        desc: "Preview zero-risk Tier 1 caches in Hygiene",
+      },
+      {
         id: "clean-cargo",
         cmd: "clean cargo",
         targetId: "cargo_cache",
@@ -383,8 +411,8 @@ export function buildPaletteCommands(
       {
         id: "clean-pnpm",
         cmd: "clean pnpm",
-        targetId: "pnpm_store",
-        desc: "Run safe dry-run scan on pnpm Store Cache in Hygiene",
+        targetId: "radar",
+        desc: "Inspect pnpm store in Hygiene Space Radar (`pnpm store prune`)",
       },
       {
         id: "clean-temp",

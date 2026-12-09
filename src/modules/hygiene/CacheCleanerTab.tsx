@@ -112,6 +112,7 @@ export function CacheCleanerTab({
 
     setDuplicateRootNotice(null);
     const saved = await onSaveConfig({
+      ...config,
       projectScanRoots: [...config.projectScanRoots, trimmed],
       staleDays: resolveCurrentStaleDays(),
     });
@@ -125,6 +126,7 @@ export function CacheCleanerTab({
   const handleRemoveRoot = async (root: string) => {
     const nextRoots = config.projectScanRoots.filter((r) => r !== root);
     const saved = await onSaveConfig({
+      ...config,
       projectScanRoots: nextRoots,
       staleDays: resolveCurrentStaleDays(),
     });
@@ -144,6 +146,7 @@ export function CacheCleanerTab({
       return;
     }
     const saved = await onSaveConfig({
+      ...config,
       projectScanRoots: config.projectScanRoots,
       staleDays: nextDays,
     });

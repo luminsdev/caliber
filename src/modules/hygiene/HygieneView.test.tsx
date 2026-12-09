@@ -1,16 +1,27 @@
 import { StrictMode } from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CacheScanReport,
+  DriveStorageOverview,
   HygieneConfig,
   ModuleStatus,
   StartupSnapshot,
 } from "@/shared/ipc";
 
 const mockCommands = vi.hoisted(() => ({
+  getHygieneStorageOverview: vi.fn(),
   scanHygieneCaches: vi.fn(),
   cleanHygieneCaches: vi.fn(),
+  revealHygienePath: vi.fn(),
+  openRecycleBin: vi.fn(),
   updateHygieneConfig: vi.fn(),
   listStartupEntries: vi.fn(),
   setStartupEntryEnabled: vi.fn(),
@@ -21,6 +32,10 @@ vi.mock("@/shared/ipc", () => ({
 }));
 
 import { HygieneView } from "./HygieneView";
+import {
+  EMPTY_HYGIENE_CACHE_STATE,
+  useHygieneState,
+} from "./useHygieneState";
 
 const runningStatus: ModuleStatus = {
   id: "hygiene",
@@ -39,25 +54,47 @@ const disabledStatus: ModuleStatus = {
 const defaultConfig: HygieneConfig = {
   projectScanRoots: ["C:\\Dev"],
   staleDays: 14,
+  tempMinAgeHours: 24,
+  radarThresholdMb: 250,
+  radarExtraRoots: [],
+};
+
+const sampleOverview: DriveStorageOverview = {
+  driveRoot: "C:\\",
+  totalBytes: 500_000_000_000,
+  freeBytes: 120_000_000_000,
+  usedBytes: 380_000_000_000,
+  recycleBinBytes: 12_582_912,
+  recycleBinItems: 4,
+  capturedAt: "2026-12-07T14:00:00Z",
 };
 
 const sampleScan: CacheScanReport = {
+  storageOverview: sampleOverview,
   targets: [
     {
       id: "cargo_cache",
       name: "Cargo Registry Cache",
       description: "Downloaded Rust crate archives.",
+      impact: "Crates re-download on next cargo build.",
+      tier: "safe",
       category: "developer",
       rootPath: "C:\\Users\\Test\\.cargo\\registry\\cache",
       exists: true,
       fileCount: 42,
       totalBytes: 52_428_800,
-      samplePaths: [],
+      topEntries: [],
       reparseSkippedCount: 0,
+      minAgeHours: null,
+      skippedRecentCount: 0,
     },
   ],
   projectArtifacts: [],
+  spaceRadar: [],
   totalReclaimableBytes: 52_428_800,
+  totalSafeBytes: 52_428_800,
+  totalReviewBytes: 0,
+  totalActiveArtifactBytes: 0,
   scannedAt: "2026-12-07T14:00:00Z",
   warnings: [],
 };
@@ -92,6 +129,18 @@ const sampleStartup: StartupSnapshot = {
 describe("HygieneView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCommands.getHygieneStorageOverview.mockResolvedValue({
+      status: "ok",
+      data: sampleOverview,
+    });
+    mockCommands.revealHygienePath.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
+    mockCommands.openRecycleBin.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
     mockCommands.listStartupEntries.mockResolvedValue({
       status: "ok",
       data: sampleStartup,
@@ -134,6 +183,7 @@ describe("HygieneView", () => {
     );
 
     expect(screen.getByText("Hygiene module is disabled")).toBeInTheDocument();
+    expect(mockCommands.getHygieneStorageOverview).not.toHaveBeenCalled();
     expect(mockCommands.listStartupEntries).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Enable Hygiene" }));
@@ -253,7 +303,11 @@ describe("HygieneView", () => {
       screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
     );
     await waitFor(() => {
-      expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith(null, true);
+      expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith({
+        targetIds: null,
+        includeProjectArtifacts: true,
+        includeSpaceRadar: false,
+      });
       expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
     });
 
@@ -283,7 +337,11 @@ describe("HygieneView", () => {
     });
 
     // Post-clean rescan must preserve lastIncludeProjects = true even though artifactPaths was [].
-    expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith(null, true);
+    expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith({
+      targetIds: null,
+      includeProjectArtifacts: true,
+      includeSpaceRadar: false,
+    });
 
     // Cleaning must remain busy and permanent checkbox stable until post-clean rescan resolves.
     expect(screen.getByRole("button", { name: "Cleaning..." })).toBeDisabled();
@@ -314,7 +372,9 @@ describe("HygieneView", () => {
       />,
     );
 
-    await Promise.resolve();
+    await waitFor(() => {
+      expect(mockCommands.getHygieneStorageOverview).toHaveBeenCalledTimes(1);
+    });
     expect(mockCommands.listStartupEntries).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
@@ -359,6 +419,9 @@ describe("HygieneView", () => {
       expect(mockCommands.updateHygieneConfig).toHaveBeenCalledWith({
         projectScanRoots: ["C:\\Dev", "D:\\Work\\Repos"],
         staleDays: 14,
+        tempMinAgeHours: 24,
+        radarThresholdMb: 250,
+        radarExtraRoots: [],
       });
     });
     expect(rootInput).toHaveValue("D:\\Work\\Repos");
@@ -367,7 +430,7 @@ describe("HygieneView", () => {
     mockCommands.updateHygieneConfig.mockResolvedValueOnce({
       status: "ok",
       data: {
-        schemaVersion: 3,
+        schemaVersion: 4,
         theme: "dark",
         startMinimized: false,
         paletteShortcut: "Alt+Space",
@@ -390,6 +453,9 @@ describe("HygieneView", () => {
         hygiene: {
           projectScanRoots: ["C:\\Dev", "D:\\Work\\Repos"],
           staleDays: 14,
+          tempMinAgeHours: 24,
+          radarThresholdMb: 250,
+          radarExtraRoots: [],
         },
       },
     });
@@ -397,6 +463,9 @@ describe("HygieneView", () => {
     await waitFor(() => {
       expect(rootInput).toHaveValue("");
     });
+    expect(
+      screen.getByRole("region", { name: "Notifications" }),
+    ).toHaveTextContent("Saved scanner settings.");
 
     // Backspacing staleDays input clears cleanly to "" before typing a new value and committing on blur.
     const staleDaysInput = screen.getByLabelText(/Stale threshold \(days\)/i);
@@ -409,7 +478,7 @@ describe("HygieneView", () => {
     mockCommands.updateHygieneConfig.mockResolvedValueOnce({
       status: "ok",
       data: {
-        schemaVersion: 3,
+        schemaVersion: 4,
         theme: "dark",
         startMinimized: false,
         paletteShortcut: "Alt+Space",
@@ -432,6 +501,9 @@ describe("HygieneView", () => {
         hygiene: {
           projectScanRoots: ["C:\\Dev"],
           staleDays: 30,
+          tempMinAgeHours: 24,
+          radarThresholdMb: 250,
+          radarExtraRoots: [],
         },
       },
     });
@@ -440,6 +512,9 @@ describe("HygieneView", () => {
       expect(mockCommands.updateHygieneConfig).toHaveBeenCalledWith({
         projectScanRoots: ["C:\\Dev"],
         staleDays: 30,
+        tempMinAgeHours: 24,
+        radarThresholdMb: 250,
+        radarExtraRoots: [],
       });
     });
   });
@@ -480,10 +555,11 @@ describe("HygieneView", () => {
       expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
     });
     expect(mockCommands.scanHygieneCaches).toHaveBeenCalledTimes(1);
-    expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith(
-      ["cargo_cache"],
-      true,
-    );
+    expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith({
+      targetIds: ["cargo_cache"],
+      includeProjectArtifacts: true,
+      includeSpaceRadar: false,
+    });
     expect(onConsume).toHaveBeenCalledTimes(1);
   });
 
@@ -638,5 +714,190 @@ describe("HygieneView", () => {
     expect(
       screen.queryByText(/Disabled startup entry "DevHelper"/),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("useHygieneState v2", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCommands.getHygieneStorageOverview.mockResolvedValue({
+      status: "ok",
+      data: sampleOverview,
+    });
+    mockCommands.scanHygieneCaches.mockResolvedValue({
+      status: "ok",
+      data: sampleScan,
+    });
+    mockCommands.cleanHygieneCaches.mockResolvedValue({
+      status: "ok",
+      data: {
+        permanent: false,
+        deletedCount: 3,
+        skippedLockedCount: 0,
+        failedCount: 0,
+        reclaimedBytes: 1024,
+        failures: [],
+      },
+    });
+    mockCommands.revealHygienePath.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
+    mockCommands.openRecycleBin.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
+  });
+
+  it("auto-fetches storageOverview on active caches tab, avoids loading flash when hydrated, and resets cleanly on disable", async () => {
+    const hydrated = {
+      ...EMPTY_HYGIENE_CACHE_STATE,
+      storageOverview: sampleOverview,
+    };
+
+    const { result: hydratedHook } = renderHook(() =>
+      useHygieneState(true, false, {
+        persistedCacheState: hydrated,
+        onCacheStateChange: vi.fn(),
+      }),
+    );
+    expect(hydratedHook.current.loadingOverview).toBe(false);
+    expect(hydratedHook.current.storageOverview).toEqual(sampleOverview);
+
+    await waitFor(() => {
+      expect(mockCommands.getHygieneStorageOverview).toHaveBeenCalledTimes(1);
+    });
+
+    const { result, rerender } = renderHook(
+      ({ active }: { active: boolean }) => useHygieneState(active, false),
+      { initialProps: { active: true } },
+    );
+    expect(result.current.loadingOverview).toBe(true);
+    await waitFor(() => {
+      expect(result.current.storageOverview).toEqual(sampleOverview);
+      expect(result.current.loadingOverview).toBe(false);
+    });
+
+    rerender({ active: false });
+    expect(result.current.storageOverview).toBeNull();
+    expect(result.current.overviewError).toBeNull();
+    expect(result.current.loadingOverview).toBe(false);
+  });
+
+  it("captures getHygieneStorageOverview errors into overviewError without blocking and ignores stale overview responses after disable", async () => {
+    type OverviewResult = { status: "ok"; data: DriveStorageOverview };
+    let resolveStaleOverview!: (value: OverviewResult) => void;
+
+    mockCommands.getHygieneStorageOverview
+      .mockResolvedValueOnce({
+        status: "error",
+        error: {
+          code: "unavailable",
+          category: "unavailable",
+          message: "Volume metadata unavailable",
+          detail: null,
+          recoverable: true,
+        },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise<OverviewResult>((resolve) => {
+            resolveStaleOverview = resolve;
+          }),
+      );
+
+    const { result } = renderHook(() => useHygieneState(true, false));
+    await waitFor(() => {
+      expect(result.current.overviewError).toBe("Volume metadata unavailable");
+      expect(result.current.loadingOverview).toBe(false);
+    });
+
+    const { result: staleResult, rerender } = renderHook(
+      ({ active }: { active: boolean }) => useHygieneState(active, false),
+      { initialProps: { active: true } },
+    );
+    await waitFor(() => {
+      expect(mockCommands.getHygieneStorageOverview).toHaveBeenCalledTimes(2);
+    });
+
+    rerender({ active: false });
+    await act(async () => {
+      resolveStaleOverview({ status: "ok", data: sampleOverview });
+      await Promise.resolve();
+    });
+    expect(staleResult.current.storageOverview).toBeNull();
+  });
+
+  it("persists lastIncludeSpaceRadar across cleanSelected rescan, falls back to refreshStorageOverview when scan omits overview, and surfaces reveal/recycle errors", async () => {
+    const refreshedOverview: DriveStorageOverview = {
+      ...sampleOverview,
+      freeBytes: 125_000_000_000,
+    };
+    const scanWithoutOverview: CacheScanReport = {
+      ...sampleScan,
+      storageOverview: null,
+    };
+    mockCommands.scanHygieneCaches
+      .mockResolvedValueOnce({ status: "ok", data: sampleScan })
+      .mockResolvedValueOnce({ status: "ok", data: scanWithoutOverview });
+    mockCommands.getHygieneStorageOverview
+      .mockResolvedValueOnce({ status: "ok", data: sampleOverview })
+      .mockResolvedValueOnce({ status: "ok", data: refreshedOverview });
+
+    const { result } = renderHook(() => useHygieneState(true, false));
+    await waitFor(() => {
+      expect(result.current.storageOverview).toEqual(sampleOverview);
+    });
+
+    await act(async () => {
+      await result.current.runDryRunScan({
+        targetIds: null,
+        includeProjectArtifacts: true,
+        includeSpaceRadar: true,
+      });
+    });
+    expect(result.current.lastIncludeProjects).toBe(true);
+    expect(result.current.lastIncludeSpaceRadar).toBe(true);
+
+    await act(async () => {
+      await result.current.cleanSelected(["cargo_cache"], [], false);
+    });
+    expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith({
+      targetIds: null,
+      includeProjectArtifacts: true,
+      includeSpaceRadar: true,
+    });
+    expect(mockCommands.getHygieneStorageOverview).toHaveBeenCalledTimes(2);
+    expect(result.current.storageOverview).toEqual(refreshedOverview);
+
+    mockCommands.revealHygienePath.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "path_not_allowed",
+        category: "user",
+        message: "Path outside allowlist",
+        detail: null,
+        recoverable: true,
+      },
+    });
+    await act(async () => {
+      await result.current.revealPath("C:\\Windows\\System32");
+    });
+    expect(result.current.actionError?.code).toBe("path_not_allowed");
+
+    mockCommands.openRecycleBin.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "unavailable",
+        message: "Shell open failed",
+        detail: null,
+        recoverable: true,
+      },
+    });
+    await act(async () => {
+      await result.current.openRecycleBin();
+    });
+    expect(result.current.actionError?.code).toBe("unavailable");
   });
 });

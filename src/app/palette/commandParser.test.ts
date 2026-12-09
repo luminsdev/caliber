@@ -85,8 +85,14 @@ describe("commandParser", () => {
     expect(parseDynamicPortQuery("port 0")).toBeNull();
     expect(parseDynamicPortQuery("port 70000")).toBeNull();
 
+    expect(parseDynamicCleanQuery("clean safe")?.targetId).toBe("safe");
+    expect(parseDynamicCleanQuery("clean radar")?.targetId).toBe("radar");
     expect(parseDynamicCleanQuery("clean cargo")?.targetId).toBe("cargo_cache");
-    expect(parseDynamicCleanQuery("clean pnpm")?.targetId).toBe("pnpm_store");
+    const pnpmClean = parseDynamicCleanQuery("clean pnpm");
+    expect(pnpmClean?.targetId).toBe("radar");
+    expect(pnpmClean?.description).toContain("Space Radar");
+    expect(pnpmClean?.description).toContain("pnpm store prune");
+    expect(parseDynamicCleanQuery("clean uv")?.targetId).toBe("uv_cache");
     expect(parseDynamicCleanQuery("clean all")?.targetId).toBeNull();
     expect(parseDynamicCleanQuery("clean unknown")).toBeNull();
   });
@@ -115,6 +121,22 @@ describe("commandParser", () => {
       port: 5173,
     });
     expect(portMatches[0]?.disabled).toBeFalsy();
+
+    const cleanSafeMatches = buildPaletteCommands("clean safe", allEnabledCtx);
+    expect(cleanSafeMatches[0]?.action).toEqual({
+      type: "clean_preview",
+      targetId: "safe",
+      label: "clean safe",
+    });
+
+    const cleanPnpmMatches = buildPaletteCommands("clean pnpm", allEnabledCtx);
+    expect(cleanPnpmMatches[0]?.action).toEqual({
+      type: "clean_preview",
+      targetId: "radar",
+      label: "clean pnpm",
+    });
+    expect(cleanPnpmMatches[0]?.description).toContain("Space Radar");
+    expect(cleanPnpmMatches[0]?.description).toContain("pnpm store prune");
 
     const cleanMatches = buildPaletteCommands("clean cargo", allEnabledCtx);
     expect(cleanMatches[0]?.action).toEqual({
@@ -396,11 +418,14 @@ const KNOWN_CLEAN_TARGETS: ReadonlyArray<{
   alias: string;
   targetId: string | null;
 }> = [
+  { alias: "safe", targetId: "safe" },
+  { alias: "radar", targetId: "radar" },
   { alias: "cargo", targetId: "cargo_cache" },
-  { alias: "pnpm", targetId: "pnpm_store" },
+  { alias: "pnpm", targetId: "radar" },
   { alias: "npm", targetId: "npm_cache" },
   { alias: "pip", targetId: "pip_cache" },
   { alias: "nuget", targetId: "nuget_cache" },
+  { alias: "uv", targetId: "uv_cache" },
   { alias: "temp", targetId: "windows_temp" },
   { alias: "shaders", targetId: "directx_shaders" },
   { alias: "dx", targetId: "directx_shaders" },
