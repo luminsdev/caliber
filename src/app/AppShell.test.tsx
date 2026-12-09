@@ -5,6 +5,7 @@ import type {
   AuditEntry,
   AuditLogUpdatedEvent,
   MainNavigateEvent,
+  MonitorSnapshot,
   ProcessesSnapshot,
 } from "@/shared/ipc";
 
@@ -22,6 +23,10 @@ const mockCommands = vi.hoisted(() => ({
   revealHygienePath: vi.fn(),
   openRecycleBin: vi.fn(),
   listStartupEntries: vi.fn(),
+  getMonitorSnapshot: vi.fn(),
+  updateMonitorConfig: vi.fn(),
+  setFpsTracking: vi.fn(),
+  resumeFpsTracking: vi.fn(),
 }));
 
 const mockEvents = vi.hoisted(() => ({
@@ -30,6 +35,8 @@ const mockEvents = vi.hoisted(() => ({
   configUpdatedEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   hotkeyStatusUpdatedEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   mainNavigateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  monitorTelemetryEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  monitorFpsEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -162,6 +169,58 @@ const sampleProcessesSnapshot: ProcessesSnapshot = {
   capturedAt: "2026-12-07T14:00:00Z",
 };
 
+const sampleMonitorSnapshot: MonitorSnapshot = {
+  tick: {
+    cpu: {
+      name: "AMD Ryzen 7 7800X3D",
+      usagePercent: 28.5,
+      frequencyMhz: 4500,
+      physicalCores: 8,
+      logicalCores: 16,
+      perCoreUsage: [20, 35, 25, 30],
+      temperatureC: 58,
+      temperatureSource: "hwinfo",
+      coreTemperaturesC: [],
+      powerWatts: 48.0,
+    },
+    ram: {
+      totalBytes: 34_359_738_368,
+      usedBytes: 15_032_385_536,
+      availableBytes: 19_327_352_832,
+      usagePercent: 43.8,
+    },
+    gpu: null,
+    sensorStatus: {
+      state: "running",
+      provider: "hwinfo",
+      detail: "HWiNFO64 sensors active",
+    },
+    uptimeSeconds: 3660,
+    timestampMs: 1_765_200_000_000,
+  },
+  systemInfo: {
+    cpuName: "AMD Ryzen 7 7800X3D",
+    cpuCores: 8,
+    cpuThreads: 16,
+    ramTotalBytes: 34_359_738_368,
+    gpuName: null,
+    gpuVramTotalBytes: null,
+    osName: "Windows 11",
+    osVersion: "24H2",
+    hostname: "WORKSTATION",
+    uptimeSeconds: 3660,
+  },
+  fps: {
+    enabled: false,
+    status: { state: "disabled" },
+    provider: "none",
+    presentmonAvailable: false,
+    sample: null,
+  },
+  prometheus: { state: "disabled" },
+  config: baseBootstrap.config.monitor,
+};
+
 describe("AppShell", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -170,6 +229,24 @@ describe("AppShell", () => {
     mockEvents.configUpdatedEvent.listen.mockResolvedValue(() => {});
     mockEvents.hotkeyStatusUpdatedEvent.listen.mockResolvedValue(() => {});
     mockEvents.mainNavigateEvent.listen.mockResolvedValue(() => {});
+    mockEvents.monitorTelemetryEvent.listen.mockResolvedValue(() => {});
+    mockEvents.monitorFpsEvent.listen.mockResolvedValue(() => {});
+    mockCommands.getMonitorSnapshot.mockResolvedValue({
+      status: "ok",
+      data: sampleMonitorSnapshot,
+    });
+    mockCommands.updateMonitorConfig.mockResolvedValue({
+      status: "ok",
+      data: baseBootstrap.config,
+    });
+    mockCommands.setFpsTracking.mockResolvedValue({
+      status: "ok",
+      data: sampleMonitorSnapshot.fps,
+    });
+    mockCommands.resumeFpsTracking.mockResolvedValue({
+      status: "ok",
+      data: sampleMonitorSnapshot.fps,
+    });
     mockCommands.getAppBootstrap.mockResolvedValue({
       status: "ok",
       data: baseBootstrap,

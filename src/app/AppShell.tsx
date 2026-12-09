@@ -940,7 +940,10 @@ export function AppShell() {
             ) : active === "monitor" ? (
               <MonitorView
                 status={findModule("monitor")}
+                config={bootstrap.config.monitor}
                 onEnable={() => void handleToggleModule("monitor", true)}
+                onOpenMini={() => void handleToggleWindow("mini")}
+                onOpenSettings={() => navigateTo("settings")}
               />
             ) : active === "power" ? (
               <PowerView
