@@ -7,6 +7,7 @@ This directory tracks significant architectural decisions for **Caliber**.
 | ADR | Title | Status | Date |
 | :--- | :--- | :--- | :--- |
 | [0001](0001-modular-workbench-architecture.md) | Rebrand and Rebuild as a Modular Windows System Workbench | Accepted | 2026-12-07 |
+| [0002](0002-three-tier-hygiene-and-space-radar.md) | Three-Tier Hygiene Trust Model & Read-Only Space Radar | Accepted | 2026-12-08 |
 
 ## Creating a New ADR
 
