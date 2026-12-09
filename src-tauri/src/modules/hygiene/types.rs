@@ -1,11 +1,42 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveStorageOverview {
+    pub drive_root: String,
+    pub total_bytes: f64,
+    pub free_bytes: f64,
+    pub used_bytes: f64,
+    pub recycle_bin_bytes: f64,
+    pub recycle_bin_items: u32,
+    pub captured_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheSafetyTier {
+    Safe,
+    Review,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
 pub enum CacheCategory {
     System,
+    Browser,
+    Ide,
     Developer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheEntryPreview {
+    pub name: String,
+    pub path: String,
+    pub bytes: f64,
+    pub is_dir: bool,
+    pub days_since_modified: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -14,13 +45,17 @@ pub struct CacheTargetSummary {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub impact: String,
+    pub tier: CacheSafetyTier,
     pub category: CacheCategory,
     pub root_path: String,
     pub exists: bool,
     pub file_count: u32,
     pub total_bytes: f64,
-    pub sample_paths: Vec<String>,
+    pub top_entries: Vec<CacheEntryPreview>,
     pub reparse_skipped_count: u32,
+    pub min_age_hours: Option<u32>,
+    pub skipped_recent_count: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -28,6 +63,11 @@ pub struct CacheTargetSummary {
 pub enum ProjectArtifactKind {
     NodeModules,
     CargoTarget,
+    PythonVenv,
+    NextBuild,
+    NuxtBuild,
+    DotnetBuild,
+    LocalPnpmStore,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -39,14 +79,55 @@ pub struct ProjectArtifactSummary {
     pub file_count: u32,
     pub total_bytes: f64,
     pub days_since_modified: u32,
+    pub is_stale: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RadarItemKind {
+    ToolManaged,
+    AppData,
+    DotfileData,
+    BackupFolder,
+    LargeInstaller,
+    VirtualDisk,
+    CustomRootItem,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceRadarItem {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub bytes: f64,
+    pub file_count: u32,
+    pub kind: RadarItemKind,
+    pub reason: String,
+    pub recommended_command: Option<String>,
+    pub days_since_modified: u32,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheScanOptions {
+    pub target_ids: Option<Vec<String>>,
+    pub include_project_artifacts: bool,
+    pub include_space_radar: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CacheScanReport {
+    pub storage_overview: Option<DriveStorageOverview>,
     pub targets: Vec<CacheTargetSummary>,
     pub project_artifacts: Vec<ProjectArtifactSummary>,
+    pub space_radar: Vec<SpaceRadarItem>,
     pub total_reclaimable_bytes: f64,
+    pub total_safe_bytes: f64,
+    pub total_review_bytes: f64,
+    pub total_active_artifact_bytes: f64,
     pub scanned_at: String,
     pub warnings: Vec<String>,
 }

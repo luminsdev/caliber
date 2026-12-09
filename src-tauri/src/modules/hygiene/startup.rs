@@ -778,7 +778,7 @@ mod tests {
     }
 
     impl HygienePlatform for MockStartupPlatform {
-        fn resolve_known_cache_targets(&self) -> Vec<KnownCacheSpec> {
+        fn resolve_known_cache_targets(&self, _temp_min_age_hours: u32) -> Vec<KnownCacheSpec> {
             Vec::new()
         }
 
@@ -1158,7 +1158,7 @@ mod tests {
         }
 
         impl HygienePlatform for InstrumentedPlatform {
-            fn resolve_known_cache_targets(&self) -> Vec<KnownCacheSpec> {
+            fn resolve_known_cache_targets(&self, _temp_min_age_hours: u32) -> Vec<KnownCacheSpec> {
                 Vec::new()
             }
             fn delete_to_recycle_bin(&self, _path: &Path) -> DeleteStatus {
@@ -1446,7 +1446,7 @@ mod tests {
         }
 
         impl HygienePlatform for FaultMockPlatform {
-            fn resolve_known_cache_targets(&self) -> Vec<KnownCacheSpec> {
+            fn resolve_known_cache_targets(&self, _temp_min_age_hours: u32) -> Vec<KnownCacheSpec> {
                 Vec::new()
             }
 

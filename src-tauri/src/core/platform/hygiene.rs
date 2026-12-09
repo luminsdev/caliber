@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use super::to_wide_null;
 use crate::core::error::AppError;
-use crate::modules::hygiene::types::{CacheCategory, StartupSource};
+use crate::modules::hygiene::types::{
+    CacheCategory, CacheSafetyTier, DriveStorageOverview, StartupSource,
+};
 
 #[cfg(any(windows, test))]
 const DEFAULT_NAME_BUF_UNITS: usize = 260;
@@ -76,13 +78,149 @@ fn grow_reg_enum_buffers(
     grew
 }
 
+fn is_reparse_or_symlink_meta(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_existing_non_reparse_dir(path: &Path) -> bool {
+    let normalized: PathBuf = path.components().collect();
+    match std::fs::symlink_metadata(&normalized) {
+        Ok(meta) => !is_reparse_or_symlink_meta(&meta) && meta.is_dir(),
+        Err(_) => false,
+    }
+}
+
+fn is_reparse_or_non_dir_if_exists(path: &Path) -> bool {
+    let normalized: PathBuf = path.components().collect();
+    match std::fs::symlink_metadata(&normalized) {
+        Ok(meta) => is_reparse_or_symlink_meta(&meta) || !meta.is_dir(),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
+}
+
+fn resolve_non_reparse_dir_chain(base: &Path, segments: &[&str]) -> Option<PathBuf> {
+    if !is_existing_non_reparse_dir(base) {
+        return None;
+    }
+    let mut current = base.to_path_buf();
+    for seg in segments {
+        current.push(seg);
+        if !is_existing_non_reparse_dir(&current) {
+            return None;
+        }
+    }
+    Some(current)
+}
+
+fn allow_cache_subpath(base: &Path, segments: &[&str]) -> Option<PathBuf> {
+    if is_reparse_or_non_dir_if_exists(base) {
+        return None;
+    }
+    let mut current = base.to_path_buf();
+    let mut missing_seen = false;
+    for seg in segments {
+        current.push(seg);
+        if !missing_seen {
+            match std::fs::symlink_metadata(&current) {
+                Ok(meta) => {
+                    if is_reparse_or_symlink_meta(&meta) || !meta.is_dir() {
+                        return None;
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    missing_seen = true;
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+    Some(current)
+}
+
+fn slugify_ascii(name: &str) -> String {
+    let mut slug = String::with_capacity(name.len());
+    let mut prev_underscore = false;
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            prev_underscore = false;
+        } else if !prev_underscore && !slug.is_empty() {
+            slug.push('_');
+            prev_underscore = true;
+        }
+    }
+    while slug.ends_with('_') {
+        slug.pop();
+    }
+    slug
+}
+
+fn non_empty_env_path(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownCacheSpec {
     pub id: String,
     pub name: String,
     pub description: String,
+    pub impact: String,
+    pub tier: CacheSafetyTier,
     pub category: CacheCategory,
-    pub root_path: PathBuf,
+    /// Display root shown in UI and opened by default when revealing the target.
+    pub display_path: PathBuf,
+    /// One or more exact allowlisted directories whose immediate children may be cleaned.
+    pub roots: Vec<PathBuf>,
+    /// Optional minimum file age in hours (e.g. `Some(config.temp_min_age_hours)` for `windows_temp`).
+    pub min_age_hours: Option<u32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RadarEnvRoots {
+    pub local_appdata: Option<PathBuf>,
+    pub appdata: Option<PathBuf>,
+    pub user_profile: Option<PathBuf>,
+    pub downloads: Option<PathBuf>,
+    pub pnpm_store: Option<PathBuf>,
+    pub local_pnpm_store_fallback: Option<PathBuf>,
+    pub docker_wsl: Option<PathBuf>,
+    pub packages_dir: Option<PathBuf>,
+    pub onedrive_roots: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KnownCacheEnv {
+    pub temp_dir: Option<PathBuf>,
+    pub local_appdata: Option<PathBuf>,
+    pub appdata: Option<PathBuf>,
+    pub user_profile: Option<PathBuf>,
+    pub cargo_home: Option<PathBuf>,
+}
+
+impl KnownCacheEnv {
+    pub fn from_process_env() -> Self {
+        Self {
+            temp_dir: non_empty_env_path("TEMP"),
+            local_appdata: non_empty_env_path("LOCALAPPDATA"),
+            appdata: non_empty_env_path("APPDATA"),
+            user_profile: non_empty_env_path("USERPROFILE"),
+            cargo_home: non_empty_env_path("CARGO_HOME"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,7 +246,7 @@ pub struct StartupFolders {
 }
 
 pub trait HygienePlatform: Send + Sync {
-    fn resolve_known_cache_targets(&self) -> Vec<KnownCacheSpec>;
+    fn resolve_known_cache_targets(&self, temp_min_age_hours: u32) -> Vec<KnownCacheSpec>;
     fn delete_to_recycle_bin(&self, path: &Path) -> DeleteStatus;
     fn delete_batch_to_recycle_bin(&self, paths: &[PathBuf]) -> Vec<DeleteStatus>;
     fn delete_permanently(&self, path: &Path) -> DeleteStatus;
@@ -121,6 +259,26 @@ pub trait HygienePlatform: Send + Sync {
     ) -> Result<(), AppError>;
     fn delete_hkcu_run_value(&self, name: &str) -> Result<(), AppError>;
     fn startup_folders(&self) -> StartupFolders;
+
+    fn storage_overview(&self) -> Result<DriveStorageOverview, AppError> {
+        Err(AppError::unavailable("Storage overview is unavailable."))
+    }
+
+    fn physical_file_size(&self, _path: &Path, _file_attributes: u32, logical_len: u64) -> u64 {
+        logical_len
+    }
+
+    fn resolve_radar_env_roots(&self) -> RadarEnvRoots {
+        RadarEnvRoots::default()
+    }
+
+    fn reveal_path_in_explorer(&self, _canonical_path: &Path) -> Result<(), AppError> {
+        Err(AppError::unavailable("Explorer reveal is unavailable."))
+    }
+
+    fn open_recycle_bin(&self) -> Result<(), AppError> {
+        Err(AppError::unavailable("Recycle Bin open is unavailable."))
+    }
 }
 
 fn classify_io_delete_err(err: &std::io::Error) -> DeleteStatus {
@@ -163,137 +321,677 @@ fn classify_trash_err(err: &trash::Error) -> DeleteStatus {
     }
 }
 
-pub fn default_known_cache_targets() -> Vec<KnownCacheSpec> {
+const IDE_CATALOG: &[(&str, &str)] = &[
+    ("Code", "VS Code"),
+    ("Code - Insiders", "VS Code Insiders"),
+    ("Cursor", "Cursor"),
+    ("Windsurf", "Windsurf"),
+    ("Antigravity", "Antigravity"),
+    ("Antigravity IDE", "Antigravity IDE"),
+];
+
+const CHROMIUM_BROWSERS: &[(&str, &str, &[&str])] = &[
+    ("chrome", "Chrome", &["Google", "Chrome", "User Data"]),
+    (
+        "edge",
+        "Microsoft Edge",
+        &["Microsoft", "Edge", "User Data"],
+    ),
+    (
+        "brave",
+        "Brave",
+        &["BraveSoftware", "Brave-Browser", "User Data"],
+    ),
+    ("vivaldi", "Vivaldi", &["Vivaldi", "User Data"]),
+];
+
+fn collect_non_reparse_child_dirs(parent: &Path, filter: impl Fn(&str) -> bool) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_reparse_or_symlink_meta(&meta) || !meta.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if filter(&name) {
+            dirs.push((name.to_ascii_lowercase(), path));
+        }
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    dirs.into_iter().map(|(_, path)| path).collect()
+}
+
+pub fn build_known_cache_targets_from_env(
+    env: &KnownCacheEnv,
+    temp_min_age_hours: u32,
+) -> Vec<KnownCacheSpec> {
     let mut specs = Vec::new();
 
-    if let Some(temp) = std::env::var_os("TEMP").filter(|v| !v.is_empty()) {
+    // -------------------------------------------------------------------------
+    // Tier 1: Safe (pure temporary files and strictly allowlisted rebuildable caches)
+    // -------------------------------------------------------------------------
+    if let Some(ref temp) = env.temp_dir {
         specs.push(KnownCacheSpec {
             id: "windows_temp".to_string(),
             name: "Windows User Temp".to_string(),
-            description: "Temporary installer and application scratch files for the current user."
+            description: "Temporary installer and app scratch files for the current user."
                 .to_string(),
+            impact:
+                "Recent files are skipped automatically; active apps recreate needed scratch files."
+                    .to_string(),
+            tier: CacheSafetyTier::Safe,
             category: CacheCategory::System,
-            root_path: PathBuf::from(temp),
+            display_path: temp.clone(),
+            roots: vec![temp.clone()],
+            min_age_hours: (temp_min_age_hours > 0).then_some(temp_min_age_hours),
         });
     }
 
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
-        let local_path = PathBuf::from(&local);
-
+    if let Some(ref local) = env.local_appdata
+        && let Some(crash_dumps) = allow_cache_subpath(local, &["CrashDumps"])
+    {
         specs.push(KnownCacheSpec {
-            id: "directx_shaders".to_string(),
-            name: "DirectX Shader Cache".to_string(),
-            description: "Compiled DirectX shaders rebuilt automatically by games and apps."
+            id: "windows_crash_dumps".to_string(),
+            name: "Windows Crash Dumps".to_string(),
+            description: "Local crash dump files saved when desktop apps exit unexpectedly."
                 .to_string(),
+            impact: "Safe to remove unless you are actively debugging a recent crash.".to_string(),
+            tier: CacheSafetyTier::Safe,
             category: CacheCategory::System,
-            root_path: local_path.join("D3DSCache"),
+            display_path: crash_dumps.clone(),
+            roots: vec![crash_dumps],
+            min_age_hours: None,
         });
+    }
 
-        let nvidia_dx = local_path.join("NVIDIA").join("DXCache");
-        if nvidia_dx.exists() {
+    // IDE caches (strictly VSIX installers and pure cache subdirs; never User/storage dirs)
+    if let Some(ref appdata) = env.appdata
+        && is_existing_non_reparse_dir(appdata)
+    {
+        for &(dir_name, label) in IDE_CATALOG {
+            let Some(ide_dir) = resolve_non_reparse_dir_chain(appdata, &[dir_name]) else {
+                continue;
+            };
+            let slug = slugify_ascii(dir_name);
+
+            if let Some(vsix_root) = allow_cache_subpath(&ide_dir, &["CachedExtensionVSIXs"]) {
+                specs.push(KnownCacheSpec {
+                    id: format!("ide_vsix_{slug}"),
+                    name: format!("{label} Extension Installers"),
+                    description: format!(
+                        "Downloaded extension installer packages cached by {label}."
+                    ),
+                    impact: "Installed extensions, settings, and workspaces stay untouched."
+                        .to_string(),
+                    tier: CacheSafetyTier::Safe,
+                    category: CacheCategory::Ide,
+                    display_path: vsix_root.clone(),
+                    roots: vec![vsix_root],
+                    min_age_hours: None,
+                });
+            }
+
+            let cache_roots: Vec<PathBuf> = [
+                allow_cache_subpath(&ide_dir, &["CachedData"]),
+                allow_cache_subpath(&ide_dir, &["Cache", "Cache_Data"]),
+                allow_cache_subpath(&ide_dir, &["Code Cache"]),
+                allow_cache_subpath(&ide_dir, &["GPUCache"]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+
+            if !cache_roots.is_empty() {
+                specs.push(KnownCacheSpec {
+                    id: format!("ide_cache_{slug}"),
+                    name: format!("{label} App Cache"),
+                    description: format!("Pure HTTP, bytecode, and GPU caches created by {label}."),
+                    impact: "Settings, extensions, sign-ins, and open workspaces stay untouched."
+                        .to_string(),
+                    tier: CacheSafetyTier::Safe,
+                    category: CacheCategory::Ide,
+                    display_path: ide_dir,
+                    roots: cache_roots,
+                    min_age_hours: None,
+                });
+            }
+        }
+    }
+
+    // Browser pure caches (never Cookies, Network, Login Data, Bookmarks, Local Storage, IndexedDB, Sessions)
+    if let Some(ref local) = env.local_appdata
+        && is_existing_non_reparse_dir(local)
+    {
+        for &(slug, label, segments) in CHROMIUM_BROWSERS {
+            let Some(user_data) = resolve_non_reparse_dir_chain(local, segments) else {
+                continue;
+            };
+
+            let profiles = collect_non_reparse_child_dirs(&user_data, |name| {
+                name.eq_ignore_ascii_case("default")
+                    || name.to_ascii_lowercase().starts_with("profile ")
+            });
+
+            let mut roots = Vec::new();
+            for profile in profiles {
+                for sub in [
+                    &["Cache", "Cache_Data"][..],
+                    &["Code Cache"][..],
+                    &["GPUCache"][..],
+                ] {
+                    if let Some(path) = allow_cache_subpath(&profile, sub) {
+                        roots.push(path);
+                    }
+                }
+            }
+
+            if !roots.is_empty() {
+                specs.push(KnownCacheSpec {
+                    id: format!("browser_{slug}"),
+                    name: format!("{label} Web Cache"),
+                    description: format!(
+                        "Cached web assets, compiled scripts, and GPU shaders across {label} profiles."
+                    ),
+                    impact: "Sign-ins, cookies, bookmarks, history, and open tabs stay untouched."
+                        .to_string(),
+                    tier: CacheSafetyTier::Safe,
+                    category: CacheCategory::Browser,
+                    display_path: user_data,
+                    roots,
+                    min_age_hours: None,
+                });
+            }
+        }
+
+        if let Some(ff_profiles) =
+            resolve_non_reparse_dir_chain(local, &["Mozilla", "Firefox", "Profiles"])
+        {
+            let profiles = collect_non_reparse_child_dirs(&ff_profiles, |_| true);
+            let roots: Vec<PathBuf> = profiles
+                .iter()
+                .filter_map(|profile| allow_cache_subpath(profile, &["cache2"]))
+                .collect();
+
+            if !roots.is_empty() {
+                specs.push(KnownCacheSpec {
+                    id: "browser_firefox".to_string(),
+                    name: "Firefox Web Cache".to_string(),
+                    description: "Cached web assets stored across Firefox profiles.".to_string(),
+                    impact: "Sign-ins, cookies, bookmarks, history, and open tabs stay untouched."
+                        .to_string(),
+                    tier: CacheSafetyTier::Safe,
+                    category: CacheCategory::Browser,
+                    display_path: ff_profiles,
+                    roots,
+                    min_age_hours: None,
+                });
+            }
+        }
+    }
+
+    // Discord pure caches
+    if let Some(ref appdata) = env.appdata
+        && let Some(discord_dir) = resolve_non_reparse_dir_chain(appdata, &["discord"])
+    {
+        let roots: Vec<PathBuf> = [
+            allow_cache_subpath(&discord_dir, &["Cache", "Cache_Data"]),
+            allow_cache_subpath(&discord_dir, &["Code Cache"]),
+            allow_cache_subpath(&discord_dir, &["GPUCache"]),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
+        if !roots.is_empty() {
+            specs.push(KnownCacheSpec {
+                id: "discord_cache".to_string(),
+                name: "Discord App Cache".to_string(),
+                description: "Cached media previews, scripts, and GPU shaders used by Discord."
+                    .to_string(),
+                impact: "Your login session, servers, and preferences stay untouched.".to_string(),
+                tier: CacheSafetyTier::Safe,
+                category: CacheCategory::System,
+                display_path: discord_dir,
+                roots,
+                min_age_hours: None,
+            });
+        }
+    }
+
+    // Tier 1 Developer download/build caches (NOTE: global pnpm store is NEVER included here)
+    if let Some(ref local) = env.local_appdata {
+        let npm_local = allow_cache_subpath(local, &["npm-cache"]);
+        let npm_roaming = env
+            .appdata
+            .as_deref()
+            .and_then(|a| allow_cache_subpath(a, &["npm-cache"]));
+        let npm_path = if npm_local
+            .as_deref()
+            .is_some_and(is_existing_non_reparse_dir)
+        {
+            npm_local
+        } else if npm_roaming
+            .as_deref()
+            .is_some_and(is_existing_non_reparse_dir)
+        {
+            npm_roaming
+        } else {
+            npm_local
+        };
+
+        if let Some(npm_root) = npm_path {
+            specs.push(KnownCacheSpec {
+                id: "npm_cache".to_string(),
+                name: "npm Cache".to_string(),
+                description: "Downloaded npm package archives and registry metadata.".to_string(),
+                impact: "Packages re-download automatically on your next install.".to_string(),
+                tier: CacheSafetyTier::Safe,
+                category: CacheCategory::Developer,
+                display_path: npm_root.clone(),
+                roots: vec![npm_root],
+                min_age_hours: None,
+            });
+        }
+
+        if let Some(pip_root) = allow_cache_subpath(local, &["pip", "Cache"]) {
+            specs.push(KnownCacheSpec {
+                id: "pip_cache".to_string(),
+                name: "pip Wheel & HTTP Cache".to_string(),
+                description: "Cached Python wheels and HTTP responses saved by pip.".to_string(),
+                impact: "Wheels re-download automatically on your next pip install.".to_string(),
+                tier: CacheSafetyTier::Safe,
+                category: CacheCategory::Developer,
+                display_path: pip_root.clone(),
+                roots: vec![pip_root],
+                min_age_hours: None,
+            });
+        }
+
+        if let Some(nuget_http) = allow_cache_subpath(local, &["NuGet", "v3-cache"]) {
+            specs.push(KnownCacheSpec {
+                id: "nuget_cache".to_string(),
+                name: "NuGet HTTP Cache".to_string(),
+                description: "Cached .NET NuGet v3 index and package download responses."
+                    .to_string(),
+                impact: "Refreshes automatically on the next dotnet or NuGet restore.".to_string(),
+                tier: CacheSafetyTier::Safe,
+                category: CacheCategory::Developer,
+                display_path: nuget_http.clone(),
+                roots: vec![nuget_http],
+                min_age_hours: None,
+            });
+        }
+
+        if let Some(uv_root) = allow_cache_subpath(local, &["uv", "cache"]) {
+            specs.push(KnownCacheSpec {
+                id: "uv_cache".to_string(),
+                name: "uv Package Cache".to_string(),
+                description: "Cached Python wheels and metadata stored by uv.".to_string(),
+                impact: "Rebuilds automatically the next time uv installs packages.".to_string(),
+                tier: CacheSafetyTier::Safe,
+                category: CacheCategory::Developer,
+                display_path: uv_root.clone(),
+                roots: vec![uv_root],
+                min_age_hours: None,
+            });
+        }
+
+        if let Some(yarn_root) = allow_cache_subpath(local, &["Yarn", "Cache"]) {
+            specs.push(KnownCacheSpec {
+                id: "yarn_cache".to_string(),
+                name: "Yarn Cache".to_string(),
+                description: "Downloaded JavaScript package archives cached by Yarn.".to_string(),
+                impact: "Packages re-download automatically on your next yarn install.".to_string(),
+                tier: CacheSafetyTier::Safe,
+                category: CacheCategory::Developer,
+                display_path: yarn_root.clone(),
+                roots: vec![yarn_root],
+                min_age_hours: None,
+            });
+        }
+
+        if let Some(go_root) = allow_cache_subpath(local, &["go-build"]) {
+            specs.push(KnownCacheSpec {
+                id: "go_build_cache".to_string(),
+                name: "Go Build Cache".to_string(),
+                description: "Compiled Go package objects cached across local builds.".to_string(),
+                impact: "Next Go build recompiles needed packages cleanly.".to_string(),
+                tier: CacheSafetyTier::Safe,
+                category: CacheCategory::Developer,
+                display_path: go_root.clone(),
+                roots: vec![go_root],
+                min_age_hours: None,
+            });
+        }
+
+        if let Some(sccache_root) = allow_cache_subpath(local, &["Mozilla", "sccache"]) {
+            specs.push(KnownCacheSpec {
+                id: "sccache".to_string(),
+                name: "sccache Compilation Cache".to_string(),
+                description: "Cached Rust and C/C++ object files stored by sccache.".to_string(),
+                impact: "Next build recompiles cold artifacts and repopulates the cache."
+                    .to_string(),
+                tier: CacheSafetyTier::Safe,
+                category: CacheCategory::Developer,
+                display_path: sccache_root.clone(),
+                roots: vec![sccache_root],
+                min_age_hours: None,
+            });
+        }
+    }
+
+    if let Some(ref profile) = env.user_profile
+        && let Some(bun_root) = allow_cache_subpath(profile, &[".bun", "install", "cache"])
+    {
+        specs.push(KnownCacheSpec {
+            id: "bun_cache".to_string(),
+            name: "Bun Install Cache".to_string(),
+            description: "Downloaded JavaScript packages cached by Bun.".to_string(),
+            impact: "Packages re-download automatically on your next bun install.".to_string(),
+            tier: CacheSafetyTier::Safe,
+            category: CacheCategory::Developer,
+            display_path: bun_root.clone(),
+            roots: vec![bun_root],
+            min_age_hours: None,
+        });
+    }
+
+    // -------------------------------------------------------------------------
+    // Tier 2: Review (re-downloadable or rebuildable, with noticeable warm-up cost)
+    // -------------------------------------------------------------------------
+    if let Some(ref local) = env.local_appdata {
+        if let Some(d3d_root) = allow_cache_subpath(local, &["D3DSCache"]) {
+            specs.push(KnownCacheSpec {
+                id: "directx_shaders".to_string(),
+                name: "DirectX Shader Cache".to_string(),
+                description: "Compiled DirectX shaders stored for games and 3D apps.".to_string(),
+                impact: "Games may stutter briefly while shaders recompile on next launch."
+                    .to_string(),
+                tier: CacheSafetyTier::Review,
+                category: CacheCategory::System,
+                display_path: d3d_root.clone(),
+                roots: vec![d3d_root],
+                min_age_hours: None,
+            });
+        }
+
+        let nvidia_roots: Vec<PathBuf> = [
+            resolve_non_reparse_dir_chain(local, &["NVIDIA", "DXCache"]),
+            resolve_non_reparse_dir_chain(local, &["NVIDIA", "GLCache"]),
+            resolve_non_reparse_dir_chain(local, &["NVIDIA Corporation", "NV_Cache"]),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if let Some(first) = nvidia_roots.first().cloned() {
             specs.push(KnownCacheSpec {
                 id: "nvidia_shaders".to_string(),
                 name: "NVIDIA Shader Cache".to_string(),
-                description: "Cached GPU shaders generated by the NVIDIA graphics driver."
+                description: "Compiled GPU shaders cached by the NVIDIA graphics driver."
                     .to_string(),
+                impact: "Games may stutter briefly while shaders recompile on next launch."
+                    .to_string(),
+                tier: CacheSafetyTier::Review,
                 category: CacheCategory::System,
-                root_path: nvidia_dx,
+                display_path: first,
+                roots: nvidia_roots,
+                min_age_hours: None,
             });
         }
 
-        let amd_dx = local_path.join("AMD").join("DxCache");
-        if amd_dx.exists() {
+        let amd_roots: Vec<PathBuf> = [
+            resolve_non_reparse_dir_chain(local, &["AMD", "DxCache"]),
+            resolve_non_reparse_dir_chain(local, &["AMD", "GLCache"]),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if let Some(first) = amd_roots.first().cloned() {
             specs.push(KnownCacheSpec {
                 id: "amd_shaders".to_string(),
                 name: "AMD Shader Cache".to_string(),
-                description: "Cached GPU shaders generated by the AMD graphics driver.".to_string(),
+                description: "Compiled GPU shaders cached by the AMD graphics driver.".to_string(),
+                impact: "Games may stutter briefly while shaders recompile on next launch."
+                    .to_string(),
+                tier: CacheSafetyTier::Review,
                 category: CacheCategory::System,
-                root_path: amd_dx,
+                display_path: first,
+                roots: amd_roots,
+                min_age_hours: None,
             });
         }
 
-        specs.push(KnownCacheSpec {
-            id: "pnpm_store".to_string(),
-            name: "pnpm Store Cache".to_string(),
-            description: "Content-addressable package store managed by pnpm.".to_string(),
-            category: CacheCategory::Developer,
-            root_path: local_path.join("pnpm").join("store"),
-        });
+        if let Some(intel_root) = resolve_non_reparse_dir_chain(local, &["Intel", "ShaderCache"]) {
+            specs.push(KnownCacheSpec {
+                id: "intel_shaders".to_string(),
+                name: "Intel Shader Cache".to_string(),
+                description: "Compiled GPU shaders cached by the Intel graphics driver."
+                    .to_string(),
+                impact: "Games and apps may take slightly longer to warm up on next launch."
+                    .to_string(),
+                tier: CacheSafetyTier::Review,
+                category: CacheCategory::System,
+                display_path: intel_root.clone(),
+                roots: vec![intel_root],
+                min_age_hours: None,
+            });
+        }
+    }
 
-        let npm_local = local_path.join("npm-cache");
-        let npm_roaming = std::env::var_os("APPDATA")
-            .filter(|v| !v.is_empty())
-            .map(|a| PathBuf::from(a).join("npm-cache"));
-        let npm_path = if npm_local.exists() {
-            npm_local
-        } else {
-            npm_roaming.unwrap_or(npm_local)
-        };
-        specs.push(KnownCacheSpec {
-            id: "npm_cache".to_string(),
-            name: "npm Cache".to_string(),
-            description: "Downloaded npm package tarballs and metadata cache.".to_string(),
-            category: CacheCategory::Developer,
-            root_path: npm_path,
-        });
+    let cargo_home = env
+        .cargo_home
+        .clone()
+        .or_else(|| env.user_profile.as_ref().map(|p| p.join(".cargo")));
+    if let Some(ref cargo) = cargo_home {
+        if let Some(cargo_cache_root) = allow_cache_subpath(cargo, &["registry", "cache"]) {
+            specs.push(KnownCacheSpec {
+                id: "cargo_cache".to_string(),
+                name: "Cargo Registry Cache".to_string(),
+                description: "Downloaded Rust crate archives cached by Cargo.".to_string(),
+                impact: "Crates re-download from crates.io when next needed.".to_string(),
+                tier: CacheSafetyTier::Review,
+                category: CacheCategory::Developer,
+                display_path: cargo_cache_root.clone(),
+                roots: vec![cargo_cache_root],
+                min_age_hours: None,
+            });
+        }
 
-        specs.push(KnownCacheSpec {
-            id: "pip_cache".to_string(),
-            name: "pip Wheel & HTTP Cache".to_string(),
-            description: "Cached Python wheels and HTTP responses managed by pip.".to_string(),
-            category: CacheCategory::Developer,
-            root_path: local_path.join("pip").join("Cache"),
-        });
+        let cargo_src_roots: Vec<PathBuf> = [
+            allow_cache_subpath(cargo, &["registry", "src"]),
+            allow_cache_subpath(cargo, &["git", "checkouts"]),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if !cargo_src_roots.is_empty() {
+            let display_path = cargo_src_roots
+                .iter()
+                .find(|p| is_existing_non_reparse_dir(p))
+                .cloned()
+                .unwrap_or_else(|| cargo_src_roots[0].clone());
+            specs.push(KnownCacheSpec {
+                id: "cargo_src".to_string(),
+                name: "Cargo Unpacked Sources".to_string(),
+                description: "Unpacked Rust registry sources and Git dependency checkouts."
+                    .to_string(),
+                impact: "Cargo re-extracts or re-fetches sources on the next build.".to_string(),
+                tier: CacheSafetyTier::Review,
+                category: CacheCategory::Developer,
+                display_path,
+                roots: cargo_src_roots,
+                min_age_hours: None,
+            });
+        }
+    }
 
+    if let Some(ref profile) = env.user_profile
+        && let Some(nuget_pkgs) = allow_cache_subpath(profile, &[".nuget", "packages"])
+    {
         specs.push(KnownCacheSpec {
-            id: "nuget_cache".to_string(),
-            name: "NuGet HTTP Cache".to_string(),
-            description: "Cached .NET NuGet v3 index and package download responses.".to_string(),
+            id: "nuget_packages".to_string(),
+            name: "NuGet Global Packages".to_string(),
+            description: "Extracted .NET packages shared across local solutions.".to_string(),
+            impact: "Solutions will re-download required packages on the next dotnet restore."
+                .to_string(),
+            tier: CacheSafetyTier::Review,
             category: CacheCategory::Developer,
-            root_path: local_path.join("NuGet").join("v3-cache"),
+            display_path: nuget_pkgs.clone(),
+            roots: vec![nuget_pkgs],
+            min_age_hours: None,
         });
     }
 
-    let cargo_home = std::env::var_os("CARGO_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .filter(|v| !v.is_empty())
-                .map(|p| PathBuf::from(p).join(".cargo"))
-        });
-    if let Some(cargo) = cargo_home {
+    if let Some(ref local) = env.local_appdata
+        && let Some(pw_root) = allow_cache_subpath(local, &["ms-playwright"])
+    {
         specs.push(KnownCacheSpec {
-            id: "cargo_cache".to_string(),
-            name: "Cargo Registry Cache".to_string(),
-            description: "Downloaded Rust crate archives (.crate) cached by Cargo.".to_string(),
+            id: "playwright_browsers".to_string(),
+            name: "Playwright Browsers".to_string(),
+            description: "Downloaded browser binaries used by Playwright test suites.".to_string(),
+            impact: "Requires running playwright install again before end-to-end tests."
+                .to_string(),
+            tier: CacheSafetyTier::Review,
             category: CacheCategory::Developer,
-            root_path: cargo.join("registry").join("cache"),
+            display_path: pw_root.clone(),
+            roots: vec![pw_root],
+            min_age_hours: None,
         });
+    }
+
+    if let Some(ref profile) = env.user_profile {
+        if let Some(gradle_root) = allow_cache_subpath(profile, &[".gradle", "caches"]) {
+            specs.push(KnownCacheSpec {
+                id: "gradle_caches".to_string(),
+                name: "Gradle Caches".to_string(),
+                description: "Downloaded dependencies and build caches stored by Gradle."
+                    .to_string(),
+                impact: "Gradle re-downloads dependencies on the next build.".to_string(),
+                tier: CacheSafetyTier::Review,
+                category: CacheCategory::Developer,
+                display_path: gradle_root.clone(),
+                roots: vec![gradle_root],
+                min_age_hours: None,
+            });
+        }
+
+        if let Some(maven_root) = allow_cache_subpath(profile, &[".m2", "repository"]) {
+            specs.push(KnownCacheSpec {
+                id: "maven_repository".to_string(),
+                name: "Maven Local Repository".to_string(),
+                description: "Downloaded JAR artifacts cached locally by Apache Maven.".to_string(),
+                impact: "Maven re-downloads project dependencies on the next build.".to_string(),
+                tier: CacheSafetyTier::Review,
+                category: CacheCategory::Developer,
+                display_path: maven_root.clone(),
+                roots: vec![maven_root],
+                min_age_hours: None,
+            });
+        }
+
+        let ai_roots: Vec<PathBuf> = [
+            resolve_non_reparse_dir_chain(profile, &[".cache", "huggingface"]),
+            resolve_non_reparse_dir_chain(profile, &[".cache", "torch"]),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        if let Some(first) = ai_roots.first().cloned() {
+            specs.push(KnownCacheSpec {
+                id: "ai_model_caches".to_string(),
+                name: "AI Model Caches".to_string(),
+                description: "Downloaded model weights cached by Hugging Face and PyTorch."
+                    .to_string(),
+                impact: "Large models will need to be downloaded again before next local use."
+                    .to_string(),
+                tier: CacheSafetyTier::Review,
+                category: CacheCategory::Developer,
+                display_path: first,
+                roots: ai_roots,
+                min_age_hours: None,
+            });
+        }
     }
 
     specs
 }
 
+pub fn default_known_cache_targets(temp_min_age_hours: u32) -> Vec<KnownCacheSpec> {
+    build_known_cache_targets_from_env(&KnownCacheEnv::from_process_env(), temp_min_age_hours)
+}
+
+#[cfg(any(windows, test))]
+fn normalize_system_drive_root(raw: Option<std::ffi::OsString>) -> String {
+    let raw_str = raw
+        .and_then(|v| (!v.is_empty()).then(|| v.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "C:".to_string());
+    let trimmed = raw_str.trim().trim_end_matches(['\\', '/']);
+    if trimmed.is_empty() {
+        r"C:\".to_string()
+    } else {
+        format!(r"{trimmed}\")
+    }
+}
+
+#[cfg(any(windows, test))]
+fn push_unique_path(list: &mut Vec<PathBuf>, candidate: PathBuf) {
+    let norm = candidate
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase();
+    if norm.is_empty() {
+        return;
+    }
+    let exists = list.iter().any(|existing| {
+        existing
+            .to_string_lossy()
+            .trim_end_matches(['\\', '/'])
+            .eq_ignore_ascii_case(&norm)
+    });
+    if !exists {
+        list.push(candidate);
+    }
+}
+
 #[cfg(windows)]
 mod win32_impl {
     use std::ffi::OsString;
-    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
+    use chrono::Utc;
     use windows::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
-        ERROR_SUCCESS,
+        ERROR_SUCCESS, GetLastError, NO_ERROR, RPC_E_CHANGED_MODE, SetLastError,
     };
-    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_SPARSE_FILE, GetCompressedFileSizeW,
+        GetDiskFreeSpaceExW, INVALID_FILE_SIZE,
+    };
+    use windows::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree,
+        CoUninitialize,
+    };
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ,
         REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegDeleteValueW, RegEnumValueW, RegOpenKeyExW,
         RegQueryInfoKeyW, RegSetValueExW,
     };
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{
-        FOLDERID_CommonStartup, FOLDERID_Startup, KF_FLAG_DEFAULT, SHGetKnownFolderPath,
+        FOLDERID_CommonStartup, FOLDERID_Downloads, FOLDERID_Startup, ILCreateFromPathW, ILFree,
+        KF_FLAG_DEFAULT, SHGetKnownFolderPath, SHOpenFolderAndSelectItems, SHQUERYRBINFO,
+        SHQueryRecycleBinW, ShellExecuteW,
     };
-    use windows::core::{GUID, PCWSTR, PWSTR};
+    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    use windows::core::{GUID, PCWSTR, PWSTR, w};
 
     use crate::core::error::ErrorCode;
 
@@ -304,14 +1002,7 @@ mod win32_impl {
     const MAX_ENUM_ENTRIES: u32 = 512;
     const MAX_MORE_DATA_RETRIES: usize = 10;
     const RECYCLE_BIN_CHUNK_SIZE: usize = 256;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
     const WIN32_ERROR_DIR_NOT_EMPTY: i32 = 145;
-
-    fn is_reparse_or_symlink_meta(meta: &std::fs::Metadata) -> bool {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_type().is_symlink()
-            || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-    }
 
     #[expect(
         clippy::permissions_set_readonly_false,
@@ -826,6 +1517,155 @@ mod win32_impl {
         Ok(())
     }
 
+    struct ComGuard(bool);
+
+    impl ComGuard {
+        fn init_sta() -> Result<Self, AppError> {
+            // SAFETY: Standard per-thread COM STA initialization with null reserved pointer.
+            let hr =
+                unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+            if hr.is_ok() {
+                Ok(Self(true))
+            } else if hr == RPC_E_CHANGED_MODE {
+                // Thread already initialized COM in another apartment model; do not call CoUninitialize.
+                Ok(Self(false))
+            } else {
+                Err(AppError::internal(
+                    ErrorCode::Internal,
+                    "Failed to initialize Windows Shell services.",
+                )
+                .with_detail(hr.message()))
+            }
+        }
+    }
+
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                // SAFETY: Matches the successful `CoInitializeEx` call on this thread.
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+
+    struct PidlGuard(*mut ITEMIDLIST);
+
+    impl Drop for PidlGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` was allocated by `ILCreateFromPathW` and is freed exactly once.
+                unsafe {
+                    ILFree(Some(self.0.cast_const()));
+                }
+            }
+        }
+    }
+
+    fn reveal_path_on_sta(clean_path: &str) -> Result<(), AppError> {
+        let _com = ComGuard::init_sta()?;
+        let normalized: PathBuf = Path::new(clean_path).components().collect();
+        let meta = std::fs::symlink_metadata(&normalized).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                AppError::user(
+                    ErrorCode::InvalidInput,
+                    "Target path no longer exists on disk.",
+                )
+                .with_detail(err.to_string())
+            } else {
+                AppError::user(
+                    ErrorCode::PathNotAllowed,
+                    "Unable to inspect path before opening File Explorer.",
+                )
+                .with_detail(err.to_string())
+            }
+        })?;
+
+        if is_reparse_or_symlink_meta(&meta) {
+            return Err(AppError::user(
+                ErrorCode::PathNotAllowed,
+                "Refused to reveal a symlink or NTFS junction in File Explorer.",
+            ));
+        }
+
+        let normalized_str = normalized.to_string_lossy();
+        let wide = to_wide_null(&normalized_str);
+        if meta.is_dir() {
+            // SAFETY: `wide` is a valid NUL-terminated UTF-16 directory path, `w!("explore")`
+            // is a static UTF-16 verb, and we are running on a COM STA thread.
+            let ret = unsafe {
+                ShellExecuteW(
+                    None,
+                    w!("explore"),
+                    PCWSTR(wide.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    SW_SHOWNORMAL,
+                )
+            };
+            if (ret.0 as isize) <= 32 {
+                return Err(AppError::internal(
+                    ErrorCode::Internal,
+                    "Failed to open folder in Windows File Explorer.",
+                )
+                .with_detail(format!("shell_execute_code={}", ret.0 as isize)));
+            }
+            return Ok(());
+        }
+
+        if !meta.is_file() {
+            return Err(AppError::user(
+                ErrorCode::PathNotAllowed,
+                "Only regular files and directories can be revealed in File Explorer.",
+            ));
+        }
+
+        // SAFETY: `wide` is a valid NUL-terminated UTF-16 file path. `ILCreateFromPathW`
+        // returns either null or an owned PIDL immediately wrapped in `PidlGuard`.
+        let raw_pidl = unsafe { ILCreateFromPathW(PCWSTR(wide.as_ptr())) };
+        if raw_pidl.is_null() {
+            return Err(AppError::internal(
+                ErrorCode::Internal,
+                "Failed to locate item in Windows File Explorer.",
+            )
+            .with_detail(clean_path.to_string()));
+        }
+        let pidl = PidlGuard(raw_pidl);
+
+        // SAFETY: `pidl.0` is a valid non-null PIDL pointing to an existing regular file on an STA
+        // thread; passing `apidl = None` opens the parent folder and selects that exact item.
+        unsafe { SHOpenFolderAndSelectItems(pidl.0.cast_const(), None, 0) }.map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Failed to open File Explorer.")
+                .with_detail(err.to_string())
+        })?;
+        Ok(())
+    }
+
+    fn open_recycle_bin_on_sta() -> Result<(), AppError> {
+        let _com = ComGuard::init_sta()?;
+        // SAFETY: `w!("open")` and `w!("shell:RecycleBinFolder")` are static NUL-terminated
+        // UTF-16 strings invoked on a COM STA thread.
+        let ret = unsafe {
+            ShellExecuteW(
+                None,
+                w!("open"),
+                w!("shell:RecycleBinFolder"),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (ret.0 as isize) <= 32 {
+            return Err(AppError::internal(
+                ErrorCode::Internal,
+                "Failed to open Windows Recycle Bin.",
+            )
+            .with_detail(format!("shell_execute_code={}", ret.0 as isize)));
+        }
+        Ok(())
+    }
+
     pub struct Win32HygienePlatform;
 
     impl Win32HygienePlatform {
@@ -841,8 +1681,8 @@ mod win32_impl {
     }
 
     impl HygienePlatform for Win32HygienePlatform {
-        fn resolve_known_cache_targets(&self) -> Vec<KnownCacheSpec> {
-            default_known_cache_targets()
+        fn resolve_known_cache_targets(&self, temp_min_age_hours: u32) -> Vec<KnownCacheSpec> {
+            default_known_cache_targets(temp_min_age_hours)
         }
 
         fn delete_to_recycle_bin(&self, path: &Path) -> DeleteStatus {
@@ -1037,6 +1877,179 @@ mod win32_impl {
                 common_folder,
             }
         }
+
+        fn storage_overview(&self) -> Result<DriveStorageOverview, AppError> {
+            let drive_root = normalize_system_drive_root(std::env::var_os("SystemDrive"));
+            let wide_root = to_wide_null(&drive_root);
+
+            let mut free_available: u64 = 0;
+            let mut total_bytes: u64 = 0;
+            let mut total_free: u64 = 0;
+            // SAFETY: `wide_root` is a valid NUL-terminated UTF-16 volume root path and all three
+            // out-pointers reference valid stack `u64` locals.
+            unsafe {
+                GetDiskFreeSpaceExW(
+                    PCWSTR(wide_root.as_ptr()),
+                    Some(&mut free_available),
+                    Some(&mut total_bytes),
+                    Some(&mut total_free),
+                )
+            }
+            .map_err(|err| {
+                AppError::internal(
+                    ErrorCode::Internal,
+                    format!("Failed to query disk space for '{drive_root}'."),
+                )
+                .with_detail(err.to_string())
+            })?;
+
+            let free_bytes = free_available.min(total_bytes);
+            let used_bytes = total_bytes.saturating_sub(free_bytes);
+
+            let mut rb_info = SHQUERYRBINFO {
+                cbSize: u32::try_from(std::mem::size_of::<SHQUERYRBINFO>()).unwrap_or(0),
+                ..Default::default()
+            };
+            // SAFETY: Passing `PCWSTR::null()` queries Recycle Bin totals across all local drives;
+            // `rb_info.cbSize` is initialized to `size_of::<SHQUERYRBINFO>()`.
+            let (recycle_bin_bytes, recycle_bin_items) =
+                match unsafe { SHQueryRecycleBinW(PCWSTR::null(), &mut rb_info) } {
+                    Ok(()) => (
+                        rb_info.i64Size.max(0) as f64,
+                        u32::try_from(rb_info.i64NumItems.max(0)).unwrap_or(u32::MAX),
+                    ),
+                    Err(_) => (0.0, 0),
+                };
+
+            Ok(DriveStorageOverview {
+                drive_root,
+                total_bytes: total_bytes as f64,
+                free_bytes: free_bytes as f64,
+                used_bytes: used_bytes as f64,
+                recycle_bin_bytes,
+                recycle_bin_items,
+                captured_at: Utc::now().to_rfc3339(),
+            })
+        }
+
+        fn physical_file_size(&self, path: &Path, file_attributes: u32, logical_len: u64) -> u64 {
+            let is_sparse_or_compressed = (file_attributes
+                & (FILE_ATTRIBUTE_SPARSE_FILE.0 | FILE_ATTRIBUTE_COMPRESSED.0))
+                != 0;
+            let is_vhdx = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("vhdx"));
+            if !is_sparse_or_compressed && !is_vhdx {
+                return logical_len;
+            }
+
+            let wide: Vec<u16> = path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let mut high: u32 = 0;
+            // SAFETY: `SetLastError(NO_ERROR)` clears thread-local last error so `INVALID_FILE_SIZE`
+            // can be distinguished unambiguously from a valid 4 GiB - 1 file size after
+            // `GetCompressedFileSizeW`. `wide` is NUL-terminated UTF-16 and `high` is a valid stack local.
+            let (low, last_err) = unsafe {
+                SetLastError(NO_ERROR);
+                let low = GetCompressedFileSizeW(PCWSTR(wide.as_ptr()), Some(&mut high));
+                let err = GetLastError();
+                (low, err)
+            };
+
+            if low == INVALID_FILE_SIZE && last_err != NO_ERROR {
+                logical_len
+            } else {
+                (u64::from(high) << 32) | u64::from(low)
+            }
+        }
+
+        fn resolve_radar_env_roots(&self) -> RadarEnvRoots {
+            let local_appdata = non_empty_env_path("LOCALAPPDATA");
+            let appdata = non_empty_env_path("APPDATA");
+            let user_profile = non_empty_env_path("USERPROFILE");
+
+            let downloads = known_folder_path(&FOLDERID_Downloads)
+                .or_else(|| user_profile.as_ref().map(|p| p.join("Downloads")));
+
+            let local_pnpm_store_fallback = local_appdata
+                .as_ref()
+                .map(|local| local.join("pnpm").join("store"));
+            let pnpm_store = non_empty_env_path("PNPM_HOME")
+                .map(|home| home.join("store"))
+                .or_else(|| local_pnpm_store_fallback.clone());
+
+            let docker_wsl = local_appdata
+                .as_ref()
+                .map(|local| local.join("Docker").join("wsl"));
+            let packages_dir = local_appdata.as_ref().map(|local| local.join("Packages"));
+
+            let mut onedrive_roots = Vec::new();
+            for key in ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"] {
+                if let Some(root) = non_empty_env_path(key) {
+                    push_unique_path(&mut onedrive_roots, root);
+                }
+            }
+            if let Some(ref profile) = user_profile {
+                push_unique_path(&mut onedrive_roots, profile.join("OneDrive"));
+            }
+
+            RadarEnvRoots {
+                local_appdata,
+                appdata,
+                user_profile,
+                downloads,
+                pnpm_store,
+                local_pnpm_store_fallback,
+                docker_wsl,
+                packages_dir,
+                onedrive_roots,
+            }
+        }
+
+        fn reveal_path_in_explorer(&self, canonical_path: &Path) -> Result<(), AppError> {
+            let clean_path = crate::core::platform::strip_verbatim_prefix(canonical_path);
+            let handle = std::thread::Builder::new()
+                .name("caliber-hygiene-explorer-sta".to_string())
+                .spawn(move || reveal_path_on_sta(&clean_path))
+                .map_err(|err| {
+                    AppError::internal(
+                        ErrorCode::Internal,
+                        "Failed to launch File Explorer helper thread.",
+                    )
+                    .with_detail(err.to_string())
+                })?;
+
+            handle.join().map_err(|_| {
+                AppError::internal(
+                    ErrorCode::Internal,
+                    "File Explorer helper thread terminated unexpectedly.",
+                )
+            })?
+        }
+
+        fn open_recycle_bin(&self) -> Result<(), AppError> {
+            let handle = std::thread::Builder::new()
+                .name("caliber-recycle-open-sta".to_string())
+                .spawn(open_recycle_bin_on_sta)
+                .map_err(|err| {
+                    AppError::internal(
+                        ErrorCode::Internal,
+                        "Failed to launch Recycle Bin helper thread.",
+                    )
+                    .with_detail(err.to_string())
+                })?;
+
+            handle.join().map_err(|_| {
+                AppError::internal(
+                    ErrorCode::Internal,
+                    "Recycle Bin helper thread terminated unexpectedly.",
+                )
+            })?
+        }
     }
 }
 
@@ -1062,7 +2075,7 @@ impl Default for Win32HygienePlatform {
 
 #[cfg(not(windows))]
 impl HygienePlatform for Win32HygienePlatform {
-    fn resolve_known_cache_targets(&self) -> Vec<KnownCacheSpec> {
+    fn resolve_known_cache_targets(&self, _temp_min_age_hours: u32) -> Vec<KnownCacheSpec> {
         Vec::new()
     }
 
@@ -1100,6 +2113,28 @@ impl HygienePlatform for Win32HygienePlatform {
             user_folder: None,
             common_folder: None,
         }
+    }
+
+    fn storage_overview(&self) -> Result<DriveStorageOverview, AppError> {
+        Err(AppError::unavailable("Storage overview requires Windows"))
+    }
+
+    fn physical_file_size(&self, _path: &Path, _file_attributes: u32, logical_len: u64) -> u64 {
+        logical_len
+    }
+
+    fn resolve_radar_env_roots(&self) -> RadarEnvRoots {
+        RadarEnvRoots::default()
+    }
+
+    fn reveal_path_in_explorer(&self, _canonical_path: &Path) -> Result<(), AppError> {
+        Err(AppError::unavailable(
+            "File Explorer reveal requires Windows",
+        ))
+    }
+
+    fn open_recycle_bin(&self) -> Result<(), AppError> {
+        Err(AppError::unavailable("Recycle Bin requires Windows"))
     }
 }
 
@@ -1396,6 +2431,530 @@ mod tests {
             "unexpected user Startup path: {}",
             user_dir.display()
         );
+    }
+
+    #[test]
+    fn curated_catalog_omits_global_pnpm_store_and_sets_temp_age_guard() {
+        use std::fs;
+        use tempfile::TempDir;
+
+        let dir = TempDir::new().unwrap();
+        let temp = dir.path().join("Temp");
+        let local = dir.path().join("LocalAppData");
+        let appdata = dir.path().join("AppData");
+        let profile = dir.path().join("UserProfile");
+        fs::create_dir_all(&temp).unwrap();
+        fs::create_dir_all(local.join("pnpm").join("store")).unwrap();
+        fs::create_dir_all(&appdata).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+
+        let env = KnownCacheEnv {
+            temp_dir: Some(temp.clone()),
+            local_appdata: Some(local.clone()),
+            appdata: Some(appdata),
+            user_profile: Some(profile),
+            cargo_home: None,
+        };
+
+        let specs = build_known_cache_targets_from_env(&env, 24);
+        assert!(
+            specs.iter().all(|s| s.id != "pnpm_store"),
+            "global pnpm store must NEVER appear in curated auto-clean catalog"
+        );
+        assert!(
+            specs.iter().all(|s| {
+                !s.roots.iter().any(|r| {
+                    r.to_string_lossy()
+                        .to_ascii_lowercase()
+                        .contains("pnpm\\store")
+                })
+            }),
+            "no curated cache root may point at global pnpm store"
+        );
+
+        let win_temp = specs
+            .iter()
+            .find(|s| s.id == "windows_temp")
+            .expect("windows_temp must be emitted");
+        assert_eq!(win_temp.tier, CacheSafetyTier::Safe);
+        assert_eq!(win_temp.category, CacheCategory::System);
+        assert_eq!(win_temp.display_path, temp);
+        assert_eq!(win_temp.roots, vec![temp.clone()]);
+        assert_eq!(win_temp.min_age_hours, Some(24));
+
+        // When temp_min_age_hours == 0, min_age_hours must be None
+        let specs_zero = build_known_cache_targets_from_env(&env, 0);
+        let win_temp_zero = specs_zero
+            .iter()
+            .find(|s| s.id == "windows_temp")
+            .expect("windows_temp must be emitted when age guard is 0");
+        assert_eq!(win_temp_zero.min_age_hours, None);
+
+        // Tier 1 safe developer and system targets should be present
+        for expected_id in [
+            "windows_crash_dumps",
+            "npm_cache",
+            "pip_cache",
+            "nuget_cache",
+            "uv_cache",
+            "yarn_cache",
+            "bun_cache",
+            "go_build_cache",
+            "sccache",
+        ] {
+            let spec = specs
+                .iter()
+                .find(|s| s.id == expected_id)
+                .unwrap_or_else(|| panic!("expected safe target '{expected_id}'"));
+            assert_eq!(spec.tier, CacheSafetyTier::Safe);
+        }
+    }
+
+    #[test]
+    fn curated_catalog_discovers_ide_and_browser_pure_caches_without_touching_session_dirs() {
+        use std::fs;
+        use tempfile::TempDir;
+
+        let dir = TempDir::new().unwrap();
+        let local = dir.path().join("LocalAppData");
+        let appdata = dir.path().join("AppData");
+        let profile = dir.path().join("UserProfile");
+
+        // IDE dirs: Code - Insiders and Antigravity IDE
+        let code_insiders = appdata.join("Code - Insiders");
+        fs::create_dir_all(code_insiders.join("CachedExtensionVSIXs")).unwrap();
+        fs::create_dir_all(code_insiders.join("Cache").join("Cache_Data")).unwrap();
+        fs::create_dir_all(code_insiders.join("User").join("globalStorage")).unwrap();
+        fs::create_dir_all(code_insiders.join("Local Storage")).unwrap();
+
+        let antigravity_ide = appdata.join("Antigravity IDE");
+        fs::create_dir_all(antigravity_ide.join("CachedData")).unwrap();
+
+        // Chrome with Default and Profile 2 + sensitive session dirs
+        let chrome_ud = local.join("Google").join("Chrome").join("User Data");
+        fs::create_dir_all(chrome_ud.join("Default").join("Cache").join("Cache_Data")).unwrap();
+        fs::create_dir_all(chrome_ud.join("Default").join("Network")).unwrap();
+        fs::create_dir_all(chrome_ud.join("Default").join("Local Storage")).unwrap();
+        fs::create_dir_all(chrome_ud.join("Profile 2").join("GPUCache")).unwrap();
+        fs::create_dir_all(chrome_ud.join("System Profile").join("GPUCache")).unwrap();
+
+        // Firefox profile
+        let ff_profiles = local.join("Mozilla").join("Firefox").join("Profiles");
+        fs::create_dir_all(ff_profiles.join("abc123.default-release").join("cache2")).unwrap();
+
+        // Discord
+        let discord = appdata.join("discord");
+        fs::create_dir_all(discord.join("Cache").join("Cache_Data")).unwrap();
+        fs::create_dir_all(discord.join("Local Storage")).unwrap();
+
+        let env = KnownCacheEnv {
+            temp_dir: None,
+            local_appdata: Some(local),
+            appdata: Some(appdata),
+            user_profile: Some(profile),
+            cargo_home: None,
+        };
+
+        let specs = build_known_cache_targets_from_env(&env, 24);
+
+        let vsix = specs
+            .iter()
+            .find(|s| s.id == "ide_vsix_code_insiders")
+            .expect("ide_vsix_code_insiders must be emitted");
+        assert_eq!(vsix.tier, CacheSafetyTier::Safe);
+        assert_eq!(vsix.category, CacheCategory::Ide);
+        assert_eq!(
+            vsix.display_path,
+            code_insiders.join("CachedExtensionVSIXs")
+        );
+        assert_eq!(vsix.roots, vec![code_insiders.join("CachedExtensionVSIXs")]);
+
+        let ide_cache = specs
+            .iter()
+            .find(|s| s.id == "ide_cache_code_insiders")
+            .expect("ide_cache_code_insiders must be emitted");
+        assert_eq!(ide_cache.tier, CacheSafetyTier::Safe);
+        assert_eq!(ide_cache.category, CacheCategory::Ide);
+        assert_eq!(ide_cache.display_path, code_insiders);
+        assert!(ide_cache.roots.contains(&code_insiders.join("CachedData")));
+        assert!(
+            ide_cache
+                .roots
+                .contains(&code_insiders.join("Cache").join("Cache_Data"))
+        );
+        assert!(ide_cache.roots.contains(&code_insiders.join("Code Cache")));
+        assert!(ide_cache.roots.contains(&code_insiders.join("GPUCache")));
+        assert_eq!(ide_cache.roots.len(), 4);
+
+        assert!(
+            specs.iter().any(|s| s.id == "ide_vsix_antigravity_ide"),
+            "slug for 'Antigravity IDE' must be antigravity_ide"
+        );
+        assert!(specs.iter().any(|s| s.id == "ide_cache_antigravity_ide"));
+
+        let chrome = specs
+            .iter()
+            .find(|s| s.id == "browser_chrome")
+            .expect("browser_chrome must be emitted");
+        assert_eq!(chrome.tier, CacheSafetyTier::Safe);
+        assert_eq!(chrome.category, CacheCategory::Browser);
+        assert_eq!(chrome.display_path, chrome_ud);
+        assert!(
+            chrome
+                .roots
+                .contains(&chrome_ud.join("Default").join("Cache").join("Cache_Data"))
+        );
+        assert!(
+            chrome
+                .roots
+                .contains(&chrome_ud.join("Profile 2").join("GPUCache"))
+        );
+        assert!(
+            chrome
+                .roots
+                .iter()
+                .all(|r| !r.to_string_lossy().contains("System Profile")),
+            "System Profile must not be matched as Default or Profile *"
+        );
+
+        let firefox = specs
+            .iter()
+            .find(|s| s.id == "browser_firefox")
+            .expect("browser_firefox must be emitted");
+        assert_eq!(firefox.tier, CacheSafetyTier::Safe);
+        assert_eq!(firefox.category, CacheCategory::Browser);
+        assert_eq!(firefox.display_path, ff_profiles);
+        assert_eq!(
+            firefox.roots,
+            vec![ff_profiles.join("abc123.default-release").join("cache2")]
+        );
+
+        let discord_spec = specs
+            .iter()
+            .find(|s| s.id == "discord_cache")
+            .expect("discord_cache must be emitted");
+        assert_eq!(discord_spec.tier, CacheSafetyTier::Safe);
+        assert_eq!(discord_spec.category, CacheCategory::System);
+        assert_eq!(discord_spec.display_path, discord);
+        assert_eq!(discord_spec.roots.len(), 3);
+
+        // No sensitive session/profile directories may appear in ANY emitted root
+        for forbidden in [
+            "user",
+            "globalstorage",
+            "workspacestorage",
+            "local storage",
+            "cookies",
+            "network",
+            "login data",
+            "bookmarks",
+            "indexeddb",
+            "sessions",
+        ] {
+            for spec in &specs {
+                for root in &spec.roots {
+                    let lower = root.to_string_lossy().to_ascii_lowercase();
+                    assert!(
+                        !lower.ends_with(forbidden) && !lower.contains(&format!("\\{forbidden}\\")),
+                        "sensitive dir '{forbidden}' leaked into root '{}' of '{}'",
+                        root.display(),
+                        spec.id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn curated_catalog_classifies_shaders_cargo_nuget_packages_playwright_and_ai_as_review() {
+        use std::fs;
+        use tempfile::TempDir;
+
+        let dir = TempDir::new().unwrap();
+        let local = dir.path().join("LocalAppData");
+        let profile = dir.path().join("UserProfile");
+        let cargo = dir.path().join("CargoHome");
+
+        fs::create_dir_all(local.join("NVIDIA").join("DXCache")).unwrap();
+        fs::create_dir_all(local.join("NVIDIA Corporation").join("NV_Cache")).unwrap();
+        fs::create_dir_all(local.join("AMD").join("GLCache")).unwrap();
+        fs::create_dir_all(local.join("Intel").join("ShaderCache")).unwrap();
+        fs::create_dir_all(profile.join(".cache").join("huggingface")).unwrap();
+        fs::create_dir_all(cargo.join("git").join("checkouts")).unwrap();
+
+        let env = KnownCacheEnv {
+            temp_dir: None,
+            local_appdata: Some(local.clone()),
+            appdata: None,
+            user_profile: Some(profile.clone()),
+            cargo_home: Some(cargo.clone()),
+        };
+
+        let specs = build_known_cache_targets_from_env(&env, 24);
+
+        for (id, expected_cat) in [
+            ("directx_shaders", CacheCategory::System),
+            ("nvidia_shaders", CacheCategory::System),
+            ("amd_shaders", CacheCategory::System),
+            ("intel_shaders", CacheCategory::System),
+            ("cargo_cache", CacheCategory::Developer),
+            ("cargo_src", CacheCategory::Developer),
+            ("nuget_packages", CacheCategory::Developer),
+            ("playwright_browsers", CacheCategory::Developer),
+            ("gradle_caches", CacheCategory::Developer),
+            ("maven_repository", CacheCategory::Developer),
+            ("ai_model_caches", CacheCategory::Developer),
+        ] {
+            let spec = specs
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap_or_else(|| panic!("expected review target '{id}'"));
+            assert_eq!(
+                spec.tier,
+                CacheSafetyTier::Review,
+                "target '{id}' must be Review"
+            );
+            assert_eq!(
+                spec.category, expected_cat,
+                "target '{id}' category mismatch"
+            );
+        }
+
+        let nvidia = specs.iter().find(|s| s.id == "nvidia_shaders").unwrap();
+        assert_eq!(
+            nvidia.roots,
+            vec![
+                local.join("NVIDIA").join("DXCache"),
+                local.join("NVIDIA Corporation").join("NV_Cache"),
+            ]
+        );
+        assert_eq!(nvidia.display_path, local.join("NVIDIA").join("DXCache"));
+
+        let cargo_src = specs.iter().find(|s| s.id == "cargo_src").unwrap();
+        assert_eq!(cargo_src.display_path, cargo.join("git").join("checkouts"));
+
+        let ai = specs.iter().find(|s| s.id == "ai_model_caches").unwrap();
+        assert_eq!(ai.roots, vec![profile.join(".cache").join("huggingface")]);
+        assert_eq!(ai.display_path, profile.join(".cache").join("huggingface"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn curated_catalog_skips_reparse_parent_ide_and_browser_profile_dirs() {
+        use std::fs;
+        use tempfile::TempDir;
+
+        let dir = TempDir::new().unwrap();
+        let local = dir.path().join("LocalAppData");
+        let appdata = dir.path().join("AppData");
+        let outside = dir.path().join("OutsideTarget");
+        fs::create_dir_all(&local).unwrap();
+        fs::create_dir_all(&appdata).unwrap();
+        fs::create_dir_all(outside.join("Cache").join("Cache_Data")).unwrap();
+        fs::create_dir_all(outside.join("Default").join("GPUCache")).unwrap();
+        fs::create_dir_all(outside.join("cache2")).unwrap();
+
+        let make_junction = |link: &Path, target: &Path| {
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &link.to_string_lossy(),
+                    &target.to_string_lossy(),
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J should succeed");
+        };
+
+        // 1. IDE dir `Code` is itself a junction -> must be skipped completely
+        let code_junction = appdata.join("Code");
+        make_junction(&code_junction, &outside);
+
+        // 2. IDE dir `Cursor` is real, but its `Cache` intermediate dir is a junction ->
+        //    `Cache\Cache_Data` must be omitted while other safe subdirs remain.
+        let cursor_dir = appdata.join("Cursor");
+        fs::create_dir_all(&cursor_dir).unwrap();
+        let cursor_cache_junction = cursor_dir.join("Cache");
+        make_junction(&cursor_cache_junction, &outside);
+
+        // 3. Chrome `User Data` is real with a real `Default` profile and a junction `Profile 1`
+        let chrome_ud = local.join("Google").join("Chrome").join("User Data");
+        fs::create_dir_all(chrome_ud.join("Default").join("GPUCache")).unwrap();
+        let chrome_profile_junction = chrome_ud.join("Profile 1");
+        make_junction(&chrome_profile_junction, &outside);
+
+        // 4. Edge `User Data` itself is a junction -> `browser_edge` must be skipped
+        let edge_parent = local.join("Microsoft").join("Edge");
+        fs::create_dir_all(&edge_parent).unwrap();
+        let edge_ud_junction = edge_parent.join("User Data");
+        make_junction(&edge_ud_junction, &outside);
+
+        // 5. Firefox `Profiles` contains a junction profile -> must be skipped
+        let ff_profiles = local.join("Mozilla").join("Firefox").join("Profiles");
+        fs::create_dir_all(&ff_profiles).unwrap();
+        let ff_profile_junction = ff_profiles.join("linked.default");
+        make_junction(&ff_profile_junction, &outside);
+
+        // 6. NVIDIA parent dir is a junction -> `nvidia_shaders` must be skipped
+        let nvidia_junction = local.join("NVIDIA");
+        make_junction(&nvidia_junction, &outside);
+        fs::create_dir_all(outside.join("DXCache")).unwrap();
+
+        let env = KnownCacheEnv {
+            temp_dir: None,
+            local_appdata: Some(local),
+            appdata: Some(appdata),
+            user_profile: None,
+            cargo_home: None,
+        };
+
+        let specs = build_known_cache_targets_from_env(&env, 24);
+
+        assert!(
+            specs.iter().all(|s| !s.id.ends_with("_code")),
+            "junction IDE dir 'Code' must not produce any targets"
+        );
+
+        let cursor_cache = specs
+            .iter()
+            .find(|s| s.id == "ide_cache_cursor")
+            .expect("real Cursor dir should still emit ide_cache_cursor");
+        assert!(
+            cursor_cache
+                .roots
+                .iter()
+                .all(|r| !r.to_string_lossy().contains("Cache_Data")),
+            "junction intermediate 'Cache' must exclude Cache\\Cache_Data"
+        );
+
+        let chrome = specs
+            .iter()
+            .find(|s| s.id == "browser_chrome")
+            .expect("Chrome with real Default profile must still be emitted");
+        assert!(
+            chrome
+                .roots
+                .iter()
+                .all(|r| !r.to_string_lossy().contains("Profile 1")),
+            "junction browser profile 'Profile 1' must be skipped"
+        );
+        assert!(
+            chrome
+                .roots
+                .iter()
+                .any(|r| r.to_string_lossy().contains("Default"))
+        );
+
+        assert!(
+            specs.iter().all(|s| s.id != "browser_edge"),
+            "junction Edge User Data dir must be skipped"
+        );
+        assert!(
+            specs.iter().all(|s| s.id != "browser_firefox"),
+            "Firefox Profiles containing only a junction profile must be skipped"
+        );
+        assert!(
+            specs.iter().all(|s| s.id != "nvidia_shaders"),
+            "junction NVIDIA parent dir must be skipped"
+        );
+
+        // Clean up junctions before TempDir drops
+        let _ = fs::remove_dir(&nvidia_junction);
+        let _ = fs::remove_dir(&ff_profile_junction);
+        let _ = fs::remove_dir(&edge_ud_junction);
+        let _ = fs::remove_dir(&chrome_profile_junction);
+        let _ = fs::remove_dir(&cursor_cache_junction);
+        let _ = fs::remove_dir(&code_junction);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_storage_overview_physical_size_radar_roots_and_reparse_reveal_guard() {
+        use std::fs;
+        use tempfile::TempDir;
+
+        let platform = Win32HygienePlatform::new();
+
+        // 1. Read-only storage overview returns plausible positive disk totals
+        let overview = platform
+            .storage_overview()
+            .expect("storage_overview should succeed on Windows");
+        assert!(overview.drive_root.ends_with('\\'));
+        assert!(overview.total_bytes > 0.0);
+        assert!(overview.free_bytes >= 0.0);
+        assert!(overview.used_bytes >= 0.0);
+        assert!(overview.used_bytes <= overview.total_bytes);
+        assert!(!overview.captured_at.is_empty());
+
+        // 2. physical_file_size fast-path skips Win32 call for ordinary files, queries .vhdx,
+        //    and falls back to logical_len on missing .vhdx without panicking.
+        let dir = TempDir::new().unwrap();
+        let regular_file = dir.path().join("normal.bin");
+        fs::write(&regular_file, vec![7_u8; 4096]).unwrap();
+        assert_eq!(
+            platform.physical_file_size(&regular_file, 0, 12_345),
+            12_345
+        );
+
+        let vhdx_file = dir.path().join("disk.vhdx");
+        fs::write(&vhdx_file, vec![9_u8; 8192]).unwrap();
+        assert_eq!(platform.physical_file_size(&vhdx_file, 0, 999), 8192);
+
+        let missing_vhdx = dir.path().join("missing.vhdx");
+        assert_eq!(platform.physical_file_size(&missing_vhdx, 0, 777), 777);
+
+        // 3. resolve_radar_env_roots populates standard Windows paths without duplicates
+        let radar_roots = platform.resolve_radar_env_roots();
+        assert!(radar_roots.local_appdata.is_some());
+        assert!(radar_roots.user_profile.is_some());
+        assert!(radar_roots.downloads.is_some());
+
+        // 4. reveal_path_in_explorer refuses an NTFS junction without invoking ShellExecuteW
+        let outside = dir.path().join("target-dir");
+        fs::create_dir_all(&outside).unwrap();
+        let junction = dir.path().join("junction-reveal");
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &junction.to_string_lossy(),
+                &outside.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J should succeed");
+
+        let reveal_err = platform
+            .reveal_path_in_explorer(&junction)
+            .expect_err("reveal_path_in_explorer must refuse junctions");
+        assert_eq!(
+            reveal_err.code,
+            crate::core::error::ErrorCode::PathNotAllowed
+        );
+
+        let _ = fs::remove_dir(&junction);
+    }
+
+    #[test]
+    fn normalize_system_drive_root_and_push_unique_path_handle_variants() {
+        assert_eq!(normalize_system_drive_root(None), r"C:\");
+        assert_eq!(
+            normalize_system_drive_root(Some(std::ffi::OsString::from("D:"))),
+            r"D:\"
+        );
+        assert_eq!(
+            normalize_system_drive_root(Some(std::ffi::OsString::from(r"E:\"))),
+            r"E:\"
+        );
+
+        let mut list = Vec::new();
+        push_unique_path(&mut list, PathBuf::from(r"C:\Users\Dev\OneDrive"));
+        push_unique_path(&mut list, PathBuf::from(r"c:\users\dev\onedrive\"));
+        push_unique_path(&mut list, PathBuf::from(r"C:\Users\Dev\OneDrive - Work"));
+        assert_eq!(list.len(), 2);
     }
 
     mod prop_tests {

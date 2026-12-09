@@ -247,7 +247,7 @@ mod tests {
     use crate::core::platform::hygiene::{
         DeleteStatus, KnownCacheSpec, RawRegistryStartupEntry, StartupFolders,
     };
-    use crate::modules::hygiene::types::{CacheCategory, StartupSource};
+    use crate::modules::hygiene::types::{CacheCategory, CacheSafetyTier, StartupSource};
 
     use super::*;
 
@@ -263,7 +263,7 @@ mod tests {
     }
 
     impl HygienePlatform for MockHygienePlatform {
-        fn resolve_known_cache_targets(&self) -> Vec<KnownCacheSpec> {
+        fn resolve_known_cache_targets(&self, _temp_min_age_hours: u32) -> Vec<KnownCacheSpec> {
             self.caches.clone()
         }
 
@@ -420,8 +420,12 @@ mod tests {
                 id: "windows_temp".to_string(),
                 name: "Sandbox Temp".to_string(),
                 description: "Test cache".to_string(),
+                impact: "Safe to clear.".to_string(),
+                tier: CacheSafetyTier::Safe,
                 category: CacheCategory::System,
-                root_path: cache_dir.clone(),
+                display_path: cache_dir.clone(),
+                roots: vec![cache_dir.clone()],
+                min_age_hours: None,
             }],
             locked_name: Some("in-use.lock".to_string()),
             recycle_calls: Mutex::new(Vec::new()),
@@ -660,7 +664,7 @@ mod tests {
         }
 
         impl HygienePlatform for BlockingDeletePlatform {
-            fn resolve_known_cache_targets(&self) -> Vec<KnownCacheSpec> {
+            fn resolve_known_cache_targets(&self, _temp_min_age_hours: u32) -> Vec<KnownCacheSpec> {
                 Vec::new()
             }
             fn delete_to_recycle_bin(&self, _path: &Path) -> DeleteStatus {

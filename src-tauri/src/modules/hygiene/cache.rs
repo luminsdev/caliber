@@ -17,13 +17,12 @@ use crate::modules::hygiene::path_guard::{
     validate_candidate_under_canonical_root,
 };
 use crate::modules::hygiene::types::{
-    CacheScanReport, CacheTargetSummary, CleanCachesResult, CleanItemFailure, ProjectArtifactKind,
-    ProjectArtifactSummary,
+    CacheSafetyTier, CacheScanReport, CacheTargetSummary, CleanCachesResult, CleanItemFailure,
+    ProjectArtifactKind, ProjectArtifactSummary,
 };
 
 const MAX_CACHE_WALK_DEPTH: usize = 32;
 const MAX_PROJECT_WALK_DEPTH: usize = 6;
-const MAX_SAMPLE_PATHS: usize = 5;
 const MAX_FAILURES_REPORTED: usize = 40;
 
 const SKIP_PROJECT_SUBDIRS: &[&str] = &[
@@ -44,7 +43,6 @@ const SKIP_PROJECT_SUBDIRS: &[&str] = &[
 struct WalkStats {
     file_count: u32,
     total_bytes: u64,
-    sample_paths: Vec<String>,
     reparse_skipped_count: u32,
 }
 
@@ -68,15 +66,12 @@ fn walk_dir_safe(dir: &Path, depth: usize, stats: &mut WalkStats) {
             continue;
         }
 
-        let path = entry.path();
         if meta.is_dir() {
+            let path = entry.path();
             walk_dir_safe(&path, depth + 1, stats);
         } else if meta.is_file() {
             stats.file_count = stats.file_count.saturating_add(1);
             stats.total_bytes = stats.total_bytes.saturating_add(meta.len());
-            if stats.sample_paths.len() < MAX_SAMPLE_PATHS {
-                stats.sample_paths.push(path.to_string_lossy().into_owned());
-            }
         }
     }
 }
@@ -100,53 +95,43 @@ fn measure_item_bytes(path: &Path) -> u64 {
 }
 
 fn scan_known_target(spec: &KnownCacheSpec) -> CacheTargetSummary {
-    let root_str = spec.root_path.to_string_lossy().into_owned();
-    if let Err(err) = fs::symlink_metadata(&spec.root_path)
-        && err.kind() == std::io::ErrorKind::NotFound
-    {
-        return CacheTargetSummary {
-            id: spec.id.clone(),
-            name: spec.name.clone(),
-            description: spec.description.clone(),
-            category: spec.category,
-            root_path: root_str,
-            exists: false,
-            file_count: 0,
-            total_bytes: 0.0,
-            sample_paths: Vec::new(),
-            reparse_skipped_count: 0,
-        };
-    }
-
-    let Ok(canon_root) = validate_allowlisted_root(&spec.root_path) else {
-        return CacheTargetSummary {
-            id: spec.id.clone(),
-            name: spec.name.clone(),
-            description: spec.description.clone(),
-            category: spec.category,
-            root_path: root_str,
-            exists: false,
-            file_count: 0,
-            total_bytes: 0.0,
-            sample_paths: Vec::new(),
-            reparse_skipped_count: 1,
-        };
-    };
-
+    let root_str = spec.display_path.to_string_lossy().into_owned();
     let mut stats = WalkStats::default();
-    walk_dir_safe(&canon_root, 0, &mut stats);
+    let mut any_exists = false;
+
+    for root in &spec.roots {
+        if let Err(err) = fs::symlink_metadata(root)
+            && err.kind() == std::io::ErrorKind::NotFound
+        {
+            continue;
+        }
+
+        match validate_allowlisted_root(root) {
+            Ok(canon_root) => {
+                any_exists = true;
+                walk_dir_safe(&canon_root, 0, &mut stats);
+            }
+            Err(_) => {
+                stats.reparse_skipped_count = stats.reparse_skipped_count.saturating_add(1);
+            }
+        }
+    }
 
     CacheTargetSummary {
         id: spec.id.clone(),
         name: spec.name.clone(),
         description: spec.description.clone(),
+        impact: spec.impact.clone(),
+        tier: spec.tier,
         category: spec.category,
         root_path: root_str,
-        exists: true,
+        exists: any_exists,
         file_count: stats.file_count,
         total_bytes: stats.total_bytes as f64,
-        sample_paths: stats.sample_paths,
+        top_entries: Vec::new(),
         reparse_skipped_count: stats.reparse_skipped_count,
+        min_age_hours: spec.min_age_hours,
+        skipped_recent_count: 0,
     }
 }
 
@@ -240,6 +225,7 @@ fn discover_stale_artifacts_in_dir(
                         file_count: stats.file_count,
                         total_bytes: stats.total_bytes as f64,
                         days_since_modified: age_days,
+                        is_stale: true,
                     });
                 }
             }
@@ -318,7 +304,7 @@ pub fn scan_caches(
             .collect()
     });
 
-    let specs = platform.resolve_known_cache_targets();
+    let specs = platform.resolve_known_cache_targets(config.temp_min_age_hours);
     let selected_specs: Vec<&KnownCacheSpec> = specs
         .iter()
         .filter(|spec| {
@@ -368,13 +354,28 @@ pub fn scan_caches(
         });
     }
 
-    let target_bytes: f64 = targets.iter().map(|t| t.total_bytes).sum();
+    let total_safe_bytes: f64 = targets
+        .iter()
+        .filter(|t| t.tier == CacheSafetyTier::Safe)
+        .map(|t| t.total_bytes)
+        .sum();
+    let total_review_bytes: f64 = targets
+        .iter()
+        .filter(|t| t.tier == CacheSafetyTier::Review)
+        .map(|t| t.total_bytes)
+        .sum();
+    let target_bytes = total_safe_bytes + total_review_bytes;
     let artifact_bytes: f64 = project_artifacts.iter().map(|a| a.total_bytes).sum();
 
     CacheScanReport {
+        storage_overview: None,
         targets,
         project_artifacts,
+        space_radar: Vec::new(),
         total_reclaimable_bytes: target_bytes + artifact_bytes,
+        total_safe_bytes,
+        total_review_bytes,
+        total_active_artifact_bytes: 0.0,
         scanned_at: Utc::now().to_rfc3339(),
         warnings,
     }
@@ -394,7 +395,7 @@ pub fn clean_caches(
         ));
     }
 
-    let known_specs = platform.resolve_known_cache_targets();
+    let known_specs = platform.resolve_known_cache_targets(config.temp_min_age_hours);
     let mut acc = CleanAccumulator::default();
 
     // 1. Clean allowlisted known cache targets (immediate children under each allowlisted root).
@@ -410,62 +411,65 @@ pub fn clean_caches(
                 )
             })?;
 
-        if let Err(err) = fs::symlink_metadata(&spec.root_path)
-            && err.kind() == std::io::ErrorKind::NotFound
-        {
-            continue;
-        }
+        for root in &spec.roots {
+            if let Err(err) = fs::symlink_metadata(root)
+                && err.kind() == std::io::ErrorKind::NotFound
+            {
+                continue;
+            }
 
-        let canon_root = validate_allowlisted_root(&spec.root_path)?;
-        let Ok(children) = fs::read_dir(&canon_root) else {
-            acc.skipped_locked_count = acc.skipped_locked_count.saturating_add(1);
-            continue;
-        };
-
-        // Measure all valid candidate sizes first.
-        let mut measured: Vec<(PathBuf, u64)> = Vec::new();
-        for entry in children.flatten() {
-            let child_path = entry.path();
-            let Ok(validated) = validate_candidate_under_canonical_root(&canon_root, &child_path)
-            else {
-                continue; // Skip symlinks/junctions/vanished entries silently without deleting
+            let canon_root = validate_allowlisted_root(root)?;
+            let Ok(children) = fs::read_dir(&canon_root) else {
+                acc.skipped_locked_count = acc.skipped_locked_count.saturating_add(1);
+                continue;
             };
-            let item_bytes = measure_item_bytes(&validated);
-            measured.push((child_path, item_bytes));
-        }
 
-        if permanent {
-            for (child_path, item_bytes) in measured {
-                let Ok(revalidated) =
+            // Measure all valid candidate sizes first.
+            let mut measured: Vec<(PathBuf, u64)> = Vec::new();
+            for entry in children.flatten() {
+                let child_path = entry.path();
+                let Ok(validated) =
                     validate_candidate_under_canonical_root(&canon_root, &child_path)
                 else {
-                    continue;
+                    continue; // Skip symlinks/junctions/vanished entries silently without deleting
                 };
-                let status = platform.delete_permanently(&revalidated);
-                acc.record(&revalidated, item_bytes, status);
-            }
-        } else {
-            // Re-validate every candidate immediately before dispatching the Recycle Bin batch.
-            let mut batch_paths: Vec<PathBuf> = Vec::with_capacity(measured.len());
-            let mut batch_bytes: Vec<u64> = Vec::with_capacity(measured.len());
-            for (child_path, item_bytes) in measured {
-                if let Ok(revalidated) =
-                    validate_candidate_under_canonical_root(&canon_root, &child_path)
-                {
-                    batch_paths.push(revalidated);
-                    batch_bytes.push(item_bytes);
-                }
+                let item_bytes = measure_item_bytes(&validated);
+                measured.push((child_path, item_bytes));
             }
 
-            if !batch_paths.is_empty() {
-                let mut statuses = platform
-                    .delete_batch_to_recycle_bin(&batch_paths)
-                    .into_iter();
-                for (path, item_bytes) in batch_paths.iter().zip(batch_bytes) {
-                    let status = statuses.next().unwrap_or_else(|| {
-                        DeleteStatus::Failed("Recycle Bin batch returned no status".to_string())
-                    });
-                    acc.record(path, item_bytes, status);
+            if permanent {
+                for (child_path, item_bytes) in measured {
+                    let Ok(revalidated) =
+                        validate_candidate_under_canonical_root(&canon_root, &child_path)
+                    else {
+                        continue;
+                    };
+                    let status = platform.delete_permanently(&revalidated);
+                    acc.record(&revalidated, item_bytes, status);
+                }
+            } else {
+                // Re-validate every candidate immediately before dispatching the Recycle Bin batch.
+                let mut batch_paths: Vec<PathBuf> = Vec::with_capacity(measured.len());
+                let mut batch_bytes: Vec<u64> = Vec::with_capacity(measured.len());
+                for (child_path, item_bytes) in measured {
+                    if let Ok(revalidated) =
+                        validate_candidate_under_canonical_root(&canon_root, &child_path)
+                    {
+                        batch_paths.push(revalidated);
+                        batch_bytes.push(item_bytes);
+                    }
+                }
+
+                if !batch_paths.is_empty() {
+                    let mut statuses = platform
+                        .delete_batch_to_recycle_bin(&batch_paths)
+                        .into_iter();
+                    for (path, item_bytes) in batch_paths.iter().zip(batch_bytes) {
+                        let status = statuses.next().unwrap_or_else(|| {
+                            DeleteStatus::Failed("Recycle Bin batch returned no status".to_string())
+                        });
+                        acc.record(path, item_bytes, status);
+                    }
                 }
             }
         }
@@ -683,7 +687,7 @@ mod tests {
     }
 
     impl HygienePlatform for MockCachePlatform {
-        fn resolve_known_cache_targets(&self) -> Vec<KnownCacheSpec> {
+        fn resolve_known_cache_targets(&self, _temp_min_age_hours: u32) -> Vec<KnownCacheSpec> {
             self.caches.clone()
         }
 
@@ -896,22 +900,34 @@ mod tests {
                     id: "c1".to_string(),
                     name: "Cache A".to_string(),
                     description: "A".to_string(),
+                    impact: "Safe to clear.".to_string(),
+                    tier: CacheSafetyTier::Safe,
                     category: CacheCategory::System,
-                    root_path: c1,
+                    display_path: c1.clone(),
+                    roots: vec![c1],
+                    min_age_hours: None,
                 },
                 KnownCacheSpec {
                     id: "c2".to_string(),
                     name: "Cache B".to_string(),
                     description: "B".to_string(),
+                    impact: "Safe to clear.".to_string(),
+                    tier: CacheSafetyTier::Safe,
                     category: CacheCategory::Developer,
-                    root_path: c2,
+                    display_path: c2.clone(),
+                    roots: vec![c2],
+                    min_age_hours: None,
                 },
                 KnownCacheSpec {
                     id: "c3".to_string(),
                     name: "Cache C".to_string(),
                     description: "C".to_string(),
+                    impact: "Review before clearing.".to_string(),
+                    tier: CacheSafetyTier::Review,
                     category: CacheCategory::Developer,
-                    root_path: c3,
+                    display_path: c3.clone(),
+                    roots: vec![c3],
+                    min_age_hours: None,
                 },
             ],
             locked_name: None,
@@ -979,8 +995,12 @@ mod tests {
                 id: "test_cache".to_string(),
                 name: "Test Cache".to_string(),
                 description: "Batch test".to_string(),
+                impact: "Safe to clear.".to_string(),
+                tier: CacheSafetyTier::Safe,
                 category: CacheCategory::System,
-                root_path: cache_dir.clone(),
+                display_path: cache_dir.clone(),
+                roots: vec![cache_dir.clone()],
+                min_age_hours: None,
             }],
             locked_name: Some("busy.lock".to_string()),
             batch_calls: Mutex::new(Vec::new()),
