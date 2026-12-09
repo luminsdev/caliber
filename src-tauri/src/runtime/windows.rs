@@ -364,11 +364,9 @@ pub fn attach_window_handlers(app: &AppHandle) {
                 let _ = palette_clone.hide();
                 LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
             }
-            WindowEvent::Focused(false) => {
-                if palette_clone.is_visible().unwrap_or(false) {
-                    LAST_PALETTE_BLUR_MS.store(monotonic_stamp_ms(), Ordering::Release);
-                    let _ = palette_clone.hide();
-                }
+            WindowEvent::Focused(false) if palette_clone.is_visible().unwrap_or(false) => {
+                LAST_PALETTE_BLUR_MS.store(monotonic_stamp_ms(), Ordering::Release);
+                let _ = palette_clone.hide();
             }
             _ => {}
         });

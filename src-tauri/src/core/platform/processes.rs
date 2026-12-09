@@ -1334,12 +1334,11 @@ mod win32_impl {
 
         let mut visited = [0_u32; MAX_PARENT_CHAIN_DEPTH + 1];
         visited[0] = target_pid;
-        let mut visited_len: usize = 1;
 
         let mut child_creation_time = target_creation_time;
         let mut next_parent = initial_parent_pid;
 
-        for _ in 0..MAX_PARENT_CHAIN_DEPTH {
+        for visited_len in 1..=MAX_PARENT_CHAIN_DEPTH {
             let Some(parent_pid) = next_parent else {
                 return false;
             };
@@ -1357,7 +1356,6 @@ mod win32_impl {
                 return false;
             }
             visited[visited_len] = parent_pid;
-            visited_len += 1;
 
             // SAFETY: Read-only handle open to inspect ancestor creation time and parent PID.
             let Ok(raw_handle) =

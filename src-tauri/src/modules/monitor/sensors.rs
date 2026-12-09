@@ -512,10 +512,12 @@ fn select_sensor_bundle(
                         bundle.cpu_core_temperatures_c.push(value_f32);
                     }
                 }
-                HwinfoReadingType::Power if is_watt_unit(&reading.unit) && value_f32 >= 0.0 => {
-                    if is_cpu_package_power_label(&label) {
-                        bundle.cpu_power_watts = Some(value_f32);
-                    }
+                HwinfoReadingType::Power
+                    if is_watt_unit(&reading.unit)
+                        && value_f32 >= 0.0
+                        && is_cpu_package_power_label(&label) =>
+                {
+                    bundle.cpu_power_watts = Some(value_f32);
                 }
                 _ => {}
             }

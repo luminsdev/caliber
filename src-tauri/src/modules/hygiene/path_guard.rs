@@ -84,15 +84,10 @@ pub fn is_unc_path(path: &Path) -> bool {
 
     let raw = path.to_string_lossy();
     let bytes = raw.as_bytes();
-    if bytes.len() >= 2
+    bytes.len() >= 2
         && matches!(bytes[0], b'\\' | b'/')
         && matches!(bytes[1], b'\\' | b'/')
         && !is_verbatim_drive_prefix(&raw)
-    {
-        return true;
-    }
-
-    false
 }
 
 /// Normalizes away trailing separators and trailing `.` components without

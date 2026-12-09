@@ -36,8 +36,8 @@ fn path_may_still_exist(path: &Path) -> bool {
 #[cfg(any(windows, test))]
 fn decode_reg_string(bytes: &[u8]) -> String {
     let mut units = Vec::with_capacity(bytes.len() / 2);
-    for chunk in bytes.chunks_exact(2) {
-        let unit = u16::from_le_bytes([chunk[0], chunk[1]]);
+    for chunk in bytes.as_chunks::<2>().0 {
+        let unit = u16::from_le_bytes(*chunk);
         if unit == 0 {
             break;
         }
@@ -3015,8 +3015,10 @@ mod tests {
                 let decoded_raw = decode_reg_string(&raw_arbitrary);
                 prop_assert!(!decoded_raw.contains('\0'));
                 let expected_raw_units: Vec<u16> = raw_arbitrary
-                    .chunks_exact(2)
-                    .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|chunk| u16::from_le_bytes(*chunk))
                     .take_while(|&u| u != 0)
                     .collect();
                 let expected_raw = String::from_utf16_lossy(&expected_raw_units);

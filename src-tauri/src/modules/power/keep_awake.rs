@@ -643,7 +643,7 @@ mod tests {
                         tid,
                         seq
                     );
-                    for pair in seq.chunks_exact(2) {
+                    for pair in seq.as_chunks::<2>().0 {
                         prop_assert!(
                             pair[0] && !pair[1],
                             "Thread {:?} did not strictly pair set(true) -> set(false): {:?}",

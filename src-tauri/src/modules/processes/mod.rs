@@ -341,10 +341,9 @@ impl ProcessesModule {
 
         let mut visited = [0_u32; MAX_ANCESTOR_WALK_DEPTH + 1];
         visited[0] = pid;
-        let mut visited_len = 1;
 
         let mut current_pid = pid;
-        for _ in 0..MAX_ANCESTOR_WALK_DEPTH {
+        for visited_len in 1..=MAX_ANCESTOR_WALK_DEPTH {
             let (parent_pid, child_ct) = match cache.get(&current_pid).and_then(Option::as_ref) {
                 Some(info) => (info.parent_pid, info.creation_time.clone()),
                 None => return false,
@@ -372,7 +371,6 @@ impl ProcessesModule {
                 return false;
             }
             visited[visited_len] = next_pid;
-            visited_len += 1;
 
             if let Entry::Vacant(entry) = cache.entry(next_pid) {
                 match self.platform.inspect_process(next_pid) {

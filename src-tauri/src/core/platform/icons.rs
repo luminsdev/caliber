@@ -89,11 +89,11 @@ pub fn bgra_icon_to_png_data_uri(
         return None;
     }
 
-    let has_alpha = bgra.chunks_exact(4).any(|px| px[3] != 0);
+    let has_alpha = bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
     let mask_slice = mask_bgra.filter(|m| m.len() == expected_len);
 
     let mut rgba = Vec::with_capacity(expected_len);
-    for (idx, px) in bgra.chunks_exact(4).enumerate() {
+    for (idx, px) in bgra.as_chunks::<4>().0.iter().enumerate() {
         let b = px[0];
         let g = px[1];
         let r = px[2];
@@ -366,7 +366,7 @@ mod win32_icon_impl {
         let dc_guard = ScreenDcGuard(hdc);
 
         let bgra = read_bitmap_bgra(dc_guard.0, icon_info.hbmColor, width, height)?;
-        let has_alpha = bgra.chunks_exact(4).any(|px| px[3] != 0);
+        let has_alpha = bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
         let mask_bgra = if !has_alpha && !icon_info.hbmMask.is_invalid() {
             read_bitmap_bgra(dc_guard.0, icon_info.hbmMask, width, height)
         } else {

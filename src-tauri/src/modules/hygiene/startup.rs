@@ -1440,7 +1440,7 @@ mod tests {
 
             fn sorted_entries(&self) -> Vec<(String, String, bool)> {
                 let mut rows = self.hkcu_entries.lock().unwrap().clone();
-                rows.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+                rows.sort_by_key(|a| a.0.to_ascii_lowercase());
                 rows
             }
         }
@@ -1600,7 +1600,7 @@ mod tests {
                 fs::create_dir_all(&data_dir).unwrap();
 
                 let mut expected_sorted = initial.clone();
-                expected_sorted.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+                expected_sorted.sort_by_key(|a| a.0.to_ascii_lowercase());
 
                 let platform = FaultMockPlatform::new(initial.clone());
 
