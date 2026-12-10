@@ -151,10 +151,11 @@ mod win32_impl {
             if map_dialog_show_hresult(err.code().0)?.is_none() {
                 return Ok(None);
             }
-            return Err(
-                AppError::internal(ErrorCode::Internal, "Failed to open Windows file picker.")
-                    .with_detail(err.to_string()),
-            );
+            return Err(AppError::internal(
+                ErrorCode::Internal,
+                "Failed to open Windows file picker.",
+            )
+            .with_detail(err.to_string()));
         }
 
         // SAFETY: `Show` succeeded, so `GetResult` returns the chosen `IShellItem`.

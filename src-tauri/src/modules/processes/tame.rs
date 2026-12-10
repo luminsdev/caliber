@@ -7,9 +7,7 @@ use crate::core::audit::{AuditEntry, AuditOutcome};
 use crate::core::error::{AppError, ErrorCategory, ErrorCode};
 use crate::core::module::ModuleContext;
 use crate::core::platform::cpu_tracker::ProcessCacheKey;
-use crate::core::platform::processes::{
-    ProcessesPlatform, RawProcessInfo, UntameRestoreSpec,
-};
+use crate::core::platform::processes::{ProcessesPlatform, RawProcessInfo, UntameRestoreSpec};
 use crate::core::process_tree::{build_effective_parents, collect_subtree_pids};
 use crate::modules::processes::guard::{assess_protection, validate_mutation_target};
 use crate::modules::processes::types::{ProcessPriority, TameResult};
@@ -45,12 +43,7 @@ impl TameLedger {
     /// Records a newly tamed process. Preserves the original pre-tame baseline
     /// if the same `(pid, creation_time)` is already tracked so repeated taming
     /// never overwrites `previous_priority` with `Idle`.
-    pub fn record_tamed(
-        &self,
-        pid: u32,
-        creation_time: Option<&str>,
-        record: TamedProcessRecord,
-    ) {
+    pub fn record_tamed(&self, pid: u32, creation_time: Option<&str>, record: TamedProcessRecord) {
         let Some(key) = Self::key_for(pid, creation_time) else {
             return;
         };
@@ -148,7 +141,10 @@ pub(crate) fn resolve_name_match_roots(
     if !exact_pids.is_empty() {
         exact_pids.sort_unstable();
         exact_pids.dedup();
-        return Ok((exact_name.unwrap_or_else(|| query.trim().to_string()), exact_pids));
+        return Ok((
+            exact_name.unwrap_or_else(|| query.trim().to_string()),
+            exact_pids,
+        ));
     }
 
     // Pass 2: unambiguous stem prefix match.
@@ -477,8 +473,10 @@ fn apply_single_tame(
         });
         match outcome {
             Ok(untamed) => {
-                let _ = tame_ledger
-                    .take_for_untame(pid, untamed.creation_time.as_deref().or(expected_creation_time));
+                let _ = tame_ledger.take_for_untame(
+                    pid,
+                    untamed.creation_time.as_deref().or(expected_creation_time),
+                );
                 let target = format!("{} (PID {pid})", untamed.process_name);
                 ctx.record_audit(AuditEntry::new(
                     "processes",
@@ -660,7 +658,9 @@ fn apply_group_tame(
 
     let total_candidates = u32::try_from(candidate_pids.len()).unwrap_or(u32::MAX);
     let target_label = match root_pid {
-        Some(pid) => format!("{target_name} (PID {pid}, {applied_count}/{total_candidates} processes)"),
+        Some(pid) => {
+            format!("{target_name} (PID {pid}, {applied_count}/{total_candidates} processes)")
+        }
         None => format!("{target_name} ({applied_count}/{total_candidates} processes)"),
     };
 
@@ -688,13 +688,25 @@ fn apply_group_tame(
             )
         };
         ctx.record_audit(
-            AuditEntry::new("processes", action, target_label, false, AuditOutcome::Failed)
-                .with_error_code(err.code),
+            AuditEntry::new(
+                "processes",
+                action,
+                target_label,
+                false,
+                AuditOutcome::Failed,
+            )
+            .with_error_code(err.code),
         );
         return Err(err);
     }
 
-    let mut entry = AuditEntry::new("processes", action, target_label, false, AuditOutcome::Success);
+    let mut entry = AuditEntry::new(
+        "processes",
+        action,
+        target_label,
+        false,
+        AuditOutcome::Success,
+    );
     if tamed && applied_count > 0 {
         entry = entry.with_undo_hint(format!("Untame {target_name} group"));
     }

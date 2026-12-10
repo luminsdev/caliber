@@ -999,9 +999,6 @@ export function AppShell() {
                     : undefined
                 }
                 onConsumeInitialQuery={clearNavQuery}
-                onInspectLockedPaths={(paths) =>
-                  navigateTo("processes", encodeProcessesLockLink(paths))
-                }
               />
             ) : active === "hygiene" ? (
               <HygieneView

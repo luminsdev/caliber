@@ -430,45 +430,49 @@ mod win32_impl {
                 // SAFETY: `handle.0` is a valid process handle with `PROCESS_QUERY_LIMITED_INFORMATION`.
                 let priority = from_win32_priority(unsafe { GetPriorityClass(handle.0) });
 
-                let (cpu_tenths, io_bytes_per_sec, exe_path, command_line) =
-                    if let Some(ct) = creation_u64 {
-                        let key = ProcessCacheKey {
-                            pid,
-                            creation_time: ct,
-                        };
-                        live_keys.insert(key);
-
-                        let cpu_tenths = match times {
-                            Some((_, proc_100ns)) => {
-                                cache.cpu.sample_process(&tick, key, proc_100ns)
-                            }
-                            None => 0,
-                        };
-                        let io_bytes_per_sec = match io_total_bytes {
-                            Some(total) => cache.io.sample_process(&io_tick, key, total),
-                            None => 0.0,
-                        };
-
-                        let meta = if let Some(cached) = cache.metadata.get(&key) {
-                            cached.clone()
-                        } else {
-                            let fetched = CachedProcessMeta {
-                                exe_path: query_process_image_path(handle.0),
-                                command_line: query_process_command_line(handle.0),
-                            };
-                            cache.metadata.insert(key, fetched.clone());
-                            fetched
-                        };
-
-                        (cpu_tenths, io_bytes_per_sec, meta.exe_path, meta.command_line)
-                    } else {
-                        (
-                            0,
-                            0.0,
-                            query_process_image_path(handle.0),
-                            query_process_command_line(handle.0),
-                        )
+                let (cpu_tenths, io_bytes_per_sec, exe_path, command_line) = if let Some(ct) =
+                    creation_u64
+                {
+                    let key = ProcessCacheKey {
+                        pid,
+                        creation_time: ct,
                     };
+                    live_keys.insert(key);
+
+                    let cpu_tenths = match times {
+                        Some((_, proc_100ns)) => cache.cpu.sample_process(&tick, key, proc_100ns),
+                        None => 0,
+                    };
+                    let io_bytes_per_sec = match io_total_bytes {
+                        Some(total) => cache.io.sample_process(&io_tick, key, total),
+                        None => 0.0,
+                    };
+
+                    let meta = if let Some(cached) = cache.metadata.get(&key) {
+                        cached.clone()
+                    } else {
+                        let fetched = CachedProcessMeta {
+                            exe_path: query_process_image_path(handle.0),
+                            command_line: query_process_command_line(handle.0),
+                        };
+                        cache.metadata.insert(key, fetched.clone());
+                        fetched
+                    };
+
+                    (
+                        cpu_tenths,
+                        io_bytes_per_sec,
+                        meta.exe_path,
+                        meta.command_line,
+                    )
+                } else {
+                    (
+                        0,
+                        0.0,
+                        query_process_image_path(handle.0),
+                        query_process_command_line(handle.0),
+                    )
+                };
 
                 // Close the per-PID handle immediately before moving to the next process.
                 drop(handle);
@@ -857,7 +861,8 @@ mod win32_impl {
             let previous_priority = from_win32_priority(unsafe { GetPriorityClass(handle.0) });
 
             let mut mem_info = MEMORY_PRIORITY_INFORMATION::default();
-            let mem_info_size = u32::try_from(size_of::<MEMORY_PRIORITY_INFORMATION>()).unwrap_or(0);
+            let mem_info_size =
+                u32::try_from(size_of::<MEMORY_PRIORITY_INFORMATION>()).unwrap_or(0);
             // SAFETY: `handle.0` has `PROCESS_QUERY_LIMITED_INFORMATION` and `mem_info` is a valid
             // aligned `MEMORY_PRIORITY_INFORMATION` out-buffer.
             let previous_memory_priority = unsafe {
@@ -906,7 +911,11 @@ mod win32_impl {
                         throttle_size,
                     )
                 };
-                return Err(map_win32_process_err(pid, "enable Efficiency mode for", err));
+                return Err(map_win32_process_err(
+                    pid,
+                    "enable Efficiency mode for",
+                    err,
+                ));
             }
 
             let low_mem = MEMORY_PRIORITY_INFORMATION {
@@ -1968,11 +1977,7 @@ mod tests {
         // Two consecutive ticks exercise baseline recording + cached metadata lookup.
         let first = platform.list_processes().unwrap();
         let second = platform.list_processes().unwrap();
-        let self_proc = second
-            .processes
-            .iter()
-            .find(|p| p.pid == self_pid)
-            .unwrap();
+        let self_proc = second.processes.iter().find(|p| p.pid == self_pid).unwrap();
         assert!(self_proc.exe_path.is_some());
         assert!(self_proc.creation_time.is_some());
         assert!(self_proc.command_line.is_some());
