@@ -75,6 +75,16 @@ const ROW_HEIGHT_PX = 54;
 const WINDOW_OVERSCAN = 6;
 const SPOTLIGHT_DURATION_MS = 6000;
 const DEFAULT_VIEWPORT_HEIGHT_PX = 560;
+const SMOOTH_SCROLL_SETTLE_MS = 600;
+const KEYBOARD_SCROLL_KEYS = new Set([
+  "ArrowDown",
+  "ArrowUp",
+  "PageDown",
+  "PageUp",
+  "Home",
+  "End",
+  " ",
+]);
 
 export interface ExternalSortRequest {
   sortKey: ProcessSortKey;
@@ -443,6 +453,21 @@ export function ProcessExplorerTab({
   const lastScrolledSeqRef = useRef<number | null>(null);
   const programmaticScrollRef = useRef(false);
   const programmaticScrollTargetRef = useRef<number | null>(null);
+  const programmaticScrollTimerRef = useRef<number | null>(null);
+
+  const clearProgrammaticScrollGuard = useCallback(() => {
+    programmaticScrollTargetRef.current = null;
+    if (programmaticScrollTimerRef.current !== null) {
+      window.clearTimeout(programmaticScrollTimerRef.current);
+      programmaticScrollTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      clearProgrammaticScrollGuard();
+    };
+  }, [clearProgrammaticScrollGuard]);
 
   useEffect(() => {
     onPauseChangeRef.current = onInteractionPauseChange;
@@ -684,23 +709,36 @@ export function ProcessExplorerTab({
       typeof window.matchMedia === "function" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
+    clearProgrammaticScrollGuard();
+
+    if (Math.abs(el.scrollTop - desiredTop) <= 1) {
+      return;
+    }
+
     programmaticScrollRef.current = true;
     try {
       if (typeof el.scrollTo === "function") {
-        programmaticScrollTargetRef.current = desiredTop;
+        // Only track smooth asynchronous scrolls; reduced-motion ("auto") scrolls
+        // apply synchronously and must not leave programmaticScrollTargetRef armed.
+        if (!prefersReducedMotion) {
+          programmaticScrollTargetRef.current = desiredTop;
+          programmaticScrollTimerRef.current = window.setTimeout(() => {
+            programmaticScrollTargetRef.current = null;
+            programmaticScrollTimerRef.current = null;
+          }, SMOOTH_SCROLL_SETTLE_MS);
+        }
         el.scrollTo({
           top: desiredTop,
           behavior: prefersReducedMotion ? "auto" : "smooth",
         });
       } else {
-        programmaticScrollTargetRef.current = null;
         el.scrollTop = desiredTop;
         el.dispatchEvent(new Event("scroll"));
       }
     } finally {
       programmaticScrollRef.current = false;
     }
-  }, [pendingScrollTarget, orderedRows]);
+  }, [pendingScrollTarget, orderedRows, clearProgrammaticScrollGuard]);
 
   // Lazily batch-request app icons only for rows currently inside the visible table window.
   useEffect(() => {
@@ -839,15 +877,23 @@ export function ProcessExplorerTab({
       <div
         ref={tableRegionRef}
         onWheel={() => {
-          programmaticScrollTargetRef.current = null;
+          clearProgrammaticScrollGuard();
           if (awaitCpuRecenter !== null) {
             setAwaitCpuRecenter(null);
           }
         }}
         onPointerDown={() => {
-          programmaticScrollTargetRef.current = null;
+          clearProgrammaticScrollGuard();
           if (awaitCpuRecenter !== null) {
             setAwaitCpuRecenter(null);
+          }
+        }}
+        onKeyDown={(event) => {
+          if (KEYBOARD_SCROLL_KEYS.has(event.key)) {
+            clearProgrammaticScrollGuard();
+            if (awaitCpuRecenter !== null) {
+              setAwaitCpuRecenter(null);
+            }
           }
         }}
         onScroll={(event) => {
@@ -855,7 +901,7 @@ export function ProcessExplorerTab({
             const target = programmaticScrollTargetRef.current;
             if (target !== null) {
               if (Math.abs(event.currentTarget.scrollTop - target) <= 2) {
-                programmaticScrollTargetRef.current = null;
+                clearProgrammaticScrollGuard();
               }
             } else if (awaitCpuRecenter !== null) {
               setAwaitCpuRecenter(null);
