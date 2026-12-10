@@ -7,7 +7,6 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::core::platform::monitor::{RawProcessUsage, RawProcessUsageBatch};
-pub use crate::core::process_tree::OS_HOST_LAUNCHERS;
 use crate::core::process_tree::build_effective_parents;
 use crate::modules::monitor::types::{MonitorTopConsumers, TopConsumerEntry};
 
@@ -153,6 +152,7 @@ mod tests {
 
     use super::*;
     use crate::core::platform::monitor::{RawProcessUsage, RawProcessUsageBatch};
+    use crate::core::process_tree::OS_HOST_LAUNCHERS;
 
     fn proc_row(
         pid: u32,

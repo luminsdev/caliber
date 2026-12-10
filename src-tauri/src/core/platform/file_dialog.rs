@@ -231,10 +231,7 @@ mod tests {
         assert_eq!(map_dialog_show_hresult(cancelled), Ok(None));
 
         let failed = 0x8000_4005_u32 as i32;
-        let Err(err) = map_dialog_show_hresult(failed) else {
-            assert!(false, "expected Err for E_FAIL");
-            return;
-        };
+        let err = map_dialog_show_hresult(failed).expect_err("expected Err for E_FAIL");
         assert_eq!(err.code, ErrorCode::Internal);
     }
 }

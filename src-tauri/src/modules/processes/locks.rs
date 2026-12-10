@@ -386,12 +386,9 @@ mod tests {
 
     #[test]
     fn strips_matching_surrounding_quotes_and_deduplicates_case_insensitively() {
-        let Ok(dir) = TempDir::new() else {
-            assert!(false, "failed to create TempDir");
-            return;
-        };
+        let dir = TempDir::new().unwrap();
         let file_path = dir.path().join("Sample.txt");
-        assert!(fs::write(&file_path, b"hello").is_ok());
+        fs::write(&file_path, b"hello").unwrap();
 
         let raw_str = file_path.to_string_lossy().to_string();
         let inputs = vec![
@@ -399,10 +396,7 @@ mod tests {
             format!(" '{}' ", raw_str.to_ascii_lowercase()),
         ];
 
-        let Ok(plan) = collect_lock_candidates(&inputs) else {
-            assert!(false, "expected Ok LockCandidatePlan");
-            return;
-        };
+        let plan = collect_lock_candidates(&inputs).unwrap();
         assert_eq!(plan.queried_paths.len(), 1);
         assert_eq!(plan.selected_files.len(), 1);
         assert!(!plan.selected_files[0].starts_with('"'));
@@ -412,10 +406,7 @@ mod tests {
 
     #[test]
     fn missing_only_returns_invalid_input_while_partial_missing_is_reported() {
-        let Ok(dir) = TempDir::new() else {
-            assert!(false, "failed to create TempDir");
-            return;
-        };
+        let dir = TempDir::new().unwrap();
         let missing = dir.path().join("does-not-exist.lock");
         let missing_str = missing.to_string_lossy().to_string();
         assert_eq!(
@@ -426,47 +417,39 @@ mod tests {
         );
 
         let existing = dir.path().join("present.db");
-        assert!(fs::write(&existing, b"db").is_ok());
+        fs::write(&existing, b"db").unwrap();
         let existing_str = existing.to_string_lossy().to_string();
 
-        let Ok(plan) = collect_lock_candidates(&[existing_str, missing_str]) else {
-            assert!(false, "expected Ok plan when at least one path exists");
-            return;
-        };
+        let plan = collect_lock_candidates(&[existing_str, missing_str]).unwrap();
         assert_eq!(plan.missing_paths.len(), 1);
         assert_eq!(plan.selected_files.len(), 1);
     }
 
     #[test]
     fn directory_walk_prioritizes_explicit_then_lock_prone_extensions_and_caps_at_64() {
-        let Ok(dir) = TempDir::new() else {
-            assert!(false, "failed to create TempDir");
-            return;
-        };
+        let dir = TempDir::new().unwrap();
         let explicit_txt = dir.path().join("explicit_note.txt");
-        assert!(fs::write(&explicit_txt, b"note").is_ok());
+        fs::write(&explicit_txt, b"note").unwrap();
 
         let folder = dir.path().join("project");
-        assert!(fs::create_dir(&folder).is_ok());
+        fs::create_dir(&folder).unwrap();
         for i in 0..40 {
             let ext = match i % 3 {
                 0 => "dll",
                 1 => "lock",
                 _ => "db",
             };
-            assert!(fs::write(folder.join(format!("prio_{i:02}.{ext}")), b"x").is_ok());
+            fs::write(folder.join(format!("prio_{i:02}.{ext}")), b"x").unwrap();
         }
         for i in 0..40 {
-            assert!(fs::write(folder.join(format!("plain_{i:02}.txt")), b"x").is_ok());
+            fs::write(folder.join(format!("plain_{i:02}.txt")), b"x").unwrap();
         }
 
-        let Ok(plan) = collect_lock_candidates(&[
+        let plan = collect_lock_candidates(&[
             explicit_txt.to_string_lossy().to_string(),
             folder.to_string_lossy().to_string(),
-        ]) else {
-            assert!(false, "expected Ok LockCandidatePlan");
-            return;
-        };
+        ])
+        .unwrap();
 
         assert!(plan.has_directory_input);
         assert_eq!(plan.discovered_file_count, 81);
@@ -491,21 +474,15 @@ mod tests {
 
     #[test]
     fn directory_walk_enforces_depth_8_cap_and_marks_truncated() {
-        let Ok(dir) = TempDir::new() else {
-            assert!(false, "failed to create TempDir");
-            return;
-        };
+        let dir = TempDir::new().unwrap();
         let mut cursor = dir.path().to_path_buf();
         for level in 1..=10 {
             cursor = cursor.join(format!("d{level}"));
-            assert!(fs::create_dir(&cursor).is_ok());
-            assert!(fs::write(cursor.join(format!("f{level}.lock")), b"x").is_ok());
+            fs::create_dir(&cursor).unwrap();
+            fs::write(cursor.join(format!("f{level}.lock")), b"x").unwrap();
         }
 
-        let Ok(plan) = collect_lock_candidates(&[dir.path().to_string_lossy().to_string()]) else {
-            assert!(false, "expected Ok LockCandidatePlan");
-            return;
-        };
+        let plan = collect_lock_candidates(&[dir.path().to_string_lossy().to_string()]).unwrap();
         assert!(plan.truncated);
         assert!(plan.selected_files.iter().any(|p| p.ends_with("f8.lock")));
         assert!(plan.selected_files.iter().all(|p| !p.ends_with("f10.lock")));

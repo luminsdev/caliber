@@ -10,7 +10,7 @@ use crate::core::audit::{AuditEntry, AuditOutcome};
 use crate::core::error::{AppError, ErrorCategory, ErrorCode};
 use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
 use crate::core::platform::processes::{
-    ProcessesPlatform, RawPortBinding, RawProcessInfo, Win32ProcessesPlatform,
+    ProcessesPlatform, RawPortBinding, RawProcessBatch, RawProcessInfo, Win32ProcessesPlatform,
 };
 
 pub mod guard;
@@ -53,10 +53,10 @@ impl ProcessesModule {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.lifecycle.ensure_active("Processes")?;
 
-        let raw_processes = self.platform.list_processes()?;
+        let raw_batch = self.platform.list_processes()?;
         let raw_ports = self.platform.list_port_bindings()?;
 
-        Ok(build_snapshot(raw_processes, raw_ports, self.self_pid))
+        Ok(build_snapshot(raw_batch, raw_ports, self.self_pid))
     }
 
     pub fn find_port_bindings(&self, port: u16) -> Result<Vec<PortBinding>, AppError> {
@@ -530,10 +530,14 @@ fn cmp_ascii_case_insensitive(a: &str, b: &str) -> Ordering {
 }
 
 fn build_snapshot(
-    raw_processes: Vec<RawProcessInfo>,
+    raw_batch: RawProcessBatch,
     raw_ports: Vec<RawPortBinding>,
     self_pid: u32,
 ) -> ProcessesSnapshot {
+    let RawProcessBatch {
+        processes: raw_processes,
+        io_ready,
+    } = raw_batch;
     let self_descendants = compute_self_descendants(&raw_processes, self_pid);
 
     let mut ports_by_pid: HashMap<u32, BTreeSet<u16>> = HashMap::new();
@@ -611,10 +615,12 @@ fn build_snapshot(
                 creation_time: raw.creation_time,
                 cpu_tenths: raw.cpu_tenths,
                 memory_kb: raw.memory_kb,
+                io_bytes_per_sec: raw.io_bytes_per_sec,
                 priority: raw.priority,
                 protected: assessment.protected,
                 protected_reason: assessment.reason,
                 access_limited: raw.access_limited,
+                tamed: false,
                 listening_ports,
             }
         })
@@ -631,6 +637,7 @@ fn build_snapshot(
         processes,
         ports,
         access_limited_count,
+        io_ready,
         captured_at: Timestamp::now().to_string(),
     }
 }
@@ -645,13 +652,17 @@ mod tests {
 
     use crate::core::audit::AuditLog;
     use crate::core::event_bus::EventBus;
-    use crate::core::platform::processes::PinnedProcessIdentity;
+    use crate::core::platform::processes::{
+        PinnedProcessIdentity, TameApplyOutcome, UntameOutcome, UntameRestoreSpec,
+    };
+    use crate::core::platform::restart_manager::RawLockHolder;
     use crate::modules::processes::types::TransportProtocol;
 
     use super::*;
 
     struct MockProcessesPlatform {
         processes: Mutex<Vec<RawProcessInfo>>,
+        io_ready: Mutex<bool>,
         ports: Mutex<Vec<RawPortBinding>>,
         terminated: Mutex<Vec<u32>>,
         priorities: Mutex<Vec<(u32, ProcessPriority)>>,
@@ -676,6 +687,7 @@ mod tests {
                         creation_time: None,
                         cpu_tenths: 5,
                         memory_kb: 4096,
+                        io_bytes_per_sec: 0.0,
                         priority: None,
                         access_limited: true,
                     },
@@ -688,6 +700,7 @@ mod tests {
                         creation_time: Some("100200".to_string()),
                         cpu_tenths: 142,
                         memory_kb: 98_304,
+                        io_bytes_per_sec: 2_097_152.0,
                         priority: Some(ProcessPriority::Normal),
                         access_limited: false,
                     },
@@ -700,10 +713,12 @@ mod tests {
                         creation_time: Some("100300".to_string()),
                         cpu_tenths: 0,
                         memory_kb: 16_384,
+                        io_bytes_per_sec: 0.0,
                         priority: Some(ProcessPriority::Normal),
                         access_limited: true,
                     },
                 ]),
+                io_ready: Mutex::new(true),
                 ports: Mutex::new(vec![
                     RawPortBinding {
                         protocol: TransportProtocol::Tcp,
@@ -750,9 +765,12 @@ mod tests {
     }
 
     impl ProcessesPlatform for MockProcessesPlatform {
-        fn list_processes(&self) -> Result<Vec<RawProcessInfo>, AppError> {
+        fn list_processes(&self) -> Result<RawProcessBatch, AppError> {
             self.list_processes_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(self.processes.lock().unwrap().clone())
+            Ok(RawProcessBatch {
+                processes: self.processes.lock().unwrap().clone(),
+                io_ready: *self.io_ready.lock().unwrap(),
+            })
         }
 
         fn inspect_process(&self, pid: u32) -> Result<Option<RawProcessInfo>, AppError> {
@@ -803,6 +821,51 @@ mod tests {
             validator(&identity)?;
             self.priorities.lock().unwrap().push((pid, priority));
             Ok((identity.name, prev_priority))
+        }
+
+        fn tame_process_verified(
+            &self,
+            pid: u32,
+            validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+        ) -> Result<TameApplyOutcome, AppError> {
+            let Some((identity, prev_priority)) = self.build_pinned_identity(pid) else {
+                return Err(AppError::user(
+                    ErrorCode::ProcessNotFound,
+                    format!("Process (PID {pid}) is no longer running."),
+                ));
+            };
+            validator(&identity)?;
+            Ok(TameApplyOutcome {
+                process_name: identity.name,
+                creation_time: identity.creation_time,
+                previous_priority: prev_priority,
+                previous_memory_priority: Some(5),
+                memory_priority_applied: true,
+            })
+        }
+
+        fn untame_process_verified(
+            &self,
+            pid: u32,
+            _restore: &UntameRestoreSpec,
+            validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+        ) -> Result<UntameOutcome, AppError> {
+            let Some((identity, _)) = self.build_pinned_identity(pid) else {
+                return Err(AppError::user(
+                    ErrorCode::ProcessNotFound,
+                    format!("Process (PID {pid}) is no longer running."),
+                ));
+            };
+            validator(&identity)?;
+            Ok(UntameOutcome {
+                process_name: identity.name,
+                creation_time: identity.creation_time,
+                priority_restored: true,
+            })
+        }
+
+        fn query_file_locks(&self, _file_paths: &[String]) -> Result<Vec<RawLockHolder>, AppError> {
+            Ok(Vec::new())
         }
 
         fn reveal_path_in_explorer(&self, path: &Path) -> Result<(), AppError> {
@@ -1019,6 +1082,7 @@ mod tests {
             creation_time: None,
             cpu_tenths: 0,
             memory_kb: 0,
+            io_bytes_per_sec: 0.0,
             priority: None,
             access_limited: true,
         });
@@ -1065,6 +1129,7 @@ mod tests {
                 creation_time: Some("5000".to_string()),
                 cpu_tenths: 0,
                 memory_kb: 50_000,
+                io_bytes_per_sec: 0.0,
                 priority: Some(ProcessPriority::Normal),
                 access_limited: false,
             });
@@ -1078,6 +1143,7 @@ mod tests {
                 creation_time: Some("5010".to_string()),
                 cpu_tenths: 0,
                 memory_kb: 40_000,
+                io_bytes_per_sec: 0.0,
                 priority: Some(ProcessPriority::Normal),
                 access_limited: false,
             });
@@ -1091,6 +1157,7 @@ mod tests {
                 creation_time: Some("5020".to_string()),
                 cpu_tenths: 0,
                 memory_kb: 30_000,
+                io_bytes_per_sec: 0.0,
                 priority: Some(ProcessPriority::Normal),
                 access_limited: false,
             });
@@ -1104,6 +1171,7 @@ mod tests {
                 creation_time: Some("4000".to_string()),
                 cpu_tenths: 0,
                 memory_kb: 10_000,
+                io_bytes_per_sec: 0.0,
                 priority: Some(ProcessPriority::Normal),
                 access_limited: false,
             });
@@ -1167,5 +1235,23 @@ mod tests {
         assert_eq!(icons.get(r"C:\Tools\iconless.exe"), Some(&None));
         // Duplicate casing/slashes hit in-batch dedup, so only 2 unique extractions occurred.
         assert_eq!(platform.icon_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn snapshot_propagates_io_bytes_per_sec_and_io_ready_flag() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        *platform.io_ready.lock().unwrap() = false;
+        let (module, _dir, _audit) = setup_module(Arc::clone(&platform));
+
+        let cold_snap = module.snapshot().unwrap();
+        assert!(!cold_snap.io_ready);
+        let sys_proc = cold_snap.processes.iter().find(|p| p.pid == 4).unwrap();
+        assert_eq!(sys_proc.io_bytes_per_sec, 0.0);
+
+        *platform.io_ready.lock().unwrap() = true;
+        let warm_snap = module.snapshot().unwrap();
+        assert!(warm_snap.io_ready);
+        let node_proc = warm_snap.processes.iter().find(|p| p.pid == 1200).unwrap();
+        assert_eq!(node_proc.io_bytes_per_sec, 2_097_152.0);
     }
 }
