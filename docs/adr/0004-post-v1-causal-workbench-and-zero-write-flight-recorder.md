@@ -110,7 +110,7 @@ Adopt **Option 3: Compounding 5-Wave Causal Workbench Roadmap + Zero-Write In-Me
 ## Implementation Notes
 
 - Canonical wave breakdown and anti-feature registry: [docs/ROADMAP.md](../ROADMAP.md).
-- Wave 1 approved technical specification: [docs/superpowers/specs/2026-12-10-causal-monitor-processes-design.md](../superpowers/specs/2026-12-10-causal-monitor-processes-design.md).
+- Causal Monitor-to-Processes bridge delivered in [PR #10](https://github.com/luminsdev/caliber/pull/10) (`a0b2df3`); transient design specs and implementation plans are kept outside the repository per `docs/ENGINEERING_RULES.md`.
 - Future waves requiring new persistence files (`active-session.json`) or `AppConfig` schema bumps (`v5 -> v6+`) must include deterministic migration tests and `core/atomic_io.rs` crash-safe writes.
 
 ## Related Decisions

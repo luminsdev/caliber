@@ -93,7 +93,7 @@ Option 2 achieves the highest real-world reliability without compromising Calibe
 
 ## Implementation Notes
 
-- Detailed specification: [docs/superpowers/specs/2026-12-08-cache-cleaner-v2-design.md](../superpowers/specs/2026-12-08-cache-cleaner-v2-design.md).
+- Implementation lives in `src-tauri/src/modules/hygiene/`, `src-tauri/src/core/platform/hygiene.rs`, and `src/modules/hygiene/` (transient working design spec retired from the repository per `docs/ENGINEERING_RULES.md`).
 - Update `docs/adr/README.md` index when accepted.
 - Regenerate `src/shared/ipc/bindings.ts` via `tauri-specta` and verify all 9 local quality gates before completion.
 
