@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { formatTameSummary } from "@/shared/format";
 import {
   commands,
   type AppError,
   type ProcessPriority,
   type ProcessesSnapshot,
+  type TameResult,
 } from "@/shared/ipc";
 
 export type RefreshSpeedMs = 0 | 1000 | 2000 | 5000;
@@ -31,6 +33,7 @@ export interface UseProcessesStateResult {
     pid: number,
     expectedName: string,
     expectedCreationTime: string | null,
+    refreshAfter?: boolean,
   ) => Promise<boolean>;
   setProcessPriority: (
     pid: number,
@@ -38,6 +41,14 @@ export interface UseProcessesStateResult {
     expectedCreationTime: string | null,
     priority: ProcessPriority,
   ) => Promise<boolean>;
+  setProcessTamed: (
+    pid: number,
+    expectedName: string,
+    expectedCreationTime: string | null,
+    tamed: boolean,
+    includeChildren: boolean,
+    refreshAfter?: boolean,
+  ) => Promise<TameResult | null>;
   revealProcessFolder: (pid: number) => Promise<void>;
   emitNotice: (message: string) => void;
   clearActionError: () => void;
@@ -53,6 +64,7 @@ interface FetchSnapshotOptions {
 export function useProcessesState(
   active: boolean,
   externalPaused = false,
+  snapshotEnabled = true,
 ): UseProcessesStateResult {
   const [prevActive, setPrevActive] = useState(active);
   const [rawSnapshot, setRawSnapshot] = useState<ProcessesSnapshot | null>(
@@ -224,11 +236,12 @@ export function useProcessesState(
     };
   }, [active]);
 
-  // Initial load when module becomes active.
+  // Initial load when module is active and snapshot polling is enabled (deferred while on File Locks tab).
   useEffect(() => {
-    if (!active) return;
+    if (!active || !snapshotEnabled || settled) return;
 
     let cancelled = false;
+    let completed = false;
     const session = sessionSeqRef.current;
     const seq = ++requestSeqRef.current;
     inFlightCountRef.current += 1;
@@ -236,6 +249,7 @@ export function useProcessesState(
     void commands
       .getProcessesSnapshot()
       .then((result) => {
+        completed = true;
         if (
           cancelled ||
           session !== sessionSeqRef.current ||
@@ -253,6 +267,7 @@ export function useProcessesState(
         setSettled(true);
       })
       .finally(() => {
+        completed = true;
         if (session === sessionSeqRef.current) {
           inFlightCountRef.current = Math.max(0, inFlightCountRef.current - 1);
         }
@@ -260,9 +275,11 @@ export function useProcessesState(
 
     return () => {
       cancelled = true;
-      requestSeqRef.current += 1;
+      if (!completed) {
+        requestSeqRef.current += 1;
+      }
     };
-  }, [active]);
+  }, [active, snapshotEnabled, settled]);
 
   const livePaused =
     refreshSpeedMs === 0 ||
@@ -292,7 +309,7 @@ export function useProcessesState(
 
   // Non-overlapping live polling loop (waits for each snapshot before scheduling the next).
   useEffect(() => {
-    if (!active || !settled || livePaused) return;
+    if (!active || !snapshotEnabled || !settled || livePaused) return;
 
     let cancelled = false;
     let timerId: number | null = null;
@@ -344,11 +361,16 @@ export function useProcessesState(
         window.clearTimeout(timerId);
       }
     };
-  }, [active, settled, livePaused, refreshSpeedMs]);
+  }, [active, snapshotEnabled, settled, livePaused, refreshSpeedMs]);
 
   const snapshot = active ? rawSnapshot : null;
   const loadError = active ? rawLoadError : null;
-  const loading = active && !settled && snapshot === null && loadError === null;
+  const loading =
+    active &&
+    snapshotEnabled &&
+    !settled &&
+    snapshot === null &&
+    loadError === null;
 
   const refresh = useCallback(async () => {
     if (!activeRef.current || manualRefreshCountRef.current > 0) return;
@@ -365,6 +387,7 @@ export function useProcessesState(
       pid: number,
       expectedName: string,
       expectedCreationTime: string | null,
+      refreshAfter = true,
     ): Promise<boolean> => {
       if (!activeRef.current) return false;
       const session = sessionSeqRef.current;
@@ -389,9 +412,11 @@ export function useProcessesState(
         emitNotice(
           `Terminated ${res.data.processName} (PID ${res.data.pid}).`,
         );
-        await fetchSnapshot({ isInitial: false, force: true });
-        if (!activeRef.current || session !== sessionSeqRef.current) {
-          return false;
+        if (refreshAfter) {
+          await fetchSnapshot({ isInitial: false, force: true });
+          if (!activeRef.current || session !== sessionSeqRef.current) {
+            return false;
+          }
         }
         return true;
       } finally {
@@ -455,6 +480,55 @@ export function useProcessesState(
     [emitNotice],
   );
 
+  const setProcessTamed = useCallback(
+    async (
+      pid: number,
+      expectedName: string,
+      expectedCreationTime: string | null,
+      tamed: boolean,
+      includeChildren: boolean,
+      refreshAfter = true,
+    ): Promise<TameResult | null> => {
+      if (!activeRef.current) return null;
+      const session = sessionSeqRef.current;
+      setBusyAction(`tame:${pid}`);
+      setActionError(null);
+
+      try {
+        const res = await commands.setProcessTamed(
+          pid,
+          expectedName,
+          expectedCreationTime,
+          tamed,
+          includeChildren,
+        );
+        if (!activeRef.current || session !== sessionSeqRef.current) {
+          return null;
+        }
+        if (res.status === "error") {
+          setActionError(res.error);
+          return null;
+        }
+
+        emitNotice(
+          formatTameSummary(res.data, includeChildren ? undefined : pid),
+        );
+        if (refreshAfter) {
+          await fetchSnapshot({ isInitial: false, force: true });
+          if (!activeRef.current || session !== sessionSeqRef.current) {
+            return null;
+          }
+        }
+        return res.data;
+      } finally {
+        if (activeRef.current && session === sessionSeqRef.current) {
+          setBusyAction(null);
+        }
+      }
+    },
+    [emitNotice, fetchSnapshot],
+  );
+
   const revealProcessFolder = useCallback(async (pid: number) => {
     if (!activeRef.current) return;
     const session = sessionSeqRef.current;
@@ -497,6 +571,7 @@ export function useProcessesState(
     refresh,
     terminateProcess,
     setProcessPriority,
+    setProcessTamed,
     revealProcessFolder,
     emitNotice,
     clearActionError,

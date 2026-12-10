@@ -1110,4 +1110,120 @@ describe("processTree (fast-check properties)", () => {
       { numRuns: 120 },
     );
   });
+
+  it("sorts by I/O rate, rolls up subtree I/O and eligible tame counts when collapsed, and honors bounds", () => {
+    const procs = [
+      makeProc(10, "Code.exe", {
+        ioBytesPerSec: 1_000,
+        tamed: true,
+      }),
+      makeProc(11, "node.exe", {
+        parentPid: 10,
+        ioBytesPerSec: 5_000,
+        tamed: false,
+      }),
+      makeProc(12, "protected.exe", {
+        parentPid: 10,
+        ioBytesPerSec: 2_000,
+        protected: true,
+        tamed: false,
+      }),
+      makeProc(20, "cargo.exe", {
+        ioBytesPerSec: 20_000,
+        tamed: false,
+      }),
+      makeProc(30, "null-io.exe", {
+        ioBytesPerSec: null,
+        tamed: false,
+      }),
+    ];
+
+    const flat = buildFlatRows(procs, "", "io" as ProcessSortKey, "desc");
+    expect(flat.map((r) => r.proc.pid)).toEqual([20, 11, 12, 10, 30]);
+    expect(flat[4]?.displayIoBytesPerSec).toBe(0);
+    expect(flat[0]?.subtreeEligibleCount).toBe(1);
+    expect(flat[2]?.subtreeEligibleCount).toBe(0);
+
+    const collapsed = buildCollapsibleTreeRows(
+      procs,
+      "",
+      "io" as ProcessSortKey,
+      "desc",
+      true,
+      new Set(),
+    );
+    expect(collapsed.rows.map((r) => r.proc.pid)).toEqual([20, 10, 30]);
+    const codeRow = collapsed.rows[1]!;
+    expect(codeRow.displayIoBytesPerSec).toBe(8_000);
+    expect(codeRow.subtreeTamedCount).toBe(1);
+    expect(codeRow.subtreeEligibleCount).toBe(2);
+
+    const expanded = buildCollapsibleTreeRows(
+      procs,
+      "",
+      "io" as ProcessSortKey,
+      "desc",
+      true,
+      new Set([10]),
+    );
+    const expandedCode = expanded.rows.find((r) => r.proc.pid === 10)!;
+    expect(expandedCode.displayIoBytesPerSec).toBe(1_000);
+    expect(expandedCode.subtreeTamedCount).toBe(1);
+    expect(expandedCode.subtreeEligibleCount).toBe(2);
+
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.record({
+            pid: fc.integer({ min: 1, max: 30 }),
+            parentPid: fc.option(fc.integer({ min: 1, max: 30 }), {
+              nil: null,
+            }),
+            io: fc.option(fc.integer({ min: 0, max: 1_000_000 }), {
+              nil: null,
+            }),
+            tamed: fc.boolean(),
+            restricted: fc.boolean(),
+          }),
+          { minLength: 1, maxLength: 20 },
+        ),
+        (specs) => {
+          const seen = new Set<number>();
+          const list = specs
+            .filter((s) => {
+              if (seen.has(s.pid)) return false;
+              seen.add(s.pid);
+              return true;
+            })
+            .map((s) =>
+              makeProc(s.pid, `p${s.pid}.exe`, {
+                parentPid: s.parentPid,
+                ioBytesPerSec: s.io,
+                tamed: s.tamed,
+                accessLimited: s.restricted,
+              }),
+            );
+          const tree = buildCollapsibleTreeRows(
+            list,
+            "",
+            "io" as ProcessSortKey,
+            "desc",
+            true,
+            new Set(),
+          );
+          for (const row of tree.rows) {
+            expect(row.displayIoBytesPerSec).toBeGreaterThanOrEqual(0);
+            expect(row.subtreeTamedCount).toBeGreaterThanOrEqual(0);
+            expect(row.subtreeTamedCount).toBeLessThanOrEqual(
+              row.subtreeEligibleCount,
+            );
+            expect(row.subtreeEligibleCount).toBeLessThanOrEqual(
+              row.descendantCount + 1,
+            );
+          }
+        },
+      ),
+      { numRuns: 50 },
+    );
+  });
 });
