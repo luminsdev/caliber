@@ -1,4 +1,5 @@
 pub(crate) mod collector;
+pub(crate) mod culprits;
 pub(crate) mod fps;
 pub(crate) mod prometheus;
 pub(crate) mod sensors;
@@ -14,14 +15,16 @@ use crate::core::config::MonitorConfig;
 use crate::core::error::AppError;
 use crate::core::event_bus::{CoreEvent, EventBus};
 use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
+use crate::core::platform::monitor::{ProcessUsageReader, Win32ProcessUsageReader};
 use crate::core::stoppable_thread::{StopSignal, StoppableThread};
 use crate::modules::monitor::collector::HardwareCollector;
+use crate::modules::monitor::culprits::rollup_top_consumers;
 use crate::modules::monitor::fps::FpsEngine;
 use crate::modules::monitor::prometheus::{PrometheusCache, PrometheusServer};
 use crate::modules::monitor::sensors::{SensorChain, apply_sensor_bundle};
 use crate::modules::monitor::types::{
-    FpsSnapshot, FpsState, MonitorSnapshot, MonitorTelemetryTick, PrometheusStatus, SensorStatus,
-    SystemHardwareInfo, TelemetryHistoryPoint,
+    FpsSnapshot, FpsState, MonitorSnapshot, MonitorTelemetryTick, MonitorTopConsumers,
+    PrometheusStatus, SensorStatus, SystemHardwareInfo, TelemetryHistoryPoint,
 };
 
 const SAMPLER_THREAD_NAME: &str = "caliber-monitor-sampler";
@@ -278,6 +281,7 @@ pub struct MonitorModule {
     prometheus_server: Mutex<Option<PrometheusServer>>,
     prometheus_status: Arc<RwLock<PrometheusStatus>>,
     fps_engine: Arc<FpsEngine>,
+    usage_reader: Arc<dyn ProcessUsageReader>,
     last_health: Arc<Mutex<ModuleHealth>>,
 }
 
@@ -291,6 +295,18 @@ impl MonitorModule {
     }
 
     fn with_config_and_fps_engine(config: MonitorConfig, fps_engine: Arc<FpsEngine>) -> Self {
+        Self::with_config_fps_and_usage_reader(
+            config,
+            fps_engine,
+            Arc::new(Win32ProcessUsageReader::new()),
+        )
+    }
+
+    fn with_config_fps_and_usage_reader(
+        config: MonitorConfig,
+        fps_engine: Arc<FpsEngine>,
+        usage_reader: Arc<dyn ProcessUsageReader>,
+    ) -> Self {
         let sanitized = config.sanitized();
         Self {
             lifecycle: ModuleLifecycle::new(),
@@ -311,6 +327,7 @@ impl MonitorModule {
             prometheus_server: Mutex::new(None),
             prometheus_status: Arc::new(RwLock::new(PrometheusStatus::Disabled)),
             fps_engine,
+            usage_reader,
             last_health: Arc::new(Mutex::new(ModuleHealth::Disabled)),
         }
     }
@@ -345,7 +362,17 @@ impl MonitorModule {
         let prev = self.ui_consumers_visible.swap(visible, Ordering::AcqRel);
         if visible && !prev {
             self.wake_sampler();
+        } else if !visible {
+            // Release cached per-process CPU baselines immediately when Caliber hides to tray.
+            self.usage_reader.reset();
         }
+    }
+
+    pub fn top_consumers(&self) -> Result<MonitorTopConsumers, AppError> {
+        let _op = self.read_op_gate();
+        let _ctx = self.lifecycle.ensure_active("Monitor")?;
+        let batch = self.usage_reader.sample_usage()?;
+        Ok(rollup_top_consumers(&batch, now_unix_ms()))
     }
 
     pub fn cached_tick(&self) -> Option<MonitorTelemetryTick> {
@@ -991,6 +1018,7 @@ impl Drop for MonitorModule {
         }
         self.sampler_thread.stop();
         self.fps_engine.stop();
+        self.usage_reader.reset();
         if let Some(server) = self
             .prometheus_server
             .lock()
@@ -1093,6 +1121,7 @@ impl Module for MonitorModule {
         self.sampler_active.store(false, Ordering::SeqCst);
 
         self.fps_engine.stop();
+        self.usage_reader.reset();
 
         if let Some(server) = self
             .prometheus_server
@@ -1573,5 +1602,91 @@ mod tests {
 
         module.stop().unwrap();
         assert!(module.history.read().unwrap().is_empty());
+    }
+
+    #[test]
+    fn top_consumers_requires_active_module_and_resets_usage_reader_on_stop_and_hide() {
+        use std::sync::atomic::AtomicUsize;
+
+        use crate::core::platform::monitor::{
+            ProcessUsageReader, RawProcessUsage, RawProcessUsageBatch,
+        };
+
+        struct FakeUsageReader {
+            sample_calls: AtomicUsize,
+            reset_calls: AtomicUsize,
+        }
+
+        impl ProcessUsageReader for FakeUsageReader {
+            fn sample_usage(&self) -> Result<RawProcessUsageBatch, AppError> {
+                self.sample_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(RawProcessUsageBatch {
+                    cpu_ready: true,
+                    processes: vec![
+                        RawProcessUsage {
+                            pid: 1000,
+                            parent_pid: None,
+                            name: "Code.exe".to_string(),
+                            cpu_tenths: 120,
+                            memory_kb: 200_000,
+                        },
+                        RawProcessUsage {
+                            pid: 1001,
+                            parent_pid: Some(1000),
+                            name: "node.exe".to_string(),
+                            cpu_tenths: 80,
+                            memory_kb: 100_000,
+                        },
+                    ],
+                })
+            }
+
+            fn reset(&self) {
+                self.reset_calls.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let reader = Arc::new(FakeUsageReader {
+            sample_calls: AtomicUsize::new(0),
+            reset_calls: AtomicUsize::new(0),
+        });
+        let module = MonitorModule::with_config_fps_and_usage_reader(
+            MonitorConfig::default(),
+            Arc::new(FpsEngine::new()),
+            reader.clone(),
+        );
+
+        // Stopped module rejects top_consumers with ModuleDisabled without calling reader.
+        let err = module.top_consumers().unwrap_err();
+        assert_eq!(err.code, ErrorCode::ModuleDisabled);
+        assert_eq!(reader.sample_calls.load(Ordering::SeqCst), 0);
+
+        let dir = TempDir::new().unwrap();
+        let ctx = test_ctx(&dir);
+        module.start(&ctx).unwrap();
+
+        let top = module.top_consumers().unwrap();
+        assert_eq!(reader.sample_calls.load(Ordering::SeqCst), 1);
+        assert!(top.cpu_ready);
+        assert_eq!(top.top_cpu.len(), 1);
+        assert_eq!(top.top_cpu[0].pid, 1000);
+        assert_eq!(top.top_cpu[0].process_count, 2);
+        assert!((top.top_cpu[0].cpu_usage_percent - 20.0).abs() < f32::EPSILON);
+
+        // Hiding UI consumers resets cached CPU delta baselines immediately.
+        module.set_ui_consumers_visible(true);
+        assert_eq!(reader.reset_calls.load(Ordering::SeqCst), 0);
+        module.set_ui_consumers_visible(false);
+        assert_eq!(reader.reset_calls.load(Ordering::SeqCst), 1);
+
+        // Stopping Monitor also resets usage reader.
+        module.stop().unwrap();
+        assert_eq!(reader.reset_calls.load(Ordering::SeqCst), 2);
+
+        // Stopped again rejects cleanly.
+        assert_eq!(
+            module.top_consumers().unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
     }
 }

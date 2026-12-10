@@ -45,6 +45,7 @@ export type {
   MonitorSnapshot,
   MonitorTelemetryEvent,
   MonitorTelemetryTick,
+  MonitorTopConsumers,
   PaletteOpenedEvent,
   PortBinding,
   PowerConfig,
@@ -77,6 +78,7 @@ export type {
   TemperatureSource,
   TerminateResult,
   ThemeMode,
+  TopConsumerEntry,
   TransportProtocol,
   WindowLabel,
 } from "./bindings";

@@ -59,6 +59,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::list_startup_entries,
             commands::set_startup_entry_enabled,
             commands::get_monitor_snapshot,
+            commands::get_monitor_top_consumers,
             commands::update_monitor_config,
             commands::set_fps_tracking,
             commands::resume_fps_tracking,

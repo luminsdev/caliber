@@ -12,7 +12,7 @@ use crate::modules::hygiene::types::{
     CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview, StartupEntry,
     StartupSnapshot,
 };
-use crate::modules::monitor::types::{FpsSnapshot, MonitorSnapshot};
+use crate::modules::monitor::types::{FpsSnapshot, MonitorSnapshot, MonitorTopConsumers};
 use crate::modules::power::types::{PowerSnapshot, SmartIdleDryRunResult};
 use crate::modules::processes::types::{
     PortBinding, ProcessPriority, ProcessesSnapshot, TerminateResult,
@@ -412,6 +412,15 @@ pub async fn get_monitor_snapshot(
 ) -> Result<MonitorSnapshot, AppError> {
     let monitor = state.monitor();
     run_blocking("Monitor snapshot", move || monitor.snapshot()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_monitor_top_consumers(
+    state: State<'_, AppRuntime>,
+) -> Result<MonitorTopConsumers, AppError> {
+    let monitor = state.monitor();
+    run_blocking("Monitor top consumers", move || monitor.top_consumers()).await
 }
 
 #[tauri::command]
