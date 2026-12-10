@@ -162,15 +162,42 @@ pub trait ProcessImagePathReader: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct Win32ProcessImagePathReader;
 
+/// Lightweight per-process CPU and working-set usage row for on-demand Monitor attribution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawProcessUsage {
+    pub pid: u32,
+    pub parent_pid: Option<u32>,
+    pub name: String,
+    pub cpu_tenths: u16,
+    pub memory_kb: u32,
+}
+
+/// Snapshot batch emitted by [`ProcessUsageReader::sample_usage`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawProcessUsageBatch {
+    /// `false` on a cold baseline tick (or after a stale gap > 10s) where two
+    /// distinct system timestamps were not yet available for CPU delta computation.
+    pub cpu_ready: bool,
+    pub processes: Vec<RawProcessUsage>,
+}
+
+/// Read-only on-demand process CPU/memory usage sampler used by `Monitor`.
+pub trait ProcessUsageReader: Send + Sync {
+    fn sample_usage(&self) -> Result<RawProcessUsageBatch, AppError>;
+    fn reset(&self);
+}
+
 #[cfg(windows)]
 mod win32_impl {
+    use std::collections::HashSet;
     use std::mem::size_of;
     use std::path::Path;
     use std::ptr;
+    use std::sync::Mutex;
 
     use windows::Win32::Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
-        ERROR_SUCCESS, ERROR_WMI_INSTANCE_NOT_FOUND, GetLastError, HANDLE,
+        ERROR_INVALID_PARAMETER, ERROR_SUCCESS, ERROR_WMI_INSTANCE_NOT_FOUND, GetLastError, HANDLE,
     };
     use windows::Win32::System::Diagnostics::Etw::{
         CONTROLTRACE_HANDLE, ControlTraceW, EVENT_TRACE_CONTROL_STOP, EVENT_TRACE_PROPERTIES,
@@ -193,6 +220,11 @@ mod win32_impl {
     use windows::core::{PCWSTR, PWSTR};
 
     use super::*;
+    use crate::core::platform::cpu_tracker::{CpuDeltaTracker, CpuTickContext, ProcessCacheKey};
+    use crate::core::platform::processes::{
+        enumerate_toolhelp_processes, query_process_memory_kb, query_process_times,
+        query_system_time_100ns,
+    };
     use crate::core::platform::{strip_verbatim_prefix, to_wide_null};
 
     const CPU_PERFORMANCE_COUNTER_PATH: &str =
@@ -713,6 +745,116 @@ mod win32_impl {
             }
         }
     }
+
+    /// Lightweight Standard-User Win32 process usage reader using `CreateToolhelp32Snapshot`,
+    /// `GetSystemTimes`, `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`, `GetProcessTimes`,
+    /// and `K32GetProcessMemoryInfo` (zero PEB command lines, zero ports, zero icons).
+    #[derive(Debug, Default)]
+    pub struct Win32ProcessUsageReader {
+        cpu_tracker: Mutex<CpuDeltaTracker>,
+    }
+
+    impl Win32ProcessUsageReader {
+        pub fn new() -> Self {
+            Self {
+                cpu_tracker: Mutex::new(CpuDeltaTracker::default()),
+            }
+        }
+    }
+
+    impl ProcessUsageReader for Win32ProcessUsageReader {
+        fn sample_usage(&self) -> Result<RawProcessUsageBatch, AppError> {
+            let entries = enumerate_toolhelp_processes()?;
+            let sys_time = query_system_time_100ns();
+
+            let mut tracker = self
+                .cpu_tracker
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let tick = match sys_time {
+                Some(sys_100ns) => tracker.begin_tick(sys_100ns),
+                None => CpuTickContext::ZeroDelta,
+            };
+
+            let mut live_keys = HashSet::with_capacity(entries.len());
+            let mut processes = Vec::with_capacity(entries.len());
+
+            for entry in entries {
+                let pid = entry.pid;
+                if pid == 0 {
+                    continue;
+                }
+                if pid == 4 {
+                    processes.push(RawProcessUsage {
+                        pid,
+                        parent_pid: entry.parent_pid,
+                        name: entry.name,
+                        cpu_tenths: 0,
+                        memory_kb: 0,
+                    });
+                    continue;
+                }
+
+                // SAFETY: Read-only `PROCESS_QUERY_LIMITED_INFORMATION` handle with non-inheritable
+                // flag; closed immediately at the end of this loop iteration by `ProcessHandleGuard`.
+                let open_result =
+                    unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) };
+                match open_result {
+                    Err(err) if err.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+                        // Process exited between ToolHelp snapshot and OpenProcess: skip cleanly.
+                        continue;
+                    }
+                    Err(_) => {
+                        // Protected/elevated process under Standard User: preserve tree link with zero metrics.
+                        processes.push(RawProcessUsage {
+                            pid,
+                            parent_pid: entry.parent_pid,
+                            name: entry.name,
+                            cpu_tenths: 0,
+                            memory_kb: 0,
+                        });
+                    }
+                    Ok(handle) => {
+                        let guard = ProcessHandleGuard(handle);
+                        let times = query_process_times(guard.0);
+                        let memory_kb = query_process_memory_kb(guard.0);
+                        let cpu_tenths = match times {
+                            Some((Some(creation_time), proc_100ns)) => {
+                                let key = ProcessCacheKey { pid, creation_time };
+                                live_keys.insert(key);
+                                tracker.sample_process(&tick, key, proc_100ns)
+                            }
+                            _ => 0,
+                        };
+                        drop(guard);
+
+                        processes.push(RawProcessUsage {
+                            pid,
+                            parent_pid: entry.parent_pid,
+                            name: entry.name,
+                            cpu_tenths,
+                            memory_kb,
+                        });
+                    }
+                }
+            }
+
+            tracker.prune(&live_keys);
+            let cpu_ready = tracker.is_cpu_ready();
+            Ok(RawProcessUsageBatch {
+                cpu_ready,
+                processes,
+            })
+        }
+
+        fn reset(&self) {
+            let mut tracker = self
+                .cpu_tracker
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            tracker.clear();
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -775,13 +917,36 @@ mod fallback_impl {
             None
         }
     }
+
+    #[derive(Debug, Default)]
+    pub struct Win32ProcessUsageReader;
+
+    impl Win32ProcessUsageReader {
+        pub fn new() -> Self {
+            Self
+        }
+    }
+
+    impl ProcessUsageReader for Win32ProcessUsageReader {
+        fn sample_usage(&self) -> Result<RawProcessUsageBatch, AppError> {
+            Err(AppError::unavailable(
+                "Process usage sampling requires Windows",
+            ))
+        }
+
+        fn reset(&self) {}
+    }
 }
 
 #[cfg(windows)]
-pub use win32_impl::{PdhAcpiThermalReader, PdhCpuFrequencyReader, monotonic_tick_count_ms};
+pub use win32_impl::{
+    PdhAcpiThermalReader, PdhCpuFrequencyReader, Win32ProcessUsageReader, monotonic_tick_count_ms,
+};
 
 #[cfg(not(windows))]
-pub use fallback_impl::{PdhAcpiThermalReader, PdhCpuFrequencyReader, monotonic_tick_count_ms};
+pub use fallback_impl::{
+    PdhAcpiThermalReader, PdhCpuFrequencyReader, Win32ProcessUsageReader, monotonic_tick_count_ms,
+};
 
 #[cfg(test)]
 mod tests {
@@ -982,6 +1147,51 @@ mod tests {
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("exe")),
             "expected .exe path, got {}",
             current_path.display()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_process_usage_reader_samples_self_excludes_pid_zero_and_resets_cold_baseline() {
+        let reader = Win32ProcessUsageReader::new();
+        let first = reader
+            .sample_usage()
+            .expect("initial Win32 process usage sample should succeed");
+        assert!(
+            !first.cpu_ready,
+            "first sample must report cpu_ready == false"
+        );
+        assert!(
+            first.processes.iter().all(|proc| proc.pid != 0),
+            "System Idle Process (PID 0) must never be emitted"
+        );
+        let self_pid = std::process::id();
+        let self_entry = first
+            .processes
+            .iter()
+            .find(|proc| proc.pid == self_pid)
+            .expect("current test process must be present in usage sample");
+        assert!(
+            self_entry.memory_kb > 0,
+            "current process should report non-zero working set memory"
+        );
+
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        let second = reader
+            .sample_usage()
+            .expect("second Win32 process usage sample should succeed");
+        assert!(
+            second.cpu_ready,
+            "second sample after 40ms must compute CPU delta and report cpu_ready == true"
+        );
+
+        reader.reset();
+        let after_reset = reader
+            .sample_usage()
+            .expect("sample after reset should succeed");
+        assert!(
+            !after_reset.cpu_ready,
+            "sample immediately after reset() must report cpu_ready == false"
         );
     }
 }
