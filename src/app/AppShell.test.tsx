@@ -18,8 +18,12 @@ const mockCommands = vi.hoisted(() => ({
   toggleWindow: vi.fn(),
   getProcessesSnapshot: vi.fn(),
   getProcessIcons: vi.fn(),
+  inspectFileLocks: vi.fn(),
+  pickLockTargetPath: vi.fn(),
+  setProcessTamed: vi.fn(),
   getHygieneStorageOverview: vi.fn(),
   scanHygieneCaches: vi.fn(),
+  cleanHygieneCaches: vi.fn(),
   revealHygienePath: vi.fn(),
   openRecycleBin: vi.fn(),
   listStartupEntries: vi.fn(),
@@ -1379,5 +1383,64 @@ describe("AppShell", () => {
       screen.queryByText("gone.exe (PID 9999) has already exited."),
     ).not.toBeInTheDocument();
     expect(document.querySelector('tr[data-spotlight="true"]')).toBeNull();
+  });
+
+  it("routes lock deep-links via mainNavigateEvent directly to Processes File Locks tab", async () => {
+    let emitNav: ((event: { payload: MainNavigateEvent }) => void) | undefined;
+    mockEvents.mainNavigateEvent.listen.mockImplementation(
+      (cb: (event: { payload: MainNavigateEvent }) => void) => {
+        emitNav = cb;
+        return Promise.resolve(() => {});
+      },
+    );
+    mockCommands.inspectFileLocks.mockResolvedValue({
+      status: "ok",
+      data: {
+        queriedPaths: ["C:\\Dev\\target"],
+        registeredFileCount: 1,
+        discoveredFileCount: 1,
+        truncated: false,
+        reparseSkippedCount: 0,
+        missingPaths: [],
+        hasDirectoryInput: true,
+        holders: [],
+        capturedAt: "2026-12-10T12:00:00Z",
+      },
+    });
+    mockCommands.getAppBootstrap.mockResolvedValue({
+      status: "ok",
+      data: {
+        ...baseBootstrap,
+        modules: baseBootstrap.modules.map((m) =>
+          m.id === "processes"
+            ? { ...m, enabled: true, health: { state: "running" as const } }
+            : m,
+        ),
+      },
+    });
+
+    render(<AppShell />);
+    await waitFor(() => {
+      expect(emitNav).toBeDefined();
+    });
+
+    act(() => {
+      emitNav?.({
+        payload: {
+          section: "processes",
+          query: "lock:C%3A%5CDev%5Ctarget",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(mockCommands.inspectFileLocks).toHaveBeenCalledWith([
+        "C:\\Dev\\target",
+      ]);
+    });
+    expect(
+      screen.getByRole("button", { name: "File Locks" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(mockCommands.getProcessesSnapshot).not.toHaveBeenCalled();
   });
 });

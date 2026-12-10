@@ -42,6 +42,7 @@ export interface HygieneViewProps {
   initialQuery?: string | null;
   initialQueryNonce?: number;
   onConsumeInitialQuery?: () => void;
+  onInspectLockedPaths?: (paths: string[]) => void;
 }
 
 export function HygieneView({
@@ -55,6 +56,7 @@ export function HygieneView({
   initialQuery,
   initialQueryNonce,
   onConsumeInitialQuery,
+  onInspectLockedPaths,
 }: HygieneViewProps) {
   const isModuleActive = isModuleStatusActive(status);
 
@@ -342,6 +344,7 @@ export function HygieneView({
                 const updated = await state.updateHygieneConfig(next);
                 return updated !== null;
               }}
+              onInspectLockedPaths={onInspectLockedPaths}
             />
           ) : (
             <StartupManagerTab

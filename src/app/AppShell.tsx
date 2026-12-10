@@ -34,7 +34,10 @@ import {
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { useWindowControls } from "@/shared/hooks/useWindowControls";
-import { parseProcessesDeepLink } from "@/shared/navigation";
+import {
+  encodeProcessesLockLink,
+  parseProcessesDeepLink,
+} from "@/shared/navigation";
 import { cn } from "@/shared/ui/cn";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { Kbd } from "@/shared/ui/Kbd";
@@ -333,6 +336,8 @@ export function AppShell() {
           setProcessesTab("ports");
         } else if (parsed?.kind === "top" || parsed?.kind === "focus") {
           setProcessesTab("processes");
+        } else if (parsed?.kind === "lock") {
+          setProcessesTab("locks");
         }
       } else if (next === "hygiene") {
         if (query === "startup") {
@@ -994,6 +999,9 @@ export function AppShell() {
                     : undefined
                 }
                 onConsumeInitialQuery={clearNavQuery}
+                onInspectLockedPaths={(paths) =>
+                  navigateTo("processes", encodeProcessesLockLink(paths))
+                }
               />
             ) : active === "hygiene" ? (
               <HygieneView
@@ -1013,6 +1021,9 @@ export function AppShell() {
                     : undefined
                 }
                 onConsumeInitialQuery={clearNavQuery}
+                onInspectLockedPaths={(paths) =>
+                  navigateTo("processes", encodeProcessesLockLink(paths))
+                }
               />
             ) : active === "audit" ? (
               <AuditLogView

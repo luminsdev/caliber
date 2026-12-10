@@ -31,6 +31,7 @@ const mockCommands = vi.hoisted(() => ({
   updateSmartIdle: vi.fn(),
   runSmartIdleDryRun: vi.fn(),
   findPortBindings: vi.fn(),
+  tameProcessesByName: vi.fn(),
   setModuleEnabled: vi.fn(),
   updateShellSettings: vi.fn(),
   setFpsTracking: vi.fn(),
@@ -555,6 +556,65 @@ describe("PaletteShell", () => {
         fpsEnabled: true,
         prometheusEnabled: true,
       });
+    });
+  });
+
+  it("executes tame inline without hiding palette and routes lock commands to Processes File Locks", async () => {
+    mockCommands.tameProcessesByName.mockResolvedValue({
+      status: "ok",
+      data: {
+        targetName: "chrome.exe",
+        tamed: true,
+        appliedCount: 5,
+        skippedProtectedCount: 0,
+        skippedAccessDeniedCount: 1,
+        skippedAlreadyInStateCount: 0,
+        failedCount: 0,
+      },
+    });
+
+    render(<PaletteShell />);
+    await waitFor(() => {
+      expect(emitOpened).toBeDefined();
+    });
+    act(() => {
+      emitOpened?.({ payload: { seq: 1 } });
+    });
+    await waitFor(() => {
+      expect(mockCommands.getAppBootstrap).toHaveBeenCalledTimes(1);
+    });
+
+    const combobox = screen.getByRole("combobox", {
+      name: "Command Palette query",
+    });
+
+    // tame chrome executes inline and keeps Palette open with summary feedback
+    fireEvent.change(combobox, { target: { value: "tame chrome" } });
+    fireEvent.keyDown(combobox, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(mockCommands.tameProcessesByName).toHaveBeenCalledWith(
+        "chrome",
+        true,
+      );
+      expect(
+        screen.getByText(/Enabled Efficiency mode for 5 chrome\.exe processes/i),
+      ).toBeInTheDocument();
+    });
+    expect(mockCommands.hideWindow).not.toHaveBeenCalled();
+
+    // lock "C:\Dev\target" navigates to Processes File Locks and hides Palette
+    fireEvent.change(combobox, {
+      target: { value: 'lock "C:\\Dev\\target"' },
+    });
+    fireEvent.keyDown(combobox, { key: "Enter" });
+
+    await waitFor(() => {
+      expect(mockCommands.navigateMainView).toHaveBeenCalledWith(
+        "processes",
+        "lock:C%3A%5CDev%5Ctarget",
+      );
+      expect(mockCommands.hideWindow).toHaveBeenCalledWith("palette");
     });
   });
 });

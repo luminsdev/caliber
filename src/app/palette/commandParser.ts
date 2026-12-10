@@ -17,6 +17,8 @@ export type PaletteAction =
   | { type: "smart_idle_toggle"; enabled: boolean }
   | { type: "smart_idle_dry_run" }
   | { type: "inspect_port"; port: number }
+  | { type: "tame_process"; query: string; tamed: boolean }
+  | { type: "inspect_lock"; path: string }
   | { type: "clean_preview"; targetId: string | null; label: string }
   | { type: "enable_module"; module: ModuleId }
   | { type: "toggle_window"; label: WindowLabel }
@@ -180,6 +182,58 @@ export function parseDynamicCleanQuery(
     description:
       alias.description ??
       `Run safe dry-run scan on ${alias.name} in Hygiene (no files deleted automatically)`,
+  };
+}
+
+/**
+ * Parses process Efficiency mode commands such as `tame chrome` or `untame Code.exe`.
+ */
+export function parseDynamicTameQuery(
+  rawQuery: string,
+): { query: string; tamed: boolean; label: string; description: string } | null {
+  const trimmed = rawQuery.trim();
+  const match = trimmed.match(/^(tame|untame)\s+(.+)$/i);
+  if (!match || !match[1] || !match[2]) return null;
+
+  const verb = match[1].toLowerCase();
+  const target = match[2].trim();
+  if (target.length === 0) return null;
+
+  const tamed = verb === "tame";
+  return {
+    query: target,
+    tamed,
+    label: `${verb} ${target}`,
+    description: tamed
+      ? `Put ${target} processes into Windows Efficiency mode`
+      : `Restore ${target} processes to normal priority`,
+  };
+}
+
+/**
+ * Parses file/folder lock inspection queries such as `lock C:\Dev\target` or `lock "C:\Dev\My App"`.
+ */
+export function parseDynamicLockQuery(
+  rawQuery: string,
+): { path: string; label: string; description: string } | null {
+  const trimmed = rawQuery.trim();
+  const match = trimmed.match(/^lock\s+(.+)$/i);
+  if (!match || !match[1]) return null;
+
+  let path = match[1].trim();
+  if (
+    path.length >= 2 &&
+    ((path.startsWith('"') && path.endsWith('"')) ||
+      (path.startsWith("'") && path.endsWith("'")))
+  ) {
+    path = path.slice(1, -1).trim();
+  }
+  if (path.length === 0) return null;
+
+  return {
+    path,
+    label: `lock ${path}`,
+    description: `Inspect processes holding locks on ${path}`,
   };
 }
 
@@ -396,17 +450,21 @@ export function buildPaletteCommands(
   // --- Processes & Ports ---
   if (!ctx.processesEnabled) {
     const dynPort = parseDynamicPortQuery(query);
-    const topIntent = /^top\s+(?:cpu|ram|mem|memory)\b/.test(normalized);
+    const dynTame = parseDynamicTameQuery(query);
+    const dynLock = parseDynamicLockQuery(query);
+    const topIntent = /^top\s+(?:cpu|ram|mem|memory|io)\b/.test(normalized);
+    const procIntent =
+      Boolean(dynPort) || Boolean(dynTame) || Boolean(dynLock) || topIntent;
     items.push({
       id: "processes-enable",
       label: "Enable Processes module",
       description:
-        "Processes is currently disabled (Zero Cost). Enable to inspect ports and active processes.",
-      keywords: `port kill process tcp udp processes top cpu ram memory culprit enable start ${dynPort || topIntent ? normalized : ""}`,
+        "Processes is currently disabled (Zero Cost). Enable to inspect ports, I/O, file locks, and Efficiency mode.",
+      keywords: `port kill process tcp udp processes top cpu ram memory io tame untame efficiency lock file culprit enable start ${procIntent ? normalized : ""}`,
       group: "Processes",
       icon: "processes",
       badge: "Disabled",
-      priorityMatch: Boolean(dynPort) || topIntent,
+      priorityMatch: procIntent,
       action: { type: "enable_module", module: "processes" },
     });
   } else {
@@ -439,7 +497,58 @@ export function buildPaletteCommands(
           query: encodeProcessesTopLink("memory"),
         },
       },
+      {
+        id: "processes-top-io",
+        label: "top io",
+        description: "Open Processes ranked by highest I/O activity",
+        keywords: "top io disk throughput read write culprit usage processes",
+        group: "Processes",
+        icon: "processes",
+        priorityMatch: /^top\s+io\b/.test(normalized),
+        action: {
+          type: "navigate",
+          section: "processes",
+          query: encodeProcessesTopLink("io"),
+        },
+      },
     );
+
+    const dynamicTame = parseDynamicTameQuery(query);
+    if (dynamicTame) {
+      items.push({
+        id: `tame-dynamic-${dynamicTame.tamed ? "on" : "off"}`,
+        label: dynamicTame.label,
+        description: dynamicTame.description,
+        keywords: `tame untame efficiency throttle process ${dynamicTame.query} ${normalized}`,
+        group: "Processes",
+        icon: "processes",
+        badge: dynamicTame.tamed ? "Efficiency" : "Restore",
+        priorityMatch: true,
+        action: {
+          type: "tame_process",
+          query: dynamicTame.query,
+          tamed: dynamicTame.tamed,
+        },
+      });
+    }
+
+    const dynamicLock = parseDynamicLockQuery(query);
+    if (dynamicLock) {
+      items.push({
+        id: "lock-dynamic",
+        label: dynamicLock.label,
+        description: dynamicLock.description,
+        keywords: `lock file folder handle inspect processes ${dynamicLock.path} ${normalized}`,
+        group: "Processes",
+        icon: "processes",
+        badge: "Inspect",
+        priorityMatch: true,
+        action: {
+          type: "inspect_lock",
+          path: dynamicLock.path,
+        },
+      });
+    }
 
     const dynamicPort = parseDynamicPortQuery(query);
     if (dynamicPort) {

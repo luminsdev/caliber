@@ -6,6 +6,7 @@ import {
   ChevronRight,
   FlaskConical,
   FolderOpen,
+  Lock,
   Square,
   Trash2,
   X,
@@ -69,6 +70,7 @@ export interface CacheCleanerTabProps {
   onScan: (includeProjectArtifacts: boolean, includeSpaceRadar: boolean) => void;
   onRequestClean: (summary: CleanConfirmSummary) => void;
   onSaveConfig: (config: HygieneConfig) => Promise<boolean>;
+  onInspectLockedPaths?: (paths: string[]) => void;
 }
 
 export function CacheCleanerTab({
@@ -98,6 +100,7 @@ export function CacheCleanerTab({
   onScan,
   onRequestClean,
   onSaveConfig,
+  onInspectLockedPaths,
 }: CacheCleanerTabProps) {
   const [prevScanReport, setPrevScanReport] = useState(scanReport);
   const [includeProjectsOverride, setIncludeProjectsOverride] = useState<
@@ -352,37 +355,72 @@ export function CacheCleanerTab({
       {/* Partial / Locked Files Banner after Clean */}
       {lastCleanResult &&
       (lastCleanResult.skippedLockedCount > 0 ||
-        lastCleanResult.failedCount > 0) ? (
-        <div
-          role="status"
-          className="space-y-2 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem]"
-        >
-          <div className="flex items-center gap-2 font-medium text-[var(--ink-primary)]">
-            <AlertTriangle
-              aria-hidden="true"
-              className="h-4 w-4 shrink-0 text-[var(--signal-warn)]"
-            />
-            <span className="tabular-nums">
-              Reclaimed {formatBytes(lastCleanResult.reclaimedBytes)} (
-              {lastCleanResult.deletedCount} removed,{" "}
-              {lastCleanResult.skippedLockedCount} locked skipped
-              {lastCleanResult.failedCount > 0
-                ? `, ${lastCleanResult.failedCount} failed`
-                : ""}
-              )
-            </span>
+        lastCleanResult.failedCount > 0) ? (() => {
+        const lockedPaths = lastCleanResult.failures
+          .filter((item) => item.locked)
+          .map((item) => item.path)
+          .slice(0, 64);
+
+        return (
+          <div
+            role="status"
+            className="space-y-2 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem]"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium text-[var(--ink-primary)]">
+                <AlertTriangle
+                  aria-hidden="true"
+                  className="h-4 w-4 shrink-0 text-[var(--signal-warn)]"
+                />
+                <span className="tabular-nums">
+                  Reclaimed {formatBytes(lastCleanResult.reclaimedBytes)} (
+                  {lastCleanResult.deletedCount} removed,{" "}
+                  {lastCleanResult.skippedLockedCount} locked skipped
+                  {lastCleanResult.failedCount > 0
+                    ? `, ${lastCleanResult.failedCount} failed`
+                    : ""}
+                  )
+                </span>
+              </div>
+
+              {lockedPaths.length > 0 && onInspectLockedPaths ? (
+                <button
+                  type="button"
+                  onClick={() => onInspectLockedPaths(lockedPaths)}
+                  className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[color-mix(in_oklab,var(--signal-warn)_40%,transparent)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                >
+                  <Lock aria-hidden="true" className="h-3 w-3" />
+                  Inspect Locked Files
+                </button>
+              ) : null}
+            </div>
+            {lastCleanResult.failures.length > 0 ? (
+              <ul className="space-y-1 pl-6 font-mono text-xs text-[var(--ink-secondary)]">
+                {lastCleanResult.failures.slice(0, 5).map((item) => (
+                  <li
+                    key={item.path}
+                    className="flex items-center justify-between gap-2"
+                  >
+                    <span className="min-w-0 truncate" title={item.path}>
+                      {item.path} — {item.reason}
+                    </span>
+                    {item.locked && onInspectLockedPaths ? (
+                      <button
+                        type="button"
+                        aria-label={`Inspect lock for ${item.path}`}
+                        onClick={() => onInspectLockedPaths([item.path])}
+                        className="shrink-0 cursor-pointer rounded border border-[var(--border-default)] bg-[var(--surface)] px-1.5 py-0.5 font-sans text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                      >
+                        Inspect
+                      </button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
-          {lastCleanResult.failures.length > 0 ? (
-            <ul className="space-y-1 pl-6 font-mono text-xs text-[var(--ink-secondary)]">
-              {lastCleanResult.failures.slice(0, 5).map((item) => (
-                <li key={item.path} className="truncate" title={item.path}>
-                  {item.path} — {item.reason}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-        </div>
-      ) : null}
+        );
+      })() : null}
 
       {/* Dry-Run Results */}
       {!scanReport && scanning ? (

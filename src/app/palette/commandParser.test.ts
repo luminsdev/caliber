@@ -5,7 +5,9 @@ import {
   buildPaletteCommands,
   parseDynamicAwakeQuery,
   parseDynamicCleanQuery,
+  parseDynamicLockQuery,
   parseDynamicPortQuery,
+  parseDynamicTameQuery,
 } from "./commandParser";
 
 const sampleSnapshot: PowerSnapshot = {
@@ -776,5 +778,61 @@ describe("commandParser (fast-check properties)", () => {
       ),
       { numRuns: 150 },
     );
+  });
+
+  it("parses dynamic tame/untame/lock queries and surfaces top io and disabled prompts", () => {
+    expect(parseDynamicTameQuery("tame chrome")).toEqual({
+      query: "chrome",
+      tamed: true,
+      label: "tame chrome",
+      description: "Put chrome processes into Windows Efficiency mode",
+    });
+    expect(parseDynamicTameQuery("untame Code.exe")).toEqual({
+      query: "Code.exe",
+      tamed: false,
+      label: "untame Code.exe",
+      description: "Restore Code.exe processes to normal priority",
+    });
+    expect(parseDynamicTameQuery("tame   ")).toBeNull();
+
+    expect(parseDynamicLockQuery('lock "C:\\Dev\\My App\\target"')).toEqual({
+      path: "C:\\Dev\\My App\\target",
+      label: "lock C:\\Dev\\My App\\target",
+      description: "Inspect processes holding locks on C:\\Dev\\My App\\target",
+    });
+    expect(parseDynamicLockQuery("lock   ")).toBeNull();
+
+    const topIo = buildPaletteCommands("top io", allEnabledCtx)[0];
+    expect(topIo?.id).toBe("processes-top-io");
+    expect(topIo?.action).toEqual({
+      type: "navigate",
+      section: "processes",
+      query: "top:io",
+    });
+
+    const quotedLock = buildPaletteCommands(
+      'lock "C:\\Dev\\My App\\target"',
+      allEnabledCtx,
+    )[0];
+    expect(quotedLock?.badge).toBe("Inspect");
+    expect(quotedLock?.action).toEqual({
+      type: "inspect_lock",
+      path: "C:\\Dev\\My App\\target",
+    });
+
+    const tameCmd = buildPaletteCommands("tame chrome", allEnabledCtx)[0];
+    expect(tameCmd?.badge).toBe("Efficiency");
+    expect(tameCmd?.action).toEqual({
+      type: "tame_process",
+      query: "chrome",
+      tamed: true,
+    });
+
+    const disabledCtx = { ...allEnabledCtx, processesEnabled: false };
+    for (const q of ["top io", "tame chrome", "untame chrome", "lock C:\\a"]) {
+      const top = buildPaletteCommands(q, disabledCtx)[0];
+      expect(top?.id).toBe("processes-enable");
+      expect(top?.priorityMatch).toBe(true);
+    }
   });
 });
