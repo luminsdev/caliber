@@ -134,10 +134,12 @@ const sampleProcessesSnapshot: ProcessesSnapshot = {
       creationTime: "133800000000000002",
       cpuTenths: 145,
       memoryKb: 102400,
+      ioBytesPerSec: 0,
       priority: "normal",
       protected: false,
       protectedReason: null,
       accessLimited: false,
+      tamed: false,
       listeningPorts: [3000],
     },
   ],
@@ -170,6 +172,7 @@ const sampleProcessesSnapshot: ProcessesSnapshot = {
     },
   ],
   accessLimitedCount: 1,
+  ioReady: true,
   capturedAt: "2026-12-07T14:00:00Z",
 };
 

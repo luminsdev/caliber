@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 
+#[cfg(windows)]
+use tauri::Manager;
 use tauri::State;
 
 use crate::core::audit::AuditEntry;
@@ -15,7 +17,7 @@ use crate::modules::hygiene::types::{
 use crate::modules::monitor::types::{FpsSnapshot, MonitorSnapshot, MonitorTopConsumers};
 use crate::modules::power::types::{PowerSnapshot, SmartIdleDryRunResult};
 use crate::modules::processes::types::{
-    PortBinding, ProcessPriority, ProcessesSnapshot, TerminateResult,
+    FileLockReport, PortBinding, ProcessPriority, ProcessesSnapshot, TameResult, TerminateResult,
 };
 use crate::runtime::hotkeys::{rollback_registered_hotkey, update_registered_hotkey};
 use crate::runtime::state::{AppBootstrap, AppRuntime};
@@ -314,6 +316,81 @@ pub async fn get_process_icons(
     let processes = state.processes();
     run_blocking("Process icon extraction", move || {
         processes.get_process_icons(exe_paths)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_process_tamed(
+    pid: u32,
+    expected_name: String,
+    expected_creation_time: Option<String>,
+    tamed: bool,
+    include_children: bool,
+    state: State<'_, AppRuntime>,
+) -> Result<TameResult, AppError> {
+    let processes = state.processes();
+    run_blocking("Process Efficiency mode update", move || {
+        processes.set_process_tamed(
+            pid,
+            &expected_name,
+            expected_creation_time.as_deref(),
+            tamed,
+            include_children,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn tame_processes_by_name(
+    query: String,
+    tamed: bool,
+    state: State<'_, AppRuntime>,
+) -> Result<TameResult, AppError> {
+    let processes = state.processes();
+    run_blocking("Process group Efficiency mode update", move || {
+        processes.tame_processes_by_name(&query, tamed)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn inspect_file_locks(
+    paths: Vec<String>,
+    state: State<'_, AppRuntime>,
+) -> Result<FileLockReport, AppError> {
+    let processes = state.processes();
+    run_blocking("File lock inspection", move || {
+        processes.inspect_file_locks(paths)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pick_lock_target_path(
+    pick_folder: bool,
+    app: tauri::AppHandle,
+    state: State<'_, AppRuntime>,
+) -> Result<Option<String>, AppError> {
+    #[cfg(windows)]
+    let parent_hwnd = app
+        .get_webview_window("main")
+        .and_then(|win| win.hwnd().ok())
+        .map(|hwnd| hwnd.0 as isize);
+    #[cfg(not(windows))]
+    let parent_hwnd = {
+        let _ = &app;
+        None
+    };
+
+    let processes = state.processes();
+    run_blocking("File lock path picker", move || {
+        processes.pick_lock_target_path(pick_folder, parent_hwnd)
     })
     .await
 }

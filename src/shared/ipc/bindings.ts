@@ -27,6 +27,10 @@ export const commands = {
 	setProcessPriority: (pid: number, expectedName: string, expectedCreationTime: string | null, priority: ProcessPriority, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("set_process_priority", { pid, expectedName, expectedCreationTime, priority }, options)),
 	revealProcessFolder: (pid: number, options?: InvokeOptions) => typedError<string, AppError>(__TAURI_INVOKE("reveal_process_folder", { pid }, options)),
 	getProcessIcons: (exePaths: string[], options?: InvokeOptions) => typedError<{ [key in string]: string | null }, AppError>(__TAURI_INVOKE("get_process_icons", { exePaths }, options)),
+	setProcessTamed: (pid: number, expectedName: string, expectedCreationTime: string | null, tamed: boolean, includeChildren: boolean, options?: InvokeOptions) => typedError<TameResult, AppError>(__TAURI_INVOKE("set_process_tamed", { pid, expectedName, expectedCreationTime, tamed, includeChildren }, options)),
+	tameProcessesByName: (query: string, tamed: boolean, options?: InvokeOptions) => typedError<TameResult, AppError>(__TAURI_INVOKE("tame_processes_by_name", { query, tamed }, options)),
+	inspectFileLocks: (paths: string[], options?: InvokeOptions) => typedError<FileLockReport, AppError>(__TAURI_INVOKE("inspect_file_locks", { paths }, options)),
+	pickLockTargetPath: (pickFolder: boolean, options?: InvokeOptions) => typedError<string | null, AppError>(__TAURI_INVOKE("pick_lock_target_path", { pickFolder }, options)),
 	getHygieneStorageOverview: (options?: InvokeOptions) => typedError<DriveStorageOverview, AppError>(__TAURI_INVOKE("get_hygiene_storage_overview", undefined, options)),
 	scanHygieneCaches: (scanOptions: CacheScanOptions, options?: InvokeOptions) => typedError<CacheScanReport, AppError>(__TAURI_INVOKE("scan_hygiene_caches", { scanOptions }, options)),
 	cleanHygieneCaches: (targetIds: string[], artifactPaths: string[], permanent: boolean, options?: InvokeOptions) => typedError<CleanCachesResult, AppError>(__TAURI_INVOKE("clean_hygiene_caches", { targetIds, artifactPaths, permanent }, options)),
@@ -212,6 +216,33 @@ export type ErrorCategory = "user" | "permission" | "unavailable" | "internal";
 
 export type ErrorCode = "invalid_input" | "config_corrupt" | "config_unsupported_version" | "config_io" | "audit_io" | "module_not_found" | "module_disabled" | "module_start_failed" | "module_stop_failed" | "shortcut_invalid" | "shortcut_conflict" | "power_api_failed" | "protected_process" | "process_not_found" | "path_not_allowed" | "cleanup_partial" | "registry_error" | "permission_denied" | "unavailable" | "internal";
 
+export type FileLockHolder = {
+	pid: number,
+	processName: string,
+	displayName: string,
+	exePath: string | null,
+	commandLine: string | null,
+	creationTime: string | null,
+	appType: LockAppType,
+	serviceName: string | null,
+	protected: boolean,
+	protectedReason: string | null,
+	accessLimited: boolean,
+	tamed: boolean,
+};
+
+export type FileLockReport = {
+	queriedPaths: string[],
+	registeredFileCount: number,
+	discoveredFileCount: number,
+	truncated: boolean,
+	reparseSkippedCount: number,
+	missingPaths: string[],
+	hasDirectoryInput: boolean,
+	holders: FileLockHolder[],
+	capturedAt: string,
+};
+
 export type FpsProviderKind = "none" | "rtss" | "presentmon";
 
 export type FpsSample = {
@@ -274,6 +305,8 @@ export type KeepAwakeState = {
 	startedAt: string | null,
 	expiresAt: string | null,
 };
+
+export type LockAppType = "unknown" | "main_window" | "other_window" | "service" | "explorer" | "console" | "critical";
 
 export type MainNavigateEvent = {
 	section: MainSection,
@@ -403,10 +436,12 @@ export type ProcessInfo = {
 	creationTime: string | null,
 	cpuTenths: number,
 	memoryKb: number,
+	ioBytesPerSec: number | null,
 	priority: ProcessPriority | null,
 	protected: boolean,
 	protectedReason: string | null,
 	accessLimited: boolean,
+	tamed: boolean,
 	listeningPorts: number[],
 };
 
@@ -416,6 +451,7 @@ export type ProcessesSnapshot = {
 	processes: ProcessInfo[],
 	ports: PortBinding[],
 	accessLimitedCount: number,
+	ioReady: boolean,
 	capturedAt: string,
 };
 
@@ -532,6 +568,16 @@ export type SystemHardwareInfo = {
 	osVersion: string,
 	hostname: string,
 	uptimeSeconds: number | null,
+};
+
+export type TameResult = {
+	targetName: string,
+	tamed: boolean,
+	appliedCount: number,
+	skippedProtectedCount: number,
+	skippedAccessDeniedCount: number,
+	skippedAlreadyInStateCount: number,
+	failedCount: number,
 };
 
 export type TelemetryHistoryPoint = {
