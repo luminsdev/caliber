@@ -31,6 +31,7 @@ import {
   computeOperatingPosture,
 } from "./monitorFormatting";
 import { useMonitorState } from "./useMonitorState";
+import { useTopConsumers } from "./useTopConsumers";
 
 export interface MonitorViewProps {
   status: ModuleStatus;
@@ -38,7 +39,7 @@ export interface MonitorViewProps {
   onEnable: () => void;
   onOpenMini: () => void;
   onOpenSettings: () => void;
-  onOpenProcesses?: () => void;
+  onInspectProcesses?: (deepLinkQuery: string) => void;
   onOpenPower?: () => void;
 }
 
@@ -105,13 +106,18 @@ export function MonitorView({
   onEnable,
   onOpenMini,
   onOpenSettings,
-  onOpenProcesses,
+  onInspectProcesses,
   onOpenPower,
 }: MonitorViewProps) {
   const isModuleActive = isModuleStatusActive(status);
   const monitor = useMonitorState(isModuleActive, config);
 
   const [selectedChannel, setSelectedChannel] = useState<MonitorChannel>("cpu");
+  const topConsumers = useTopConsumers(
+    isModuleActive,
+    monitor.paused,
+    selectedChannel,
+  );
   const [scopeLens, setScopeLens] = useState<ScopeLens>("all");
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedSnapshot, setCopiedSnapshot] = useState(false);
@@ -403,9 +409,10 @@ export function MonitorView({
                   fps={fps}
                   history={monitor.history}
                   fpsBusy={monitor.busyAction === "fps"}
+                  topConsumers={topConsumers}
                   onResumeFps={() => void monitor.resumeFpsTracking()}
                   onOpenMini={onOpenMini}
-                  onOpenProcesses={onOpenProcesses}
+                  onInspectProcesses={onInspectProcesses}
                   onOpenPower={onOpenPower}
                 />
               </div>

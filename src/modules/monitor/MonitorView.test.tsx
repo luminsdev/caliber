@@ -15,10 +15,12 @@ import type {
   MonitorFpsEvent,
   MonitorSnapshot,
   MonitorTelemetryEvent,
+  MonitorTopConsumers,
 } from "@/shared/ipc";
 
 const mockCommands = vi.hoisted(() => ({
   getMonitorSnapshot: vi.fn(),
+  getMonitorTopConsumers: vi.fn(),
   updateMonitorConfig: vi.fn(),
   setFpsTracking: vi.fn(),
   resumeFpsTracking: vi.fn(),
@@ -219,6 +221,15 @@ describe("MonitorView", () => {
       status: "ok",
       data: makeSnapshot(),
     });
+    mockCommands.getMonitorTopConsumers.mockResolvedValue({
+      status: "ok",
+      data: {
+        cpuReady: true,
+        topCpu: [],
+        topMemory: [],
+        capturedAtMs: 1_765_200_000_000,
+      } satisfies MonitorTopConsumers,
+    });
     mockCommands.updateMonitorConfig.mockImplementation(
       async (monitorConfig: MonitorConfig) => ({
         status: "ok",
@@ -251,7 +262,7 @@ describe("MonitorView", () => {
     const onEnable = vi.fn();
     const onOpenMini = vi.fn();
     const onOpenSettings = vi.fn();
-    const onOpenProcesses = vi.fn();
+    const onInspectProcesses = vi.fn();
     const onOpenPower = vi.fn();
 
     // 1. Disabled / Zero-Cost state
@@ -262,7 +273,7 @@ describe("MonitorView", () => {
         onEnable={onEnable}
         onOpenMini={onOpenMini}
         onOpenSettings={onOpenSettings}
-        onOpenProcesses={onOpenProcesses}
+        onInspectProcesses={onInspectProcesses}
         onOpenPower={onOpenPower}
       />,
     );
@@ -296,7 +307,7 @@ describe("MonitorView", () => {
         onEnable={onEnable}
         onOpenMini={onOpenMini}
         onOpenSettings={onOpenSettings}
-        onOpenProcesses={onOpenProcesses}
+        onInspectProcesses={onInspectProcesses}
         onOpenPower={onOpenPower}
       />,
     );
@@ -329,11 +340,9 @@ describe("MonitorView", () => {
       "Active Load",
     );
 
-    // Workbench Action Bridge from CPU lens -> Processes
-    fireEvent.click(
-      screen.getByRole("button", { name: /Inspect Processes/i }),
-    );
-    expect(onOpenProcesses).toHaveBeenCalledTimes(1);
+    // Workbench Action Bridge from CPU lens -> Processes (contextual top:cpu)
+    fireEvent.click(screen.getByRole("button", { name: /Inspect CPU/i }));
+    expect(onInspectProcesses).toHaveBeenCalledWith("top:cpu");
 
     // Switch to GPU channel -> inspect Fan Speed & Memory Clock + Power Plans bridge
     fireEvent.click(screen.getByRole("tab", { name: /GPU/i }));
@@ -1089,5 +1098,355 @@ describe("MonitorView", () => {
         delete (navigator as unknown as Record<string, unknown>).clipboard;
       }
     }
+  });
+
+  it("renders Top Active chips on CPU and Memory channels, emits focus deep-links on click, and polls 400ms once when cpuReady is false", async () => {
+    vi.useFakeTimers();
+    try {
+      const onInspectProcesses = vi.fn();
+      const coldMemoryOnly: MonitorTopConsumers = {
+        cpuReady: false,
+        topCpu: [],
+        topMemory: [
+          {
+            pid: 4100,
+            name: "Code.exe",
+            processCount: 14,
+            cpuUsagePercent: 0,
+            memoryBytes: 2_147_483_648,
+          },
+        ],
+        capturedAtMs: 1_765_200_000_000,
+      };
+      const warmConsumers: MonitorTopConsumers = {
+        cpuReady: true,
+        topCpu: [
+          {
+            pid: 8820,
+            name: "cargo.exe",
+            processCount: 3,
+            cpuUsagePercent: 41.2,
+            memoryBytes: 536_870_912,
+          },
+        ],
+        topMemory: coldMemoryOnly.topMemory,
+        capturedAtMs: 1_765_200_002_400,
+      };
+      const quietConsumers: MonitorTopConsumers = {
+        cpuReady: true,
+        topCpu: [],
+        topMemory: [],
+        capturedAtMs: 1_765_200_004_400,
+      };
+
+      // Poll 1: cold (cpuReady: false) -> primes at 400ms.
+      // Poll 2 (at 400ms): still cold -> MUST back off to 2000ms (1-shot cap).
+      // Poll 3 (at 2400ms): warm with cargo.exe (3) 41.2%.
+      // Poll 4 (at 4400ms): transient error -> MUST preserve cached cargo.exe chip and never show ErrorBanner.
+      // Poll 5 (at 6400ms): quiet idle state -> "No active processes above 0.1% CPU".
+      mockCommands.getMonitorTopConsumers
+        .mockResolvedValueOnce({ status: "ok", data: coldMemoryOnly })
+        .mockResolvedValueOnce({ status: "ok", data: coldMemoryOnly })
+        .mockResolvedValueOnce({ status: "ok", data: warmConsumers })
+        .mockResolvedValueOnce({
+          status: "error",
+          error: {
+            code: "unavailable",
+            category: "unavailable",
+            message: "Transient usage error",
+            detail: null,
+            recoverable: true,
+          },
+        })
+        .mockResolvedValueOnce({ status: "ok", data: quietConsumers });
+
+      const { unmount } = render(
+        <MonitorView
+          status={runningStatus}
+          config={baseMonitorConfig}
+          onEnable={vi.fn()}
+          onOpenMini={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onInspectProcesses={onInspectProcesses}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(mockCommands.getMonitorTopConsumers).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByText("Sampling active processes..."),
+      ).toBeInTheDocument();
+
+      // At 400ms: single fast cold prime fires.
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+        await Promise.resolve();
+      });
+      expect(mockCommands.getMonitorTopConsumers).toHaveBeenCalledTimes(2);
+
+      // Still cpuReady: false -> advancing another 400ms MUST NOT fire a second fast prime!
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+        await Promise.resolve();
+      });
+      expect(mockCommands.getMonitorTopConsumers).toHaveBeenCalledTimes(2);
+
+      // Advancing the remaining 1600ms (total 2000ms backoff) triggers Poll 3 -> warm chip renders.
+      await act(async () => {
+        vi.advanceTimersByTime(1600);
+        await Promise.resolve();
+      });
+      expect(mockCommands.getMonitorTopConsumers).toHaveBeenCalledTimes(3);
+
+      const cpuChip = screen.getByRole("button", {
+        name: "Inspect cargo.exe (41.2% CPU) in Processes",
+      });
+      expect(cpuChip).toHaveTextContent("cargo.exe");
+      expect(cpuChip).toHaveTextContent("(3)");
+      expect(cpuChip).toHaveTextContent("41.2%");
+      fireEvent.click(cpuChip);
+      expect(onInspectProcesses).toHaveBeenCalledWith(
+        "focus:cpu:8820:cargo.exe",
+      );
+
+      // Poll 4 errors -> cached chip stays intact and main ErrorBanner is NOT shown.
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+      });
+      expect(mockCommands.getMonitorTopConsumers).toHaveBeenCalledTimes(4);
+      expect(
+        screen.getByRole("button", {
+          name: "Inspect cargo.exe (41.2% CPU) in Processes",
+        }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("Transient usage error"),
+      ).not.toBeInTheDocument();
+
+      // Switch to Memory channel -> shows Inspect Memory + Code.exe chip.
+      fireEvent.click(screen.getByRole("tab", { name: /Memory/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Inspect Memory/i }));
+      expect(onInspectProcesses).toHaveBeenCalledWith("top:memory");
+
+      const memChip = screen.getByRole("button", {
+        name: "Inspect Code.exe (2.0 GB memory) in Processes",
+      });
+      expect(memChip).toHaveTextContent("Code.exe");
+      expect(memChip).toHaveTextContent("(14)");
+      expect(memChip).toHaveTextContent("2.0 GB");
+      fireEvent.click(memChip);
+      expect(onInspectProcesses).toHaveBeenCalledWith(
+        "focus:memory:4100:Code.exe",
+      );
+
+      // Switch back to CPU and advance to Poll 5 -> quiet idle copy renders.
+      fireEvent.click(screen.getByRole("tab", { name: /CPU/i }));
+      await act(async () => {
+        vi.advanceTimersByTime(2000);
+        await Promise.resolve();
+      });
+      expect(
+        screen.getByText("No active processes above 0.1% CPU"),
+      ).toBeInTheDocument();
+
+      unmount();
+
+      // Initial error with zero cached data -> muted fallback copy, zero ErrorBanner.
+      mockCommands.getMonitorTopConsumers.mockReset();
+      mockCommands.getMonitorTopConsumers.mockResolvedValue({
+        status: "error",
+        error: {
+          code: "unavailable",
+          category: "unavailable",
+          message: "Usage reader unavailable",
+          detail: null,
+          recoverable: true,
+        },
+      });
+      render(
+        <MonitorView
+          status={runningStatus}
+          config={baseMonitorConfig}
+          onEnable={vi.fn()}
+          onOpenMini={vi.fn()}
+          onOpenSettings={vi.fn()}
+          onInspectProcesses={onInspectProcesses}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(
+        screen.getByText("Process attribution unavailable"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText("Usage reader unavailable"),
+      ).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stops polling getMonitorTopConsumers when paused, hidden, disabled, or viewing GPU/FPS", async () => {
+    vi.useFakeTimers();
+    const originalVisibility = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "visibilityState",
+    );
+    let currentVisibility: DocumentVisibilityState = "visible";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => currentVisibility,
+    });
+
+    try {
+      const { rerender } = render(
+        <MonitorView
+          status={runningStatus}
+          config={baseMonitorConfig}
+          onEnable={vi.fn()}
+          onOpenMini={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mockCommands.getMonitorTopConsumers).toHaveBeenCalledTimes(1);
+
+      // 1. Pause stops polling.
+      fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(mockCommands.getMonitorTopConsumers).toHaveBeenCalledTimes(1);
+
+      // Resume resumes polling cleanly.
+      fireEvent.click(screen.getByRole("button", { name: "Resume" }));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mockCommands.getMonitorTopConsumers).toHaveBeenCalledTimes(2);
+
+      // 2. Document hidden stops polling.
+      currentVisibility = "hidden";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(mockCommands.getMonitorTopConsumers).toHaveBeenCalledTimes(2);
+
+      currentVisibility = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await Promise.resolve();
+      });
+      expect(mockCommands.getMonitorTopConsumers).toHaveBeenCalledTimes(3);
+
+      // 3. Switching to GPU or FPS stops polling and hides Top Active strip.
+      fireEvent.click(screen.getByRole("tab", { name: /GPU/i }));
+      expect(screen.queryByText("Top Active")).not.toBeInTheDocument();
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(mockCommands.getMonitorTopConsumers).toHaveBeenCalledTimes(3);
+
+      fireEvent.click(screen.getByRole("tab", { name: /FPS/i }));
+      expect(screen.queryByText("Top Active")).not.toBeInTheDocument();
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(mockCommands.getMonitorTopConsumers).toHaveBeenCalledTimes(3);
+
+      // 4. Disabling Monitor causes zero polling.
+      rerender(
+        <MonitorView
+          status={disabledStatus}
+          config={baseMonitorConfig}
+          onEnable={vi.fn()}
+          onOpenMini={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />,
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+        await Promise.resolve();
+      });
+      expect(mockCommands.getMonitorTopConsumers).toHaveBeenCalledTimes(3);
+    } finally {
+      if (originalVisibility) {
+        Object.defineProperty(
+          Document.prototype,
+          "visibilityState",
+          originalVisibility,
+        );
+      }
+      delete (document as unknown as Record<string, unknown>).visibilityState;
+      vi.useRealTimers();
+    }
+  });
+
+  it("upgrades active FPS game badge to clickable button emitting focus:cpu deep-link", async () => {
+    const onInspectProcesses = vi.fn();
+    mockCommands.getMonitorSnapshot.mockResolvedValueOnce({
+      status: "ok",
+      data: makeSnapshot({
+        fps: {
+          enabled: true,
+          status: { state: "running" },
+          provider: "presentmon",
+          presentmonAvailable: true,
+          sample: {
+            processName: "cyberpunk2077.exe",
+            processId: 4242,
+            fps: 118.4,
+            frameTimeMs: 8.45,
+            fps1PercentLow: 94.2,
+            fps01PercentLow: 81.0,
+            timestampMs: 1_765_200_000_000,
+          },
+        },
+      }),
+    });
+
+    render(
+      <MonitorView
+        status={runningStatus}
+        config={{ ...baseMonitorConfig, fpsEnabled: true }}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onInspectProcesses={onInspectProcesses}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("tab", { name: /FPS/i }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /FPS/i }));
+    const gameButton = screen.getByRole("button", {
+      name: "Inspect cyberpunk2077.exe (PID 4242) in Processes",
+    });
+    expect(gameButton).toHaveTextContent("cyberpunk2077.exe");
+    expect(gameButton).toHaveTextContent("#4242");
+
+    fireEvent.click(gameButton);
+    expect(onInspectProcesses).toHaveBeenCalledWith(
+      "focus:cpu:4242:cyberpunk2077.exe",
+    );
   });
 });

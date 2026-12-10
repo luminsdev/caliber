@@ -24,9 +24,11 @@ const mockCommands = vi.hoisted(() => ({
   openRecycleBin: vi.fn(),
   listStartupEntries: vi.fn(),
   getMonitorSnapshot: vi.fn(),
+  getMonitorTopConsumers: vi.fn(),
   updateMonitorConfig: vi.fn(),
   setFpsTracking: vi.fn(),
   resumeFpsTracking: vi.fn(),
+  getPowerState: vi.fn(),
   getSelfDiagnostics: vi.fn(),
 }));
 
@@ -38,6 +40,7 @@ const mockEvents = vi.hoisted(() => ({
   mainNavigateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   monitorTelemetryEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   monitorFpsEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  powerStateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -233,9 +236,42 @@ describe("AppShell", () => {
     mockEvents.mainNavigateEvent.listen.mockResolvedValue(() => {});
     mockEvents.monitorTelemetryEvent.listen.mockResolvedValue(() => {});
     mockEvents.monitorFpsEvent.listen.mockResolvedValue(() => {});
+    mockEvents.powerStateEvent.listen.mockResolvedValue(() => {});
+    mockCommands.getPowerState.mockResolvedValue({
+      status: "ok",
+      data: {
+        keepAwake: {
+          active: false,
+          keepDisplayOn: true,
+          expiresAt: null,
+          remainingSeconds: null,
+        },
+        plans: [],
+        activePlanGuid: null,
+        smartIdle: {
+          config: baseBootstrap.config.power.smartIdle,
+          phase: "disabled",
+          idleSeconds: 0,
+          cpuPercent: 0,
+          netKbps: 0,
+          countdownSeconds: null,
+          lastTriggerAt: null,
+          lastActionMessage: null,
+        },
+      },
+    });
     mockCommands.getMonitorSnapshot.mockResolvedValue({
       status: "ok",
       data: sampleMonitorSnapshot,
+    });
+    mockCommands.getMonitorTopConsumers.mockResolvedValue({
+      status: "ok",
+      data: {
+        cpuReady: true,
+        topCpu: [],
+        topMemory: [],
+        capturedAtMs: 1_765_200_000_000,
+      },
     });
     mockCommands.updateMonitorConfig.mockResolvedValue({
       status: "ok",
@@ -1214,5 +1250,131 @@ describe("AppShell", () => {
 
     const headers = diagnosticsSection.querySelectorAll('th[scope="col"]');
     expect(headers).toHaveLength(5);
+  });
+
+  it("clicking Inspect CPU or a Top Active chip in Monitor opens Processes tab sorted by CPU with row spotlight (never Port Finder)", async () => {
+    mockCommands.getMonitorTopConsumers.mockResolvedValue({
+      status: "ok",
+      data: {
+        cpuReady: true,
+        topCpu: [
+          {
+            pid: 3120,
+            name: "node.exe",
+            processCount: 1,
+            cpuUsagePercent: 14.5,
+            memoryBytes: 104_857_600,
+          },
+        ],
+        topMemory: [],
+        capturedAtMs: 1_765_200_000_000,
+      },
+    });
+
+    render(<AppShell />);
+
+    // Wait for Monitor Top Active chip to appear.
+    const chip = await screen.findByRole("button", {
+      name: "Inspect node.exe (14.5% CPU) in Processes",
+    });
+    fireEvent.click(chip);
+
+    // Must land directly on Processes explorer tab (not Port Finder), sorted CPU desc, with PID 3120 spotlighted.
+    await waitFor(() => {
+      expect(
+        screen.getByRole("columnheader", { name: "CPU" }),
+      ).toHaveAttribute("aria-sort", "descending");
+    });
+    const nodeRow = screen
+      .getByLabelText("CPU priority for node.exe PID 3120")
+      .closest("tr");
+    expect(nodeRow).toHaveAttribute("data-spotlight", "true");
+    expect(screen.getByLabelText("Filter processes and ports")).toHaveValue("");
+  });
+
+  it("navigating away from disabled Processes clears pending deep-link so later enable opens normally", async () => {
+    const disabledProcessesBootstrap: AppBootstrap = {
+      ...baseBootstrap,
+      config: {
+        ...baseBootstrap.config,
+        modules: {
+          ...baseBootstrap.config.modules,
+          processes: false,
+        },
+      },
+      modules: baseBootstrap.modules.map((m) =>
+        m.id === "processes"
+          ? { ...m, enabled: false, health: { state: "disabled" } }
+          : m,
+      ),
+    };
+    mockCommands.getAppBootstrap.mockResolvedValue({
+      status: "ok",
+      data: disabledProcessesBootstrap,
+    });
+    mockCommands.getMonitorTopConsumers.mockResolvedValue({
+      status: "ok",
+      data: {
+        cpuReady: true,
+        topCpu: [
+          {
+            pid: 9999,
+            name: "gone.exe",
+            processCount: 1,
+            cpuUsagePercent: 32.0,
+            memoryBytes: 50_000_000,
+          },
+        ],
+        topMemory: [],
+        capturedAtMs: 1_765_200_000_000,
+      },
+    });
+    mockCommands.setModuleEnabled.mockResolvedValue({
+      status: "ok",
+      data: {
+        id: "processes",
+        name: "Processes",
+        enabled: true,
+        health: { state: "running" },
+      },
+    });
+
+    render(<AppShell />);
+
+    // 1. Click Top Active chip while Processes is disabled -> lands on disabled Processes view.
+    const chip = await screen.findByRole("button", {
+      name: "Inspect gone.exe (32.0% CPU) in Processes",
+    });
+    fireEvent.click(chip);
+    await waitFor(() => {
+      expect(
+        screen.getByText("Processes module is disabled"),
+      ).toBeInTheDocument();
+    });
+
+    // 2. Navigate away to Power without enabling Processes (clears pending deep-link).
+    fireEvent.click(screen.getByRole("button", { name: /^Power/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: /Power/i }),
+      ).toBeInTheDocument();
+    });
+
+    // 3. Navigate back to Processes and enable it -> opens normally without stale exited-PID toast or spotlight.
+    fireEvent.click(screen.getByRole("button", { name: /^Processes/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Enable Processes" }),
+      ).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Enable Processes" }));
+
+    await waitFor(() => {
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalled();
+    });
+    expect(
+      screen.queryByText("gone.exe (PID 9999) has already exited."),
+    ).not.toBeInTheDocument();
+    expect(document.querySelector('tr[data-spotlight="true"]')).toBeNull();
   });
 });
