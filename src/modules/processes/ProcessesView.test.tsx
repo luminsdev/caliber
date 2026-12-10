@@ -1767,4 +1767,342 @@ describe("ProcessesView", () => {
     expect(screen.getByText("Efficiency 1/2")).toBeInTheDocument();
     expect(document.body.textContent).not.toContain("EcoQoS");
   });
+
+  it("landing_directly_on_lock_deep_link_runs_inspection_with_zero_snapshot_polls", async () => {
+    mockCommands.inspectFileLocks.mockResolvedValue({
+      status: "ok",
+      data: {
+        queriedPaths: ["C:\\Dev\\target"],
+        registeredFileCount: 12,
+        discoveredFileCount: 12,
+        truncated: false,
+        reparseSkippedCount: 0,
+        missingPaths: [],
+        hasDirectoryInput: true,
+        holders: [],
+        capturedAt: "2026-12-10T12:00:00Z",
+      },
+    });
+
+    render(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="lock:C%3A%5CDev%5Ctarget"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockCommands.inspectFileLocks).toHaveBeenCalledWith([
+        "C:\\Dev\\target",
+      ]);
+    });
+    expect(mockCommands.getProcessesSnapshot).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("searchbox", { name: "Filter processes and ports" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("file_locks_renders_all_five_states_loading_empty_error_degraded_and_ready", async () => {
+    // 1. Initial empty state
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "File Locks" })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "File Locks" }));
+    expect(screen.getByText(/Inspect file or folder locks/i)).toBeInTheDocument();
+
+    // 2. Loading skeleton state
+    let resolveInspect!: (val: unknown) => void;
+    mockCommands.inspectFileLocks.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveInspect = resolve;
+      }),
+    );
+    const input = screen.getByLabelText(/File or folder path to inspect/i);
+    fireEvent.change(input, { target: { value: "C:\\Dev\\target" } });
+    fireEvent.click(screen.getByRole("button", { name: /Check Locks/i }));
+    expect(
+      document.querySelector('[aria-busy="true"]'),
+    ).not.toBeNull();
+
+    // 3. Degraded empty-holders directory report (zero Win32 jargon)
+    await act(async () => {
+      resolveInspect({
+        status: "ok",
+        data: {
+          queriedPaths: ["C:\\Dev\\target"],
+          registeredFileCount: 64,
+          discoveredFileCount: 150,
+          truncated: true,
+          reparseSkippedCount: 2,
+          missingPaths: ["C:\\gone"],
+          hasDirectoryInput: true,
+          holders: [],
+          capturedAt: "2026-12-10T12:00:00Z",
+        },
+      });
+      await Promise.resolve();
+    });
+    expect(screen.getByText(/Sampled 64 highest-priority files out of 150/i)).toBeInTheDocument();
+    expect(screen.getByText(/Skipped 2 links or cloud-only placeholders/i)).toBeInTheDocument();
+    expect(screen.getByText(/1 path\(s\) no longer exist on disk/i)).toBeInTheDocument();
+    expect(screen.getByText(/No open file locks were found among user-accessible processes/i)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("RmGetList");
+
+    // 4. Error state with Retry
+    mockCommands.inspectFileLocks.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "platform",
+        message: "Windows Restart Manager reached its session limit.",
+        detail: null,
+        recoverable: true,
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Re-check/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Windows Restart Manager reached its session limit/i),
+      ).toBeInTheDocument();
+    });
+
+    // 5. Ready holders table
+    mockCommands.inspectFileLocks.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        queriedPaths: ["C:\\Dev\\target"],
+        registeredFileCount: 4,
+        discoveredFileCount: 4,
+        truncated: false,
+        reparseSkippedCount: 0,
+        missingPaths: [],
+        hasDirectoryInput: true,
+        holders: [
+          {
+            pid: 3120,
+            processName: "node.exe",
+            displayName: "Node.js",
+            exePath: "C:\\Program Files\\nodejs\\node.exe",
+            commandLine: "node dev-server.js",
+            creationTime: "133800000000000002",
+            appType: "console",
+            serviceName: null,
+            protected: false,
+            protectedReason: null,
+            accessLimited: false,
+            tamed: false,
+          },
+        ],
+        capturedAt: "2026-12-10T12:00:00Z",
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Node.js")).toBeInTheDocument();
+      expect(screen.getByText("Console")).toBeInTheDocument();
+      expect(
+        screen.getByText((_, node) =>
+          Boolean(
+            node?.tagName === "SPAN" &&
+              /Checked 4 files · 1 locking process found/i.test(
+                node.textContent ?? "",
+              ),
+          ),
+        ),
+      ).toBeInTheDocument();
+    });
+  });
+
+  it("file_locks_actions_work_without_loaded_snapshot_and_terminate_auto_rechecks_after_250ms", async () => {
+    vi.useFakeTimers();
+    try {
+      mockCommands.inspectFileLocks.mockResolvedValue({
+        status: "ok",
+        data: {
+          queriedPaths: ["C:\\Dev\\held.db"],
+          registeredFileCount: 1,
+          discoveredFileCount: 1,
+          truncated: false,
+          reparseSkippedCount: 0,
+          missingPaths: [],
+          hasDirectoryInput: false,
+          holders: [
+            {
+              pid: 3120,
+              processName: "node.exe",
+              displayName: "Node.js",
+              exePath: "C:\\Program Files\\nodejs\\node.exe",
+              commandLine: "node dev-server.js",
+              creationTime: "133800000000000002",
+              appType: "console",
+              serviceName: null,
+              protected: false,
+              protectedReason: null,
+              accessLimited: false,
+              tamed: false,
+            },
+          ],
+          capturedAt: "2026-12-10T12:00:00Z",
+        },
+      });
+
+      render(
+        <ProcessesView
+          status={runningStatus}
+          onEnable={vi.fn()}
+          initialQuery="lock:C%3A%5CDev%5Cheld.db"
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mockCommands.getProcessesSnapshot).not.toHaveBeenCalled();
+      expect(screen.getByText("Node.js")).toBeInTheDocument();
+
+      // Tame updates holder row directly without polling ProcessesSnapshot
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", {
+            name: /Enable Efficiency mode for node\.exe PID 3120/i,
+          }),
+        );
+        await Promise.resolve();
+      });
+      expect(mockCommands.setProcessTamed).toHaveBeenCalledWith(
+        3120,
+        "node.exe",
+        "133800000000000002",
+        true,
+        false,
+      );
+      expect(mockCommands.getProcessesSnapshot).not.toHaveBeenCalled();
+      expect(screen.getByText("Efficiency")).toBeInTheDocument();
+
+      // Open folder works directly
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", {
+            name: /Open folder for node\.exe PID 3120/i,
+          }),
+        );
+        await Promise.resolve();
+      });
+      expect(mockCommands.revealProcessFolder).toHaveBeenCalledWith(3120);
+
+      // Terminate opens TerminateDialog, skips snapshot refresh, and rechecks locks after 250ms
+      fireEvent.click(
+        screen.getByRole("button", { name: /Terminate node\.exe PID 3120/i }),
+      );
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", { name: /Terminate Process/i }),
+        );
+        await Promise.resolve();
+      });
+      expect(mockCommands.terminateProcess).toHaveBeenCalledWith(
+        3120,
+        "node.exe",
+        "133800000000000002",
+      );
+      expect(mockCommands.getProcessesSnapshot).not.toHaveBeenCalled();
+      expect(mockCommands.inspectFileLocks).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        vi.advanceTimersByTime(250);
+        await Promise.resolve();
+      });
+      expect(mockCommands.inspectFileLocks).toHaveBeenCalledTimes(2);
+
+      // Focus in Processes switches tabs, hydrates snapshot on demand, and spotlights PID 3120
+      await act(async () => {
+        fireEvent.click(
+          screen.getByRole("button", {
+            name: /Focus node\.exe PID 3120 in Processes/i,
+          }),
+        );
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(1);
+      expect(document.querySelector('tr[data-spotlight="true"]')).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("browse_buttons_invoke_picker_and_cancel_leaves_view_clean", async () => {
+    render(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        activeTab="locks"
+        onTabChange={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Browse File/i }));
+    await waitFor(() => {
+      expect(mockCommands.pickLockTargetPath).toHaveBeenCalledWith(false);
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Browse Folder/i }));
+    await waitFor(() => {
+      expect(mockCommands.pickLockTargetPath).toHaveBeenCalledWith(true);
+    });
+    expect(mockCommands.inspectFileLocks).not.toHaveBeenCalled();
+  });
+
+  it("disabled_module_preserves_lock_deep_link_until_enabled", async () => {
+    const onConsume = vi.fn();
+    mockCommands.inspectFileLocks.mockResolvedValue({
+      status: "ok",
+      data: {
+        queriedPaths: ["C:\\a", "C:\\b"],
+        registeredFileCount: 2,
+        discoveredFileCount: 2,
+        truncated: false,
+        reparseSkippedCount: 0,
+        missingPaths: [],
+        hasDirectoryInput: false,
+        holders: [],
+        capturedAt: "2026-12-10T12:00:00Z",
+      },
+    });
+
+    const { rerender } = render(
+      <ProcessesView
+        status={disabledStatus}
+        onEnable={vi.fn()}
+        initialQuery="locks:C%3A%5Ca|C%3A%5Cb"
+        initialQueryNonce={1}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    expect(onConsume).not.toHaveBeenCalled();
+    expect(mockCommands.inspectFileLocks).not.toHaveBeenCalled();
+
+    rerender(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="locks:C%3A%5Ca|C%3A%5Cb"
+        initialQueryNonce={1}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(mockCommands.inspectFileLocks).toHaveBeenCalledWith([
+        "C:\\a",
+        "C:\\b",
+      ]);
+    });
+    expect(onConsume).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByText(/Inspecting 2 locked paths/i),
+    ).toBeInTheDocument();
+  });
 });
