@@ -4,8 +4,10 @@ import type { ProcessInfo } from "@/shared/ipc";
 import {
   buildCollapsibleTreeRows,
   buildFlatRows,
+  collectAncestorPids,
   formatCpuTenths,
   matchesProcessQuery,
+  OS_HOST_LAUNCHERS,
   type DisplayProcessRow,
   type ProcessSortKey,
   type SortDirection,
@@ -394,15 +396,129 @@ describe("processTree", () => {
     expect(search.rows[1]?.depth).toBe(1);
     expect(search.rows[1]?.isSearchContext).toBe(false);
   });
+
+  it("detaches all 7 Windows OS host launchers so services and DCOM-launched apps stay independent roots", () => {
+    expect(OS_HOST_LAUNCHERS.size).toBe(7);
+
+    const procs = [
+      makeProc(500, "wininit.exe", { cpuTenths: 1, memoryKb: 100 }),
+      makeProc(600, "services.exe", {
+        parentPid: 500,
+        cpuTenths: 2,
+        memoryKb: 200,
+      }),
+      makeProc(700, "svchost.exe", {
+        parentPid: 600,
+        cpuTenths: 3,
+        memoryKb: 300,
+      }),
+      makeProc(701, "svchost.exe", {
+        parentPid: 700,
+        cpuTenths: 4,
+        memoryKb: 400,
+      }),
+      makeProc(800, "WindowsTerminal.exe", {
+        parentPid: 700,
+        cpuTenths: 50,
+        memoryKb: 10_000,
+      }),
+      makeProc(801, "pwsh.exe", {
+        parentPid: 800,
+        cpuTenths: 100,
+        memoryKb: 20_000,
+      }),
+      makeProc(802, "cargo.exe", {
+        parentPid: 801,
+        cpuTenths: 250,
+        memoryKb: 30_000,
+      }),
+      makeProc(900, "MsMpEng.exe", {
+        parentPid: 600,
+        cpuTenths: 120,
+        memoryKb: 40_000,
+      }),
+      makeProc(400, "winlogon.exe", { cpuTenths: 1, memoryKb: 100 }),
+      makeProc(410, "userinit.exe", {
+        parentPid: 400,
+        cpuTenths: 1,
+        memoryKb: 100,
+      }),
+      makeProc(420, "sihost.exe", {
+        parentPid: 410,
+        cpuTenths: 1,
+        memoryKb: 100,
+      }),
+      makeProc(430, "ShellExperienceHost.exe", {
+        parentPid: 420,
+        cpuTenths: 10,
+        memoryKb: 15_000,
+      }),
+    ];
+
+    const collapsed = buildCollapsibleTreeRows(
+      procs,
+      "",
+      "memory",
+      "desc",
+      true,
+      new Set(),
+    );
+
+    const byPid = new Map(collapsed.rows.map((r) => [r.proc.pid, r]));
+    // WindowsTerminal is an independent top-level root rolling up pwsh + cargo.
+    expect(byPid.get(800)?.depth).toBe(0);
+    expect(byPid.get(800)?.descendantCount).toBe(2);
+    expect(byPid.get(800)?.displayCpuTenths).toBe(400);
+    expect(byPid.get(800)?.displayMemoryKb).toBe(60_000);
+    // MsMpEng and ShellExperienceHost stay independent roots.
+    expect(byPid.get(900)?.depth).toBe(0);
+    expect(byPid.get(900)?.descendantCount).toBe(0);
+    expect(byPid.get(430)?.depth).toBe(0);
+    expect(byPid.get(430)?.descendantCount).toBe(0);
+    // Same-name svchost child stays grouped under svchost (700).
+    expect(byPid.get(700)?.depth).toBe(0);
+    expect(byPid.get(700)?.descendantCount).toBe(1);
+    expect(byPid.get(700)?.displayMemoryKb).toBe(700);
+    // wininit.exe did NOT swallow services/svchost/apps.
+    expect(byPid.get(500)?.depth).toBe(0);
+    expect(byPid.get(500)?.descendantCount).toBe(0);
+  });
+
+  it("collectAncestorPids walks post-detachment acyclic ancestors without crossing OS host launchers", () => {
+    const procs = [
+      makeProc(700, "svchost.exe"),
+      makeProc(800, "WindowsTerminal.exe", { parentPid: 700 }),
+      makeProc(801, "pwsh.exe", { parentPid: 800 }),
+      makeProc(802, "cargo.exe", { parentPid: 801 }),
+    ];
+
+    const result = buildCollapsibleTreeRows(
+      procs,
+      "",
+      "cpu",
+      "desc",
+      true,
+      new Set(),
+    );
+
+    expect(collectAncestorPids(result.effectiveParent, 802)).toEqual([801, 800]);
+    expect(collectAncestorPids(result.effectiveParent, 800)).toEqual([]);
+    expect(collectAncestorPids(result.effectiveParent, 9999)).toEqual([]);
+  });
 });
 
 const PROCESS_NAMES = [
   "explorer.exe",
+  "wininit.exe",
+  "services.exe",
+  "svchost.exe",
+  "winlogon.exe",
+  "sihost.exe",
+  "userinit.exe",
   "Code.exe",
   "node.exe",
   "chrome.exe",
   "rg.exe",
-  "svchost.exe",
   "pwsh.exe",
   "cargo.exe",
   "worker.exe",

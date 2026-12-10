@@ -19,22 +19,51 @@ export interface DisplayProcessRow {
 const MAX_VISUAL_DEPTH = 8;
 
 /**
- * Windows Desktop Shell launchers whose direct children with a different image
- * name are independent user-launched apps (e.g. chrome.exe, Code.exe) rather
- * than sub-processes belonging to the shell itself. Detaching them prevents
- * explorer.exe from swallowing every desktop app and inflating its rolled-up
- * RAM/CPU totals.
+ * Canonical Windows session, service, and DCOM host launchers whose direct
+ * children with a different image name are detached into independent top-level
+ * roots rather than being absorbed into the host launcher's rollup.
+ *
+ * Must stay identical to `OS_HOST_LAUNCHERS` in
+ * `src-tauri/src/modules/monitor/culprits.rs`.
  */
-const SHELL_LAUNCHER_NAMES = new Set(["explorer.exe"]);
+export const OS_HOST_LAUNCHERS: ReadonlySet<string> = new Set([
+  "explorer.exe",
+  "wininit.exe",
+  "services.exe",
+  "svchost.exe",
+  "winlogon.exe",
+  "sihost.exe",
+  "userinit.exe",
+]);
 
 const NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: "base" });
 
-function isDetachedShellChild(proc: ProcessInfo, parent: ProcessInfo): boolean {
+function isDetachedOsHostChild(proc: ProcessInfo, parent: ProcessInfo): boolean {
   const parentName = parent.name.trim().toLowerCase();
-  if (!SHELL_LAUNCHER_NAMES.has(parentName)) {
+  if (!OS_HOST_LAUNCHERS.has(parentName)) {
     return false;
   }
   return proc.name.trim().toLowerCase() !== parentName;
+}
+
+/**
+ * Walks the post-detachment, cycle-free `effectiveParent` map from `targetPid`
+ * upward, returning `[parent, grandparent, ...]` without crossing detached OS
+ * host launchers.
+ */
+export function collectAncestorPids(
+  effectiveParent: ReadonlyMap<number, number | null>,
+  targetPid: number,
+): number[] {
+  const ancestors: number[] = [];
+  const visited = new Set<number>([targetPid]);
+  let cur = effectiveParent.get(targetPid) ?? null;
+  while (cur !== null && !visited.has(cur)) {
+    visited.add(cur);
+    ancestors.push(cur);
+    cur = effectiveParent.get(cur) ?? null;
+  }
+  return ancestors;
 }
 
 function tokenizeQuery(normalizedQuery: string): string[] {
@@ -147,7 +176,11 @@ export function buildCollapsibleTreeRows(
   sortDir: SortDirection,
   defaultCollapsed: boolean,
   toggledPids: ReadonlySet<number>,
-): { rows: DisplayProcessRow[]; parentPids: number[] } {
+): {
+  rows: DisplayProcessRow[];
+  parentPids: number[];
+  effectiveParent: ReadonlyMap<number, number | null>;
+} {
   const byPid = new Map<number, ProcessInfo>();
   for (const proc of processes) {
     byPid.set(proc.pid, proc);
@@ -161,7 +194,7 @@ export function buildCollapsibleTreeRows(
         ? byPid.get(proc.parentPid)
         : undefined;
     const validParent =
-      parent !== undefined && !isDetachedShellChild(proc, parent)
+      parent !== undefined && !isDetachedOsHostChild(proc, parent)
         ? parent.pid
         : null;
     effectiveParent.set(proc.pid, validParent);
@@ -406,5 +439,5 @@ export function buildCollapsibleTreeRows(
     }
   }
 
-  return { rows, parentPids };
+  return { rows, parentPids, effectiveParent };
 }
