@@ -38,6 +38,8 @@ Read the authoritative document before proposing structural changes:
 - **Contract-first IPC:** Never hand-edit generated IPC bindings (`src/shared/ipc/bindings.ts`) and never call raw Tauri `invoke()` inside feature modules.
 - **No silent bar-lowering:** Never add unjustified `#[allow(...)]`, `@ts-ignore`, `@ts-expect-error`, `eslint-disable`, or skip/weaken tests.
 - **Never commit secrets or machine-local data:** User configs, audit logs, and runtime state belong under `%APPDATA%\Caliber\`.
+- **Living docs only (no working specs/plans in repo):** Keep transient design specs and step-by-step implementation plans outside the repository; record durable decisions in `docs/adr/`, architectural updates in `docs/ARCHITECTURE.md`, and feature context/verification in PR descriptions.
+- **Domain-based Git naming:** Name branches, commit subjects, PR titles, and code comments after the technical scope and behavior (e.g., `feat(processes): add EcoQoS taming`), never after roadmap or execution sequence labels (`Wave`, `Phase`, `Milestone`, `Step`, `Task`). Reference `docs/ROADMAP.md` in PR bodies only when helpful for traceability.
 
 ## Validation
 

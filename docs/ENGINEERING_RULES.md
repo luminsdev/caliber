@@ -80,7 +80,8 @@ Before merging any feature branch or accepting an AI-generated change, verify al
 
 ## 6. Git, Versioning & Open-Source Release Rules
 
-- **Commits:** Use Conventional Commits (`feat(power): ...`, `fix(processes): ...`, `docs(adr): ...`, `refactor(core): ...`, `test(hygiene): ...`). Keep commits atomic and reviewable.
+- **Branches, Commits & PR Titles:** Use short-lived descriptive branches (e.g., `feat/process-taming-lock-inspector`, `fix/deep-link-replay`, `docs/repo-hygiene-rules`) and atomic Conventional Commits (`feat(power): ...`, `fix(processes): ...`, `docs(adr): ...`, `refactor(core): ...`, `test(hygiene): ...`). Describe technical scope and user/system behavior—never include roadmap or execution sequence labels (`Wave`, `Phase`, `Milestone`, `Step`, `Task`) in branch names, commit subjects, PR titles, or code comments. Mention `docs/ROADMAP.md` briefly in the PR body only when traceability helps reviewers.
+- **Living Documentation vs. Working Artifacts:** Commit durable project documentation (`PRODUCT.md`, `docs/ARCHITECTURE.md`, `docs/ENGINEERING_RULES.md`, `docs/ROADMAP.md`, and `docs/adr/`) into the repository. Do **not** commit transient design specs, step-by-step implementation plans, dated task checklists, or scratch notes into `main`—keep them outside the repository during active work and summarize design trade-offs and verification evidence in the PR description.
 - **Versioning:** Follow Semantic Versioning (`0.x.y` during personal dogfooding; `1.0.0` only after daily-driver stability across all four v1.0 modules).
 - **Clean Repository:** Never commit machine-local paths, secrets, `.env` credentials, user configs, or runtime artifacts.
 - **Reproducible Open-Source Releases:**
