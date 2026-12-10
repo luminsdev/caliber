@@ -2,8 +2,10 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   encodeProcessesFocusLink,
+  encodeProcessesLockLink,
   encodeProcessesPortLink,
   encodeProcessesTopLink,
+  MAX_LOCK_LINK_PATHS,
   parseProcessesDeepLink,
   type ProcessesFocusMetric,
 } from "./navigation";
@@ -30,6 +32,16 @@ describe("Processes deep-link navigation grammar", () => {
     expect(parseProcessesDeepLink("top:memory")).toEqual({
       kind: "top",
       metric: "memory",
+    });
+    expect(parseProcessesDeepLink("top:io")).toEqual({
+      kind: "top",
+      metric: "io",
+    });
+    expect(parseProcessesDeepLink("focus:io:4100:cargo.exe")).toEqual({
+      kind: "focus",
+      metric: "io",
+      pid: 4100,
+      processName: "cargo.exe",
     });
     expect(parseProcessesDeepLink("focus:cpu:8820:cargo.exe")).toEqual({
       kind: "focus",
@@ -90,7 +102,11 @@ describe("Processes deep-link navigation grammar", () => {
   });
 
   it("round-trips arbitrary Unicode, colon, space, and percent process names cleanly", () => {
-    const arbMetric = fc.constantFrom<ProcessesFocusMetric>("cpu", "memory");
+    const arbMetric = fc.constantFrom<ProcessesFocusMetric>(
+      "cpu",
+      "memory",
+      "io",
+    );
     const arbPid = fc.integer({ min: 1, max: 999_999 });
     const arbName = fc
       .string({ minLength: 1, maxLength: 64 })
@@ -133,6 +149,85 @@ describe("Processes deep-link navigation grammar", () => {
         },
       ),
       { numRuns: 50 },
+    );
+  });
+
+  it("encodes and parses single and batch file lock links with safe percent, pipe, and 64-path cap handling", () => {
+    const single = "C:\\Dev\\my app\\100%_file.txt";
+    const encodedSingle = encodeProcessesLockLink([single]);
+    expect(encodedSingle.startsWith("lock:")).toBe(true);
+    expect(parseProcessesDeepLink(encodedSingle)).toEqual({
+      kind: "lock",
+      paths: [single],
+    });
+
+    // Dedup case-insensitively and preserve pipes/percent inside paths
+    const batch = [
+      "  C:\\Temp\\a.log  ",
+      "c:\\temp\\a.log",
+      "C:\\Dev\\pipe|name\\100%.db",
+      "",
+    ];
+    const encodedBatch = encodeProcessesLockLink(batch);
+    expect(encodedBatch.startsWith("locks:")).toBe(true);
+    expect(parseProcessesDeepLink(encodedBatch)).toEqual({
+      kind: "lock",
+      paths: ["C:\\Temp\\a.log", "C:\\Dev\\pipe|name\\100%.db"],
+    });
+
+    // Caps at MAX_LOCK_LINK_PATHS (64)
+    const seventy = Array.from(
+      { length: 70 },
+      (_, idx) => `C:\\Dev\\locked_${idx}.dll`,
+    );
+    const parsedCap = parseProcessesDeepLink(encodeProcessesLockLink(seventy));
+    expect(parsedCap?.kind).toBe("lock");
+    if (parsedCap?.kind === "lock") {
+      expect(parsedCap.paths).toHaveLength(MAX_LOCK_LINK_PATHS);
+      expect(parsedCap.paths[0]).toBe("C:\\Dev\\locked_0.dll");
+    }
+
+    // Malformed percent sequences never throw URIError
+    expect(parseProcessesDeepLink("lock:C:\\Users\\%TEMP%\\file.db")).toEqual({
+      kind: "lock",
+      paths: ["C:\\Users\\%TEMP%\\file.db"],
+    });
+    expect(parseProcessesDeepLink("locks:C:\\a%E0%A4%A|C:\\b")).toEqual({
+      kind: "lock",
+      paths: ["C:\\a%E0%A4%A", "C:\\b"],
+    });
+
+    // Empty lock payloads degrade safely to raw_search (never emit empty paths)
+    expect(parseProcessesDeepLink("lock:")).toEqual({
+      kind: "raw_search",
+      query: "lock:",
+    });
+    expect(parseProcessesDeepLink("locks:|||")).toEqual({
+      kind: "raw_search",
+      query: "locks:|||",
+    });
+
+    // Property-based round trip for arbitrary path batches
+    const arbPath = fc
+      .string({ minLength: 1, maxLength: 48 })
+      .map((s) => `C:\\Dev\\${s.trim()}`)
+      .filter((s) => s.length > 7);
+    fc.assert(
+      fc.property(fc.array(arbPath, { minLength: 1, maxLength: 8 }), (raw) => {
+        const expected: string[] = [];
+        const seen = new Set<string>();
+        for (const p of raw) {
+          const trimmed = p.trim();
+          const key = trimmed.toLowerCase();
+          if (trimmed && !seen.has(key)) {
+            seen.add(key);
+            expected.push(trimmed);
+          }
+        }
+        const parsed = parseProcessesDeepLink(encodeProcessesLockLink(raw));
+        expect(parsed).toEqual({ kind: "lock", paths: expected });
+      }),
+      { numRuns: 100 },
     );
   });
 });

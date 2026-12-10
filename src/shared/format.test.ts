@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { formatBytes, formatCpuTenths, formatMemoryKb } from "./format";
+import {
+  formatBytes,
+  formatCpuTenths,
+  formatIoRate,
+  formatMemoryKb,
+  formatTameSummary,
+} from "./format";
 
 describe("formatBytes", () => {
   it("handles null, undefined, zero, negative, and non-finite inputs as 0 B", () => {
@@ -42,5 +48,80 @@ describe("formatCpuTenths", () => {
     expect(formatCpuTenths(1500)).toBe("100.0%");
     expect(formatCpuTenths(-25)).toBe("0.0%");
     expect(formatCpuTenths(Number.NaN)).toBe("0.0%");
+  });
+});
+
+describe("formatIoRate", () => {
+  it("returns em-dash when cold baseline is not ready and formats B/KB/MB/GB per second when ready", () => {
+    expect(formatIoRate(1_048_576, false)).toBe("—");
+    expect(formatIoRate(null, false)).toBe("—");
+    expect(formatIoRate(null, true)).toBe("0 B/s");
+    expect(formatIoRate(undefined, true)).toBe("0 B/s");
+    expect(formatIoRate(0, true)).toBe("0 B/s");
+    expect(formatIoRate(-5, true)).toBe("0 B/s");
+    expect(formatIoRate(Number.NaN, true)).toBe("0 B/s");
+    expect(formatIoRate(512, true)).toBe("512 B/s");
+    expect(formatIoRate(1536, true)).toBe("1.5 KB/s");
+    expect(formatIoRate(10_485_760, true)).toBe("10.0 MB/s");
+    expect(formatIoRate(2 * 1024 ** 3, true)).toBe("2.0 GB/s");
+  });
+});
+
+describe("formatTameSummary", () => {
+  it("formats single, group, skipped, and already-in-state summaries without Win32 jargon", () => {
+    const singleTame = formatTameSummary(
+      {
+        targetName: "node.exe",
+        tamed: true,
+        appliedCount: 1,
+        skippedProtectedCount: 0,
+        skippedAccessDeniedCount: 0,
+        skippedAlreadyInStateCount: 0,
+        failedCount: 0,
+      },
+      3120,
+    );
+    expect(singleTame).toBe("Enabled Efficiency mode for node.exe (PID 3120).");
+    expect(singleTame).not.toContain("EcoQoS");
+
+    const singleUntame = formatTameSummary(
+      {
+        targetName: "node.exe",
+        tamed: false,
+        appliedCount: 1,
+        skippedProtectedCount: 0,
+        skippedAccessDeniedCount: 0,
+        skippedAlreadyInStateCount: 0,
+        failedCount: 0,
+      },
+      3120,
+    );
+    expect(singleUntame).toBe("Restored normal priority for node.exe (PID 3120).");
+
+    const groupTame = formatTameSummary({
+      targetName: "chrome.exe",
+      tamed: true,
+      appliedCount: 12,
+      skippedProtectedCount: 1,
+      skippedAccessDeniedCount: 1,
+      skippedAlreadyInStateCount: 0,
+      failedCount: 0,
+    });
+    expect(groupTame).toBe(
+      "Enabled Efficiency mode for 12 chrome.exe processes (2 read-only/protected skipped).",
+    );
+
+    const alreadyInState = formatTameSummary({
+      targetName: "chrome.exe",
+      tamed: true,
+      appliedCount: 0,
+      skippedProtectedCount: 0,
+      skippedAccessDeniedCount: 0,
+      skippedAlreadyInStateCount: 5,
+      failedCount: 0,
+    });
+    expect(alreadyInState).toBe(
+      "All eligible chrome.exe processes are already in Efficiency mode.",
+    );
   });
 });
