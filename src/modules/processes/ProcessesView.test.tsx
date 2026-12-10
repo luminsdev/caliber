@@ -1089,4 +1089,280 @@ describe("ProcessesView", () => {
     expect(screen.getByText(":4444")).toBeInTheDocument();
     expect(refreshBtn).not.toBeDisabled();
   });
+
+  it("applies top:cpu and top:memory deep-links to Processes tab with unfiltered contextual sort", async () => {
+    const onConsume = vi.fn();
+    const { rerender } = render(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="top:cpu"
+        initialQueryNonce={1}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("columnheader", { name: "CPU" }),
+      ).toHaveAttribute("aria-sort", "descending");
+    });
+    expect(onConsume).toHaveBeenCalledTimes(1);
+    expect(screen.getByLabelText("Filter processes and ports")).toHaveValue("");
+    expect(screen.getByText("Code.exe")).toBeInTheDocument();
+
+    rerender(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="top:memory"
+        initialQueryNonce={2}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("columnheader", { name: "Memory" }),
+      ).toHaveAttribute("aria-sort", "descending");
+    });
+    expect(screen.getByLabelText("Filter processes and ports")).toHaveValue("");
+  });
+
+  it("focus deep-link expands collapsed ancestor branch, spotlights nested target row without filtering, and auto-clears after 6s", async () => {
+    vi.useFakeTimers();
+    try {
+      render(
+        <ProcessesView
+          status={runningStatus}
+          onEnable={vi.fn()}
+          initialQuery="focus:cpu:3120:node.exe"
+          initialQueryNonce={1}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Code.exe (1000) expanded automatically so child node.exe (3120) is visible and spotlighted.
+      const nodePriority = screen.getByLabelText(
+        "CPU priority for node.exe PID 3120",
+      );
+      const nodeRow = nodePriority.closest("tr");
+      expect(nodeRow).not.toBeNull();
+      expect(nodeRow).toHaveAttribute("data-spotlight", "true");
+
+      // Search box stays unfiltered so sibling rows (System, Code.exe) remain visible.
+      expect(screen.getByLabelText("Filter processes and ports")).toHaveValue(
+        "",
+      );
+      expect(screen.getByText("System")).toBeInTheDocument();
+      expect(screen.getByText("Code.exe")).toBeInTheDocument();
+
+      // Spotlight clears automatically after 6000ms.
+      await act(async () => {
+        vi.advanceTimersByTime(6000);
+      });
+      expect(nodeRow).not.toHaveAttribute("data-spotlight", "true");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows calm toast notice when spotlight target PID already exited while keeping ranked table visible", async () => {
+    render(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="focus:cpu:9999:rustc.exe"
+        initialQueryNonce={1}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByText("rustc.exe (PID 9999) has already exited.").length,
+      ).toBeGreaterThanOrEqual(1);
+    });
+    expect(screen.getByRole("columnheader", { name: "CPU" })).toHaveAttribute(
+      "aria-sort",
+      "descending",
+    );
+    expect(document.querySelector('tr[data-spotlight="true"]')).toBeNull();
+    expect(screen.getByText("Code.exe")).toBeInTheDocument();
+  });
+
+  it("schedules one-shot 400ms cold-CPU prime and re-centers scroll on primed snapshot unless user interacted", async () => {
+    vi.useFakeTimers();
+    try {
+      const makeFillerProcesses = (
+        targetCpuTenths: number,
+      ): ProcessesSnapshot["processes"] => {
+        const list: ProcessesSnapshot["processes"] = [];
+        for (let i = 1; i <= 35; i += 1) {
+          list.push({
+            pid: 5000 + i,
+            parentPid: null,
+            name: `app-${String(i).padStart(2, "0")}.exe`,
+            exePath: null,
+            commandLine: null,
+            creationTime: null,
+            cpuTenths: targetCpuTenths > 0 ? 1 : 0,
+            memoryKb: 10_000,
+            priority: "normal",
+            protected: false,
+            protectedReason: null,
+            accessLimited: false,
+            listeningPorts: [],
+          });
+        }
+        // Alphabetically last so when all CPU == 0 it sorts to the bottom; when primed to 450 tenths it jumps to row 0.
+        list.push({
+          pid: 3120,
+          parentPid: null,
+          name: "zzz-culprit.exe",
+          exePath: null,
+          commandLine: null,
+          creationTime: null,
+          cpuTenths: targetCpuTenths,
+          memoryKb: 10_000,
+          priority: "normal",
+          protected: false,
+          protectedReason: null,
+          accessLimited: false,
+          listeningPorts: [],
+        });
+        return list;
+      };
+
+      const coldSnapshot: ProcessesSnapshot = {
+        ...sampleSnapshot,
+        processes: makeFillerProcesses(0),
+      };
+      const warmSnapshot: ProcessesSnapshot = {
+        ...sampleSnapshot,
+        processes: makeFillerProcesses(450),
+      };
+
+      // Case A: no user interaction -> 400ms prime runs and re-centers scroll back to top where culprit moved.
+      mockCommands.getProcessesSnapshot
+        .mockResolvedValueOnce({ status: "ok", data: coldSnapshot })
+        .mockResolvedValueOnce({ status: "ok", data: warmSnapshot });
+
+      const { unmount } = render(
+        <ProcessesView
+          status={runningStatus}
+          onEnable={vi.fn()}
+          initialQuery="focus:cpu:3120:zzz-culprit.exe"
+          initialQueryNonce={1}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(1);
+
+      const scrollContainerA = document.querySelector(
+        ".caliber-scroll",
+      ) as HTMLDivElement;
+      expect(scrollContainerA).not.toBeNull();
+      // Initially scrolled down toward bottom where zzz-culprit.exe sits in the all-zero snapshot.
+      expect(scrollContainerA.scrollTop).toBeGreaterThan(500);
+
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+        await Promise.resolve();
+      });
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
+      // After warm snapshot re-ranks zzz-culprit.exe to row 0, scroll re-centered to top.
+      expect(scrollContainerA.scrollTop).toBe(0);
+
+      unmount();
+
+      // Case B: user manually scrolls before 400ms -> primed snapshot must NOT yank scroll position.
+      mockCommands.getProcessesSnapshot.mockReset();
+      mockCommands.getProcessesSnapshot
+        .mockResolvedValueOnce({ status: "ok", data: coldSnapshot })
+        .mockResolvedValueOnce({ status: "ok", data: warmSnapshot });
+
+      render(
+        <ProcessesView
+          status={runningStatus}
+          onEnable={vi.fn()}
+          initialQuery="focus:cpu:3120:zzz-culprit.exe"
+          initialQueryNonce={2}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const scrollContainerB = document.querySelector(
+        ".caliber-scroll",
+      ) as HTMLDivElement;
+      expect(scrollContainerB.scrollTop).toBeGreaterThan(500);
+
+      // Simulate genuine user scroll before 400ms prime resolves.
+      scrollContainerB.scrollTop = 270;
+      fireEvent.scroll(scrollContainerB);
+
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+        await Promise.resolve();
+      });
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
+      expect(scrollContainerB.scrollTop).toBe(270);
+
+      // Clicking another row or changing sort clears spotlight immediately.
+      fireEvent.click(screen.getByRole("button", { name: "Memory" }));
+      expect(document.querySelector('tr[data-spotlight="true"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("preserves pending deep-link while disabled and executes immediately upon enabling", async () => {
+    const onConsume = vi.fn();
+    const { rerender } = render(
+      <ProcessesView
+        status={disabledStatus}
+        onEnable={vi.fn()}
+        initialQuery="focus:cpu:3120:node.exe"
+        initialQueryNonce={7}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    expect(
+      screen.getByText("Processes module is disabled"),
+    ).toBeInTheDocument();
+    expect(onConsume).not.toHaveBeenCalled();
+
+    // User clicks Enable Processes -> module flips active with preserved deep-link.
+    rerender(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="focus:cpu:3120:node.exe"
+        initialQueryNonce={7}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(onConsume).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      const nodeRow = screen
+        .getByLabelText("CPU priority for node.exe PID 3120")
+        .closest("tr");
+      expect(nodeRow).toHaveAttribute("data-spotlight", "true");
+    });
+    expect(screen.getByRole("columnheader", { name: "CPU" })).toHaveAttribute(
+      "aria-sort",
+      "descending",
+    );
+  });
 });

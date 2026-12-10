@@ -18,6 +18,7 @@ import {
 import {
   buildCollapsibleTreeRows,
   buildFlatRows,
+  collectAncestorPids,
   formatCpuTenths,
   formatMemoryKb,
   type DisplayProcessRow,
@@ -72,6 +73,21 @@ const PRIORITY_HEADER_TOOLTIP =
 
 const ROW_HEIGHT_PX = 54;
 const WINDOW_OVERSCAN = 6;
+const SPOTLIGHT_DURATION_MS = 6000;
+const DEFAULT_VIEWPORT_HEIGHT_PX = 560;
+
+export interface ExternalSortRequest {
+  sortKey: ProcessSortKey;
+  sortDir: SortDirection;
+  nonce: number;
+}
+
+export interface SpotlightRequest {
+  pid: number;
+  processName: string;
+  metric: "cpu" | "memory";
+  nonce: number;
+}
 
 export interface ProcessExplorerTabProps {
   processes: ProcessInfo[];
@@ -88,6 +104,9 @@ export interface ProcessExplorerTabProps {
   onRevealFolder: (pid: number) => void;
   onRequestTerminate: (target: TerminateTarget) => void;
   onInteractionPauseChange?: (paused: boolean) => void;
+  externalSort?: ExternalSortRequest | null;
+  spotlightRequest?: SpotlightRequest | null;
+  onTargetExited?: (processName: string, pid: number) => void;
 }
 
 function cpuToneClass(cpuTenths: number): string {
@@ -113,7 +132,9 @@ interface ProcessRowProps {
   row: DisplayProcessRow;
   viewMode: ExplorerMode;
   isBusy: boolean;
+  isSpotlighted: boolean;
   iconSrc: string | null;
+  onSelectRow: (pid: number) => void;
   onToggleBranch: (pid: number) => void;
   onChangePriority: (
     pid: number,
@@ -129,7 +150,9 @@ const ProcessRow = memo(function ProcessRow({
   row,
   viewMode,
   isBusy,
+  isSpotlighted,
   iconSrc,
+  onSelectRow,
   onToggleBranch,
   onChangePriority,
   onRevealFolder,
@@ -157,9 +180,13 @@ const ProcessRow = memo(function ProcessRow({
 
   return (
     <tr
-      className={`h-[54px] border-b border-[var(--border-subtle)] transition-colors duration-100 hover:bg-[var(--surface-hover)]/50 ${
-        isSearchContext ? "opacity-65" : ""
-      }`}
+      data-spotlight={isSpotlighted ? "true" : undefined}
+      onClick={() => onSelectRow(proc.pid)}
+      className={`h-[54px] border-b border-[var(--border-subtle)] transition-colors duration-100 ${
+        isSpotlighted
+          ? "bg-[color-mix(in_oklab,var(--accent)_12%,transparent)] shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--accent)_35%,transparent)] forced-colors:outline forced-colors:outline-1 forced-colors:-outline-offset-1 forced-colors:outline-[Highlight]"
+          : "hover:bg-[var(--surface-hover)]/50"
+      } ${isSearchContext ? "opacity-65" : ""}`}
     >
       <td className="max-w-[380px] px-3.5 py-1.5">
         <div
@@ -375,6 +402,9 @@ export function ProcessExplorerTab({
   onRevealFolder,
   onRequestTerminate,
   onInteractionPauseChange,
+  externalSort = null,
+  spotlightRequest = null,
+  onTargetExited,
 }: ProcessExplorerTabProps) {
   const [viewMode, setViewMode] = useState<ExplorerMode>("tree");
   const [defaultCollapsed, setDefaultCollapsed] = useState(true);
@@ -384,9 +414,35 @@ export function ProcessExplorerTab({
   const [sortKey, setSortKey] = useState<ProcessSortKey>("memory");
   const [sortDir, setSortDir] = useState<SortDirection>("desc");
 
+  const [prevExternalSortNonce, setPrevExternalSortNonce] = useState<
+    number | null
+  >(null);
+  const [resolvedSpotlightNonce, setResolvedSpotlightNonce] = useState<
+    number | null
+  >(null);
+  const [spotlightPid, setSpotlightPid] = useState<number | null>(null);
+  const [spotlightNonce, setSpotlightNonce] = useState<number | null>(null);
+  const [exitedNotice, setExitedNotice] = useState<{
+    pid: number;
+    processName: string;
+    nonce: number;
+  } | null>(null);
+  const [pendingScrollTarget, setPendingScrollTarget] = useState<{
+    pid: number;
+    triggerSeq: number;
+  } | null>(null);
+  const [awaitCpuRecenter, setAwaitCpuRecenter] = useState<{
+    pid: number;
+    nonce: number;
+  } | null>(null);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const focusedRef = useRef(false);
   const onPauseChangeRef = useRef(onInteractionPauseChange);
+  const emittedExitedNonceRef = useRef<number | null>(null);
+  const lastScrolledSeqRef = useRef<number | null>(null);
+  const programmaticScrollRef = useRef(false);
+  const programmaticScrollTargetRef = useRef<number | null>(null);
 
   useEffect(() => {
     onPauseChangeRef.current = onInteractionPauseChange;
@@ -404,6 +460,27 @@ export function ProcessExplorerTab({
 
   const normalized = query.trim().toLowerCase();
   const isSearching = normalized.length > 0;
+
+  // Render-time sync for external sort requests (from Monitor or Command Palette).
+  if (externalSort && externalSort.nonce !== prevExternalSortNonce) {
+    setPrevExternalSortNonce(externalSort.nonce);
+    setSortKey(externalSort.sortKey);
+    setSortDir(externalSort.sortDir);
+  } else if (!externalSort && prevExternalSortNonce !== null) {
+    setPrevExternalSortNonce(null);
+  }
+
+  // Render-time sync: typing a non-empty search query clears active spotlight & pending re-center.
+  const [prevNormalizedQuery, setPrevNormalizedQuery] = useState(normalized);
+  if (normalized !== prevNormalizedQuery) {
+    setPrevNormalizedQuery(normalized);
+    if (normalized.length > 0) {
+      setSpotlightPid(null);
+      setSpotlightNonce(null);
+      setPendingScrollTarget(null);
+      setAwaitCpuRecenter(null);
+    }
+  }
 
   const treeResult = useMemo(
     () =>
@@ -427,6 +504,90 @@ export function ProcessExplorerTab({
       toggledPids,
     ],
   );
+
+  // Render-time spotlight resolution once processes snapshot is non-empty.
+  if (
+    spotlightRequest &&
+    spotlightRequest.nonce !== resolvedSpotlightNonce &&
+    processes.length > 0
+  ) {
+    setResolvedSpotlightNonce(spotlightRequest.nonce);
+    const targetExists = processes.some(
+      (proc) => proc.pid === spotlightRequest.pid,
+    );
+    if (targetExists) {
+      if (treeResult) {
+        const ancestors = collectAncestorPids(
+          treeResult.effectiveParent,
+          spotlightRequest.pid,
+        );
+        let needsExpand = false;
+        for (const ancestorPid of ancestors) {
+          const currentlyCollapsed =
+            defaultCollapsed !== toggledPids.has(ancestorPid);
+          if (currentlyCollapsed) {
+            needsExpand = true;
+            break;
+          }
+        }
+        if (needsExpand) {
+          const nextToggled = new Set(toggledPids);
+          for (const ancestorPid of ancestors) {
+            if (defaultCollapsed) {
+              nextToggled.add(ancestorPid);
+            } else {
+              nextToggled.delete(ancestorPid);
+            }
+          }
+          setToggledPids(nextToggled);
+        }
+      }
+      setSpotlightPid(spotlightRequest.pid);
+      setSpotlightNonce(spotlightRequest.nonce);
+      setExitedNotice(null);
+      setPendingScrollTarget({
+        pid: spotlightRequest.pid,
+        triggerSeq: spotlightRequest.nonce * 2,
+      });
+      const isColdCpuSnapshot =
+        spotlightRequest.metric === "cpu" &&
+        processes.every((proc) => proc.cpuTenths === 0);
+      setAwaitCpuRecenter(
+        isColdCpuSnapshot
+          ? { pid: spotlightRequest.pid, nonce: spotlightRequest.nonce }
+          : null,
+      );
+    } else {
+      setSpotlightPid(null);
+      setSpotlightNonce(null);
+      setPendingScrollTarget(null);
+      setAwaitCpuRecenter(null);
+      setExitedNotice({
+        pid: spotlightRequest.pid,
+        processName: spotlightRequest.processName,
+        nonce: spotlightRequest.nonce,
+      });
+    }
+  } else if (!spotlightRequest && spotlightPid !== null) {
+    setSpotlightPid(null);
+    setSpotlightNonce(null);
+    setPendingScrollTarget(null);
+    setAwaitCpuRecenter(null);
+  }
+
+  // One-shot cold-CPU re-center when primed non-zero CPU deltas arrive without intervening user interaction.
+  if (
+    awaitCpuRecenter !== null &&
+    processes.some((proc) => proc.cpuTenths > 0)
+  ) {
+    setAwaitCpuRecenter(null);
+    if (processes.some((proc) => proc.pid === awaitCpuRecenter.pid)) {
+      setPendingScrollTarget({
+        pid: awaitCpuRecenter.pid,
+        triggerSeq: awaitCpuRecenter.nonce * 2 + 1,
+      });
+    }
+  }
 
   const orderedRows = useMemo(
     () =>
@@ -458,6 +619,89 @@ export function ProcessExplorerTab({
     }
   }, []);
 
+  // Emit exited-PID toast once per unresolved spotlight request.
+  useEffect(() => {
+    if (!exitedNotice || emittedExitedNonceRef.current === exitedNotice.nonce) {
+      return;
+    }
+    emittedExitedNonceRef.current = exitedNotice.nonce;
+    onTargetExited?.(exitedNotice.processName, exitedNotice.pid);
+  }, [exitedNotice, onTargetExited]);
+
+  // Auto-clear spotlight highlight after 6 seconds.
+  useEffect(() => {
+    if (spotlightPid === null || spotlightNonce === null) {
+      return;
+    }
+    const timerId = window.setTimeout(() => {
+      setSpotlightPid(null);
+      setSpotlightNonce(null);
+      setAwaitCpuRecenter(null);
+    }, SPOTLIGHT_DURATION_MS);
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [spotlightPid, spotlightNonce]);
+
+  // Center virtualized scroll viewport on the spotlighted row once per scroll trigger.
+  useEffect(() => {
+    if (
+      !pendingScrollTarget ||
+      lastScrolledSeqRef.current === pendingScrollTarget.triggerSeq
+    ) {
+      return;
+    }
+    const targetIdx = orderedRows.findIndex(
+      (row) => row.proc.pid === pendingScrollTarget.pid,
+    );
+    if (targetIdx < 0) {
+      return;
+    }
+    const el = scrollRef.current;
+    if (!el) {
+      return;
+    }
+
+    lastScrolledSeqRef.current = pendingScrollTarget.triggerSeq;
+    const viewportHeight =
+      el.clientHeight > 0 ? el.clientHeight : DEFAULT_VIEWPORT_HEIGHT_PX;
+    const maxScrollTop = Math.max(
+      0,
+      orderedRows.length * ROW_HEIGHT_PX - viewportHeight,
+    );
+    const desiredTop = Math.max(
+      0,
+      Math.min(
+        maxScrollTop,
+        Math.round(
+          targetIdx * ROW_HEIGHT_PX - (viewportHeight - ROW_HEIGHT_PX) / 2,
+        ),
+      ),
+    );
+
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    programmaticScrollRef.current = true;
+    try {
+      if (typeof el.scrollTo === "function") {
+        programmaticScrollTargetRef.current = desiredTop;
+        el.scrollTo({
+          top: desiredTop,
+          behavior: prefersReducedMotion ? "auto" : "smooth",
+        });
+      } else {
+        programmaticScrollTargetRef.current = null;
+        el.scrollTop = desiredTop;
+        el.dispatchEvent(new Event("scroll"));
+      }
+    } finally {
+      programmaticScrollRef.current = false;
+    }
+  }, [pendingScrollTarget, orderedRows]);
+
   // Lazily batch-request app icons only for rows currently inside the visible table window.
   useEffect(() => {
     if (!onRequestIcons || windowedRows.length === 0) return;
@@ -472,7 +716,15 @@ export function ProcessExplorerTab({
     reconcileFocus(scrollRef.current);
   }, [windowedRows, reconcileFocus]);
 
+  const clearSpotlight = useCallback(() => {
+    setSpotlightPid(null);
+    setSpotlightNonce(null);
+    setPendingScrollTarget(null);
+    setAwaitCpuRecenter(null);
+  }, []);
+
   const handleSort = (nextKey: ProcessSortKey) => {
+    clearSpotlight();
     if (nextKey === sortKey) {
       setSortDir((prev) => (prev === "desc" ? "asc" : "desc"));
     } else {
@@ -480,6 +732,15 @@ export function ProcessExplorerTab({
       setSortDir(nextKey === "name" || nextKey === "pid" ? "asc" : "desc");
     }
   };
+
+  const handleSelectRow = useCallback(
+    (pid: number) => {
+      if (spotlightPid !== null && pid !== spotlightPid) {
+        clearSpotlight();
+      }
+    },
+    [spotlightPid, clearSpotlight],
+  );
 
   const toggleBranch = useCallback((pid: number) => {
     setToggledPids((prev) => {
@@ -577,7 +838,29 @@ export function ProcessExplorerTab({
 
       <div
         ref={tableRegionRef}
+        onWheel={() => {
+          programmaticScrollTargetRef.current = null;
+          if (awaitCpuRecenter !== null) {
+            setAwaitCpuRecenter(null);
+          }
+        }}
+        onPointerDown={() => {
+          programmaticScrollTargetRef.current = null;
+          if (awaitCpuRecenter !== null) {
+            setAwaitCpuRecenter(null);
+          }
+        }}
         onScroll={(event) => {
+          if (!programmaticScrollRef.current) {
+            const target = programmaticScrollTargetRef.current;
+            if (target !== null) {
+              if (Math.abs(event.currentTarget.scrollTop - target) <= 2) {
+                programmaticScrollTargetRef.current = null;
+              }
+            } else if (awaitCpuRecenter !== null) {
+              setAwaitCpuRecenter(null);
+            }
+          }
           reconcileFocus(event.currentTarget);
         }}
         onFocusCapture={() => {
@@ -717,7 +1000,9 @@ export function ProcessExplorerTab({
                 row={row}
                 viewMode={viewMode}
                 isBusy={isBusy}
+                isSpotlighted={spotlightPid === row.proc.pid}
                 iconSrc={getIcon ? getIcon(row.proc.exePath) : null}
+                onSelectRow={handleSelectRow}
                 onToggleBranch={toggleBranch}
                 onChangePriority={onChangePriority}
                 onRevealFolder={onRevealFolder}
