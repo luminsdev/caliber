@@ -306,7 +306,8 @@ pub fn dedup_raw_lock_holders(raw: Vec<RawLockHolder>) -> Vec<RawLockHolder> {
                 if existing.service_short_name.is_none() && item.service_short_name.is_some() {
                     existing.service_short_name = item.service_short_name;
                 }
-                if existing.app_type == LockAppType::Unknown && item.app_type != LockAppType::Unknown
+                if existing.app_type == LockAppType::Unknown
+                    && item.app_type != LockAppType::Unknown
                 {
                     existing.app_type = item.app_type;
                 }

@@ -473,7 +473,8 @@ impl ProcessesModule {
         // Deliberately does NOT hold `snapshot_gate` across the modal Windows dialog so
         // disabling the module cannot deadlock while the OS file picker is open.
         self.lifecycle.ensure_active("Processes")?;
-        self.platform.pick_lock_target_path(pick_folder, parent_hwnd)
+        self.platform
+            .pick_lock_target_path(pick_folder, parent_hwnd)
     }
 
     pub fn get_process_icons(
@@ -1496,11 +1497,21 @@ mod tests {
         assert!(!untame_res.tamed);
 
         let snap_after = module.snapshot().unwrap();
-        assert!(!snap_after.processes.iter().find(|p| p.pid == 1200).unwrap().tamed);
+        assert!(
+            !snap_after
+                .processes
+                .iter()
+                .find(|p| p.pid == 1200)
+                .unwrap()
+                .tamed
+        );
 
         let untamed = platform.untamed_calls.lock().unwrap();
         assert_eq!(untamed.len(), 1);
-        assert_eq!(untamed[0].1.previous_priority, Some(ProcessPriority::Normal));
+        assert_eq!(
+            untamed[0].1.previous_priority,
+            Some(ProcessPriority::Normal)
+        );
         assert_eq!(untamed[0].1.previous_memory_priority, Some(5));
 
         let entries = audit_log.recent(10).unwrap();
@@ -1854,7 +1865,10 @@ mod tests {
             9999,
         );
         assert_eq!(
-            disabled.pick_lock_target_path(false, None).unwrap_err().code,
+            disabled
+                .pick_lock_target_path(false, None)
+                .unwrap_err()
+                .code,
             ErrorCode::ModuleDisabled
         );
 

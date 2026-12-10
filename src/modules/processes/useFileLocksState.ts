@@ -132,7 +132,7 @@ export function useFileLocksState(active: boolean): UseFileLocksStateResult {
       setPicking(true);
       setError(null);
 
-      let pickedPath: string | null = null;
+      let pickedPath: string | null;
       try {
         const res = await commands.pickLockTargetPath(pickFolder);
         if (!activeRef.current || session !== sessionSeqRef.current) {
