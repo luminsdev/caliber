@@ -4,6 +4,7 @@
 //! `core/platform/` with explicit `// SAFETY:` invariants.
 
 pub(crate) mod cpu_tracker;
+pub mod file_dialog;
 pub mod hygiene;
 pub mod icons;
 pub(crate) mod io_tracker;
@@ -11,6 +12,7 @@ pub mod job_object;
 pub mod monitor;
 pub mod power;
 pub mod processes;
+pub mod restart_manager;
 
 use std::path::{Path, PathBuf};
 
