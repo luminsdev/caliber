@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Leaf, Pause, Play, RefreshCw, Search } from "lucide-react";
-import type { ModuleStatus, ProcessPriority } from "@/shared/ipc";
+import type {
+  FileLockHolder,
+  ModuleStatus,
+  ProcessPriority,
+} from "@/shared/ipc";
 import { parseProcessesDeepLink } from "@/shared/navigation";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { ModuleHeader } from "@/shared/ui/ModuleHeader";
@@ -15,6 +19,7 @@ import {
   type SegmentedOption,
 } from "@/shared/ui/SegmentedControl";
 import { ToastNotice } from "@/shared/ui/ToastNotice";
+import { FileLocksTab } from "./FileLocksTab";
 import { PortsTab } from "./PortsTab";
 import {
   ProcessExplorerTab,
@@ -23,17 +28,19 @@ import {
 } from "./ProcessExplorerTab";
 import { formatCpuTenths } from "./processTree";
 import { TerminateDialog, type TerminateTarget } from "./TerminateDialog";
+import { useFileLocksState } from "./useFileLocksState";
 import { useProcessIcons } from "./useProcessIcons";
 import {
   useProcessesState,
   type RefreshSpeedMs,
 } from "./useProcessesState";
 
-export type ProcessesTab = "ports" | "processes";
+export type ProcessesTab = "ports" | "processes" | "locks";
 
 const TAB_OPTIONS: readonly SegmentedOption<ProcessesTab>[] = [
   { value: "ports", label: "Port Finder" },
   { value: "processes", label: "Processes" },
+  { value: "locks", label: "File Locks" },
 ];
 
 const REFRESH_SPEED_OPTIONS: readonly {
@@ -86,61 +93,21 @@ export function ProcessesView({
     metric: "cpu" | "io";
     nonce: number;
   } | null>(null);
+  const [pendingLockRequest, setPendingLockRequest] = useState<{
+    paths: string[];
+    nonce: number;
+  } | null>(null);
   const [pendingTerminate, setPendingTerminate] =
     useState<TerminateTarget | null>(null);
 
   const lastConsumedKeyRef = useRef<string | null>(null);
   const primedNonceRef = useRef<number | null>(null);
+  const handledLockNonceRef = useRef<number | null>(null);
+  const lockRecheckTimerRef = useRef<number | null>(null);
 
-  const {
-    snapshot,
-    loading,
-    refreshing,
-    loadError,
-    pollError,
-    actionError,
-    actionNotice,
-    noticeKey,
-    busyAction,
-    refreshSpeedMs,
-    setRefreshSpeedMs,
-    toggleLivePause,
-    pauseMode,
-    pauseReason,
-    setInteractionPaused,
-    refresh,
-    terminateProcess,
-    setProcessPriority,
-    setProcessTamed,
-    revealProcessFolder,
-    emitNotice,
-    clearActionError,
-    clearActionNotice,
-  } = useProcessesState(isModuleActive, pendingTerminate !== null);
-
-  const { getIcon, requestIcons } = useProcessIcons(isModuleActive);
-
-  // Clear consumed one-shot deep-link state on in-place disable so re-enabling opens cleanly.
-  if (isModuleActive !== prevModuleActive) {
-    setPrevModuleActive(isModuleActive);
-    if (!isModuleActive) {
-      setExternalSort(null);
-      setSpotlightRequest(null);
-      setPendingPrimeRequest(null);
-      setQuery("");
-    }
-  }
-
-  // Clear consumed explorer deep-link intent whenever leaving the Processes tab so remounts never replay it.
-  if (tab !== prevTab) {
-    setPrevTab(tab);
-    if (tab === "ports") {
-      setExternalSort(null);
-      setSpotlightRequest(null);
-      setPendingPrimeRequest(null);
-    }
-  }
-
+  // Render-time deep-link sync runs before hooks that depend on `tab` so landing
+  // directly on a `lock:` / `locks:` link sets `localTab = "locks"` before
+  // `useProcessesState` decides whether snapshot polling is enabled.
   const normalizedInitialQuery = initialQuery ?? null;
   if (
     isModuleActive &&
@@ -198,6 +165,14 @@ export function ProcessesView({
           ? { metric: parsed.metric, nonce: nextNonce }
           : null,
       );
+    } else if (parsed?.kind === "lock") {
+      if (!isControlledTab) {
+        setLocalTab("locks");
+      }
+      setExternalSort(null);
+      setSpotlightRequest(null);
+      setPendingPrimeRequest(null);
+      setPendingLockRequest({ paths: parsed.paths, nonce: nextNonce });
     } else if (parsed?.kind === "raw_search") {
       setQuery(parsed.query);
       setExternalSort(null);
@@ -207,6 +182,94 @@ export function ProcessesView({
   } else if (!normalizedInitialQuery && prevNav.query !== null) {
     setPrevNav({ query: null, nonce: initialQueryNonce });
   }
+
+  // Clear consumed one-shot deep-link state on in-place disable so re-enabling opens cleanly.
+  if (isModuleActive !== prevModuleActive) {
+    setPrevModuleActive(isModuleActive);
+    if (!isModuleActive) {
+      setExternalSort(null);
+      setSpotlightRequest(null);
+      setPendingPrimeRequest(null);
+      setPendingLockRequest(null);
+      setQuery("");
+    }
+  }
+
+  // Clear consumed explorer deep-link intent whenever leaving the Processes tab so remounts never replay it.
+  if (tab !== prevTab) {
+    setPrevTab(tab);
+    if (tab !== "processes") {
+      setExternalSort(null);
+      setSpotlightRequest(null);
+      setPendingPrimeRequest(null);
+    }
+  }
+
+  const effectiveTab: ProcessesTab = activeTab ?? localTab;
+  const snapshotEnabled = isModuleActive && effectiveTab !== "locks";
+
+  const {
+    snapshot,
+    loading,
+    refreshing,
+    loadError,
+    pollError,
+    actionError,
+    actionNotice,
+    noticeKey,
+    busyAction,
+    refreshSpeedMs,
+    setRefreshSpeedMs,
+    toggleLivePause,
+    pauseMode,
+    pauseReason,
+    setInteractionPaused,
+    refresh,
+    terminateProcess,
+    setProcessPriority,
+    setProcessTamed,
+    revealProcessFolder,
+    emitNotice,
+    clearActionError,
+    clearActionNotice,
+  } = useProcessesState(
+    isModuleActive,
+    pendingTerminate !== null,
+    snapshotEnabled,
+  );
+
+  const fileLocks = useFileLocksState(isModuleActive);
+  const { inspectPaths: inspectLockPaths, recheck: recheckFileLocks } =
+    fileLocks;
+  const { getIcon, requestIcons } = useProcessIcons(isModuleActive);
+
+  useEffect(() => {
+    if (
+      !isModuleActive ||
+      !pendingLockRequest ||
+      handledLockNonceRef.current === pendingLockRequest.nonce
+    ) {
+      return;
+    }
+    handledLockNonceRef.current = pendingLockRequest.nonce;
+    void inspectLockPaths(pendingLockRequest.paths);
+  }, [isModuleActive, pendingLockRequest, inspectLockPaths]);
+
+  const clearLockRecheckTimer = useCallback(() => {
+    if (lockRecheckTimerRef.current !== null) {
+      window.clearTimeout(lockRecheckTimerRef.current);
+      lockRecheckTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isModuleActive || effectiveTab !== "locks") {
+      clearLockRecheckTimer();
+    }
+    return () => {
+      clearLockRecheckTimer();
+    };
+  }, [isModuleActive, effectiveTab, clearLockRecheckTimer]);
 
   useEffect(() => {
     if (!normalizedInitialQuery) {
@@ -291,10 +354,10 @@ export function ProcessesView({
   }, [pollError, snapshot]);
 
   const resolvedUi = resolveModuleUiState(status, {
-    loading,
-    hasData: snapshot !== null,
-    loadError,
-    degradedReason,
+    loading: effectiveTab !== "locks" && loading,
+    hasData: effectiveTab === "locks" ? true : snapshot !== null,
+    loadError: effectiveTab === "locks" ? null : loadError,
+    degradedReason: effectiveTab === "locks" ? undefined : degradedReason,
   });
 
   const stateAction = resolveModuleStateAction(status, resolvedUi, {
@@ -306,10 +369,13 @@ export function ProcessesView({
   const handleTabChange = useCallback(
     (nextTab: ProcessesTab) => {
       setInteractionPaused(false);
-      if (nextTab === "ports") {
+      if (nextTab !== "processes") {
         setExternalSort(null);
         setSpotlightRequest(null);
         setPendingPrimeRequest(null);
+      }
+      if (nextTab !== "locks") {
+        clearLockRecheckTimer();
       }
       if (onTabChange) {
         onTabChange(nextTab);
@@ -317,7 +383,7 @@ export function ProcessesView({
         setLocalTab(nextTab);
       }
     },
-    [onTabChange, setInteractionPaused],
+    [onTabChange, setInteractionPaused, clearLockRecheckTimer],
   );
 
   const handleChangePriority = useCallback(
@@ -352,22 +418,72 @@ export function ProcessesView({
     [revealProcessFolder],
   );
 
+  const handleFocusLockHolder = useCallback(
+    (holder: FileLockHolder) => {
+      const nextNonce = navRequestSeq + 1;
+      setNavRequestSeq(nextNonce);
+      setQuery("");
+      setExternalSort(null);
+      setPendingPrimeRequest(null);
+      setSpotlightRequest({
+        pid: holder.pid,
+        processName: holder.processName,
+        metric: "memory",
+        nonce: nextNonce,
+      });
+      handleTabChange("processes");
+    },
+    [navRequestSeq, handleTabChange],
+  );
+
+  const handleToggleLockHolderTame = useCallback(
+    (holder: FileLockHolder) => {
+      const nextTamed = !holder.tamed;
+      void setProcessTamed(
+        holder.pid,
+        holder.processName,
+        holder.creationTime,
+        nextTamed,
+        false,
+        false,
+      ).then((res) => {
+        if (res) {
+          fileLocks.updateHolderTamed(
+            holder.pid,
+            holder.creationTime,
+            nextTamed,
+          );
+        }
+      });
+    },
+    [setProcessTamed, fileLocks],
+  );
+
   const handleCancelTerminate = useCallback(() => {
     setPendingTerminate(null);
   }, []);
 
   const handleConfirmTerminate = useCallback(
     async (target: TerminateTarget) => {
+      const onLocksTab = effectiveTab === "locks";
       const ok = await terminateProcess(
         target.pid,
         target.name,
         target.creationTime,
+        !onLocksTab,
       );
       if (ok) {
         setPendingTerminate(null);
+        if (onLocksTab) {
+          clearLockRecheckTimer();
+          lockRecheckTimerRef.current = window.setTimeout(() => {
+            lockRecheckTimerRef.current = null;
+            void recheckFileLocks();
+          }, 250);
+        }
       }
     },
-    [terminateProcess],
+    [effectiveTab, terminateProcess, clearLockRecheckTimer, recheckFileLocks],
   );
 
   const totalCpuTenths = useMemo(() => {
@@ -387,7 +503,7 @@ export function ProcessesView({
     <div className="space-y-5">
       <ModuleHeader
         title="Processes & Ports"
-        description="Inspect live processes and listening TCP/UDP ports, adjust CPU priority, and terminate stuck tasks with protected-process safeguards."
+        description="Inspect live processes, I/O activity, TCP/UDP ports, and file locks, tame background apps into Efficiency mode, or terminate stuck tasks safely."
         status={status}
       />
 
@@ -409,17 +525,17 @@ export function ProcessesView({
         actionLabel={stateAction.actionLabel}
         onAction={stateAction.onAction}
       >
-        {snapshot ? (
-          <div className="space-y-4">
-            {/* Filter & Live Update Controls */}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <SegmentedControl
-                options={TAB_OPTIONS}
-                value={tab}
-                ariaLabel="Processes view mode"
-                onChange={handleTabChange}
-              />
+        <div className="space-y-4">
+          {/* Tab Switcher + Live Process Controls (hidden on File Locks) */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <SegmentedControl
+              options={TAB_OPTIONS}
+              value={effectiveTab}
+              ariaLabel="Processes view mode"
+              onChange={handleTabChange}
+            />
 
+            {effectiveTab !== "locks" && snapshot ? (
               <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
                 <div className="relative min-w-[190px] max-w-xs flex-1">
                   <Search
@@ -432,7 +548,7 @@ export function ProcessesView({
                     value={query}
                     onChange={(event) => setQuery(event.target.value)}
                     placeholder={
-                      tab === "ports"
+                      effectiveTab === "ports"
                         ? "Filter by port, protocol, or process..."
                         : "Filter by name, PID, or command..."
                     }
@@ -473,9 +589,11 @@ export function ProcessesView({
                   Refresh
                 </button>
               </div>
-            </div>
+            ) : null}
+          </div>
 
-            {/* Summary Strip (fixed min-h-6 status slot prevents layout shift on state changes) */}
+          {effectiveTab !== "locks" && snapshot ? (
+            /* Summary Strip (fixed min-h-6 status slot prevents layout shift on state changes) */
             <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 text-[0.8125rem] text-[var(--ink-muted)] tabular-nums">
               <div className="flex flex-wrap items-center gap-4">
                 <span>
@@ -555,38 +673,60 @@ export function ProcessesView({
                 </button>
               )}
             </div>
+          ) : null}
 
-            {tab === "ports" ? (
-              <PortsTab
-                ports={snapshot.ports}
-                query={query}
-                busyAction={busyAction}
-                getIcon={getIcon}
-                onRequestIcons={requestIcons}
-                onRevealFolder={handleRevealFolder}
-                onRequestTerminate={setPendingTerminate}
-                onInteractionPauseChange={setInteractionPaused}
-              />
-            ) : (
-              <ProcessExplorerTab
-                processes={snapshot.processes}
-                ioReady={snapshot.ioReady}
-                query={query}
-                busyAction={busyAction}
-                getIcon={getIcon}
-                onRequestIcons={requestIcons}
-                onChangePriority={handleChangePriority}
-                onToggleTame={handleToggleTame}
-                onRevealFolder={handleRevealFolder}
-                onRequestTerminate={setPendingTerminate}
-                onInteractionPauseChange={setInteractionPaused}
-                externalSort={externalSort}
-                spotlightRequest={spotlightRequest}
-                onTargetExited={handleTargetExited}
-              />
-            )}
-          </div>
-        ) : null}
+          {effectiveTab === "locks" ? (
+            <FileLocksTab
+              inputText={fileLocks.inputText}
+              onInputTextChange={fileLocks.setInputText}
+              batchPaths={fileLocks.batchPaths}
+              report={fileLocks.report}
+              checking={fileLocks.checking}
+              picking={fileLocks.picking}
+              error={fileLocks.error}
+              busyAction={busyAction}
+              getIcon={getIcon}
+              onRequestIcons={requestIcons}
+              onInspectPaths={(paths) => void fileLocks.inspectPaths(paths)}
+              onPickPath={(pickFolder) => void fileLocks.pickPath(pickFolder)}
+              onRecheck={() => void fileLocks.recheck()}
+              onClearBatch={fileLocks.clearBatch}
+              onClearError={fileLocks.clearError}
+              onFocusProcess={handleFocusLockHolder}
+              onToggleTame={handleToggleLockHolderTame}
+              onRevealFolder={handleRevealFolder}
+              onRequestTerminate={setPendingTerminate}
+            />
+          ) : effectiveTab === "ports" && snapshot ? (
+            <PortsTab
+              ports={snapshot.ports}
+              query={query}
+              busyAction={busyAction}
+              getIcon={getIcon}
+              onRequestIcons={requestIcons}
+              onRevealFolder={handleRevealFolder}
+              onRequestTerminate={setPendingTerminate}
+              onInteractionPauseChange={setInteractionPaused}
+            />
+          ) : snapshot ? (
+            <ProcessExplorerTab
+              processes={snapshot.processes}
+              ioReady={snapshot.ioReady}
+              query={query}
+              busyAction={busyAction}
+              getIcon={getIcon}
+              onRequestIcons={requestIcons}
+              onChangePriority={handleChangePriority}
+              onToggleTame={handleToggleTame}
+              onRevealFolder={handleRevealFolder}
+              onRequestTerminate={setPendingTerminate}
+              onInteractionPauseChange={setInteractionPaused}
+              externalSort={externalSort}
+              spotlightRequest={spotlightRequest}
+              onTargetExited={handleTargetExited}
+            />
+          ) : null}
+        </div>
       </ModuleStateView>
 
       <TerminateDialog
