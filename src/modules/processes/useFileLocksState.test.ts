@@ -136,4 +136,27 @@ describe("useFileLocksState", () => {
     expect(result.current.inputText).toBe("");
     expect(result.current.error).toBeNull();
   });
+
+  it("keeps recheck functional for the displayed batch report after clearBatch", async () => {
+    const { result } = renderHook(() => useFileLocksState(true));
+
+    await act(async () => {
+      await result.current.inspectPaths(["C:\\Dev\\a", "C:\\Dev\\b"]);
+    });
+    expect(mockCommands.inspectFileLocks).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      result.current.clearBatch();
+    });
+    expect(result.current.batchPaths).toEqual([]);
+
+    await act(async () => {
+      await result.current.recheck();
+    });
+    expect(mockCommands.inspectFileLocks).toHaveBeenCalledTimes(2);
+    expect(mockCommands.inspectFileLocks).toHaveBeenLastCalledWith([
+      "C:\\Dev\\a",
+      "C:\\Dev\\b",
+    ]);
+  });
 });

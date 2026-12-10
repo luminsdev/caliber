@@ -102,10 +102,12 @@ export interface SpotlightRequest {
   processName: string;
   metric: "cpu" | "memory" | "io";
   nonce: number;
+  minSnapshotVersion?: number;
 }
 
 export interface ProcessExplorerTabProps {
   processes: ProcessInfo[];
+  snapshotVersion?: number;
   ioReady: boolean;
   query: string;
   busyAction: string | null;
@@ -522,6 +524,7 @@ const ProcessRow = memo(function ProcessRow({
 
 export function ProcessExplorerTab({
   processes,
+  snapshotVersion = 0,
   ioReady,
   query,
   busyAction,
@@ -651,11 +654,15 @@ export function ProcessExplorerTab({
     ],
   );
 
-  // Render-time spotlight resolution once processes snapshot is non-empty.
+  // Render-time spotlight resolution once processes snapshot is non-empty (and fresh if requested).
+  const snapshotFreshEnough =
+    spotlightRequest?.minSnapshotVersion === undefined ||
+    snapshotVersion >= spotlightRequest.minSnapshotVersion;
   if (
     spotlightRequest &&
     spotlightRequest.nonce !== resolvedSpotlightNonce &&
-    processes.length > 0
+    processes.length > 0 &&
+    snapshotFreshEnough
   ) {
     setResolvedSpotlightNonce(spotlightRequest.nonce);
     const targetExists = processes.some(

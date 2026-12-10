@@ -210,6 +210,7 @@ export function ProcessesView({
 
   const {
     snapshot,
+    snapshotVersion,
     loading,
     refreshing,
     loadError,
@@ -425,15 +426,26 @@ export function ProcessesView({
       setQuery("");
       setExternalSort(null);
       setPendingPrimeRequest(null);
-      setSpotlightRequest({
-        pid: holder.pid,
-        processName: holder.processName,
-        metric: "memory",
-        nonce: nextNonce,
-      });
+      if (snapshot !== null) {
+        setSpotlightRequest({
+          pid: holder.pid,
+          processName: holder.processName,
+          metric: "memory",
+          nonce: nextNonce,
+          minSnapshotVersion: snapshotVersion + 1,
+        });
+        void refresh();
+      } else {
+        setSpotlightRequest({
+          pid: holder.pid,
+          processName: holder.processName,
+          metric: "memory",
+          nonce: nextNonce,
+        });
+      }
       handleTabChange("processes");
     },
-    [navRequestSeq, handleTabChange],
+    [navRequestSeq, snapshot, snapshotVersion, refresh, handleTabChange],
   );
 
   const handleToggleLockHolderTame = useCallback(
@@ -711,6 +723,7 @@ export function ProcessesView({
           ) : snapshot ? (
             <ProcessExplorerTab
               processes={snapshot.processes}
+              snapshotVersion={snapshotVersion}
               ioReady={snapshot.ioReady}
               query={query}
               busyAction={busyAction}

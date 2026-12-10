@@ -175,9 +175,6 @@ export function useFileLocksState(active: boolean): UseFileLocksStateResult {
 
   const clearBatch = useCallback(() => {
     setBatchPaths([]);
-    if (lastQueriedPathsRef.current.length > 1) {
-      lastQueriedPathsRef.current = [];
-    }
   }, []);
 
   const clear = useCallback(() => {
