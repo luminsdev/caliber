@@ -14,6 +14,7 @@ use crate::core::platform::processes::{
 };
 
 pub mod guard;
+pub mod locks;
 pub mod types;
 
 use crate::modules::processes::guard::{assess_protection, validate_mutation_target};
