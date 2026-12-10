@@ -34,6 +34,7 @@ import {
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { useWindowControls } from "@/shared/hooks/useWindowControls";
+import { parseProcessesDeepLink } from "@/shared/navigation";
 import { cn } from "@/shared/ui/cn";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { Kbd } from "@/shared/ui/Kbd";
@@ -326,8 +327,13 @@ export function AppShell() {
 
   const navigateTo = useCallback(
     (next: NavSection, query: string | null = null) => {
-      if (next === "processes" && query?.startsWith("port:")) {
-        setProcessesTab("ports");
+      if (next === "processes") {
+        const parsed = parseProcessesDeepLink(query);
+        if (parsed?.kind === "port") {
+          setProcessesTab("ports");
+        } else if (parsed?.kind === "top" || parsed?.kind === "focus") {
+          setProcessesTab("processes");
+        }
       } else if (next === "hygiene") {
         if (query === "startup") {
           setHygieneTab("startup");
@@ -963,7 +969,9 @@ export function AppShell() {
                 onEnable={() => void handleToggleModule("monitor", true)}
                 onOpenMini={() => void handleToggleWindow("mini")}
                 onOpenSettings={() => navigateTo("settings")}
-                onOpenProcesses={() => navigateTo("processes")}
+                onInspectProcesses={(deepLinkQuery) =>
+                  navigateTo("processes", deepLinkQuery)
+                }
                 onOpenPower={() => navigateTo("power")}
               />
             ) : active === "power" ? (

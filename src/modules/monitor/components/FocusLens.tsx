@@ -13,7 +13,14 @@ import type {
   FpsSnapshot,
   MonitorTelemetryTick,
   TelemetryHistoryPoint,
+  TopConsumerEntry,
 } from "@/shared/ipc";
+import { formatBytes } from "@/shared/format";
+import {
+  encodeProcessesFocusLink,
+  encodeProcessesTopLink,
+  type ProcessesFocusMetric,
+} from "@/shared/navigation";
 import { cn } from "@/shared/ui/cn";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
 import {
@@ -30,6 +37,7 @@ import {
   formatUptime,
   formatWatts,
 } from "../monitorFormatting";
+import type { TopConsumersState } from "../useTopConsumers";
 import type { MonitorChannel } from "./ChannelStrip";
 import { CoreMatrix } from "./CoreMatrix";
 
@@ -39,9 +47,10 @@ export interface FocusLensProps {
   fps: FpsSnapshot;
   history: readonly TelemetryHistoryPoint[];
   fpsBusy: boolean;
+  topConsumers?: TopConsumersState;
   onResumeFps: () => void;
   onOpenMini: () => void;
-  onOpenProcesses?: () => void;
+  onInspectProcesses?: (deepLinkQuery: string) => void;
   onOpenPower?: () => void;
 }
 
@@ -73,15 +82,108 @@ function toAnchorIdent(reactId: string): string {
   return `--caliber-anchor-${reactId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
 }
 
+function TopActiveStrip({
+  metric,
+  topConsumers,
+  onInspectProcesses,
+}: {
+  metric: ProcessesFocusMetric;
+  topConsumers?: TopConsumersState;
+  onInspectProcesses?: (deepLinkQuery: string) => void;
+}) {
+  if (!topConsumers) {
+    return null;
+  }
+
+  const data = topConsumers.data;
+  const isUnavailable = topConsumers.unavailable && data === null;
+  const isWarming =
+    !isUnavailable &&
+    (data === null || (metric === "cpu" && !data.cpuReady));
+  const entries: readonly TopConsumerEntry[] =
+    data !== null
+      ? (metric === "cpu" ? data.topCpu : data.topMemory).slice(0, 3)
+      : [];
+
+  return (
+    <div className="flex min-h-7 flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs">
+      <span className="shrink-0 font-medium text-[var(--ink-muted)]">
+        Top Active
+      </span>
+
+      {isUnavailable ? (
+        <span className="text-[var(--ink-muted)]">
+          Process attribution unavailable
+        </span>
+      ) : isWarming ? (
+        <span className="text-[var(--ink-muted)]">
+          Sampling active processes...
+        </span>
+      ) : entries.length === 0 ? (
+        <span className="text-[var(--ink-muted)]">
+          {metric === "cpu"
+            ? "No active processes above 0.1% CPU"
+            : "No active processes detected"}
+        </span>
+      ) : (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {entries.map((entry) => {
+            const metricDisplay =
+              metric === "cpu"
+                ? formatPercent(entry.cpuUsagePercent, 1)
+                : formatBytes(entry.memoryBytes);
+            const ariaLabel =
+              metric === "cpu"
+                ? `Inspect ${entry.name} (${metricDisplay} CPU) in Processes`
+                : `Inspect ${entry.name} (${metricDisplay} memory) in Processes`;
+
+            return (
+              <button
+                key={`${metric}-${entry.pid}`}
+                type="button"
+                disabled={!onInspectProcesses}
+                aria-label={ariaLabel}
+                onClick={() =>
+                  onInspectProcesses?.(
+                    encodeProcessesFocusLink(metric, entry.pid, entry.name),
+                  )
+                }
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--well)]/75 px-2 py-1 text-xs hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:opacity-75"
+              >
+                <span className="max-w-[18ch] truncate font-medium text-[var(--ink-primary)]">
+                  {entry.name}
+                </span>
+                {entry.processCount > 1 ? (
+                  <span className="font-mono tabular-nums text-[var(--ink-muted)]">
+                    ({entry.processCount})
+                  </span>
+                ) : null}
+                <span className="font-mono font-medium tabular-nums text-[var(--ink-secondary)]">
+                  {metricDisplay}
+                </span>
+                <ArrowUpRight
+                  aria-hidden="true"
+                  className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
+                />
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function FocusLens({
   channel,
   tick,
   fps,
   history,
   fpsBusy,
+  topConsumers,
   onResumeFps,
   onOpenMini,
-  onOpenProcesses,
+  onInspectProcesses,
   onOpenPower,
 }: FocusLensProps) {
   const acpiPopoverId = useId();
@@ -140,13 +242,15 @@ export function FocusLens({
               </span>
             </div>
 
-            {onOpenProcesses ? (
+            {onInspectProcesses ? (
               <button
                 type="button"
-                onClick={onOpenProcesses}
+                onClick={() =>
+                  onInspectProcesses(encodeProcessesTopLink("cpu"))
+                }
                 className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
-                Inspect Processes
+                Inspect CPU
                 <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
             ) : null}
@@ -246,6 +350,12 @@ export function FocusLens({
               </dd>
             </div>
           </dl>
+
+          <TopActiveStrip
+            metric="cpu"
+            topConsumers={topConsumers}
+            onInspectProcesses={onInspectProcesses}
+          />
         </div>
       ) : channel === "memory" ? (
         <div className="space-y-3.5">
@@ -254,13 +364,15 @@ export function FocusLens({
               Memory Allocation
             </h2>
 
-            {onOpenProcesses ? (
+            {onInspectProcesses ? (
               <button
                 type="button"
-                onClick={onOpenProcesses}
+                onClick={() =>
+                  onInspectProcesses(encodeProcessesTopLink("memory"))
+                }
                 className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
               >
-                Inspect Processes
+                Inspect Memory
                 <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
               </button>
             ) : null}
@@ -329,6 +441,12 @@ export function FocusLens({
               </dd>
             </div>
           </dl>
+
+          <TopActiveStrip
+            metric="memory"
+            topConsumers={topConsumers}
+            onInspectProcesses={onInspectProcesses}
+          />
         </div>
       ) : channel === "gpu" ? (
         <div className="space-y-3.5">
@@ -494,18 +612,51 @@ export function FocusLens({
                   ) : null}
 
                   {fps.status.state === "running" && fps.sample ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)]">
-                      <Gamepad2
-                        aria-hidden="true"
-                        className="h-3.5 w-3.5 text-[var(--signal-ok)]"
-                      />
-                      <span className="max-w-[26ch] truncate">
-                        {fps.sample.processName}
+                    onInspectProcesses ? (
+                      <button
+                        type="button"
+                        aria-label={`Inspect ${fps.sample.processName} (PID ${fps.sample.processId}) in Processes`}
+                        onClick={() => {
+                          if (!fps.sample) return;
+                          onInspectProcesses(
+                            encodeProcessesFocusLink(
+                              "cpu",
+                              fps.sample.processId,
+                              fps.sample.processName,
+                            ),
+                          );
+                        }}
+                        className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)]"
+                      >
+                        <Gamepad2
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 text-[var(--signal-ok)]"
+                        />
+                        <span className="max-w-[26ch] truncate">
+                          {fps.sample.processName}
+                        </span>
+                        <span className="tabular-nums text-[var(--ink-muted)]">
+                          #{fps.sample.processId}
+                        </span>
+                        <ArrowUpRight
+                          aria-hidden="true"
+                          className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
+                        />
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)]">
+                        <Gamepad2
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 text-[var(--signal-ok)]"
+                        />
+                        <span className="max-w-[26ch] truncate">
+                          {fps.sample.processName}
+                        </span>
+                        <span className="tabular-nums text-[var(--ink-muted)]">
+                          #{fps.sample.processId}
+                        </span>
                       </span>
-                      <span className="text-[var(--ink-muted)]">
-                        #{fps.sample.processId}
-                      </span>
-                    </span>
+                    )
                   ) : null}
 
                   {pacingVerdict ? (
