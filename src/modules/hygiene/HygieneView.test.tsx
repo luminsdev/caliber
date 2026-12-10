@@ -1601,4 +1601,79 @@ describe("useHygieneState v2", () => {
     expect(result.current.loadingOverview).toBe(false);
     expect(result.current.storageOverview).toEqual(scanOverview);
   });
+
+  it("hands off all locked failure paths (beyond 5 preview rows) and per-row locked inspect actions", async () => {
+    const onInspectLockedPaths = vi.fn();
+    mockCommands.scanHygieneCaches.mockResolvedValueOnce({
+      status: "ok",
+      data: sampleScan,
+    });
+    mockCommands.cleanHygieneCaches.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        deletedCount: 1,
+        reclaimedBytes: 1024,
+        skippedLockedCount: 6,
+        failedCount: 1,
+        permanent: false,
+        failures: [
+          { path: "C:\\Temp\\locked_1.log", reason: "File is in use", locked: true },
+          { path: "C:\\Temp\\failed_only.bin", reason: "Access denied", locked: false },
+          { path: "C:\\Temp\\locked_2.log", reason: "File is in use", locked: true },
+          { path: "C:\\Temp\\locked_3.log", reason: "File is in use", locked: true },
+          { path: "C:\\Temp\\locked_4.log", reason: "File is in use", locked: true },
+          { path: "C:\\Temp\\locked_5.log", reason: "File is in use", locked: true },
+          { path: "C:\\Temp\\locked_6.log", reason: "File is in use", locked: true },
+        ],
+      },
+    });
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+        onInspectLockedPaths={onInspectLockedPaths}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByLabelText("Select Cargo Registry Cache"));
+    fireEvent.click(screen.getByRole("button", { name: /Clean Selected/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Move to Recycle Bin/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Inspect Locked Files/i }),
+      ).toBeInTheDocument();
+    });
+
+    // Clicking banner CTA hands off ALL 6 locked paths (excluding the locked: false row)
+    fireEvent.click(
+      screen.getByRole("button", { name: /Inspect Locked Files/i }),
+    );
+    expect(onInspectLockedPaths).toHaveBeenCalledWith([
+      "C:\\Temp\\locked_1.log",
+      "C:\\Temp\\locked_2.log",
+      "C:\\Temp\\locked_3.log",
+      "C:\\Temp\\locked_4.log",
+      "C:\\Temp\\locked_5.log",
+      "C:\\Temp\\locked_6.log",
+    ]);
+
+    // Per-row Inspect button appears only on locked: true rows (4 of the 5 preview rows)
+    const rowInspectButtons = screen.getAllByRole("button", {
+      name: /^Inspect lock for /i,
+    });
+    expect(rowInspectButtons).toHaveLength(4);
+    fireEvent.click(rowInspectButtons[0]!);
+    expect(onInspectLockedPaths).toHaveBeenLastCalledWith([
+      "C:\\Temp\\locked_1.log",
+    ]);
+  });
 });

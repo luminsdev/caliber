@@ -15,6 +15,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { formatTameSummary } from "@/shared/format";
 import {
   commands,
   events,
@@ -24,6 +25,7 @@ import {
   type ModuleHealth,
   type PowerSnapshot,
 } from "@/shared/ipc";
+import { encodeProcessesLockLink } from "@/shared/navigation";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { cn } from "@/shared/ui/cn";
@@ -393,6 +395,26 @@ export function PaletteShell() {
             setError(navRes.error);
             return;
           }
+        }
+      } else if (action.type === "tame_process") {
+        hideAfter = false;
+        const res = await commands.tameProcessesByName(
+          action.query,
+          action.tamed,
+        );
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+        setFeedback(formatTameSummary(res.data));
+      } else if (action.type === "inspect_lock") {
+        const navRes = await commands.navigateMainView(
+          "processes",
+          encodeProcessesLockLink([action.path]),
+        );
+        if (navRes.status === "error") {
+          setError(navRes.error);
+          return;
         }
       } else if (action.type === "clean_preview") {
         const queryArg = `clean:${action.targetId ?? "all"}`;
