@@ -1,8 +1,8 @@
 import type { ProcessInfo } from "@/shared/ipc";
 
-export { formatCpuTenths, formatMemoryKb } from "@/shared/format";
+export { formatCpuTenths, formatIoRate, formatMemoryKb } from "@/shared/format";
 
-export type ProcessSortKey = "memory" | "cpu" | "name" | "pid";
+export type ProcessSortKey = "memory" | "cpu" | "io" | "name" | "pid";
 export type SortDirection = "asc" | "desc";
 
 export interface DisplayProcessRow {
@@ -13,6 +13,9 @@ export interface DisplayProcessRow {
   isCollapsed: boolean;
   displayCpuTenths: number;
   displayMemoryKb: number;
+  displayIoBytesPerSec: number;
+  subtreeTamedCount: number;
+  subtreeEligibleCount: number;
   isSearchContext: boolean;
 }
 
@@ -24,7 +27,7 @@ const MAX_VISUAL_DEPTH = 8;
  * roots rather than being absorbed into the host launcher's rollup.
  *
  * Must stay identical to `OS_HOST_LAUNCHERS` in
- * `src-tauri/src/modules/monitor/culprits.rs`.
+ * `src-tauri/src/core/process_tree.rs`.
  */
 export const OS_HOST_LAUNCHERS: ReadonlySet<string> = new Set([
   "explorer.exe",
@@ -89,6 +92,14 @@ export function matchesProcessQuery(
   return matchesProcessTokens(proc, tokenizeQuery(normalizedQuery));
 }
 
+function safeIoRate(value: number | null | undefined): number {
+  return value != null && Number.isFinite(value) && value > 0 ? value : 0;
+}
+
+function isTameEligible(proc: ProcessInfo): boolean {
+  return !proc.protected && !proc.accessLimited;
+}
+
 function compareMetrics(
   aName: string,
   bName: string,
@@ -98,6 +109,8 @@ function compareMetrics(
   bCpu: number,
   aMem: number,
   bMem: number,
+  aIo: number,
+  bIo: number,
   sortKey: ProcessSortKey,
   sortDir: SortDirection,
 ): number {
@@ -108,6 +121,9 @@ function compareMetrics(
       break;
     case "memory":
       cmp = aMem - bMem;
+      break;
+    case "io":
+      cmp = aIo - bIo;
       break;
     case "pid":
       cmp = aPid - bPid;
@@ -144,21 +160,30 @@ export function buildFlatRows(
       b.cpuTenths,
       a.memoryKb,
       b.memoryKb,
+      safeIoRate(a.ioBytesPerSec),
+      safeIoRate(b.ioBytesPerSec),
       sortKey,
       sortDir,
     ),
   );
 
-  return filtered.map((proc) => ({
-    proc,
-    depth: 0,
-    hasChildren: false,
-    descendantCount: 0,
-    isCollapsed: false,
-    displayCpuTenths: proc.cpuTenths,
-    displayMemoryKb: proc.memoryKb,
-    isSearchContext: false,
-  }));
+  return filtered.map((proc) => {
+    const eligible = isTameEligible(proc) ? 1 : 0;
+    const tamed = eligible === 1 && proc.tamed ? 1 : 0;
+    return {
+      proc,
+      depth: 0,
+      hasChildren: false,
+      descendantCount: 0,
+      isCollapsed: false,
+      displayCpuTenths: proc.cpuTenths,
+      displayMemoryKb: proc.memoryKb,
+      displayIoBytesPerSec: safeIoRate(proc.ioBytesPerSec),
+      subtreeTamedCount: tamed,
+      subtreeEligibleCount: eligible,
+      isSearchContext: false,
+    };
+  });
 }
 
 interface SubtreeStats {
@@ -166,6 +191,9 @@ interface SubtreeStats {
   visibleDescendantCount: number;
   subtreeCpuTenths: number;
   subtreeMemoryKb: number;
+  subtreeIoBytesPerSec: number;
+  subtreeTamedCount: number;
+  subtreeEligibleCount: number;
   hasMatchInSubtree: boolean;
 }
 
@@ -287,6 +315,10 @@ export function buildCollapsibleTreeRows(
     let visibleDescendantCount = 0;
     let rawCpuTenths = proc.cpuTenths;
     let subtreeMemoryKb = proc.memoryKb;
+    let subtreeIoBytesPerSec = safeIoRate(proc.ioBytesPerSec);
+    const selfEligible = isTameEligible(proc) ? 1 : 0;
+    let subtreeEligibleCount = selfEligible;
+    let subtreeTamedCount = selfEligible === 1 && proc.tamed ? 1 : 0;
     let hasMatchInSubtree = directMatch.get(proc.pid) ?? false;
 
     const children = childrenMap.get(proc.pid);
@@ -303,6 +335,9 @@ export function buildCollapsibleTreeRows(
         }
         rawCpuTenths += childStats.subtreeCpuTenths;
         subtreeMemoryKb += childStats.subtreeMemoryKb;
+        subtreeIoBytesPerSec += childStats.subtreeIoBytesPerSec;
+        subtreeEligibleCount += childStats.subtreeEligibleCount;
+        subtreeTamedCount += childStats.subtreeTamedCount;
       }
     }
 
@@ -311,6 +346,9 @@ export function buildCollapsibleTreeRows(
       visibleDescendantCount,
       subtreeCpuTenths: Math.min(1000, rawCpuTenths),
       subtreeMemoryKb,
+      subtreeIoBytesPerSec,
+      subtreeTamedCount,
+      subtreeEligibleCount,
       hasMatchInSubtree,
     });
   }
@@ -328,6 +366,8 @@ export function buildCollapsibleTreeRows(
         statsB?.subtreeCpuTenths ?? b.cpuTenths,
         statsA?.subtreeMemoryKb ?? a.memoryKb,
         statsB?.subtreeMemoryKb ?? b.memoryKb,
+        statsA?.subtreeIoBytesPerSec ?? safeIoRate(a.ioBytesPerSec),
+        statsB?.subtreeIoBytesPerSec ?? safeIoRate(b.ioBytesPerSec),
         sortKey,
         sortDir,
       );
@@ -365,11 +405,15 @@ export function buildCollapsibleTreeRows(
       const { node, realDepth } = frame;
       if (visited.has(node.pid)) continue;
 
+      const fallbackEligible = isTameEligible(node) ? 1 : 0;
       const stats = statsMap.get(node.pid) ?? {
         descendantCount: 0,
         visibleDescendantCount: 0,
         subtreeCpuTenths: node.cpuTenths,
         subtreeMemoryKb: node.memoryKb,
+        subtreeIoBytesPerSec: safeIoRate(node.ioBytesPerSec),
+        subtreeTamedCount: fallbackEligible === 1 && node.tamed ? 1 : 0,
+        subtreeEligibleCount: fallbackEligible,
         hasMatchInSubtree: true,
       };
       if (isSearching && !stats.hasMatchInSubtree) {
@@ -408,6 +452,11 @@ export function buildCollapsibleTreeRows(
           ? stats.subtreeCpuTenths
           : node.cpuTenths,
         displayMemoryKb: isCollapsed ? stats.subtreeMemoryKb : node.memoryKb,
+        displayIoBytesPerSec: isCollapsed
+          ? stats.subtreeIoBytesPerSec
+          : safeIoRate(node.ioBytesPerSec),
+        subtreeTamedCount: stats.subtreeTamedCount,
+        subtreeEligibleCount: stats.subtreeEligibleCount,
         isSearchContext: isSearching && !isDirect,
       });
 
