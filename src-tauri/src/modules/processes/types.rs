@@ -98,3 +98,58 @@ pub struct TerminateResult {
     pub pid: u32,
     pub process_name: String,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TameResult {
+    pub target_name: String,
+    pub tamed: bool,
+    pub applied_count: u32,
+    pub skipped_protected_count: u32,
+    pub skipped_access_denied_count: u32,
+    pub skipped_already_in_state_count: u32,
+    pub failed_count: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum LockAppType {
+    Unknown,
+    MainWindow,
+    OtherWindow,
+    Service,
+    Explorer,
+    Console,
+    Critical,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLockHolder {
+    pub pid: u32,
+    pub process_name: String,
+    pub display_name: String,
+    pub exe_path: Option<String>,
+    pub command_line: Option<String>,
+    pub creation_time: Option<String>,
+    pub app_type: LockAppType,
+    pub service_name: Option<String>,
+    pub protected: bool,
+    pub protected_reason: Option<String>,
+    pub access_limited: bool,
+    pub tamed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileLockReport {
+    pub queried_paths: Vec<String>,
+    pub registered_file_count: u32,
+    pub discovered_file_count: u32,
+    pub truncated: bool,
+    pub reparse_skipped_count: u32,
+    pub missing_paths: Vec<String>,
+    pub has_directory_input: bool,
+    pub holders: Vec<FileLockHolder>,
+    pub captured_at: String,
+}
