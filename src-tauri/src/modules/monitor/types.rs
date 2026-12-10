@@ -234,6 +234,25 @@ pub struct MonitorSnapshot {
     pub config: MonitorConfig,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TopConsumerEntry {
+    pub pid: u32,
+    pub name: String,
+    pub process_count: u32,
+    pub cpu_usage_percent: f32,
+    pub memory_bytes: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MonitorTopConsumers {
+    pub cpu_ready: bool,
+    pub top_cpu: Vec<TopConsumerEntry>,
+    pub top_memory: Vec<TopConsumerEntry>,
+    pub captured_at_ms: f64,
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -421,6 +440,37 @@ mod tests {
             .unwrap(),
             json!({ "state": "error", "message": "port in use", "port": 9464 })
         );
+
+        let top_consumers = MonitorTopConsumers {
+            cpu_ready: true,
+            top_cpu: vec![TopConsumerEntry {
+                pid: 8820,
+                name: "cargo.exe".to_string(),
+                process_count: 3,
+                cpu_usage_percent: 41.2,
+                memory_bytes: 512_000_000.0,
+            }],
+            top_memory: vec![TopConsumerEntry {
+                pid: 4100,
+                name: "Code.exe".to_string(),
+                process_count: 14,
+                cpu_usage_percent: 4.5,
+                memory_bytes: 2_147_483_648.0,
+            }],
+            captured_at_ms: 1_765_267_477_000.0,
+        };
+        let top_value = serde_json::to_value(&top_consumers).unwrap();
+        assert_eq!(top_value["cpuReady"], json!(true));
+        assert_eq!(top_value["capturedAtMs"], json!(1_765_267_477_000.0));
+        assert_eq!(top_value["topCpu"][0]["pid"], json!(8820));
+        assert_eq!(top_value["topCpu"][0]["processCount"], json!(3));
+        assert_eq!(top_value["topCpu"][0]["cpuUsagePercent"], json!(41.2_f32));
+        assert_eq!(
+            top_value["topMemory"][0]["memoryBytes"],
+            json!(2_147_483_648.0)
+        );
+        let top_round_tripped: MonitorTopConsumers = serde_json::from_value(top_value).unwrap();
+        assert_eq!(top_round_tripped, top_consumers);
     }
 
     #[test]
@@ -431,6 +481,7 @@ mod tests {
         Builder::<tauri::Wry>::new()
             .disable_serde_phases()
             .typ::<MonitorSnapshot>()
+            .typ::<MonitorTopConsumers>()
             .export(Typescript::default(), &output_path)
             .expect("all monitor types must export cleanly without BigInt errors");
 
@@ -442,6 +493,11 @@ mod tests {
         assert!(exported.contains("export type MonitorSnapshot ="));
         assert!(exported.contains("export type MonitorTelemetryTick ="));
         assert!(exported.contains("export type TelemetryHistoryPoint ="));
+        assert!(exported.contains("export type TopConsumerEntry ="));
+        assert!(exported.contains("export type MonitorTopConsumers ="));
         assert!(exported.contains("idleSeconds: number"));
+        assert!(exported.contains("cpuReady: boolean"));
+        assert!(exported.contains("processCount: number"));
+        assert!(exported.contains("memoryBytes: number"));
     }
 }

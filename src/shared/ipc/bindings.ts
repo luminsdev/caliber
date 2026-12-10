@@ -36,6 +36,7 @@ export const commands = {
 	listStartupEntries: (options?: InvokeOptions) => typedError<StartupSnapshot, AppError>(__TAURI_INVOKE("list_startup_entries", undefined, options)),
 	setStartupEntryEnabled: (entryId: string, enabled: boolean, options?: InvokeOptions) => typedError<StartupEntry, AppError>(__TAURI_INVOKE("set_startup_entry_enabled", { entryId, enabled }, options)),
 	getMonitorSnapshot: (options?: InvokeOptions) => typedError<MonitorSnapshot, AppError>(__TAURI_INVOKE("get_monitor_snapshot", undefined, options)),
+	getMonitorTopConsumers: (options?: InvokeOptions) => typedError<MonitorTopConsumers, AppError>(__TAURI_INVOKE("get_monitor_top_consumers", undefined, options)),
 	updateMonitorConfig: (monitorConfig: MonitorConfig, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_monitor_config", { monitorConfig }, options)),
 	setFpsTracking: (enabled: boolean, options?: InvokeOptions) => typedError<FpsSnapshot, AppError>(__TAURI_INVOKE("set_fps_tracking", { enabled }, options)),
 	resumeFpsTracking: (options?: InvokeOptions) => typedError<FpsSnapshot, AppError>(__TAURI_INVOKE("resume_fps_tracking", undefined, options)),
@@ -339,6 +340,13 @@ export type MonitorTelemetryTick = {
 	timestampMs: number | null,
 };
 
+export type MonitorTopConsumers = {
+	cpuReady: boolean,
+	topCpu: TopConsumerEntry[],
+	topMemory: TopConsumerEntry[],
+	capturedAtMs: number | null,
+};
+
 export type PaletteOpenedEvent = {
 	seq: number,
 };
@@ -549,6 +557,14 @@ export type TerminateResult = {
 };
 
 export type ThemeMode = "dark" | "light" | "system";
+
+export type TopConsumerEntry = {
+	pid: number,
+	name: string,
+	processCount: number,
+	cpuUsagePercent: number | null,
+	memoryBytes: number | null,
+};
 
 export type TransportProtocol = "tcp" | "udp";
 
