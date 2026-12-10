@@ -1365,4 +1365,221 @@ describe("ProcessesView", () => {
       "descending",
     );
   });
+
+  it("does not replay stale spotlight, sort, or exited-PID toast after tab round-trip or in-place disable/re-enable", async () => {
+    const onConsume = vi.fn();
+    const { rerender } = render(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="focus:cpu:9999:rustc.exe"
+        initialQueryNonce={1}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByText("rustc.exe (PID 9999) has already exited.").length,
+      ).toBeGreaterThanOrEqual(1);
+    });
+
+    // Parent clears initialQuery after consumption.
+    rerender(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery={null}
+        initialQueryNonce={1}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    // Dismiss the toast so we can detect any stale replay.
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss notification" }));
+    expect(
+      screen.queryByText("rustc.exe (PID 9999) has already exited."),
+    ).not.toBeInTheDocument();
+
+    // Round-trip to Port Finder and back to Processes -> must NOT replay stale exited-PID toast or CPU sort.
+    fireEvent.click(screen.getByRole("button", { name: "Port Finder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+    expect(
+      screen.queryByText("rustc.exe (PID 9999) has already exited."),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("columnheader", { name: "Memory" })).toHaveAttribute(
+      "aria-sort",
+      "descending",
+    );
+
+    // Now test active spotlight followed by in-place disable -> re-enable: must NOT replay spotlight.
+    rerender(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="focus:cpu:3120:node.exe"
+        initialQueryNonce={2}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+    await waitFor(() => {
+      const nodeRow = screen
+        .getByLabelText("CPU priority for node.exe PID 3120")
+        .closest("tr");
+      expect(nodeRow).toHaveAttribute("data-spotlight", "true");
+    });
+
+    rerender(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery={null}
+        initialQueryNonce={2}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    // Toggle disabled then re-enabled in place.
+    rerender(
+      <ProcessesView
+        status={disabledStatus}
+        onEnable={vi.fn()}
+        initialQuery={null}
+        initialQueryNonce={2}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+    rerender(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery={null}
+        initialQueryNonce={2}
+        onConsumeInitialQuery={onConsume}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Code.exe")).toBeInTheDocument();
+    });
+    expect(document.querySelector('tr[data-spotlight="true"]')).toBeNull();
+  });
+
+  it("cancels cold-CPU scroll re-center on keyboard scroll even when scrollTo is a no-op or synchronous auto scroll", async () => {
+    vi.useFakeTimers();
+    const originalScrollTo = HTMLElement.prototype.scrollTo;
+    const originalMatchMedia = window.matchMedia;
+
+    // Simulate Chromium/WebView2 where scrollTo exists and prefers-reduced-motion forces synchronous auto scroll.
+    HTMLElement.prototype.scrollTo = function (
+      optionsOrX?: ScrollToOptions | number,
+      y?: number,
+    ) {
+      const top =
+        typeof optionsOrX === "object" && optionsOrX !== null
+          ? (optionsOrX.top ?? 0)
+          : (y ?? 0);
+      this.scrollTop = top;
+      this.dispatchEvent(new Event("scroll"));
+    };
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      media: "(prefers-reduced-motion: reduce)",
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    });
+
+    try {
+      const makeList = (targetCpuTenths: number): ProcessesSnapshot["processes"] => {
+        const list: ProcessesSnapshot["processes"] = [];
+        // Put target at index 0 alphabetically so initial desiredTop === 0 (a no-op scrollTo!).
+        list.push({
+          pid: 3120,
+          parentPid: null,
+          name: "aaa-culprit.exe",
+          exePath: null,
+          commandLine: null,
+          creationTime: null,
+          cpuTenths: targetCpuTenths,
+          memoryKb: 10_000,
+          priority: "normal",
+          protected: false,
+          protectedReason: null,
+          accessLimited: false,
+          listeningPorts: [],
+        });
+        for (let i = 1; i <= 35; i += 1) {
+          list.push({
+            pid: 5000 + i,
+            parentPid: null,
+            name: `app-${String(i).padStart(2, "0")}.exe`,
+            exePath: null,
+            commandLine: null,
+            creationTime: null,
+            // When primed, give all filler processes higher CPU so aaa-culprit.exe drops to the bottom!
+            cpuTenths: targetCpuTenths > 0 ? 500 : 0,
+            memoryKb: 10_000,
+            priority: "normal",
+            protected: false,
+            protectedReason: null,
+            accessLimited: false,
+            listeningPorts: [],
+          });
+        }
+        return list;
+      };
+
+      const coldSnapshot: ProcessesSnapshot = {
+        ...sampleSnapshot,
+        processes: makeList(0),
+      };
+      const warmSnapshot: ProcessesSnapshot = {
+        ...sampleSnapshot,
+        processes: makeList(10),
+      };
+
+      mockCommands.getProcessesSnapshot
+        .mockResolvedValueOnce({ status: "ok", data: coldSnapshot })
+        .mockResolvedValueOnce({ status: "ok", data: warmSnapshot });
+
+      render(
+        <ProcessesView
+          status={runningStatus}
+          onEnable={vi.fn()}
+          initialQuery="focus:cpu:3120:aaa-culprit.exe"
+          initialQueryNonce={1}
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      const scrollContainer = document.querySelector(
+        ".caliber-scroll",
+      ) as HTMLDivElement;
+      expect(scrollContainer.scrollTop).toBe(0);
+
+      // User scrolls via keyboard (PageDown + resulting browser scroll event) before 400ms prime resolves.
+      fireEvent.keyDown(scrollContainer, { key: "PageDown" });
+      scrollContainer.scrollTop = 300;
+      fireEvent.scroll(scrollContainer);
+
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+        await Promise.resolve();
+      });
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
+      // Warm snapshot dropped aaa-culprit.exe to bottom (~1600px), but user scrolled manually -> MUST stay at 300.
+      expect(scrollContainer.scrollTop).toBe(300);
+    } finally {
+      HTMLElement.prototype.scrollTo = originalScrollTo;
+      window.matchMedia = originalMatchMedia;
+      vi.useRealTimers();
+    }
+  });
 });

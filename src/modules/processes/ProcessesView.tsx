@@ -71,6 +71,8 @@ export function ProcessesView({
   const isControlledTab = onTabChange !== undefined;
   const tab = activeTab ?? localTab;
   const [query, setQuery] = useState("");
+  const [prevModuleActive, setPrevModuleActive] = useState(isModuleActive);
+  const [prevTab, setPrevTab] = useState<ProcessesTab>(tab);
   const [prevNav, setPrevNav] = useState<{
     query: string | null;
     nonce: number | undefined;
@@ -116,6 +118,27 @@ export function ProcessesView({
 
   const { getIcon, requestIcons } = useProcessIcons(isModuleActive);
 
+  // Clear consumed one-shot deep-link state on in-place disable so re-enabling opens cleanly.
+  if (isModuleActive !== prevModuleActive) {
+    setPrevModuleActive(isModuleActive);
+    if (!isModuleActive) {
+      setExternalSort(null);
+      setSpotlightRequest(null);
+      setPendingCpuPrimeNonce(null);
+      setQuery("");
+    }
+  }
+
+  // Clear consumed explorer deep-link intent whenever leaving the Processes tab so remounts never replay it.
+  if (tab !== prevTab) {
+    setPrevTab(tab);
+    if (tab === "ports") {
+      setExternalSort(null);
+      setSpotlightRequest(null);
+      setPendingCpuPrimeNonce(null);
+    }
+  }
+
   const normalizedInitialQuery = initialQuery ?? null;
   if (
     isModuleActive &&
@@ -133,6 +156,7 @@ export function ProcessesView({
         setLocalTab("ports");
       }
       setQuery(parsed.portQuery);
+      setExternalSort(null);
       setSpotlightRequest(null);
       setPendingCpuPrimeNonce(null);
     } else if (parsed?.kind === "top") {
@@ -166,6 +190,7 @@ export function ProcessesView({
       setPendingCpuPrimeNonce(parsed.metric === "cpu" ? nextNonce : null);
     } else if (parsed?.kind === "raw_search") {
       setQuery(parsed.query);
+      setExternalSort(null);
       setSpotlightRequest(null);
       setPendingCpuPrimeNonce(null);
     }
@@ -268,6 +293,11 @@ export function ProcessesView({
   const handleTabChange = useCallback(
     (nextTab: ProcessesTab) => {
       setInteractionPaused(false);
+      if (nextTab === "ports") {
+        setExternalSort(null);
+        setSpotlightRequest(null);
+        setPendingCpuPrimeNonce(null);
+      }
       if (onTabChange) {
         onTabChange(nextTab);
       } else {
