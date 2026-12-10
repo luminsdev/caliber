@@ -13,6 +13,7 @@ Read the authoritative document before proposing structural changes:
 | Product identity, v1.0 scope, non-goals, UX & accessibility | [PRODUCT.md](PRODUCT.md) |
 | Module boundaries, core kernel, IPC, multi-window & security model | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | Design, Rust/TS implementation, testing, CI & review gates | [docs/ENGINEERING_RULES.md](docs/ENGINEERING_RULES.md) |
+| Post-v1.0 5-wave roadmap, Standard-User Win32 scope & anti-features | [docs/ROADMAP.md](docs/ROADMAP.md) |
 | Architectural decisions & rationale | [docs/adr/README.md](docs/adr/README.md) |
 | Reference implementation for selective `monitor` porting | Sibling Pulse repo (`../hardware-monitoring`, read-only reference) |
 
