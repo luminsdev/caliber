@@ -3,7 +3,10 @@
 //! All `unsafe` Win32 FFI calls for the `power` module reside exclusively in
 //! this file behind the pure-Rust [`PowerPlatform`] trait.
 
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "Isolated Win32 power management and network counter FFI adapter"
+)]
 
 #[cfg(any(windows, test))]
 use std::collections::HashMap;
@@ -740,10 +743,11 @@ mod win32_impl {
 
         let _guard = MibTableGuard(table_ptr);
         let octets_by_luid = {
-            // SAFETY: `table_ptr` is non-null and `NumEntries` indicates the valid count of
-            // `MIB_IF_ROW2` elements in the flexible array member `Table`.
+            // SAFETY: `table_ptr` is non-null and initialized by `GetIfTable2`.
             let table = unsafe { &*table_ptr };
             let count = usize::try_from(table.NumEntries).unwrap_or(0);
+            // SAFETY: `table.Table` is a flexible array member with `count` (`NumEntries`)
+            // valid `MIB_IF_ROW2` elements allocated by `GetIfTable2` and guarded by `_guard`.
             let rows = unsafe { std::slice::from_raw_parts(table.Table.as_ptr(), count) };
 
             select_interface_octets(rows.iter().map(|row| {

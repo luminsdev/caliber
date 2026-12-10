@@ -3,7 +3,10 @@
 //! Ensures child processes (such as `PresentMon-2.4.1-x64.exe`) are automatically
 //! terminated by the Windows kernel if Caliber exits or crashes.
 
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "Isolated Win32 Job Object containment FFI adapter"
+)]
 
 #[cfg(windows)]
 mod win32_impl {

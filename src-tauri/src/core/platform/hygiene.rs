@@ -3,7 +3,10 @@
 //! All `unsafe` Win32 Registry FFI calls for the `hygiene` module reside exclusively
 //! in this file behind the pure-Rust [`HygienePlatform`] trait.
 
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "Isolated Win32 Shell, Registry, and storage FFI adapter for hygiene"
+)]
 
 use std::path::{Path, PathBuf};
 

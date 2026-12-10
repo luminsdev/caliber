@@ -3,7 +3,10 @@
 //! All `unsafe` Win32 FFI calls for the `processes` module reside exclusively in
 //! this file behind the pure-Rust [`ProcessesPlatform`] trait.
 
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "Isolated Win32 process and IP Helper FFI adapter for processes"
+)]
 
 use std::net::Ipv6Addr;
 use std::path::Path;
