@@ -184,7 +184,7 @@ export function FileLocksTab({
           <button
             type="submit"
             disabled={!canSubmit}
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-ink)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <Lock aria-hidden="true" className="h-3.5 w-3.5" />
             Check Locks

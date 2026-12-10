@@ -2105,4 +2105,113 @@ describe("ProcessesView", () => {
       screen.getByText(/Inspecting 2 locked paths/i),
     ).toBeInTheDocument();
   });
+
+  it("check_locks_cta_uses_canonical_accent_on_solid_token_for_contrast", () => {
+    render(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        activeTab="locks"
+        onTabChange={vi.fn()}
+      />,
+    );
+
+    const checkBtn = screen.getByRole("button", { name: /Check Locks/i });
+    expect(checkBtn.className).toContain("text-[var(--accent-on-solid)]");
+    expect(checkBtn.className).toContain("hover:bg-[var(--accent-solid-hover)]");
+    expect(checkBtn.className).not.toContain("--accent-ink");
+  });
+
+  it("focus_in_processes_from_file_locks_refreshes_stale_snapshot_before_spotlighting_new_pid", async () => {
+    const freshSnapshot: ProcessesSnapshot = {
+      ...sampleSnapshot,
+      processes: [
+        ...sampleSnapshot.processes,
+        {
+          pid: 7788,
+          parentPid: null,
+          name: "new-locker.exe",
+          exePath: "C:\\Tools\\new-locker.exe",
+          commandLine: "new-locker.exe --hold",
+          creationTime: "133800000000009999",
+          cpuTenths: 5,
+          memoryKb: 32_768,
+          ioBytesPerSec: 0,
+          priority: "normal",
+          protected: false,
+          protectedReason: null,
+          accessLimited: false,
+          tamed: false,
+          listeningPorts: [],
+        },
+      ],
+    };
+
+    mockCommands.getProcessesSnapshot
+      .mockResolvedValueOnce({ status: "ok", data: sampleSnapshot })
+      .mockResolvedValueOnce({ status: "ok", data: freshSnapshot });
+
+    mockCommands.inspectFileLocks.mockResolvedValue({
+      status: "ok",
+      data: {
+        queriedPaths: ["C:\\Dev\\fresh.db"],
+        registeredFileCount: 1,
+        discoveredFileCount: 1,
+        truncated: false,
+        reparseSkippedCount: 0,
+        missingPaths: [],
+        hasDirectoryInput: false,
+        holders: [
+          {
+            pid: 7788,
+            processName: "new-locker.exe",
+            displayName: "New Locker",
+            exePath: "C:\\Tools\\new-locker.exe",
+            commandLine: "new-locker.exe --hold",
+            creationTime: "133800000000009999",
+            appType: "console",
+            serviceName: null,
+            protected: false,
+            protectedReason: null,
+            accessLimited: false,
+            tamed: false,
+          },
+        ],
+        capturedAt: "2026-12-10T12:00:00Z",
+      },
+    });
+
+    // 1. Open Processes normally so an initial snapshot (without PID 7788) is cached.
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(1);
+    });
+
+    // 2. Switch to File Locks and inspect a file locked by newly started PID 7788.
+    fireEvent.click(screen.getByRole("button", { name: "File Locks" }));
+    const input = screen.getByLabelText(/File or folder path to inspect/i);
+    fireEvent.change(input, { target: { value: "C:\\Dev\\fresh.db" } });
+    fireEvent.click(screen.getByRole("button", { name: /Check Locks/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText("New Locker")).toBeInTheDocument();
+    });
+
+    // 3. Focus in Processes must refresh snapshot and spotlight PID 7788 without false "already exited" toast.
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Focus new-locker\.exe PID 7788 in Processes/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
+      const spotlightRow = document.querySelector('tr[data-spotlight="true"]');
+      expect(spotlightRow).not.toBeNull();
+      expect(spotlightRow?.textContent).toContain("new-locker.exe");
+    });
+    expect(
+      screen.queryByText(/new-locker\.exe \(PID 7788\) has already exited/i),
+    ).not.toBeInTheDocument();
+  });
 });

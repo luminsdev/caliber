@@ -13,6 +13,7 @@ export type LivePauseMode = "live" | "manual" | "ctrl" | "editing";
 
 export interface UseProcessesStateResult {
   snapshot: ProcessesSnapshot | null;
+  snapshotVersion: number;
   loading: boolean;
   refreshing: boolean;
   loadError: AppError | null;
@@ -70,6 +71,7 @@ export function useProcessesState(
   const [rawSnapshot, setRawSnapshot] = useState<ProcessesSnapshot | null>(
     null,
   );
+  const [snapshotVersion, setSnapshotVersion] = useState(0);
   const [settled, setSettled] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [rawLoadError, setRawLoadError] = useState<AppError | null>(null);
@@ -111,6 +113,7 @@ export function useProcessesState(
     setPrevActive(active);
     if (!active) {
       setRawSnapshot(null);
+      setSnapshotVersion(0);
       setSettled(false);
       setRefreshing(false);
       setRawLoadError(null);
@@ -175,6 +178,7 @@ export function useProcessesState(
 
         if (result.status === "ok") {
           setRawSnapshot(result.data);
+          setSnapshotVersion((prev) => prev + 1);
           setRawLoadError(null);
           setPollError(null);
         } else if (isInitial) {
@@ -259,6 +263,7 @@ export function useProcessesState(
         }
         if (result.status === "ok") {
           setRawSnapshot(result.data);
+          setSnapshotVersion((prev) => prev + 1);
           setRawLoadError(null);
           setPollError(null);
         } else {
@@ -553,6 +558,7 @@ export function useProcessesState(
 
   return {
     snapshot,
+    snapshotVersion: active ? snapshotVersion : 0,
     loading,
     refreshing,
     loadError,
