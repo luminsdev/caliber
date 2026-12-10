@@ -4,7 +4,10 @@
 //! and ETW session control resides exclusively in this file behind safe,
 //! mockable Rust traits.
 
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "Isolated Win32 shared memory, PDH, and telemetry FFI adapter for monitor"
+)]
 
 use std::path::PathBuf;
 

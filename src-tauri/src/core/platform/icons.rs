@@ -5,7 +5,10 @@
 //! All `unsafe` Win32 GDI/Shell calls remain isolated in this module behind
 //! RAII handle guards.
 
-#![allow(unsafe_code)]
+#![allow(
+    unsafe_code,
+    reason = "Isolated Win32 GDI and Shell icon extraction FFI adapter"
+)]
 
 use std::collections::HashMap;
 use std::path::Path;
