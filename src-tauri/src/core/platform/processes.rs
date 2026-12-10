@@ -12,10 +12,11 @@ use std::net::Ipv6Addr;
 use std::path::Path;
 
 use crate::core::error::AppError;
+use crate::core::platform::restart_manager::RawLockHolder;
 pub use crate::core::platform::strip_verbatim_prefix;
 use crate::modules::processes::types::{ProcessPriority, TransportProtocol};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RawProcessInfo {
     pub pid: u32,
     pub parent_pid: Option<u32>,
@@ -25,8 +26,38 @@ pub struct RawProcessInfo {
     pub creation_time: Option<String>,
     pub cpu_tenths: u16,
     pub memory_kb: u32,
+    pub io_bytes_per_sec: f64,
     pub priority: Option<ProcessPriority>,
     pub access_limited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RawProcessBatch {
+    pub processes: Vec<RawProcessInfo>,
+    pub io_ready: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TameApplyOutcome {
+    pub process_name: String,
+    pub creation_time: Option<String>,
+    pub previous_priority: Option<ProcessPriority>,
+    pub previous_memory_priority: Option<u32>,
+    pub memory_priority_applied: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UntameRestoreSpec {
+    pub previous_priority: Option<ProcessPriority>,
+    pub previous_memory_priority: Option<u32>,
+    pub restore_memory_priority: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UntameOutcome {
+    pub process_name: String,
+    pub creation_time: Option<String>,
+    pub priority_restored: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,7 +79,7 @@ pub struct PinnedProcessIdentity {
 }
 
 pub trait ProcessesPlatform: Send + Sync {
-    fn list_processes(&self) -> Result<Vec<RawProcessInfo>, AppError>;
+    fn list_processes(&self) -> Result<RawProcessBatch, AppError>;
     fn inspect_process(&self, pid: u32) -> Result<Option<RawProcessInfo>, AppError>;
     fn list_port_bindings(&self) -> Result<Vec<RawPortBinding>, AppError>;
     fn terminate_process_verified(
@@ -62,12 +93,41 @@ pub trait ProcessesPlatform: Send + Sync {
         priority: ProcessPriority,
         validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
     ) -> Result<(String, Option<ProcessPriority>), AppError>;
+    fn tame_process_verified(
+        &self,
+        pid: u32,
+        validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+    ) -> Result<TameApplyOutcome, AppError>;
+    fn untame_process_verified(
+        &self,
+        pid: u32,
+        restore: &UntameRestoreSpec,
+        validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+    ) -> Result<UntameOutcome, AppError>;
+    fn query_file_locks(&self, file_paths: &[String]) -> Result<Vec<RawLockHolder>, AppError>;
+    fn pick_lock_target_path(
+        &self,
+        pick_folder: bool,
+        parent_hwnd: Option<isize>,
+    ) -> Result<Option<String>, AppError> {
+        let _ = (pick_folder, parent_hwnd);
+        Ok(None)
+    }
     fn reveal_path_in_explorer(&self, path: &Path) -> Result<(), AppError>;
     fn extract_exe_icon(&self, exe_path: &str) -> Option<String> {
         let _ = exe_path;
         None
     }
     fn reset_cache(&self) {}
+}
+
+/// Returns `true` when untaming should restore the process's prior CPU priority class.
+///
+/// Implements the "Manual Override Wins" rule: if the user manually raised priority
+/// away from `Idle` after taming, untaming clears EcoQoS/memory throttling without
+/// clobbering their manual priority selection.
+pub(crate) fn should_restore_priority_on_untame(current: Option<ProcessPriority>) -> bool {
+    matches!(current, Some(ProcessPriority::Idle))
 }
 
 /// Decodes a Win32 MIB port value (network byte order stored in the low 16 bits).
@@ -134,6 +194,9 @@ mod win32_impl {
     use std::sync::Mutex;
 
     use crate::core::platform::cpu_tracker::{CpuDeltaTracker, CpuTickContext, ProcessCacheKey};
+    use crate::core::platform::file_dialog::pick_path_dialog;
+    use crate::core::platform::io_tracker::IoDeltaTracker;
+    use crate::core::platform::restart_manager::query_file_locks as query_rm_file_locks;
 
     use windows::Wdk::System::Threading::{
         NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
@@ -159,11 +222,15 @@ mod win32_impl {
     use windows::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
     use windows::Win32::System::Threading::{
         ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess,
-        GetPriorityClass, GetProcessTimes, GetSystemTimes, HIGH_PRIORITY_CLASS,
-        IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_ACCESS_RIGHTS,
-        PROCESS_BASIC_INFORMATION, PROCESS_CREATION_FLAGS, PROCESS_NAME_WIN32,
+        GetPriorityClass, GetProcessInformation, GetProcessIoCounters, GetProcessTimes,
+        GetSystemTimes, HIGH_PRIORITY_CLASS, IDLE_PRIORITY_CLASS, IO_COUNTERS, MEMORY_PRIORITY,
+        MEMORY_PRIORITY_INFORMATION, MEMORY_PRIORITY_NORMAL, MEMORY_PRIORITY_VERY_LOW,
+        NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_BASIC_INFORMATION,
+        PROCESS_CREATION_FLAGS, PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
         PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
-        QueryFullProcessImageNameW, SetPriorityClass, TerminateProcess,
+        ProcessMemoryPriority, ProcessPowerThrottling, QueryFullProcessImageNameW,
+        SetPriorityClass, SetProcessInformation, TerminateProcess,
     };
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
@@ -257,12 +324,14 @@ mod win32_impl {
     #[derive(Debug, Default)]
     struct CollectorCache {
         cpu: CpuDeltaTracker,
+        io: IoDeltaTracker,
         metadata: HashMap<ProcessCacheKey, CachedProcessMeta>,
     }
 
     impl CollectorCache {
         fn clear(&mut self) {
             self.cpu.clear();
+            self.io.clear();
             self.metadata.clear();
             self.metadata.shrink_to_fit();
         }
@@ -291,7 +360,7 @@ mod win32_impl {
     }
 
     impl ProcessesPlatform for Win32ProcessesPlatform {
-        fn list_processes(&self) -> Result<Vec<RawProcessInfo>, AppError> {
+        fn list_processes(&self) -> Result<RawProcessBatch, AppError> {
             let entries = enumerate_toolhelp_processes()?;
             let sys_time = query_system_time_100ns();
 
@@ -303,6 +372,7 @@ mod win32_impl {
                 Some(sys_100ns) => cache.cpu.begin_tick(sys_100ns),
                 None => CpuTickContext::ZeroDelta,
             };
+            let io_tick = cache.io.begin_tick();
 
             let mut live_keys = HashSet::with_capacity(entries.len());
             let mut results = Vec::with_capacity(entries.len());
@@ -319,6 +389,7 @@ mod win32_impl {
                         creation_time: None,
                         cpu_tenths: 0,
                         memory_kb: 0,
+                        io_bytes_per_sec: 0.0,
                         priority: None,
                         access_limited: true,
                     });
@@ -344,6 +415,7 @@ mod win32_impl {
                             creation_time: None,
                             cpu_tenths: 0,
                             memory_kb: 0,
+                            io_bytes_per_sec: 0.0,
                             priority: None,
                             access_limited: true,
                         });
@@ -354,40 +426,49 @@ mod win32_impl {
                 let times = query_process_times(handle.0);
                 let creation_u64 = times.and_then(|(ct, _)| ct);
                 let memory_kb = query_process_memory_kb(handle.0);
+                let io_total_bytes = query_process_io_bytes(handle.0);
                 // SAFETY: `handle.0` is a valid process handle with `PROCESS_QUERY_LIMITED_INFORMATION`.
                 let priority = from_win32_priority(unsafe { GetPriorityClass(handle.0) });
 
-                let (cpu_tenths, exe_path, command_line) = if let Some(ct) = creation_u64 {
-                    let key = ProcessCacheKey {
-                        pid,
-                        creation_time: ct,
-                    };
-                    live_keys.insert(key);
-
-                    let cpu_tenths = match times {
-                        Some((_, proc_100ns)) => cache.cpu.sample_process(&tick, key, proc_100ns),
-                        None => 0,
-                    };
-
-                    let meta = if let Some(cached) = cache.metadata.get(&key) {
-                        cached.clone()
-                    } else {
-                        let fetched = CachedProcessMeta {
-                            exe_path: query_process_image_path(handle.0),
-                            command_line: query_process_command_line(handle.0),
+                let (cpu_tenths, io_bytes_per_sec, exe_path, command_line) =
+                    if let Some(ct) = creation_u64 {
+                        let key = ProcessCacheKey {
+                            pid,
+                            creation_time: ct,
                         };
-                        cache.metadata.insert(key, fetched.clone());
-                        fetched
-                    };
+                        live_keys.insert(key);
 
-                    (cpu_tenths, meta.exe_path, meta.command_line)
-                } else {
-                    (
-                        0,
-                        query_process_image_path(handle.0),
-                        query_process_command_line(handle.0),
-                    )
-                };
+                        let cpu_tenths = match times {
+                            Some((_, proc_100ns)) => {
+                                cache.cpu.sample_process(&tick, key, proc_100ns)
+                            }
+                            None => 0,
+                        };
+                        let io_bytes_per_sec = match io_total_bytes {
+                            Some(total) => cache.io.sample_process(&io_tick, key, total),
+                            None => 0.0,
+                        };
+
+                        let meta = if let Some(cached) = cache.metadata.get(&key) {
+                            cached.clone()
+                        } else {
+                            let fetched = CachedProcessMeta {
+                                exe_path: query_process_image_path(handle.0),
+                                command_line: query_process_command_line(handle.0),
+                            };
+                            cache.metadata.insert(key, fetched.clone());
+                            fetched
+                        };
+
+                        (cpu_tenths, io_bytes_per_sec, meta.exe_path, meta.command_line)
+                    } else {
+                        (
+                            0,
+                            0.0,
+                            query_process_image_path(handle.0),
+                            query_process_command_line(handle.0),
+                        )
+                    };
 
                 // Close the per-PID handle immediately before moving to the next process.
                 drop(handle);
@@ -402,15 +483,21 @@ mod win32_impl {
                     creation_time: creation_u64.map(|v| v.to_string()),
                     cpu_tenths,
                     memory_kb,
+                    io_bytes_per_sec,
                     priority,
                     access_limited,
                 });
             }
 
             cache.cpu.prune(&live_keys);
+            cache.io.prune(&live_keys);
             cache.metadata.retain(|k, _| live_keys.contains(k));
+            let io_ready = cache.io.is_io_ready();
 
-            Ok(results)
+            Ok(RawProcessBatch {
+                processes: results,
+                io_ready,
+            })
         }
 
         fn inspect_process(&self, pid: u32) -> Result<Option<RawProcessInfo>, AppError> {
@@ -424,6 +511,7 @@ mod win32_impl {
                     creation_time: None,
                     cpu_tenths: 0,
                     memory_kb: 0,
+                    io_bytes_per_sec: 0.0,
                     priority: None,
                     access_limited: true,
                 }));
@@ -438,6 +526,7 @@ mod win32_impl {
                     creation_time: None,
                     cpu_tenths: 0,
                     memory_kb: 0,
+                    io_bytes_per_sec: 0.0,
                     priority: None,
                     access_limited: true,
                 }));
@@ -463,6 +552,7 @@ mod win32_impl {
                                 creation_time: None,
                                 cpu_tenths: 0,
                                 memory_kb: 0,
+                                io_bytes_per_sec: 0.0,
                                 priority: None,
                                 access_limited: true,
                             }));
@@ -511,6 +601,7 @@ mod win32_impl {
                 creation_time: creation_u64.map(|v| v.to_string()),
                 cpu_tenths: 0,
                 memory_kb,
+                io_bytes_per_sec: 0.0,
                 priority,
                 access_limited,
             }))
@@ -743,6 +834,207 @@ mod win32_impl {
                 .map_err(|err| map_win32_process_err(pid, "change priority", err))?;
 
             Ok((identity.name, previous))
+        }
+
+        fn tame_process_verified(
+            &self,
+            pid: u32,
+            validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+        ) -> Result<TameApplyOutcome, AppError> {
+            let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION;
+            let (handle, identity) =
+                match open_and_pin_for_mutation(self, pid, access, "tame", validator)? {
+                    Some(pinned) => pinned,
+                    None => {
+                        return Err(AppError::user(
+                            ErrorCode::ProcessNotFound,
+                            format!("Process (PID {pid}) is no longer running."),
+                        ));
+                    }
+                };
+
+            // SAFETY: `handle.0` is pinned and opened with `PROCESS_QUERY_LIMITED_INFORMATION`.
+            let previous_priority = from_win32_priority(unsafe { GetPriorityClass(handle.0) });
+
+            let mut mem_info = MEMORY_PRIORITY_INFORMATION::default();
+            let mem_info_size = u32::try_from(size_of::<MEMORY_PRIORITY_INFORMATION>()).unwrap_or(0);
+            // SAFETY: `handle.0` has `PROCESS_QUERY_LIMITED_INFORMATION` and `mem_info` is a valid
+            // aligned `MEMORY_PRIORITY_INFORMATION` out-buffer.
+            let previous_memory_priority = unsafe {
+                GetProcessInformation(
+                    handle.0,
+                    ProcessMemoryPriority,
+                    (&mut mem_info as *mut MEMORY_PRIORITY_INFORMATION).cast::<c_void>(),
+                    mem_info_size,
+                )
+            }
+            .ok()
+            .map(|()| mem_info.MemoryPriority.0);
+
+            let throttle_on = PROCESS_POWER_THROTTLING_STATE {
+                Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+                StateMask: PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            };
+            let throttle_size =
+                u32::try_from(size_of::<PROCESS_POWER_THROTTLING_STATE>()).unwrap_or(0);
+            // SAFETY: `handle.0` has `PROCESS_SET_INFORMATION` and `throttle_on` is a valid
+            // initialized `PROCESS_POWER_THROTTLING_STATE`.
+            unsafe {
+                SetProcessInformation(
+                    handle.0,
+                    ProcessPowerThrottling,
+                    (&throttle_on as *const PROCESS_POWER_THROTTLING_STATE).cast::<c_void>(),
+                    throttle_size,
+                )
+            }
+            .map_err(|err| map_win32_process_err(pid, "enable Efficiency mode for", err))?;
+
+            // SAFETY: `handle.0` has `PROCESS_SET_INFORMATION`.
+            if let Err(err) = unsafe { SetPriorityClass(handle.0, IDLE_PRIORITY_CLASS) } {
+                let throttle_clear = PROCESS_POWER_THROTTLING_STATE {
+                    Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                    ControlMask: 0,
+                    StateMask: 0,
+                };
+                // SAFETY: Best-effort rollback of power throttling after `SetPriorityClass` failure.
+                let _ = unsafe {
+                    SetProcessInformation(
+                        handle.0,
+                        ProcessPowerThrottling,
+                        (&throttle_clear as *const PROCESS_POWER_THROTTLING_STATE).cast::<c_void>(),
+                        throttle_size,
+                    )
+                };
+                return Err(map_win32_process_err(pid, "enable Efficiency mode for", err));
+            }
+
+            let low_mem = MEMORY_PRIORITY_INFORMATION {
+                MemoryPriority: MEMORY_PRIORITY_VERY_LOW,
+            };
+            // SAFETY: `handle.0` has `PROCESS_SET_INFORMATION` and `low_mem` is valid.
+            let memory_priority_applied = match unsafe {
+                SetProcessInformation(
+                    handle.0,
+                    ProcessMemoryPriority,
+                    (&low_mem as *const MEMORY_PRIORITY_INFORMATION).cast::<c_void>(),
+                    mem_info_size,
+                )
+            } {
+                Ok(()) => true,
+                Err(err) => {
+                    tracing::warn!(
+                        pid,
+                        error = %err,
+                        "Failed to set low memory priority while enabling Efficiency mode"
+                    );
+                    false
+                }
+            };
+
+            Ok(TameApplyOutcome {
+                process_name: identity.name,
+                creation_time: identity.creation_time,
+                previous_priority,
+                previous_memory_priority,
+                memory_priority_applied,
+            })
+        }
+
+        fn untame_process_verified(
+            &self,
+            pid: u32,
+            restore: &UntameRestoreSpec,
+            validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+        ) -> Result<UntameOutcome, AppError> {
+            let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION;
+            let (handle, identity) =
+                match open_and_pin_for_mutation(self, pid, access, "untame", validator)? {
+                    Some(pinned) => pinned,
+                    None => {
+                        return Err(AppError::user(
+                            ErrorCode::ProcessNotFound,
+                            format!("Process (PID {pid}) is no longer running."),
+                        ));
+                    }
+                };
+
+            let throttle_clear = PROCESS_POWER_THROTTLING_STATE {
+                Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask: 0,
+                StateMask: 0,
+            };
+            let throttle_size =
+                u32::try_from(size_of::<PROCESS_POWER_THROTTLING_STATE>()).unwrap_or(0);
+            // SAFETY: `handle.0` has `PROCESS_SET_INFORMATION` and `throttle_clear` resets
+            // EcoQoS back to OS-managed defaults (`ControlMask = 0, StateMask = 0`).
+            unsafe {
+                SetProcessInformation(
+                    handle.0,
+                    ProcessPowerThrottling,
+                    (&throttle_clear as *const PROCESS_POWER_THROTTLING_STATE).cast::<c_void>(),
+                    throttle_size,
+                )
+            }
+            .map_err(|err| map_win32_process_err(pid, "restore normal mode for", err))?;
+
+            if restore.restore_memory_priority {
+                let target_mem = MEMORY_PRIORITY_INFORMATION {
+                    MemoryPriority: MEMORY_PRIORITY(
+                        restore
+                            .previous_memory_priority
+                            .unwrap_or(MEMORY_PRIORITY_NORMAL.0),
+                    ),
+                };
+                let mem_info_size =
+                    u32::try_from(size_of::<MEMORY_PRIORITY_INFORMATION>()).unwrap_or(0);
+                // SAFETY: `handle.0` has `PROCESS_SET_INFORMATION` and `target_mem` is valid.
+                if let Err(err) = unsafe {
+                    SetProcessInformation(
+                        handle.0,
+                        ProcessMemoryPriority,
+                        (&target_mem as *const MEMORY_PRIORITY_INFORMATION).cast::<c_void>(),
+                        mem_info_size,
+                    )
+                } {
+                    tracing::warn!(
+                        pid,
+                        error = %err,
+                        "Failed to restore memory priority while untaming process"
+                    );
+                }
+            }
+
+            // SAFETY: `handle.0` has `PROCESS_QUERY_LIMITED_INFORMATION`.
+            let current_priority = from_win32_priority(unsafe { GetPriorityClass(handle.0) });
+            let priority_restored = if should_restore_priority_on_untame(current_priority) {
+                let target_class =
+                    to_win32_priority(restore.previous_priority.unwrap_or(ProcessPriority::Normal));
+                // SAFETY: `handle.0` has `PROCESS_SET_INFORMATION`.
+                unsafe { SetPriorityClass(handle.0, target_class) }
+                    .map_err(|err| map_win32_process_err(pid, "restore priority for", err))?;
+                true
+            } else {
+                false
+            };
+
+            Ok(UntameOutcome {
+                process_name: identity.name,
+                creation_time: identity.creation_time,
+                priority_restored,
+            })
+        }
+
+        fn query_file_locks(&self, file_paths: &[String]) -> Result<Vec<RawLockHolder>, AppError> {
+            query_rm_file_locks(file_paths)
+        }
+
+        fn pick_lock_target_path(
+            &self,
+            pick_folder: bool,
+            parent_hwnd: Option<isize>,
+        ) -> Result<Option<String>, AppError> {
+            pick_path_dialog(pick_folder, parent_hwnd)
         }
 
         fn reveal_path_in_explorer(&self, path: &Path) -> Result<(), AppError> {
@@ -1018,6 +1310,18 @@ mod win32_impl {
         let creation_time = (creation_raw != 0).then_some(creation_raw);
         let proc_100ns = filetime_to_u64(kernel).saturating_add(filetime_to_u64(user));
         Some((creation_time, proc_100ns))
+    }
+
+    pub(crate) fn query_process_io_bytes(handle: HANDLE) -> Option<u64> {
+        let mut counters = IO_COUNTERS::default();
+        // SAFETY: `handle` is a valid process handle with `PROCESS_QUERY_LIMITED_INFORMATION`,
+        // and `counters` is a valid writable stack `IO_COUNTERS` struct.
+        unsafe { GetProcessIoCounters(handle, &mut counters) }.ok()?;
+        Some(
+            counters
+                .ReadTransferCount
+                .saturating_add(counters.WriteTransferCount),
+        )
     }
 
     pub(crate) fn query_process_memory_kb(handle: HANDLE) -> u32 {
@@ -1445,7 +1749,7 @@ impl Default for Win32ProcessesPlatform {
 
 #[cfg(not(windows))]
 impl ProcessesPlatform for Win32ProcessesPlatform {
-    fn list_processes(&self) -> Result<Vec<RawProcessInfo>, AppError> {
+    fn list_processes(&self) -> Result<RawProcessBatch, AppError> {
         Err(AppError::unavailable("Process inspection requires Windows"))
     }
 
@@ -1478,6 +1782,39 @@ impl ProcessesPlatform for Win32ProcessesPlatform {
         ))
     }
 
+    fn tame_process_verified(
+        &self,
+        _pid: u32,
+        _validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+    ) -> Result<TameApplyOutcome, AppError> {
+        Err(AppError::unavailable(
+            "Efficiency mode taming requires Windows",
+        ))
+    }
+
+    fn untame_process_verified(
+        &self,
+        _pid: u32,
+        _restore: &UntameRestoreSpec,
+        _validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+    ) -> Result<UntameOutcome, AppError> {
+        Err(AppError::unavailable(
+            "Efficiency mode restore requires Windows",
+        ))
+    }
+
+    fn query_file_locks(&self, file_paths: &[String]) -> Result<Vec<RawLockHolder>, AppError> {
+        crate::core::platform::restart_manager::query_file_locks(file_paths)
+    }
+
+    fn pick_lock_target_path(
+        &self,
+        pick_folder: bool,
+        parent_hwnd: Option<isize>,
+    ) -> Result<Option<String>, AppError> {
+        crate::core::platform::file_dialog::pick_path_dialog(pick_folder, parent_hwnd)
+    }
+
     fn reveal_path_in_explorer(&self, _path: &Path) -> Result<(), AppError> {
         Err(AppError::unavailable("File Explorer requires Windows"))
     }
@@ -1488,6 +1825,26 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[test]
+    fn should_restore_priority_on_untame_honors_manual_override() {
+        assert!(should_restore_priority_on_untame(Some(
+            ProcessPriority::Idle
+        )));
+        assert!(!should_restore_priority_on_untame(Some(
+            ProcessPriority::BelowNormal
+        )));
+        assert!(!should_restore_priority_on_untame(Some(
+            ProcessPriority::Normal
+        )));
+        assert!(!should_restore_priority_on_untame(Some(
+            ProcessPriority::AboveNormal
+        )));
+        assert!(!should_restore_priority_on_untame(Some(
+            ProcessPriority::High
+        )));
+        assert!(!should_restore_priority_on_untame(None));
+    }
 
     #[test]
     fn decodes_win32_network_byte_order_ports() {
@@ -1611,20 +1968,25 @@ mod tests {
         // Two consecutive ticks exercise baseline recording + cached metadata lookup.
         let first = platform.list_processes().unwrap();
         let second = platform.list_processes().unwrap();
-        let self_proc = second.iter().find(|p| p.pid == self_pid).unwrap();
+        let self_proc = second
+            .processes
+            .iter()
+            .find(|p| p.pid == self_pid)
+            .unwrap();
         assert!(self_proc.exe_path.is_some());
         assert!(self_proc.creation_time.is_some());
         assert!(self_proc.command_line.is_some());
         assert!(!self_proc.access_limited);
-        assert!(first.iter().any(|p| p.pid == self_pid));
+        assert!(first.processes.iter().any(|p| p.pid == self_pid));
 
         // PID 4 (System) must degrade cleanly without failing list_processes or inspect_process.
-        if let Some(system_proc) = second.iter().find(|p| p.pid == 4) {
+        if let Some(system_proc) = second.processes.iter().find(|p| p.pid == 4) {
             assert_eq!(system_proc.name, "System");
             assert!(system_proc.access_limited);
             assert!(system_proc.exe_path.is_none());
             assert!(system_proc.creation_time.is_none());
             assert!(system_proc.priority.is_none());
+            assert_eq!(system_proc.io_bytes_per_sec, 0.0);
         }
 
         let inspected_self = platform.inspect_process(self_pid).unwrap().unwrap();

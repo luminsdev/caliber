@@ -49,7 +49,7 @@ impl ProcessPriority {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessInfo {
     pub pid: u32,
@@ -60,10 +60,12 @@ pub struct ProcessInfo {
     pub creation_time: Option<String>,
     pub cpu_tenths: u16,
     pub memory_kb: u32,
+    pub io_bytes_per_sec: f64,
     pub priority: Option<ProcessPriority>,
     pub protected: bool,
     pub protected_reason: Option<String>,
     pub access_limited: bool,
+    pub tamed: bool,
     pub listening_ports: Vec<u16>,
 }
 
@@ -83,12 +85,13 @@ pub struct PortBinding {
     pub access_limited: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProcessesSnapshot {
     pub processes: Vec<ProcessInfo>,
     pub ports: Vec<PortBinding>,
     pub access_limited_count: u32,
+    pub io_ready: bool,
     pub captured_at: String,
 }
 
