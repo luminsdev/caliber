@@ -6,6 +6,7 @@ import type {
   ThemeMode,
   WindowLabel,
 } from "@/shared/ipc";
+import { encodeProcessesTopLink } from "@/shared/navigation";
 
 export type PaletteAction =
   | { type: "fps_toggle"; enabled: boolean }
@@ -395,19 +396,51 @@ export function buildPaletteCommands(
   // --- Processes & Ports ---
   if (!ctx.processesEnabled) {
     const dynPort = parseDynamicPortQuery(query);
+    const topIntent = /^top\s+(?:cpu|ram|mem|memory)\b/.test(normalized);
     items.push({
       id: "processes-enable",
       label: "Enable Processes module",
       description:
         "Processes is currently disabled (Zero Cost). Enable to inspect ports and active processes.",
-      keywords: `port kill process tcp udp processes enable start ${dynPort ? normalized : ""}`,
+      keywords: `port kill process tcp udp processes top cpu ram memory culprit enable start ${dynPort || topIntent ? normalized : ""}`,
       group: "Processes",
       icon: "processes",
       badge: "Disabled",
-      priorityMatch: Boolean(dynPort),
+      priorityMatch: Boolean(dynPort) || topIntent,
       action: { type: "enable_module", module: "processes" },
     });
   } else {
+    items.push(
+      {
+        id: "processes-top-cpu",
+        label: "top cpu",
+        description: "Open Processes ranked by highest CPU usage",
+        keywords: "top cpu high processor culprit spike usage processes",
+        group: "Processes",
+        icon: "processes",
+        priorityMatch: /^top\s+cpu\b/.test(normalized),
+        action: {
+          type: "navigate",
+          section: "processes",
+          query: encodeProcessesTopLink("cpu"),
+        },
+      },
+      {
+        id: "processes-top-ram",
+        label: "top ram",
+        description: "Open Processes ranked by highest memory usage",
+        keywords: "top ram memory high culprit leak usage processes",
+        group: "Processes",
+        icon: "processes",
+        priorityMatch: /^top\s+(?:ram|mem|memory)\b/.test(normalized),
+        action: {
+          type: "navigate",
+          section: "processes",
+          query: encodeProcessesTopLink("memory"),
+        },
+      },
+    );
+
     const dynamicPort = parseDynamicPortQuery(query);
     if (dynamicPort) {
       items.push({

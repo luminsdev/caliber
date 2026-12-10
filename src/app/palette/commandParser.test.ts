@@ -200,6 +200,45 @@ describe("commandParser", () => {
     });
   });
 
+  it("ranks top cpu and top ram/mem/memory commands when Processes is enabled", () => {
+    const topCpu = buildPaletteCommands("top cpu", allEnabledCtx)[0];
+    expect(topCpu?.id).toBe("processes-top-cpu");
+    expect(topCpu?.group).toBe("Processes");
+    expect(topCpu?.action).toEqual({
+      type: "navigate",
+      section: "processes",
+      query: "top:cpu",
+    });
+
+    for (const q of ["top ram", "top mem", "top memory"]) {
+      const topRam = buildPaletteCommands(q, allEnabledCtx)[0];
+      expect(topRam?.id).toBe("processes-top-ram");
+      expect(topRam?.group).toBe("Processes");
+      expect(topRam?.action).toEqual({
+        type: "navigate",
+        section: "processes",
+        query: "top:memory",
+      });
+    }
+  });
+
+  it("surfaces Enable Processes module first for top cpu and top ram when Processes is disabled", () => {
+    const disabledProcCtx = {
+      ...allEnabledCtx,
+      processesEnabled: false,
+    };
+
+    expect(buildPaletteCommands("top cpu", disabledProcCtx)[0]?.id).toBe(
+      "processes-enable",
+    );
+    expect(buildPaletteCommands("top ram", disabledProcCtx)[0]?.id).toBe(
+      "processes-enable",
+    );
+    expect(buildPaletteCommands("top memory", disabledProcCtx)[0]?.id).toBe(
+      "processes-enable",
+    );
+  });
+
   it("builds_fps_and_metrics_commands_when_monitor_enabled_and_enable_prompt_when_disabled", () => {
     const offCtx = {
       ...allEnabledCtx,
