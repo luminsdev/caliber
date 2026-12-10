@@ -9,17 +9,26 @@ use jiff::Timestamp;
 use crate::core::audit::{AuditEntry, AuditOutcome};
 use crate::core::error::{AppError, ErrorCategory, ErrorCode};
 use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
+use crate::core::platform::cpu_tracker::ProcessCacheKey;
 use crate::core::platform::processes::{
     ProcessesPlatform, RawPortBinding, RawProcessBatch, RawProcessInfo, Win32ProcessesPlatform,
 };
 
 pub mod guard;
 pub mod locks;
+pub mod tame;
 pub mod types;
 
 use crate::modules::processes::guard::{assess_protection, validate_mutation_target};
+use crate::modules::processes::locks::{
+    collect_lock_candidates, dedup_raw_lock_holders, sort_file_lock_holders,
+};
+use crate::modules::processes::tame::{
+    TameLedger, set_process_tamed_impl, tame_processes_by_name_impl,
+};
 use crate::modules::processes::types::{
-    PortBinding, ProcessInfo, ProcessPriority, ProcessesSnapshot, TerminateResult,
+    FileLockHolder, FileLockReport, PortBinding, ProcessInfo, ProcessPriority, ProcessesSnapshot,
+    TameResult, TerminateResult,
 };
 
 const MAX_ANCESTOR_WALK_DEPTH: usize = 6;
@@ -29,6 +38,7 @@ pub struct ProcessesModule {
     lifecycle: ModuleLifecycle,
     snapshot_gate: RwLock<()>,
     platform: Arc<dyn ProcessesPlatform>,
+    tame_ledger: TameLedger,
     self_pid: u32,
 }
 
@@ -42,6 +52,7 @@ impl ProcessesModule {
             lifecycle: ModuleLifecycle::new(),
             snapshot_gate: RwLock::new(()),
             platform,
+            tame_ledger: TameLedger::new(),
             self_pid,
         }
     }
@@ -56,7 +67,25 @@ impl ProcessesModule {
         let raw_batch = self.platform.list_processes()?;
         let raw_ports = self.platform.list_port_bindings()?;
 
-        Ok(build_snapshot(raw_batch, raw_ports, self.self_pid))
+        let live_keys: HashSet<ProcessCacheKey> = raw_batch
+            .processes
+            .iter()
+            .filter_map(|p| {
+                let ct = p.creation_time.as_deref()?.trim().parse::<u64>().ok()?;
+                Some(ProcessCacheKey {
+                    pid: p.pid,
+                    creation_time: ct,
+                })
+            })
+            .collect();
+        self.tame_ledger.prune(&live_keys);
+
+        Ok(build_snapshot(
+            raw_batch,
+            raw_ports,
+            self.self_pid,
+            &self.tame_ledger,
+        ))
     }
 
     pub fn find_port_bindings(&self, port: u16) -> Result<Vec<PortBinding>, AppError> {
@@ -167,6 +196,7 @@ impl ProcessesModule {
 
         match outcome {
             Ok(actual_name) => {
+                self.tame_ledger.remove_pid(pid);
                 ctx.record_audit(AuditEntry::new(
                     "processes",
                     "process.terminate",
@@ -296,6 +326,156 @@ impl ProcessesModule {
         Ok(exe_path)
     }
 
+    pub fn set_process_tamed(
+        &self,
+        pid: u32,
+        expected_name: &str,
+        expected_creation_time: Option<&str>,
+        tamed: bool,
+        include_children: bool,
+    ) -> Result<TameResult, AppError> {
+        let _gate = self
+            .snapshot_gate
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ctx = self.lifecycle.ensure_active("Processes")?;
+
+        set_process_tamed_impl(
+            self.platform.as_ref(),
+            &self.tame_ledger,
+            &ctx,
+            self.self_pid,
+            pid,
+            expected_name,
+            expected_creation_time,
+            tamed,
+            include_children,
+        )
+    }
+
+    pub fn tame_processes_by_name(&self, query: &str, tamed: bool) -> Result<TameResult, AppError> {
+        let _gate = self
+            .snapshot_gate
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let ctx = self.lifecycle.ensure_active("Processes")?;
+
+        tame_processes_by_name_impl(
+            self.platform.as_ref(),
+            &self.tame_ledger,
+            &ctx,
+            self.self_pid,
+            query,
+            tamed,
+        )
+    }
+
+    pub fn inspect_file_locks(&self, paths: Vec<String>) -> Result<FileLockReport, AppError> {
+        let _gate = self
+            .snapshot_gate
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.lifecycle.ensure_active("Processes")?;
+
+        let plan = collect_lock_candidates(&paths)?;
+        let raw_holders = if plan.selected_files.is_empty() {
+            Vec::new()
+        } else {
+            self.platform.query_file_locks(&plan.selected_files)?
+        };
+        let unique_holders = dedup_raw_lock_holders(raw_holders);
+
+        let mut inspected_cache: HashMap<u32, Option<RawProcessInfo>> = HashMap::new();
+        let mut holders = Vec::with_capacity(unique_holders.len());
+
+        for raw_holder in unique_holders {
+            if let Entry::Vacant(entry) = inspected_cache.entry(raw_holder.pid) {
+                let inspected = self.platform.inspect_process(raw_holder.pid)?;
+                entry.insert(inspected);
+            }
+
+            let owner = inspected_cache
+                .get(&raw_holder.pid)
+                .and_then(Option::as_ref);
+            let process_name = owner
+                .map(|p| p.name.clone())
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| {
+                    (!raw_holder.app_name.trim().is_empty()).then(|| raw_holder.app_name.clone())
+                })
+                .unwrap_or_else(|| format!("PID {}", raw_holder.pid));
+            let display_name = if !raw_holder.app_name.trim().is_empty()
+                && !raw_holder
+                    .app_name
+                    .trim()
+                    .eq_ignore_ascii_case(process_name.trim())
+            {
+                raw_holder.app_name.clone()
+            } else {
+                process_name.clone()
+            };
+
+            let exe_path = owner.and_then(|p| p.exe_path.clone());
+            let command_line = owner.and_then(|p| p.command_line.clone());
+            let creation_time = owner
+                .and_then(|p| p.creation_time.clone())
+                .or_else(|| raw_holder.process_start_time.map(|v| v.to_string()));
+            let access_limited = owner.map(|p| p.access_limited).unwrap_or(true);
+            let is_descendant =
+                self.is_self_descendant_via_inspect(raw_holder.pid, &mut inspected_cache);
+            let assessment = assess_protection(
+                raw_holder.pid,
+                &process_name,
+                exe_path.as_deref(),
+                self.self_pid,
+                is_descendant,
+            );
+            let tamed = self
+                .tame_ledger
+                .is_tamed(raw_holder.pid, creation_time.as_deref());
+
+            holders.push(FileLockHolder {
+                pid: raw_holder.pid,
+                process_name,
+                display_name,
+                exe_path,
+                command_line,
+                creation_time,
+                app_type: raw_holder.app_type,
+                service_name: raw_holder.service_short_name,
+                protected: assessment.protected,
+                protected_reason: assessment.reason,
+                access_limited,
+                tamed,
+            });
+        }
+
+        sort_file_lock_holders(&mut holders);
+
+        Ok(FileLockReport {
+            queried_paths: plan.queried_paths,
+            registered_file_count: u32::try_from(plan.selected_files.len()).unwrap_or(u32::MAX),
+            discovered_file_count: plan.discovered_file_count,
+            truncated: plan.truncated,
+            reparse_skipped_count: plan.reparse_skipped_count,
+            missing_paths: plan.missing_paths,
+            has_directory_input: plan.has_directory_input,
+            holders,
+            captured_at: Timestamp::now().to_string(),
+        })
+    }
+
+    pub fn pick_lock_target_path(
+        &self,
+        pick_folder: bool,
+        parent_hwnd: Option<isize>,
+    ) -> Result<Option<String>, AppError> {
+        // Deliberately does NOT hold `snapshot_gate` across the modal Windows dialog so
+        // disabling the module cannot deadlock while the OS file picker is open.
+        self.lifecycle.ensure_active("Processes")?;
+        self.platform.pick_lock_target_path(pick_folder, parent_hwnd)
+    }
+
     pub fn get_process_icons(
         &self,
         exe_paths: Vec<String>,
@@ -418,6 +598,7 @@ impl Module for ProcessesModule {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.lifecycle.stop();
+        self.tame_ledger.clear();
         self.platform.reset_cache();
         Ok(())
     }
@@ -431,7 +612,7 @@ impl Module for ProcessesModule {
     }
 }
 
-fn check_static_mutation_guards(
+pub(crate) fn check_static_mutation_guards(
     pid: u32,
     trimmed_expected_name: &str,
     self_pid: u32,
@@ -471,7 +652,10 @@ fn creation_time_lte(parent: Option<&str>, child: Option<&str>) -> bool {
     }
 }
 
-fn compute_self_descendants(raw_processes: &[RawProcessInfo], self_pid: u32) -> HashSet<u32> {
+pub(crate) fn compute_self_descendants(
+    raw_processes: &[RawProcessInfo],
+    self_pid: u32,
+) -> HashSet<u32> {
     let by_pid: HashMap<u32, &RawProcessInfo> = raw_processes.iter().map(|p| (p.pid, p)).collect();
     let mut children_by_parent: HashMap<u32, Vec<&RawProcessInfo>> = HashMap::new();
     for proc in raw_processes {
@@ -533,6 +717,7 @@ fn build_snapshot(
     raw_batch: RawProcessBatch,
     raw_ports: Vec<RawPortBinding>,
     self_pid: u32,
+    tame_ledger: &TameLedger,
 ) -> ProcessesSnapshot {
     let RawProcessBatch {
         processes: raw_processes,
@@ -606,6 +791,7 @@ fn build_snapshot(
                 .map(|set| set.into_iter().collect())
                 .unwrap_or_default();
 
+            let tamed = tame_ledger.is_tamed(raw.pid, raw.creation_time.as_deref());
             ProcessInfo {
                 pid: raw.pid,
                 parent_pid: raw.parent_pid,
@@ -620,7 +806,7 @@ fn build_snapshot(
                 protected: assessment.protected,
                 protected_reason: assessment.reason,
                 access_limited: raw.access_limited,
-                tamed: false,
+                tamed,
                 listening_ports,
             }
         })
@@ -656,7 +842,7 @@ mod tests {
         PinnedProcessIdentity, TameApplyOutcome, UntameOutcome, UntameRestoreSpec,
     };
     use crate::core::platform::restart_manager::RawLockHolder;
-    use crate::modules::processes::types::TransportProtocol;
+    use crate::modules::processes::types::{LockAppType, TransportProtocol};
 
     use super::*;
 
@@ -666,6 +852,12 @@ mod tests {
         ports: Mutex<Vec<RawPortBinding>>,
         terminated: Mutex<Vec<u32>>,
         priorities: Mutex<Vec<(u32, ProcessPriority)>>,
+        tamed_pids: Mutex<Vec<u32>>,
+        untamed_calls: Mutex<Vec<(u32, UntameRestoreSpec)>>,
+        missing_on_tame_pids: Mutex<HashSet<u32>>,
+        lock_holders_result: Mutex<Result<Vec<RawLockHolder>, AppError>>,
+        pick_result: Mutex<Result<Option<String>, AppError>>,
+        on_pick_hook: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
         revealed: Mutex<Vec<PathBuf>>,
         list_processes_calls: AtomicUsize,
         icon_calls: AtomicUsize,
@@ -737,6 +929,12 @@ mod tests {
                 ]),
                 terminated: Mutex::new(Vec::new()),
                 priorities: Mutex::new(Vec::new()),
+                tamed_pids: Mutex::new(Vec::new()),
+                untamed_calls: Mutex::new(Vec::new()),
+                missing_on_tame_pids: Mutex::new(HashSet::new()),
+                lock_holders_result: Mutex::new(Ok(Vec::new())),
+                pick_result: Mutex::new(Ok(None)),
+                on_pick_hook: Mutex::new(None),
                 revealed: Mutex::new(Vec::new()),
                 list_processes_calls: AtomicUsize::new(0),
                 icon_calls: AtomicUsize::new(0),
@@ -828,6 +1026,12 @@ mod tests {
             pid: u32,
             validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
         ) -> Result<TameApplyOutcome, AppError> {
+            if self.missing_on_tame_pids.lock().unwrap().contains(&pid) {
+                return Err(AppError::user(
+                    ErrorCode::ProcessNotFound,
+                    format!("Process (PID {pid}) exited mid-loop."),
+                ));
+            }
             let Some((identity, prev_priority)) = self.build_pinned_identity(pid) else {
                 return Err(AppError::user(
                     ErrorCode::ProcessNotFound,
@@ -835,6 +1039,7 @@ mod tests {
                 ));
             };
             validator(&identity)?;
+            self.tamed_pids.lock().unwrap().push(pid);
             Ok(TameApplyOutcome {
                 process_name: identity.name,
                 creation_time: identity.creation_time,
@@ -847,7 +1052,7 @@ mod tests {
         fn untame_process_verified(
             &self,
             pid: u32,
-            _restore: &UntameRestoreSpec,
+            restore: &UntameRestoreSpec,
             validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
         ) -> Result<UntameOutcome, AppError> {
             let Some((identity, _)) = self.build_pinned_identity(pid) else {
@@ -857,6 +1062,10 @@ mod tests {
                 ));
             };
             validator(&identity)?;
+            self.untamed_calls
+                .lock()
+                .unwrap()
+                .push((pid, restore.clone()));
             Ok(UntameOutcome {
                 process_name: identity.name,
                 creation_time: identity.creation_time,
@@ -865,7 +1074,18 @@ mod tests {
         }
 
         fn query_file_locks(&self, _file_paths: &[String]) -> Result<Vec<RawLockHolder>, AppError> {
-            Ok(Vec::new())
+            self.lock_holders_result.lock().unwrap().clone()
+        }
+
+        fn pick_lock_target_path(
+            &self,
+            _pick_folder: bool,
+            _parent_hwnd: Option<isize>,
+        ) -> Result<Option<String>, AppError> {
+            if let Some(hook) = self.on_pick_hook.lock().unwrap().as_ref() {
+                hook();
+            }
+            self.pick_result.lock().unwrap().clone()
         }
 
         fn reveal_path_in_explorer(&self, path: &Path) -> Result<(), AppError> {
@@ -1253,5 +1473,407 @@ mod tests {
         assert!(warm_snap.io_ready);
         let node_proc = warm_snap.processes.iter().find(|p| p.pid == 1200).unwrap();
         assert_eq!(node_proc.io_bytes_per_sec, 2_097_152.0);
+    }
+
+    #[test]
+    fn single_pid_tame_and_untame_updates_snapshot_ledger_and_audit_log() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        let (module, _dir, audit_log) = setup_module(Arc::clone(&platform));
+
+        let tame_res = module
+            .set_process_tamed(1200, "node.exe", Some("100200"), true, false)
+            .unwrap();
+        assert_eq!(tame_res.applied_count, 1);
+        assert!(tame_res.tamed);
+
+        let snap = module.snapshot().unwrap();
+        assert!(snap.processes.iter().find(|p| p.pid == 1200).unwrap().tamed);
+
+        let untame_res = module
+            .set_process_tamed(1200, "node.exe", Some("100200"), false, false)
+            .unwrap();
+        assert_eq!(untame_res.applied_count, 1);
+        assert!(!untame_res.tamed);
+
+        let snap_after = module.snapshot().unwrap();
+        assert!(!snap_after.processes.iter().find(|p| p.pid == 1200).unwrap().tamed);
+
+        let untamed = platform.untamed_calls.lock().unwrap();
+        assert_eq!(untamed.len(), 1);
+        assert_eq!(untamed[0].1.previous_priority, Some(ProcessPriority::Normal));
+        assert_eq!(untamed[0].1.previous_memory_priority, Some(5));
+
+        let entries = audit_log.recent(10).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].action, "process.untame");
+        assert!(entries[0].undo_hint.is_none());
+        assert_eq!(entries[1].action, "process.tame");
+        assert!(
+            entries[1]
+                .undo_hint
+                .as_deref()
+                .unwrap()
+                .contains("Untame node.exe")
+        );
+    }
+
+    #[test]
+    fn untame_when_absent_from_ledger_uses_normal_fallback() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        let (module, _dir, _audit) = setup_module(Arc::clone(&platform));
+
+        let res = module
+            .set_process_tamed(1200, "node.exe", Some("100200"), false, false)
+            .unwrap();
+        assert_eq!(res.applied_count, 1);
+        let calls = platform.untamed_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1,
+            UntameRestoreSpec {
+                previous_priority: Some(ProcessPriority::Normal),
+                previous_memory_priority: Some(5),
+                restore_memory_priority: true,
+            }
+        );
+    }
+
+    #[test]
+    fn subtree_tame_skips_protected_elevated_already_tamed_and_mid_loop_exited_children() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        {
+            let mut procs = platform.processes.lock().unwrap();
+            procs.clear();
+            // OS host launcher explorer.exe must NOT pull sibling apps into chrome's subtree.
+            procs.push(RawProcessInfo {
+                pid: 100,
+                parent_pid: None,
+                name: "explorer.exe".to_string(),
+                exe_path: None,
+                command_line: None,
+                creation_time: Some("100".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 10_000,
+                io_bytes_per_sec: 0.0,
+                priority: Some(ProcessPriority::Normal),
+                access_limited: false,
+            });
+            procs.push(RawProcessInfo {
+                pid: 9999,
+                parent_pid: Some(100),
+                name: "caliber.exe".to_string(),
+                exe_path: None,
+                command_line: None,
+                creation_time: Some("200".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 10_000,
+                io_bytes_per_sec: 0.0,
+                priority: Some(ProcessPriority::Normal),
+                access_limited: false,
+            });
+            // Root chrome.exe (normal #1)
+            procs.push(RawProcessInfo {
+                pid: 500,
+                parent_pid: Some(100),
+                name: "chrome.exe".to_string(),
+                exe_path: Some(r"C:\Chrome\chrome.exe".to_string()),
+                command_line: None,
+                creation_time: Some("500".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 50_000,
+                io_bytes_per_sec: 0.0,
+                priority: Some(ProcessPriority::Normal),
+                access_limited: false,
+            });
+            // Normal child #2
+            procs.push(RawProcessInfo {
+                pid: 501,
+                parent_pid: Some(500),
+                name: "chrome.exe".to_string(),
+                exe_path: Some(r"C:\Chrome\chrome.exe".to_string()),
+                command_line: None,
+                creation_time: Some("501".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 20_000,
+                io_bytes_per_sec: 0.0,
+                priority: Some(ProcessPriority::Normal),
+                access_limited: false,
+            });
+            // Protected child (lsass.exe name triggers protection)
+            procs.push(RawProcessInfo {
+                pid: 502,
+                parent_pid: Some(500),
+                name: "lsass.exe".to_string(),
+                exe_path: None,
+                command_line: None,
+                creation_time: Some("502".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 10_000,
+                io_bytes_per_sec: 0.0,
+                priority: Some(ProcessPriority::Normal),
+                access_limited: false,
+            });
+            // Access-limited elevated child
+            procs.push(RawProcessInfo {
+                pid: 503,
+                parent_pid: Some(500),
+                name: "chrome_elev.exe".to_string(),
+                exe_path: None,
+                command_line: None,
+                creation_time: Some("503".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 10_000,
+                io_bytes_per_sec: 0.0,
+                priority: Some(ProcessPriority::Normal),
+                access_limited: true,
+            });
+            // Already tamed child
+            procs.push(RawProcessInfo {
+                pid: 504,
+                parent_pid: Some(500),
+                name: "chrome.exe".to_string(),
+                exe_path: Some(r"C:\Chrome\chrome.exe".to_string()),
+                command_line: None,
+                creation_time: Some("504".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 10_000,
+                io_bytes_per_sec: 0.0,
+                priority: Some(ProcessPriority::Idle),
+                access_limited: false,
+            });
+            // Mid-loop exited child
+            procs.push(RawProcessInfo {
+                pid: 505,
+                parent_pid: Some(500),
+                name: "chrome.exe".to_string(),
+                exe_path: Some(r"C:\Chrome\chrome.exe".to_string()),
+                command_line: None,
+                creation_time: Some("505".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 10_000,
+                io_bytes_per_sec: 0.0,
+                priority: Some(ProcessPriority::Normal),
+                access_limited: false,
+            });
+        }
+        platform.missing_on_tame_pids.lock().unwrap().insert(505);
+
+        let (module, _dir, audit_log) = setup_module(Arc::clone(&platform));
+        // Pre-tame child 504 so it counts as skipped_already_in_state.
+        module
+            .set_process_tamed(504, "chrome.exe", Some("504"), true, false)
+            .unwrap();
+
+        let res = module
+            .set_process_tamed(500, "chrome.exe", Some("500"), true, true)
+            .unwrap();
+        assert_eq!(res.applied_count, 2); // 500 and 501
+        assert_eq!(res.skipped_protected_count, 1); // 502
+        assert_eq!(res.skipped_access_denied_count, 1); // 503
+        assert_eq!(res.skipped_already_in_state_count, 1); // 504
+        assert_eq!(res.failed_count, 0);
+
+        let entries = audit_log.recent(10).unwrap();
+        // 1 from pre-tame of 504 + 1 summary entry for the whole subtree
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].action, "process.tame");
+        assert!(entries[0].target.contains("2/6 processes"));
+    }
+
+    #[test]
+    fn subtree_tame_returns_error_when_zero_applied_and_zero_already_in_state() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        let (module, _dir, audit_log) = setup_module(Arc::clone(&platform));
+
+        // PID 2400 is access_limited with no controllable children.
+        let err = module
+            .set_process_tamed(2400, "elevated.exe", Some("100300"), true, true)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::PermissionDenied);
+
+        let entries = audit_log.recent(5).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].outcome, AuditOutcome::Failed);
+        assert_eq!(entries[0].error_code, Some(ErrorCode::PermissionDenied));
+    }
+
+    #[test]
+    fn tame_processes_by_name_and_stop_ledger_cleanup_behave_deterministically() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        {
+            let mut procs = platform.processes.lock().unwrap();
+            procs.push(RawProcessInfo {
+                pid: 3000,
+                parent_pid: None,
+                name: "firefox.exe".to_string(),
+                exe_path: Some(r"C:\Firefox\firefox.exe".to_string()),
+                command_line: None,
+                creation_time: Some("3000".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 80_000,
+                io_bytes_per_sec: 0.0,
+                priority: Some(ProcessPriority::Idle),
+                access_limited: false,
+            });
+            procs.push(RawProcessInfo {
+                pid: 3001,
+                parent_pid: Some(3000),
+                name: "firefox.exe".to_string(),
+                exe_path: Some(r"C:\Firefox\firefox.exe".to_string()),
+                command_line: None,
+                creation_time: Some("3001".to_string()),
+                cpu_tenths: 0,
+                memory_kb: 40_000,
+                io_bytes_per_sec: 0.0,
+                priority: Some(ProcessPriority::Normal),
+                access_limited: false,
+            });
+        }
+        let (module, dir, audit_log) = setup_module(Arc::clone(&platform));
+
+        // External Idle-priority firefox (PID 3000) is untamed by name even before being in TameLedger;
+        // Normal child 3001 is counted as skipped_already_in_state.
+        let ext_untame = module.tame_processes_by_name("fire", false).unwrap();
+        assert_eq!(ext_untame.applied_count, 1);
+        assert_eq!(ext_untame.skipped_already_in_state_count, 1);
+
+        // Tame node.exe by name -> tracked in TameLedger -> cleared on stop().
+        let tame_res = module.tame_processes_by_name("node", true).unwrap();
+        assert_eq!(tame_res.applied_count, 1);
+        assert!(
+            module
+                .snapshot()
+                .unwrap()
+                .processes
+                .iter()
+                .find(|p| p.pid == 1200)
+                .unwrap()
+                .tamed
+        );
+
+        module.stop().unwrap();
+        let ctx = ModuleContext {
+            event_bus: EventBus::default(),
+            audit_log: Arc::clone(&audit_log),
+        };
+        let _keep_dir = dir;
+        module.start(&ctx).unwrap();
+        assert!(
+            !module
+                .snapshot()
+                .unwrap()
+                .processes
+                .iter()
+                .find(|p| p.pid == 1200)
+                .unwrap()
+                .tamed
+        );
+    }
+
+    #[test]
+    fn inspect_file_locks_enriches_holders_falls_back_to_rm_start_time_and_does_not_write_audit() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        // Add an access-limited process whose inspect_process has creation_time: None.
+        platform.processes.lock().unwrap().push(RawProcessInfo {
+            pid: 7777,
+            parent_pid: None,
+            name: "service_host.exe".to_string(),
+            exe_path: None,
+            command_line: None,
+            creation_time: None,
+            cpu_tenths: 0,
+            memory_kb: 0,
+            io_bytes_per_sec: 0.0,
+            priority: None,
+            access_limited: true,
+        });
+        *platform.lock_holders_result.lock().unwrap() = Ok(vec![
+            RawLockHolder {
+                pid: 7777,
+                app_name: "Background Sync Service".to_string(),
+                service_short_name: Some("SyncSvc".to_string()),
+                app_type: LockAppType::Service,
+                restartable: true,
+                process_start_time: Some(999),
+            },
+            RawLockHolder {
+                pid: 1200,
+                app_name: "Node.js".to_string(),
+                service_short_name: None,
+                app_type: LockAppType::Console,
+                restartable: true,
+                process_start_time: Some(100200),
+            },
+        ]);
+
+        let (module, dir, audit_log) = setup_module(Arc::clone(&platform));
+        // Tame PID 1200 first, then verify inspect_file_locks writes ZERO additional audit entries.
+        module
+            .set_process_tamed(1200, "node.exe", Some("100200"), true, false)
+            .unwrap();
+        let audit_before = audit_log.recent(20).unwrap().len();
+
+        let locked_file = dir.path().join("held.db");
+        std::fs::write(&locked_file, b"sqlite").unwrap();
+
+        let report = module
+            .inspect_file_locks(vec![locked_file.to_string_lossy().to_string()])
+            .unwrap();
+        assert_eq!(report.registered_file_count, 1);
+        assert_eq!(report.holders.len(), 2);
+        // Controllable user process sorted first, access-limited service second.
+        assert_eq!(report.holders[0].pid, 1200);
+        assert!(report.holders[0].tamed);
+        assert_eq!(report.holders[0].display_name, "Node.js");
+        assert_eq!(report.holders[1].pid, 7777);
+        assert_eq!(report.holders[1].creation_time.as_deref(), Some("999"));
+        assert_eq!(report.holders[1].service_name.as_deref(), Some("SyncSvc"));
+        assert_eq!(audit_log.recent(20).unwrap().len(), audit_before);
+    }
+
+    #[test]
+    fn inspect_file_locks_propagates_max_sessions_unavailable_error() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        *platform.lock_holders_result.lock().unwrap() =
+            Err(AppError::unavailable("Restart Manager session cap reached"));
+        let (module, dir, _audit) = setup_module(Arc::clone(&platform));
+        let file = dir.path().join("busy.lock");
+        std::fs::write(&file, b"1").unwrap();
+
+        let err = module
+            .inspect_file_locks(vec![file.to_string_lossy().to_string()])
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unavailable);
+    }
+
+    #[test]
+    fn pick_lock_target_path_checks_active_and_passes_cancel_none_without_holding_snapshot_gate() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        let disabled = ProcessesModule::with_platform(
+            Arc::clone(&platform) as Arc<dyn ProcessesPlatform>,
+            9999,
+        );
+        assert_eq!(
+            disabled.pick_lock_target_path(false, None).unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+
+        let (module, _dir, _audit) = setup_module(Arc::clone(&platform));
+        let module = Arc::new(module);
+        let gate_was_writable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let module_for_hook = Arc::clone(&module);
+        let flag_for_hook = Arc::clone(&gate_was_writable);
+        *platform.on_pick_hook.lock().unwrap() = Some(Box::new(move || {
+            if module_for_hook.snapshot_gate.try_write().is_ok() {
+                flag_for_hook.store(true, Ordering::SeqCst);
+            }
+        }));
+
+        let picked = module.pick_lock_target_path(true, Some(42)).unwrap();
+        assert_eq!(picked, None);
+        assert!(
+            gate_was_writable.load(Ordering::SeqCst),
+            "pick_lock_target_path must NOT hold snapshot_gate across the modal dialog"
+        );
     }
 }
