@@ -966,7 +966,7 @@ mod win32_impl {
     use std::ffi::OsString;
     use std::os::windows::ffi::{OsStrExt, OsStringExt};
 
-    use chrono::Utc;
+    use jiff::Timestamp;
     use windows::Win32::Foundation::{
         ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
         ERROR_SUCCESS, GetLastError, NO_ERROR, RPC_E_CHANGED_MODE, SetLastError,
@@ -1928,7 +1928,7 @@ mod win32_impl {
                 used_bytes: used_bytes as f64,
                 recycle_bin_bytes,
                 recycle_bin_items,
-                captured_at: Utc::now().to_rfc3339(),
+                captured_at: Timestamp::now().to_string(),
             })
         }
 

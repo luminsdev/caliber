@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
@@ -20,7 +20,13 @@ static ENTRY_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 static BOOT_NONCE: OnceLock<String> = OnceLock::new();
 
 fn boot_nonce() -> &'static str {
-    BOOT_NONCE.get_or_init(|| format!("{}-{}", std::process::id(), Utc::now().timestamp_millis()))
+    BOOT_NONCE.get_or_init(|| {
+        format!(
+            "{}-{}",
+            std::process::id(),
+            Timestamp::now().as_millisecond()
+        )
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -53,11 +59,11 @@ impl AuditEntry {
         dry_run: bool,
         outcome: AuditOutcome,
     ) -> Self {
-        let now = Utc::now();
+        let now = Timestamp::now();
         let seq = ENTRY_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         Self {
             id: format!("{}-{seq}", boot_nonce()),
-            timestamp: now.to_rfc3339(),
+            timestamp: now.to_string(),
             module: module.into(),
             action: action.into(),
             target: target.into(),

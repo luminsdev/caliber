@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::core::config::HygieneConfig;
 use crate::core::error::{AppError, ErrorCode};
@@ -477,7 +477,7 @@ pub fn scan_caches(
         total_safe_bytes,
         total_review_bytes,
         total_active_artifact_bytes,
-        scanned_at: Utc::now().to_rfc3339(),
+        scanned_at: Timestamp::now().to_string(),
         warnings,
     }
 }

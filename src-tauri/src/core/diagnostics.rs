@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::thread;
 
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use sysinfo::{
@@ -158,7 +158,7 @@ pub fn collect_self_diagnostics() -> SelfDiagnosticsSnapshot {
         samples,
         std::process::id(),
         logical_cpus,
-        Utc::now().to_rfc3339(),
+        Timestamp::now().to_string(),
     )
 }
 
@@ -196,8 +196,6 @@ fn normalize_cpu_usage(raw_cpu_usage: f32, logical_cpus: usize) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use chrono::DateTime;
-
     use super::*;
 
     #[test]
@@ -408,6 +406,6 @@ mod tests {
         assert!(snapshot.host_memory_bytes >= host.memory_bytes);
         assert!(snapshot.total_memory_bytes >= snapshot.host_memory_bytes);
         assert_eq!(snapshot.rust_budget_bytes, RUST_WORKING_SET_BUDGET_BYTES);
-        assert!(DateTime::parse_from_rfc3339(&snapshot.captured_at).is_ok());
+        assert!(snapshot.captured_at.parse::<Timestamp>().is_ok());
     }
 }

@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
-use chrono::Utc;
+use jiff::Timestamp;
 
 use crate::core::audit::{AuditEntry, AuditOutcome};
 use crate::core::error::{AppError, ErrorCategory, ErrorCode};
@@ -630,7 +630,7 @@ fn build_snapshot(
         processes,
         ports,
         access_limited_count,
-        captured_at: Utc::now().to_rfc3339(),
+        captured_at: Timestamp::now().to_string(),
     }
 }
 

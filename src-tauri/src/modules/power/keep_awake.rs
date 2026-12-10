@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::time::{Duration, Instant};
 
-use chrono::{Duration as ChronoDuration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::platform::power::PowerPlatform;
@@ -132,11 +132,13 @@ impl KeepAwakeController {
         let state_clone = Arc::clone(&self.state);
         let (init_tx, init_rx) = mpsc::channel::<Result<(), AppError>>();
 
-        let now = Utc::now();
+        let now = Timestamp::now();
         let deadline = duration.and_then(|dur| Instant::now().checked_add(dur));
         let expires_at = duration.map(|dur| {
-            let millis = i64::try_from(dur.as_millis()).unwrap_or(i64::MAX);
-            (now + ChronoDuration::milliseconds(millis)).to_rfc3339()
+            let signed = SignedDuration::try_from(dur).unwrap_or(SignedDuration::MAX);
+            now.checked_add(signed)
+                .unwrap_or(Timestamp::MAX)
+                .to_string()
         });
 
         let active_state = KeepAwakeState {
@@ -148,7 +150,7 @@ impl KeepAwakeController {
             },
             keep_display_on,
             duration_minutes,
-            started_at: Some(now.to_rfc3339()),
+            started_at: Some(now.to_string()),
             expires_at,
         };
         let worker_active_state = active_state.clone();

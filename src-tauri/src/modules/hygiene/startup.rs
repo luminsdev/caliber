@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 use crate::core::atomic_io::{atomic_write_json, rename_with_retry};
@@ -82,7 +82,17 @@ fn path_slot_occupied(path: &Path) -> bool {
 }
 
 fn preserve_corrupt_backup_file(path: &Path) -> Result<PathBuf, AppError> {
-    let stamp = Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string();
+    let dt = jiff::tz::TimeZone::UTC.to_datetime(Timestamp::now());
+    let stamp = format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}{:03}Z",
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second(),
+        dt.millisecond(),
+    );
     for _ in 0..MAX_CORRUPT_RENAME_ATTEMPTS {
         let seq = CORRUPT_BACKUP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let backup_name = format!("{BACKUP_FILE_NAME}.corrupt.{stamp}-{seq}");
@@ -309,7 +319,7 @@ fn collect_startup_entries(
         snapshot: StartupSnapshot {
             entries,
             read_only_count,
-            captured_at: Utc::now().to_rfc3339(),
+            captured_at: Timestamp::now().to_string(),
         },
         expand_env_by_id,
         user_startup_dir: folders.user_folder,
@@ -391,7 +401,7 @@ fn disable_hkcu_entry(
         command: entry.command.clone(),
         location: entry.location.clone(),
         source: StartupSource::HkcuRun,
-        disabled_at: Utc::now().to_rfc3339(),
+        disabled_at: Timestamp::now().to_string(),
         expand_env,
         original_file_path: None,
         backup_file_path: None,
@@ -544,7 +554,7 @@ fn disable_folder_entry(
         .with_detail(err.to_string())
     })?;
 
-    let stamp = Utc::now().timestamp_millis();
+    let stamp = Timestamp::now().as_millisecond();
     let nonce = BACKUP_FILE_NONCE.fetch_add(1, Ordering::Relaxed);
     let backup_file = backup_dir.join(format!("{stamp}-{nonce}-{file_name}"));
     let validated_backup = path_guard::validate_destination_under_root(&backup_dir, &backup_file)?;
@@ -567,7 +577,7 @@ fn disable_folder_entry(
         command: entry.command.clone(),
         location: entry.location.clone(),
         source: StartupSource::UserStartupFolder,
-        disabled_at: Utc::now().to_rfc3339(),
+        disabled_at: Timestamp::now().to_string(),
         expand_env: false,
         original_file_path: Some(original_path.to_string_lossy().into_owned()),
         backup_file_path: Some(backup_file.to_string_lossy().into_owned()),
@@ -963,7 +973,7 @@ mod tests {
                 command: outside_dest.to_string_lossy().into_owned(),
                 location: user_startup.to_string_lossy().into_owned(),
                 source: StartupSource::UserStartupFolder,
-                disabled_at: Utc::now().to_rfc3339(),
+                disabled_at: Timestamp::now().to_string(),
                 expand_env: false,
                 original_file_path: Some(outside_dest.to_string_lossy().into_owned()),
                 backup_file_path: Some(valid_backup_file.to_string_lossy().into_owned()),
@@ -997,7 +1007,7 @@ mod tests {
                 command: inside_dest.to_string_lossy().into_owned(),
                 location: user_startup.to_string_lossy().into_owned(),
                 source: StartupSource::UserStartupFolder,
-                disabled_at: Utc::now().to_rfc3339(),
+                disabled_at: Timestamp::now().to_string(),
                 expand_env: false,
                 original_file_path: Some(inside_dest.to_string_lossy().into_owned()),
                 backup_file_path: Some(outside_src.to_string_lossy().into_owned()),
@@ -1033,7 +1043,7 @@ mod tests {
                 command: good_dest.to_string_lossy().into_owned(),
                 location: user_startup.to_string_lossy().into_owned(),
                 source: StartupSource::UserStartupFolder,
-                disabled_at: Utc::now().to_rfc3339(),
+                disabled_at: Timestamp::now().to_string(),
                 expand_env: false,
                 original_file_path: Some(good_dest.to_string_lossy().into_owned()),
                 backup_file_path: Some(good_backup.to_string_lossy().into_owned()),
@@ -1082,7 +1092,7 @@ mod tests {
                     command: r"C:\Apps\SpacedApp.exe".to_string(),
                     location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
                     source: StartupSource::HkcuRun,
-                    disabled_at: Utc::now().to_rfc3339(),
+                    disabled_at: Timestamp::now().to_string(),
                     expand_env: false,
                     original_file_path: None,
                     backup_file_path: None,
@@ -1093,7 +1103,7 @@ mod tests {
                     command: padded_shortcut_path.to_string_lossy().into_owned(),
                     location: user_startup.to_string_lossy().into_owned(),
                     source: StartupSource::UserStartupFolder,
-                    disabled_at: Utc::now().to_rfc3339(),
+                    disabled_at: Timestamp::now().to_string(),
                     expand_env: false,
                     original_file_path: Some(padded_shortcut_path.to_string_lossy().into_owned()),
                     backup_file_path: Some(stored_shortcut_backup.to_string_lossy().into_owned()),
@@ -1352,7 +1362,7 @@ mod tests {
                     command: restore_dest.to_string_lossy().into_owned(),
                     location: user_startup.to_string_lossy().into_owned(),
                     source: StartupSource::UserStartupFolder,
-                    disabled_at: Utc::now().to_rfc3339(),
+                    disabled_at: Timestamp::now().to_string(),
                     expand_env: false,
                     original_file_path: Some(restore_dest.to_string_lossy().into_owned()),
                     backup_file_path: Some(bad_path.to_string_lossy().into_owned()),

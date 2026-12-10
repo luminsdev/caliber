@@ -409,8 +409,8 @@ name = "caliber"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
- "chrono",
  "httparse",
+ "jiff 1.1.0",
  "nvml-wrapper",
  "png",
  "proptest",

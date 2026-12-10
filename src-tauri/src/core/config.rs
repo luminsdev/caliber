@@ -3,7 +3,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use specta::Type;
@@ -398,7 +398,17 @@ fn sanitize_app_config(config: &mut AppConfig) {
 }
 
 fn write_corrupt_backup(config_path: &Path, raw_bytes: &[u8]) -> Result<PathBuf, AppError> {
-    let stamp = Utc::now().format("%Y%m%dT%H%M%S%3fZ").to_string();
+    let dt = jiff::tz::TimeZone::UTC.to_datetime(Timestamp::now());
+    let stamp = format!(
+        "{:04}{:02}{:02}T{:02}{:02}{:02}{:03}Z",
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second(),
+        dt.millisecond(),
+    );
 
     for _ in 0..MAX_BACKUP_CREATE_ATTEMPTS {
         let seq = CORRUPT_BACKUP_SEQUENCE.fetch_add(1, Ordering::Relaxed);
