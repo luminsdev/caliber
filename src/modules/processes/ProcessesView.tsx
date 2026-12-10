@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pause, Play, RefreshCw, Search } from "lucide-react";
 import type { ModuleStatus, ProcessPriority } from "@/shared/ipc";
+import { parseProcessesDeepLink } from "@/shared/navigation";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { ModuleHeader } from "@/shared/ui/ModuleHeader";
 import { ModuleStateView } from "@/shared/ui/ModuleStateView";
@@ -15,7 +16,11 @@ import {
 } from "@/shared/ui/SegmentedControl";
 import { ToastNotice } from "@/shared/ui/ToastNotice";
 import { PortsTab } from "./PortsTab";
-import { ProcessExplorerTab } from "./ProcessExplorerTab";
+import {
+  ProcessExplorerTab,
+  type ExternalSortRequest,
+  type SpotlightRequest,
+} from "./ProcessExplorerTab";
 import { formatCpuTenths } from "./processTree";
 import { TerminateDialog, type TerminateTarget } from "./TerminateDialog";
 import { useProcessIcons } from "./useProcessIcons";
@@ -70,8 +75,19 @@ export function ProcessesView({
     query: string | null;
     nonce: number | undefined;
   }>({ query: null, nonce: undefined });
+  const [navRequestSeq, setNavRequestSeq] = useState(0);
+  const [externalSort, setExternalSort] =
+    useState<ExternalSortRequest | null>(null);
+  const [spotlightRequest, setSpotlightRequest] =
+    useState<SpotlightRequest | null>(null);
+  const [pendingCpuPrimeNonce, setPendingCpuPrimeNonce] = useState<
+    number | null
+  >(null);
   const [pendingTerminate, setPendingTerminate] =
     useState<TerminateTarget | null>(null);
+
+  const lastConsumedKeyRef = useRef<string | null>(null);
+  const primedCpuNonceRef = useRef<number | null>(null);
 
   const {
     snapshot,
@@ -93,6 +109,7 @@ export function ProcessesView({
     terminateProcess,
     setProcessPriority,
     revealProcessFolder,
+    emitNotice,
     clearActionError,
     clearActionNotice,
   } = useProcessesState(isModuleActive, pendingTerminate !== null);
@@ -101,28 +118,126 @@ export function ProcessesView({
 
   const normalizedInitialQuery = initialQuery ?? null;
   if (
+    isModuleActive &&
     normalizedInitialQuery &&
     (normalizedInitialQuery !== prevNav.query ||
       initialQueryNonce !== prevNav.nonce)
   ) {
+    const nextNonce = navRequestSeq + 1;
     setPrevNav({ query: normalizedInitialQuery, nonce: initialQueryNonce });
-    if (normalizedInitialQuery.startsWith("port:")) {
+    setNavRequestSeq(nextNonce);
+
+    const parsed = parseProcessesDeepLink(normalizedInitialQuery);
+    if (parsed?.kind === "port") {
       if (!isControlledTab) {
         setLocalTab("ports");
       }
-      setQuery(normalizedInitialQuery.slice("port:".length));
-    } else {
-      setQuery(normalizedInitialQuery);
+      setQuery(parsed.portQuery);
+      setSpotlightRequest(null);
+      setPendingCpuPrimeNonce(null);
+    } else if (parsed?.kind === "top") {
+      if (!isControlledTab) {
+        setLocalTab("processes");
+      }
+      setQuery("");
+      setExternalSort({
+        sortKey: parsed.metric,
+        sortDir: "desc",
+        nonce: nextNonce,
+      });
+      setSpotlightRequest(null);
+      setPendingCpuPrimeNonce(parsed.metric === "cpu" ? nextNonce : null);
+    } else if (parsed?.kind === "focus") {
+      if (!isControlledTab) {
+        setLocalTab("processes");
+      }
+      setQuery("");
+      setExternalSort({
+        sortKey: parsed.metric,
+        sortDir: "desc",
+        nonce: nextNonce,
+      });
+      setSpotlightRequest({
+        pid: parsed.pid,
+        processName: parsed.processName,
+        metric: parsed.metric,
+        nonce: nextNonce,
+      });
+      setPendingCpuPrimeNonce(parsed.metric === "cpu" ? nextNonce : null);
+    } else if (parsed?.kind === "raw_search") {
+      setQuery(parsed.query);
+      setSpotlightRequest(null);
+      setPendingCpuPrimeNonce(null);
     }
   } else if (!normalizedInitialQuery && prevNav.query !== null) {
     setPrevNav({ query: null, nonce: initialQueryNonce });
   }
 
   useEffect(() => {
-    if (normalizedInitialQuery) {
-      onConsumeInitialQuery?.();
+    if (!normalizedInitialQuery) {
+      lastConsumedKeyRef.current = null;
+      return;
     }
-  }, [normalizedInitialQuery, initialQueryNonce, onConsumeInitialQuery]);
+    if (!isModuleActive) {
+      return;
+    }
+    const consumeKey = `${normalizedInitialQuery}::${initialQueryNonce ?? "none"}`;
+    if (lastConsumedKeyRef.current === consumeKey) {
+      return;
+    }
+    lastConsumedKeyRef.current = consumeKey;
+    onConsumeInitialQuery?.();
+  }, [
+    normalizedInitialQuery,
+    initialQueryNonce,
+    isModuleActive,
+    onConsumeInitialQuery,
+  ]);
+
+  // One-shot fast 400ms CPU prime when landing via a `cpu` deep-link on a cold/stale all-zero snapshot.
+  useEffect(() => {
+    if (
+      !isModuleActive ||
+      pendingCpuPrimeNonce === null ||
+      primedCpuNonceRef.current === pendingCpuPrimeNonce ||
+      !snapshot ||
+      snapshot.processes.length === 0 ||
+      pauseMode === "manual" ||
+      pendingTerminate !== null
+    ) {
+      return;
+    }
+
+    const allZeroCpu = snapshot.processes.every((proc) => proc.cpuTenths === 0);
+    if (!allZeroCpu) {
+      primedCpuNonceRef.current = pendingCpuPrimeNonce;
+      return;
+    }
+
+    const nonceToPrime = pendingCpuPrimeNonce;
+    const timerId = window.setTimeout(() => {
+      primedCpuNonceRef.current = nonceToPrime;
+      void refresh();
+    }, 400);
+
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, [
+    isModuleActive,
+    pendingCpuPrimeNonce,
+    snapshot,
+    pauseMode,
+    pendingTerminate,
+    refresh,
+  ]);
+
+  const handleTargetExited = useCallback(
+    (processName: string, pid: number) => {
+      emitNotice(`${processName} (PID ${pid}) has already exited.`);
+    },
+    [emitNotice],
+  );
 
   const degradedReason = useMemo(() => {
     const parts: string[] = [];
@@ -396,6 +511,9 @@ export function ProcessesView({
                 onRevealFolder={handleRevealFolder}
                 onRequestTerminate={setPendingTerminate}
                 onInteractionPauseChange={setInteractionPaused}
+                externalSort={externalSort}
+                spotlightRequest={spotlightRequest}
+                onTargetExited={handleTargetExited}
               />
             )}
           </div>

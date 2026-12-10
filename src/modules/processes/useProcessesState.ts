@@ -39,6 +39,7 @@ export interface UseProcessesStateResult {
     priority: ProcessPriority,
   ) => Promise<boolean>;
   revealProcessFolder: (pid: number) => Promise<void>;
+  emitNotice: (message: string) => void;
   clearActionError: () => void;
   clearActionNotice: () => void;
 }
@@ -497,6 +498,7 @@ export function useProcessesState(
     terminateProcess,
     setProcessPriority,
     revealProcessFolder,
+    emitNotice,
     clearActionError,
     clearActionNotice,
   };
