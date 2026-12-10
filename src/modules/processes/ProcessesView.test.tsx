@@ -1649,4 +1649,122 @@ describe("ProcessesView", () => {
       vi.useRealTimers();
     }
   });
+
+  it("renders_io_column_with_cold_dash_and_primes_after_400ms_on_top_io", async () => {
+    vi.useFakeTimers();
+    try {
+      const coldIoSnapshot: ProcessesSnapshot = {
+        ...sampleSnapshot,
+        ioReady: false,
+      };
+      const warmIoSnapshot: ProcessesSnapshot = {
+        ...sampleSnapshot,
+        ioReady: true,
+        processes: sampleSnapshot.processes.map((proc) =>
+          proc.pid === 3120
+            ? { ...proc, ioBytesPerSec: 12_582_912 }
+            : proc,
+        ),
+      };
+      mockCommands.getProcessesSnapshot
+        .mockResolvedValueOnce({ status: "ok", data: coldIoSnapshot })
+        .mockResolvedValueOnce({ status: "ok", data: warmIoSnapshot });
+
+      render(
+        <ProcessesView
+          status={runningStatus}
+          onEnable={vi.fn()}
+          initialQuery="top:io"
+        />,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(screen.getByRole("button", { name: /^I\/O$/ })).toBeInTheDocument();
+      expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+        await Promise.resolve();
+      });
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("12.0 MB/s")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tames_collapsed_parent_as_group_and_expanded_row_as_single_pid", async () => {
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("listening ports")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+
+    // Collapsed parent Code.exe (with child node.exe) tames as a group (includeChildren = true)
+    const groupTameBtn = screen.getByRole("button", {
+      name: /Enable Efficiency mode for Code\.exe group/i,
+    });
+    fireEvent.click(groupTameBtn);
+    await waitFor(() => {
+      expect(mockCommands.setProcessTamed).toHaveBeenCalledWith(
+        1000,
+        "Code.exe",
+        "133800000000000001",
+        true,
+        true,
+      );
+    });
+
+    // Protected row System (PID 4) has a disabled Efficiency button
+    const systemTameBtn = screen.getByRole("button", {
+      name: /Efficiency mode for System PID 4/i,
+    });
+    expect(systemTameBtn).toBeDisabled();
+
+    // Expanding Code.exe and clicking node.exe's Efficiency button tames single PID (includeChildren = false)
+    fireEvent.click(
+      screen.getByRole("button", { name: /Expand Code\.exe/i }),
+    );
+    const singleTameBtn = screen.getByRole("button", {
+      name: /Enable Efficiency mode for node\.exe PID 3120/i,
+    });
+    fireEvent.click(singleTameBtn);
+    await waitFor(() => {
+      expect(mockCommands.setProcessTamed).toHaveBeenCalledWith(
+        3120,
+        "node.exe",
+        "133800000000000002",
+        true,
+        false,
+      );
+    });
+  });
+
+  it("displays_efficiency_pill_and_tamed_summary_chip_without_win32_jargon", async () => {
+    const tamedSnapshot: ProcessesSnapshot = {
+      ...sampleSnapshot,
+      processes: sampleSnapshot.processes.map((proc) =>
+        proc.pid === 3120 ? { ...proc, tamed: true, priority: "idle" } : proc,
+      ),
+    };
+    mockCommands.getProcessesSnapshot.mockResolvedValue({
+      status: "ok",
+      data: tamedSnapshot,
+    });
+
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/1 tamed/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+
+    // Collapsed parent Code.exe has 1/2 eligible processes tamed -> "Efficiency 1/2"
+    expect(screen.getByText("Efficiency 1/2")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("EcoQoS");
+  });
 });

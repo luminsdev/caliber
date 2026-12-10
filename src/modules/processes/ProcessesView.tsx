@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pause, Play, RefreshCw, Search } from "lucide-react";
+import { Leaf, Pause, Play, RefreshCw, Search } from "lucide-react";
 import type { ModuleStatus, ProcessPriority } from "@/shared/ipc";
 import { parseProcessesDeepLink } from "@/shared/navigation";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
@@ -82,14 +82,15 @@ export function ProcessesView({
     useState<ExternalSortRequest | null>(null);
   const [spotlightRequest, setSpotlightRequest] =
     useState<SpotlightRequest | null>(null);
-  const [pendingCpuPrimeNonce, setPendingCpuPrimeNonce] = useState<
-    number | null
-  >(null);
+  const [pendingPrimeRequest, setPendingPrimeRequest] = useState<{
+    metric: "cpu" | "io";
+    nonce: number;
+  } | null>(null);
   const [pendingTerminate, setPendingTerminate] =
     useState<TerminateTarget | null>(null);
 
   const lastConsumedKeyRef = useRef<string | null>(null);
-  const primedCpuNonceRef = useRef<number | null>(null);
+  const primedNonceRef = useRef<number | null>(null);
 
   const {
     snapshot,
@@ -110,6 +111,7 @@ export function ProcessesView({
     refresh,
     terminateProcess,
     setProcessPriority,
+    setProcessTamed,
     revealProcessFolder,
     emitNotice,
     clearActionError,
@@ -124,7 +126,7 @@ export function ProcessesView({
     if (!isModuleActive) {
       setExternalSort(null);
       setSpotlightRequest(null);
-      setPendingCpuPrimeNonce(null);
+      setPendingPrimeRequest(null);
       setQuery("");
     }
   }
@@ -135,7 +137,7 @@ export function ProcessesView({
     if (tab === "ports") {
       setExternalSort(null);
       setSpotlightRequest(null);
-      setPendingCpuPrimeNonce(null);
+      setPendingPrimeRequest(null);
     }
   }
 
@@ -158,7 +160,7 @@ export function ProcessesView({
       setQuery(parsed.portQuery);
       setExternalSort(null);
       setSpotlightRequest(null);
-      setPendingCpuPrimeNonce(null);
+      setPendingPrimeRequest(null);
     } else if (parsed?.kind === "top") {
       if (!isControlledTab) {
         setLocalTab("processes");
@@ -170,7 +172,11 @@ export function ProcessesView({
         nonce: nextNonce,
       });
       setSpotlightRequest(null);
-      setPendingCpuPrimeNonce(parsed.metric === "cpu" ? nextNonce : null);
+      setPendingPrimeRequest(
+        parsed.metric === "cpu" || parsed.metric === "io"
+          ? { metric: parsed.metric, nonce: nextNonce }
+          : null,
+      );
     } else if (parsed?.kind === "focus") {
       if (!isControlledTab) {
         setLocalTab("processes");
@@ -187,12 +193,16 @@ export function ProcessesView({
         metric: parsed.metric,
         nonce: nextNonce,
       });
-      setPendingCpuPrimeNonce(parsed.metric === "cpu" ? nextNonce : null);
+      setPendingPrimeRequest(
+        parsed.metric === "cpu" || parsed.metric === "io"
+          ? { metric: parsed.metric, nonce: nextNonce }
+          : null,
+      );
     } else if (parsed?.kind === "raw_search") {
       setQuery(parsed.query);
       setExternalSort(null);
       setSpotlightRequest(null);
-      setPendingCpuPrimeNonce(null);
+      setPendingPrimeRequest(null);
     }
   } else if (!normalizedInitialQuery && prevNav.query !== null) {
     setPrevNav({ query: null, nonce: initialQueryNonce });
@@ -219,12 +229,12 @@ export function ProcessesView({
     onConsumeInitialQuery,
   ]);
 
-  // One-shot fast 400ms CPU prime when landing via a `cpu` deep-link on a cold/stale all-zero snapshot.
+  // One-shot fast 400ms metric prime when landing via a `cpu` or `io` deep-link on a cold baseline.
   useEffect(() => {
     if (
       !isModuleActive ||
-      pendingCpuPrimeNonce === null ||
-      primedCpuNonceRef.current === pendingCpuPrimeNonce ||
+      pendingPrimeRequest === null ||
+      primedNonceRef.current === pendingPrimeRequest.nonce ||
       !snapshot ||
       snapshot.processes.length === 0 ||
       pauseMode === "manual" ||
@@ -233,15 +243,18 @@ export function ProcessesView({
       return;
     }
 
-    const allZeroCpu = snapshot.processes.every((proc) => proc.cpuTenths === 0);
-    if (!allZeroCpu) {
-      primedCpuNonceRef.current = pendingCpuPrimeNonce;
+    const needsPrime =
+      pendingPrimeRequest.metric === "cpu"
+        ? snapshot.processes.every((proc) => proc.cpuTenths === 0)
+        : !snapshot.ioReady;
+    if (!needsPrime) {
+      primedNonceRef.current = pendingPrimeRequest.nonce;
       return;
     }
 
-    const nonceToPrime = pendingCpuPrimeNonce;
+    const nonceToPrime = pendingPrimeRequest.nonce;
     const timerId = window.setTimeout(() => {
-      primedCpuNonceRef.current = nonceToPrime;
+      primedNonceRef.current = nonceToPrime;
       void refresh();
     }, 400);
 
@@ -250,7 +263,7 @@ export function ProcessesView({
     };
   }, [
     isModuleActive,
-    pendingCpuPrimeNonce,
+    pendingPrimeRequest,
     snapshot,
     pauseMode,
     pendingTerminate,
@@ -296,7 +309,7 @@ export function ProcessesView({
       if (nextTab === "ports") {
         setExternalSort(null);
         setSpotlightRequest(null);
-        setPendingCpuPrimeNonce(null);
+        setPendingPrimeRequest(null);
       }
       if (onTabChange) {
         onTabChange(nextTab);
@@ -317,6 +330,19 @@ export function ProcessesView({
       void setProcessPriority(pid, name, creationTime, priority);
     },
     [setProcessPriority],
+  );
+
+  const handleToggleTame = useCallback(
+    (
+      pid: number,
+      name: string,
+      creationTime: string | null,
+      tamed: boolean,
+      includeChildren: boolean,
+    ) => {
+      void setProcessTamed(pid, name, creationTime, tamed, includeChildren, true);
+    },
+    [setProcessTamed],
   );
 
   const handleRevealFolder = useCallback(
@@ -350,6 +376,11 @@ export function ProcessesView({
       1000,
       snapshot.processes.reduce((sum, p) => sum + p.cpuTenths, 0),
     );
+  }, [snapshot]);
+
+  const tamedCount = useMemo(() => {
+    if (!snapshot) return 0;
+    return snapshot.processes.reduce((count, p) => count + (p.tamed ? 1 : 0), 0);
   }, [snapshot]);
 
   return (
@@ -465,6 +496,12 @@ export function ProcessesView({
                   </strong>{" "}
                   CPU
                 </span>
+                {tamedCount > 0 ? (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_30%,transparent)] bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)]">
+                    <Leaf aria-hidden="true" className="h-2.5 w-2.5" />
+                    {tamedCount} tamed
+                  </span>
+                ) : null}
               </div>
 
               {pauseMode === "ctrl" || pauseMode === "editing" ? (
@@ -533,11 +570,13 @@ export function ProcessesView({
             ) : (
               <ProcessExplorerTab
                 processes={snapshot.processes}
+                ioReady={snapshot.ioReady}
                 query={query}
                 busyAction={busyAction}
                 getIcon={getIcon}
                 onRequestIcons={requestIcons}
                 onChangePriority={handleChangePriority}
+                onToggleTame={handleToggleTame}
                 onRevealFolder={handleRevealFolder}
                 onRequestTerminate={setPendingTerminate}
                 onInteractionPauseChange={setInteractionPaused}
