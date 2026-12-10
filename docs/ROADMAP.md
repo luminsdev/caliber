@@ -59,9 +59,9 @@ flowchart TB
 
 Waves are ordered so that each wave reuses architectural primitives delivered by the preceding wave, preventing throwaway code or mid-flight redesigns.
 
-### Wave 1 — Causal `Monitor` -> `Processes` Diagnostics Bridge *(Spec Approved)*
+### Wave 1 — Causal `Monitor` -> `Processes` Diagnostics Bridge *(Shipped in PR #10)*
 
-- **Specification:** [docs/superpowers/specs/2026-12-10-causal-monitor-processes-design.md](superpowers/specs/2026-12-10-causal-monitor-processes-design.md)
+- **Delivered:** Merged via [PR #10](https://github.com/luminsdev/caliber/pull/10) (`a0b2df3`)
 - **User Problem Solved:** `Monitor` displays CPU/RAM spikes without naming the culprit, `Inspect Processes` currently lands on `Port Finder` sorted by `Memory` regardless of context, the `FPS` active game badge is non-interactive, and `Alt+Space` lacks `top cpu` / `top ram`.
 - **Core Capabilities:**
   - On-demand `Top Active` (top-3 rolled-up process groups) inside `FocusLens` (`CPU` and `Memory` channels) while `Monitor` is visible and unpaused (`400ms` cold prime + `2000ms` cadence; `0%` background overhead in tray, Mini Mode, or `GPU`/`FPS` lenses).

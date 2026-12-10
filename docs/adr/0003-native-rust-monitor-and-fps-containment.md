@@ -109,7 +109,7 @@ Adopt **Option 3: In-Process Rust Monitor & FPS Engine + Direct Win32 Job Object
 
 ## Implementation Notes
 
-- Detailed design specification: [docs/superpowers/specs/2026-12-09-milestone-3-monitor-design.md](../superpowers/specs/2026-12-09-milestone-3-monitor-design.md).
+- Implementation lives in `src-tauri/src/modules/monitor/`, `src-tauri/src/core/diagnostics.rs`, `src-tauri/src/core/platform/{job_object,monitor}.rs`, and `src/modules/monitor/` (transient working design spec retired from the repository per `docs/ENGINEERING_RULES.md`).
 - Update `docs/ARCHITECTURE.md` and `docs/ENGINEERING_RULES.md` once Milestone 3 ships to reflect the removal of the `.NET` sidecar references.
 - Verify `PresentMon-2.4.1-x64.exe` SHA-256 (`D74183E7AE630F72CD3690BE0373ECBFDC6CBB86578148AAB8FA2A7166068F34`), keep `LICENSE-PresentMon.txt` alongside it, add `THIRD_PARTY_NOTICES.md`, and run `pnpm verify:safe-bundle`.
 
