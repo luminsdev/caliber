@@ -7,34 +7,11 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::core::platform::monitor::{RawProcessUsage, RawProcessUsageBatch};
+pub use crate::core::process_tree::OS_HOST_LAUNCHERS;
+use crate::core::process_tree::build_effective_parents;
 use crate::modules::monitor::types::{MonitorTopConsumers, TopConsumerEntry};
 
 pub const MAX_TOP_CONSUMERS: usize = 3;
-
-/// Canonical Windows session, service, and DCOM host launchers whose direct
-/// different-name children are detached into independent process-tree roots.
-///
-/// Must stay identical to `OS_HOST_LAUNCHERS` in `src/modules/processes/processTree.ts`.
-pub const OS_HOST_LAUNCHERS: [&str; 7] = [
-    "explorer.exe",
-    "wininit.exe",
-    "services.exe",
-    "svchost.exe",
-    "winlogon.exe",
-    "sihost.exe",
-    "userinit.exe",
-];
-
-fn is_detached_os_host_child(proc_name: &str, parent_name: &str) -> bool {
-    let parent_trimmed = parent_name.trim();
-    if !OS_HOST_LAUNCHERS
-        .iter()
-        .any(|&launcher| parent_trimmed.eq_ignore_ascii_case(launcher))
-    {
-        return false;
-    }
-    !proc_name.trim().eq_ignore_ascii_case(parent_trimmed)
-}
 
 #[derive(Debug)]
 struct RolledRoot {
@@ -71,56 +48,14 @@ pub fn rollup_top_consumers(
         by_pid.insert(proc_row.pid, proc_row);
     }
 
-    // 2. Compute raw effective parents with OS host launcher detachment.
-    let mut effective_parent: BTreeMap<u32, Option<u32>> = BTreeMap::new();
-    for (&pid, &proc_row) in &by_pid {
-        let parent = match proc_row.parent_pid {
-            Some(ppid) if ppid != pid => match by_pid.get(&ppid) {
-                Some(&parent_row)
-                    if !is_detached_os_host_child(&proc_row.name, &parent_row.name) =>
-                {
-                    Some(ppid)
-                }
-                _ => None,
-            },
-            _ => None,
-        };
-        effective_parent.insert(pid, parent);
-    }
+    // 2. Compute cycle-free effective parents with canonical OS host launcher detachment.
+    let node_specs: Vec<(u32, Option<u32>, &str)> = by_pid
+        .iter()
+        .map(|(&pid, &row)| (pid, row.parent_pid, row.name.as_str()))
+        .collect();
+    let effective_parent = build_effective_parents(&node_specs);
 
-    // 3. Iterative 3-color cycle break: detach minimum PID in any functional-graph cycle.
-    //    0 = unvisited, 1 = visiting, 2 = done.
-    let mut color: HashMap<u32, u8> = HashMap::with_capacity(by_pid.len());
-    let mut path: Vec<u32> = Vec::new();
-    for &start_pid in by_pid.keys() {
-        if color.get(&start_pid).copied().unwrap_or(0) != 0 {
-            continue;
-        }
-        path.clear();
-        let mut cursor = Some(start_pid);
-        while let Some(pid) = cursor {
-            let state = color.get(&pid).copied().unwrap_or(0);
-            if state == 2 {
-                break;
-            }
-            if state == 1 {
-                if let Some(cycle_start) = path.iter().position(|&p| p == pid)
-                    && let Some(&min_pid) = path[cycle_start..].iter().min()
-                {
-                    effective_parent.insert(min_pid, None);
-                }
-                break;
-            }
-            color.insert(pid, 1);
-            path.push(pid);
-            cursor = effective_parent.get(&pid).copied().flatten();
-        }
-        for &visited_pid in &path {
-            color.insert(visited_pid, 2);
-        }
-    }
-
-    // 4. Build adjacency lists and collect forest roots.
+    // 3. Build adjacency lists and collect forest roots.
     let mut children_by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
     let mut roots: Vec<u32> = Vec::new();
     for (&pid, &parent) in &effective_parent {
