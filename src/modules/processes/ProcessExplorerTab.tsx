@@ -6,6 +6,7 @@ import {
   ChevronRight,
   FolderOpen,
   Info,
+  Leaf,
   Lock,
   Shield,
   Skull,
@@ -20,6 +21,7 @@ import {
   buildFlatRows,
   collectAncestorPids,
   formatCpuTenths,
+  formatIoRate,
   formatMemoryKb,
   type DisplayProcessRow,
   type ProcessSortKey,
@@ -71,6 +73,9 @@ const PRIORITY_OPTIONS: readonly {
 const PRIORITY_HEADER_TOOLTIP =
   "CPU scheduling priority tells Windows which processes receive CPU time first when the system is busy. Changes apply only until the process exits.";
 
+const IO_HEADER_TOOLTIP =
+  "Live read and write I/O throughput (files, pipes, and local IPC) sampled under Standard User privileges.";
+
 const ROW_HEIGHT_PX = 54;
 const WINDOW_OVERSCAN = 6;
 const SPOTLIGHT_DURATION_MS = 6000;
@@ -95,12 +100,13 @@ export interface ExternalSortRequest {
 export interface SpotlightRequest {
   pid: number;
   processName: string;
-  metric: "cpu" | "memory";
+  metric: "cpu" | "memory" | "io";
   nonce: number;
 }
 
 export interface ProcessExplorerTabProps {
   processes: ProcessInfo[];
+  ioReady: boolean;
   query: string;
   busyAction: string | null;
   getIcon?: (exePath: string | null | undefined) => string | null;
@@ -110,6 +116,13 @@ export interface ProcessExplorerTabProps {
     expectedName: string,
     expectedCreationTime: string | null,
     priority: ProcessPriority,
+  ) => void;
+  onToggleTame: (
+    pid: number,
+    expectedName: string,
+    expectedCreationTime: string | null,
+    tamed: boolean,
+    includeChildren: boolean,
   ) => void;
   onRevealFolder: (pid: number) => void;
   onRequestTerminate: (target: TerminateTarget) => void;
@@ -132,6 +145,19 @@ function cpuToneClass(cpuTenths: number): string {
   return "text-[var(--ink-muted)]";
 }
 
+function ioToneClass(bytesPerSec: number, ioReady: boolean): string {
+  if (!ioReady || bytesPerSec <= 0) {
+    return "text-[var(--ink-muted)]";
+  }
+  if (bytesPerSec >= 50 * 1024 * 1024) {
+    return "font-semibold text-[var(--signal-danger)]";
+  }
+  if (bytesPerSec >= 10 * 1024 * 1024) {
+    return "font-medium text-[var(--signal-warn)]";
+  }
+  return "text-[var(--ink-primary)]";
+}
+
 function priorityHint(priority: ProcessPriority | null): string {
   const active = priority ?? "normal";
   const found = PRIORITY_OPTIONS.find((opt) => opt.value === active);
@@ -140,6 +166,7 @@ function priorityHint(priority: ProcessPriority | null): string {
 
 interface ProcessRowProps {
   row: DisplayProcessRow;
+  ioReady: boolean;
   viewMode: ExplorerMode;
   isBusy: boolean;
   isSpotlighted: boolean;
@@ -152,12 +179,20 @@ interface ProcessRowProps {
     expectedCreationTime: string | null,
     priority: ProcessPriority,
   ) => void;
+  onToggleTame: (
+    pid: number,
+    expectedName: string,
+    expectedCreationTime: string | null,
+    tamed: boolean,
+    includeChildren: boolean,
+  ) => void;
   onRevealFolder: (pid: number) => void;
   onRequestTerminate: (target: TerminateTarget) => void;
 }
 
 const ProcessRow = memo(function ProcessRow({
   row,
+  ioReady,
   viewMode,
   isBusy,
   isSpotlighted,
@@ -165,6 +200,7 @@ const ProcessRow = memo(function ProcessRow({
   onSelectRow,
   onToggleBranch,
   onChangePriority,
+  onToggleTame,
   onRevealFolder,
   onRequestTerminate,
 }: ProcessRowProps) {
@@ -176,6 +212,9 @@ const ProcessRow = memo(function ProcessRow({
     isCollapsed,
     displayCpuTenths,
     displayMemoryKb,
+    displayIoBytesPerSec,
+    subtreeTamedCount,
+    subtreeEligibleCount,
     isSearchContext,
   } = row;
 
@@ -187,6 +226,38 @@ const ProcessRow = memo(function ProcessRow({
       : undefined;
   const rolledUp = hasChildren && isCollapsed;
   const childLabel = descendantCount === 1 ? "process" : "processes";
+
+  const showEfficiencyPill = rolledUp ? subtreeTamedCount > 0 : proc.tamed;
+  const efficiencyPillLabel =
+    rolledUp && subtreeTamedCount < subtreeEligibleCount
+      ? `Efficiency ${subtreeTamedCount}/${subtreeEligibleCount}`
+      : "Efficiency";
+
+  const tameDisabled = rolledUp
+    ? subtreeEligibleCount === 0 || isBusy
+    : readOnly || isBusy;
+  const isTamedActive = rolledUp
+    ? subtreeEligibleCount > 0 && subtreeTamedCount === subtreeEligibleCount
+    : proc.tamed;
+  const nextTamed = !isTamedActive;
+  const groupCount = descendantCount + 1;
+  const tameAriaLabel = rolledUp
+    ? nextTamed
+      ? `Enable Efficiency mode for ${proc.name} group (${groupCount} processes)`
+      : `Restore normal priority for ${proc.name} group (${groupCount} processes)`
+    : nextTamed
+      ? `Enable Efficiency mode for ${proc.name} PID ${proc.pid}`
+      : `Restore normal priority for ${proc.name} PID ${proc.pid}`;
+  const tameTooltip = rolledUp
+    ? subtreeEligibleCount === 0
+      ? (disabledReason ?? "All processes in this group are read-only or protected")
+      : nextTamed
+        ? `Tame ${proc.name} group (${groupCount} processes) into Efficiency mode`
+        : `Untame ${proc.name} group (${groupCount} processes) and restore normal priority`
+    : (disabledReason ??
+      (nextTamed
+        ? `Tame ${proc.name} (PID ${proc.pid}) into Efficiency mode`
+        : `Untame ${proc.name} (PID ${proc.pid}) and restore normal priority`));
 
   return (
     <tr
@@ -275,6 +346,15 @@ const ProcessRow = memo(function ProcessRow({
                   +{proc.listeningPorts.length - 3}
                 </span>
               ) : null}
+              {showEfficiencyPill ? (
+                <span
+                  title="Running in Windows Efficiency mode (reversible)"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_32%,transparent)] bg-[var(--signal-ok-soft)] px-1.5 py-0.5 text-xs leading-none font-medium tabular-nums text-[var(--signal-ok)]"
+                >
+                  <Leaf aria-hidden="true" className="h-2.5 w-2.5" />
+                  {efficiencyPillLabel}
+                </span>
+              ) : null}
               {proc.protected ? (
                 <span
                   title={disabledReason}
@@ -335,6 +415,21 @@ const ProcessRow = memo(function ProcessRow({
           {formatMemoryKb(displayMemoryKb)}
         </div>
       </td>
+      <td
+        title={
+          rolledUp
+            ? `Combined read/write I/O across ${descendantCount + 1} processes in this group`
+            : undefined
+        }
+        className={`whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums ${ioToneClass(
+          displayIoBytesPerSec,
+          ioReady,
+        )}`}
+      >
+        <div className="flex h-[42px] flex-col justify-center overflow-hidden">
+          {formatIoRate(displayIoBytesPerSec, ioReady)}
+        </div>
+      </td>
       <td className="whitespace-nowrap px-3 py-1.5">
         <div className="-mx-1 flex h-[42px] flex-col justify-center overflow-hidden px-1">
           <select
@@ -362,6 +457,29 @@ const ProcessRow = memo(function ProcessRow({
       </td>
       <td className="whitespace-nowrap px-3.5 py-1.5 text-right">
         <div className="-mx-1 flex h-[42px] items-center justify-end gap-1.5 overflow-hidden px-1">
+          <button
+            type="button"
+            disabled={tameDisabled}
+            aria-pressed={isTamedActive}
+            title={tameTooltip}
+            aria-label={tameAriaLabel}
+            onClick={() =>
+              onToggleTame(
+                proc.pid,
+                proc.name,
+                proc.creationTime,
+                nextTamed,
+                rolledUp,
+              )
+            }
+            className={
+              isTamedActive
+                ? "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--signal-ok)_38%,transparent)] bg-[var(--signal-ok-soft)] text-[var(--signal-ok)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                : "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            }
+          >
+            <Leaf aria-hidden="true" className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             disabled={!proc.exePath || isBusy}
@@ -404,11 +522,13 @@ const ProcessRow = memo(function ProcessRow({
 
 export function ProcessExplorerTab({
   processes,
+  ioReady,
   query,
   busyAction,
   getIcon,
   onRequestIcons,
   onChangePriority,
+  onToggleTame,
   onRevealFolder,
   onRequestTerminate,
   onInteractionPauseChange,
@@ -441,8 +561,9 @@ export function ProcessExplorerTab({
     pid: number;
     triggerSeq: number;
   } | null>(null);
-  const [awaitCpuRecenter, setAwaitCpuRecenter] = useState<{
+  const [awaitColdRecenter, setAwaitColdRecenter] = useState<{
     pid: number;
+    metric: "cpu" | "io";
     nonce: number;
   } | null>(null);
 
@@ -503,7 +624,7 @@ export function ProcessExplorerTab({
       setSpotlightPid(null);
       setSpotlightNonce(null);
       setPendingScrollTarget(null);
-      setAwaitCpuRecenter(null);
+      setAwaitColdRecenter(null);
     }
   }
 
@@ -577,16 +698,27 @@ export function ProcessExplorerTab({
       const isColdCpuSnapshot =
         spotlightRequest.metric === "cpu" &&
         processes.every((proc) => proc.cpuTenths === 0);
-      setAwaitCpuRecenter(
+      const isColdIoSnapshot = spotlightRequest.metric === "io" && !ioReady;
+      setAwaitColdRecenter(
         isColdCpuSnapshot
-          ? { pid: spotlightRequest.pid, nonce: spotlightRequest.nonce }
-          : null,
+          ? {
+              pid: spotlightRequest.pid,
+              metric: "cpu",
+              nonce: spotlightRequest.nonce,
+            }
+          : isColdIoSnapshot
+            ? {
+                pid: spotlightRequest.pid,
+                metric: "io",
+                nonce: spotlightRequest.nonce,
+              }
+            : null,
       );
     } else {
       setSpotlightPid(null);
       setSpotlightNonce(null);
       setPendingScrollTarget(null);
-      setAwaitCpuRecenter(null);
+      setAwaitColdRecenter(null);
       setExitedNotice({
         pid: spotlightRequest.pid,
         processName: spotlightRequest.processName,
@@ -597,19 +729,21 @@ export function ProcessExplorerTab({
     setSpotlightPid(null);
     setSpotlightNonce(null);
     setPendingScrollTarget(null);
-    setAwaitCpuRecenter(null);
+    setAwaitColdRecenter(null);
   }
 
-  // One-shot cold-CPU re-center when primed non-zero CPU deltas arrive without intervening user interaction.
+  // One-shot cold-metric re-center when primed CPU or I/O deltas arrive without intervening user interaction.
   if (
-    awaitCpuRecenter !== null &&
-    processes.some((proc) => proc.cpuTenths > 0)
+    awaitColdRecenter !== null &&
+    ((awaitColdRecenter.metric === "cpu" &&
+      processes.some((proc) => proc.cpuTenths > 0)) ||
+      (awaitColdRecenter.metric === "io" && ioReady))
   ) {
-    setAwaitCpuRecenter(null);
-    if (processes.some((proc) => proc.pid === awaitCpuRecenter.pid)) {
+    setAwaitColdRecenter(null);
+    if (processes.some((proc) => proc.pid === awaitColdRecenter.pid)) {
       setPendingScrollTarget({
-        pid: awaitCpuRecenter.pid,
-        triggerSeq: awaitCpuRecenter.nonce * 2 + 1,
+        pid: awaitColdRecenter.pid,
+        triggerSeq: awaitColdRecenter.nonce * 2 + 1,
       });
     }
   }
@@ -661,7 +795,7 @@ export function ProcessExplorerTab({
     const timerId = window.setTimeout(() => {
       setSpotlightPid(null);
       setSpotlightNonce(null);
-      setAwaitCpuRecenter(null);
+      setAwaitColdRecenter(null);
     }, SPOTLIGHT_DURATION_MS);
     return () => {
       window.clearTimeout(timerId);
@@ -758,7 +892,7 @@ export function ProcessExplorerTab({
     setSpotlightPid(null);
     setSpotlightNonce(null);
     setPendingScrollTarget(null);
-    setAwaitCpuRecenter(null);
+    setAwaitColdRecenter(null);
   }, []);
 
   const handleSort = (nextKey: ProcessSortKey) => {
@@ -878,21 +1012,21 @@ export function ProcessExplorerTab({
         ref={tableRegionRef}
         onWheel={() => {
           clearProgrammaticScrollGuard();
-          if (awaitCpuRecenter !== null) {
-            setAwaitCpuRecenter(null);
+          if (awaitColdRecenter !== null) {
+            setAwaitColdRecenter(null);
           }
         }}
         onPointerDown={() => {
           clearProgrammaticScrollGuard();
-          if (awaitCpuRecenter !== null) {
-            setAwaitCpuRecenter(null);
+          if (awaitColdRecenter !== null) {
+            setAwaitColdRecenter(null);
           }
         }}
         onKeyDown={(event) => {
           if (KEYBOARD_SCROLL_KEYS.has(event.key)) {
             clearProgrammaticScrollGuard();
-            if (awaitCpuRecenter !== null) {
-              setAwaitCpuRecenter(null);
+            if (awaitColdRecenter !== null) {
+              setAwaitColdRecenter(null);
             }
           }
         }}
@@ -903,8 +1037,8 @@ export function ProcessExplorerTab({
               if (Math.abs(event.currentTarget.scrollTop - target) <= 2) {
                 clearProgrammaticScrollGuard();
               }
-            } else if (awaitCpuRecenter !== null) {
-              setAwaitCpuRecenter(null);
+            } else if (awaitColdRecenter !== null) {
+              setAwaitColdRecenter(null);
             }
           }
           reconcileFocus(event.currentTarget);
@@ -925,8 +1059,8 @@ export function ProcessExplorerTab({
       >
         <table className="w-full border-collapse text-left text-[0.8125rem]">
           <caption className="sr-only">
-            Active processes with PID, CPU usage, memory usage, priority, and
-            actions
+            Active processes with PID, CPU usage, memory usage, I/O throughput,
+            priority, and actions
           </caption>
           <thead className="sticky top-0 z-10 bg-[var(--well)] shadow-[inset_0_-1px_0_var(--border-subtle)]">
             <tr className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
@@ -1010,6 +1144,27 @@ export function ProcessExplorerTab({
                   {renderSortIcon("memory")}
                 </button>
               </th>
+              <th
+                scope="col"
+                className="bg-[var(--well)] px-3 py-2.5 text-right"
+                aria-sort={
+                  sortKey === "io"
+                    ? sortDir === "asc"
+                      ? "ascending"
+                      : "descending"
+                    : "none"
+                }
+              >
+                <button
+                  type="button"
+                  title={IO_HEADER_TOOLTIP}
+                  onClick={() => handleSort("io")}
+                  className="inline-flex cursor-pointer items-center justify-end gap-1 hover:text-[var(--ink-primary)]"
+                >
+                  I/O
+                  {renderSortIcon("io")}
+                </button>
+              </th>
               <th scope="col" className="bg-[var(--well)] px-3 py-2.5">
                 <span
                   title={PRIORITY_HEADER_TOOLTIP}
@@ -1034,7 +1189,7 @@ export function ProcessExplorerTab({
             {tableWindow.topSpacerPx > 0 ? (
               <tr aria-hidden="true" className="border-0">
                 <td
-                  colSpan={6}
+                  colSpan={7}
                   className="border-0 p-0"
                   style={{ height: `${tableWindow.topSpacerPx}px` }}
                 />
@@ -1044,6 +1199,7 @@ export function ProcessExplorerTab({
               <ProcessRow
                 key={row.proc.pid}
                 row={row}
+                ioReady={ioReady}
                 viewMode={viewMode}
                 isBusy={isBusy}
                 isSpotlighted={spotlightPid === row.proc.pid}
@@ -1051,6 +1207,7 @@ export function ProcessExplorerTab({
                 onSelectRow={handleSelectRow}
                 onToggleBranch={toggleBranch}
                 onChangePriority={onChangePriority}
+                onToggleTame={onToggleTame}
                 onRevealFolder={onRevealFolder}
                 onRequestTerminate={onRequestTerminate}
               />
@@ -1058,7 +1215,7 @@ export function ProcessExplorerTab({
             {tableWindow.bottomSpacerPx > 0 ? (
               <tr aria-hidden="true" className="border-0">
                 <td
-                  colSpan={6}
+                  colSpan={7}
                   className="border-0 p-0"
                   style={{ height: `${tableWindow.bottomSpacerPx}px` }}
                 />
