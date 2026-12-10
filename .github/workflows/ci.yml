@@ -17,7 +17,7 @@ jobs:
     name: Frontend (Typecheck, Lint, Test, Build)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: pnpm/action-setup@v4
 
@@ -45,7 +45,7 @@ jobs:
     name: Rust & Tauri (Fmt, Clippy, Test, Build, Safe Bundle)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: pnpm/action-setup@v4
 
@@ -86,7 +86,7 @@ jobs:
     name: Rust Security & Licenses (audit + deny)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: taiki-e/install-action@v2
         with:
