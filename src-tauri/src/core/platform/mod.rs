@@ -6,6 +6,7 @@
 pub(crate) mod cpu_tracker;
 pub mod hygiene;
 pub mod icons;
+pub(crate) mod io_tracker;
 pub mod job_object;
 pub mod monitor;
 pub mod power;
