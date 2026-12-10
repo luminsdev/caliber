@@ -5,7 +5,6 @@
 
 #![allow(unsafe_code)]
 
-use std::collections::{HashMap, HashSet};
 use std::net::Ipv6Addr;
 use std::path::Path;
 
@@ -86,116 +85,6 @@ pub fn format_ipv6_local_addr(octets: [u8; 16], raw_scope_id: u32) -> String {
     addr.to_string()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct ProcessCacheKey {
-    pid: u32,
-    creation_time: u64,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct CpuBaseline {
-    last_proc_100ns: u64,
-    last_cpu_tenths: u16,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum CpuTickContext {
-    Initial,
-    ZeroDelta,
-    Delta(u64),
-}
-
-#[derive(Debug, Default)]
-struct CpuDeltaTracker {
-    last_sys_100ns: Option<u64>,
-    per_process: HashMap<ProcessCacheKey, CpuBaseline>,
-}
-
-impl CpuDeltaTracker {
-    fn begin_tick(&mut self, current_sys_100ns: u64) -> CpuTickContext {
-        match self.last_sys_100ns {
-            None => {
-                self.last_sys_100ns = Some(current_sys_100ns);
-                CpuTickContext::Initial
-            }
-            Some(prev_sys) => {
-                let delta_sys = current_sys_100ns.saturating_sub(prev_sys);
-                if delta_sys == 0 {
-                    // Two polls fell within the same 15.625ms Windows timer tick:
-                    // preserve baselines so the next non-zero tick computes an accurate interval.
-                    CpuTickContext::ZeroDelta
-                } else {
-                    self.last_sys_100ns = Some(current_sys_100ns);
-                    CpuTickContext::Delta(delta_sys)
-                }
-            }
-        }
-    }
-
-    fn sample_process(
-        &mut self,
-        tick: &CpuTickContext,
-        key: ProcessCacheKey,
-        current_proc_100ns: u64,
-    ) -> u16 {
-        match *tick {
-            CpuTickContext::Initial => {
-                self.per_process.insert(
-                    key,
-                    CpuBaseline {
-                        last_proc_100ns: current_proc_100ns,
-                        last_cpu_tenths: 0,
-                    },
-                );
-                0
-            }
-            CpuTickContext::ZeroDelta => match self.per_process.get(&key) {
-                Some(existing) => existing.last_cpu_tenths,
-                None => {
-                    self.per_process.insert(
-                        key,
-                        CpuBaseline {
-                            last_proc_100ns: current_proc_100ns,
-                            last_cpu_tenths: 0,
-                        },
-                    );
-                    0
-                }
-            },
-            CpuTickContext::Delta(delta_sys) => match self.per_process.get_mut(&key) {
-                Some(existing) => {
-                    let delta_proc = current_proc_100ns.saturating_sub(existing.last_proc_100ns);
-                    let pct = ((delta_proc as f64 / delta_sys as f64) * 100.0).clamp(0.0, 100.0);
-                    let tenths = (pct * 10.0).round() as u16;
-                    existing.last_proc_100ns = current_proc_100ns;
-                    existing.last_cpu_tenths = tenths;
-                    tenths
-                }
-                None => {
-                    self.per_process.insert(
-                        key,
-                        CpuBaseline {
-                            last_proc_100ns: current_proc_100ns,
-                            last_cpu_tenths: 0,
-                        },
-                    );
-                    0
-                }
-            },
-        }
-    }
-
-    fn prune(&mut self, live_keys: &HashSet<ProcessCacheKey>) {
-        self.per_process.retain(|k, _| live_keys.contains(k));
-    }
-
-    fn clear(&mut self) {
-        self.last_sys_100ns = None;
-        self.per_process.clear();
-        self.per_process.shrink_to_fit();
-    }
-}
-
 #[cfg(any(windows, test))]
 #[derive(Debug, PartialEq, Eq)]
 enum InspectionOpenResult<H> {
@@ -235,10 +124,13 @@ where
 
 #[cfg(windows)]
 mod win32_impl {
+    use std::collections::{HashMap, HashSet};
     use std::ffi::c_void;
     use std::mem::{align_of, size_of};
     use std::net::Ipv4Addr;
     use std::sync::Mutex;
+
+    use crate::core::platform::cpu_tracker::{CpuDeltaTracker, CpuTickContext, ProcessCacheKey};
 
     use windows::Wdk::System::Threading::{
         NtQueryInformationProcess, ProcessBasicInformation, ProcessCommandLineInformation,
@@ -347,10 +239,10 @@ mod win32_impl {
     }
 
     #[derive(Debug, Clone)]
-    struct ToolhelpEntry {
-        pid: u32,
-        parent_pid: Option<u32>,
-        name: String,
+    pub(crate) struct ToolhelpEntry {
+        pub(crate) pid: u32,
+        pub(crate) parent_pid: Option<u32>,
+        pub(crate) name: String,
     }
 
     #[derive(Debug, Clone)]
@@ -985,7 +877,7 @@ mod win32_impl {
         )
     }
 
-    fn enumerate_toolhelp_processes() -> Result<Vec<ToolhelpEntry>, AppError> {
+    pub(crate) fn enumerate_toolhelp_processes() -> Result<Vec<ToolhelpEntry>, AppError> {
         // SAFETY: `CreateToolhelp32Snapshot` with `TH32CS_SNAPPROCESS` takes no pointers and
         // returns an owned snapshot HANDLE wrapped immediately in `HandleGuard`.
         let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }.map_err(|err| {
@@ -1101,7 +993,7 @@ mod win32_impl {
         (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
     }
 
-    fn query_system_time_100ns() -> Option<u64> {
+    pub(crate) fn query_system_time_100ns() -> Option<u64> {
         let mut idle = FILETIME::default();
         let mut kernel = FILETIME::default();
         let mut user = FILETIME::default();
@@ -1111,7 +1003,7 @@ mod win32_impl {
         Some(filetime_to_u64(kernel).saturating_add(filetime_to_u64(user)))
     }
 
-    fn query_process_times(handle: HANDLE) -> Option<(Option<u64>, u64)> {
+    pub(crate) fn query_process_times(handle: HANDLE) -> Option<(Option<u64>, u64)> {
         let mut creation = FILETIME::default();
         let mut exit = FILETIME::default();
         let mut kernel = FILETIME::default();
@@ -1125,7 +1017,7 @@ mod win32_impl {
         Some((creation_time, proc_100ns))
     }
 
-    fn query_process_memory_kb(handle: HANDLE) -> u32 {
+    pub(crate) fn query_process_memory_kb(handle: HANDLE) -> u32 {
         let mut counters = PROCESS_MEMORY_COUNTERS {
             cb: u32::try_from(size_of::<PROCESS_MEMORY_COUNTERS>()).unwrap_or(0),
             ..Default::default()
@@ -1525,6 +1417,12 @@ mod win32_impl {
 #[cfg(windows)]
 pub use win32_impl::Win32ProcessesPlatform;
 
+#[cfg(windows)]
+pub(crate) use win32_impl::{
+    enumerate_toolhelp_processes, query_process_memory_kb, query_process_times,
+    query_system_time_100ns,
+};
+
 #[cfg(not(windows))]
 pub struct Win32ProcessesPlatform;
 
@@ -1626,31 +1524,6 @@ mod tests {
             strip_verbatim_prefix(&PathBuf::from(r"C:\Tools\app.exe")),
             r"C:\Tools\app.exe"
         );
-    }
-
-    #[test]
-    fn cpu_delta_computes_exact_interval_percentage_and_preserves_baseline_on_zero_sys_delta() {
-        let mut tracker = CpuDeltaTracker::default();
-        let key = ProcessCacheKey {
-            pid: 1200,
-            creation_time: 100_200,
-        };
-
-        // Tick 1: records baseline and emits 0.
-        let tick1 = tracker.begin_tick(10_000_000);
-        assert_eq!(tracker.sample_process(&tick1, key, 5_000_000), 0);
-
-        // Tick 2: 100ms (1_000_000 * 100ns) proc time / 1000ms (10_000_000 * 100ns) sys time = 10.0% (100 tenths).
-        let tick2 = tracker.begin_tick(20_000_000);
-        assert_eq!(tracker.sample_process(&tick2, key, 6_000_000), 100);
-
-        // Tick 3: zero delta_sys (within same 15.625ms Windows timer tick) preserves previous 100 tenths and baselines.
-        let tick3 = tracker.begin_tick(20_000_000);
-        assert_eq!(tracker.sample_process(&tick3, key, 6_000_000), 100);
-
-        // Tick 4: subsequent 250ms proc / 1000ms sys proves baseline was not wiped by zero-delta tick.
-        let tick4 = tracker.begin_tick(30_000_000);
-        assert_eq!(tracker.sample_process(&tick4, key, 8_500_000), 250);
     }
 
     #[test]
