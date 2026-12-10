@@ -7,6 +7,10 @@ const mockCommands = vi.hoisted(() => ({
   getProcessIcons: vi.fn(),
   terminateProcess: vi.fn(),
   setProcessPriority: vi.fn(),
+  setProcessTamed: vi.fn(),
+  tameProcessesByName: vi.fn(),
+  inspectFileLocks: vi.fn(),
+  pickLockTargetPath: vi.fn(),
   revealProcessFolder: vi.fn(),
 }));
 
@@ -41,10 +45,12 @@ const sampleSnapshot: ProcessesSnapshot = {
       creationTime: null,
       cpuTenths: 5,
       memoryKb: 4096,
+      ioBytesPerSec: 0,
       priority: null,
       protected: true,
       protectedReason: "Core Windows kernel process",
       accessLimited: true,
+      tamed: false,
       listeningPorts: [445],
     },
     {
@@ -56,10 +62,12 @@ const sampleSnapshot: ProcessesSnapshot = {
       creationTime: "133800000000000001",
       cpuTenths: 12,
       memoryKb: 204800,
+      ioBytesPerSec: 0,
       priority: "normal",
       protected: false,
       protectedReason: null,
       accessLimited: false,
+      tamed: false,
       listeningPorts: [],
     },
     {
@@ -71,10 +79,12 @@ const sampleSnapshot: ProcessesSnapshot = {
       creationTime: "133800000000000002",
       cpuTenths: 145,
       memoryKb: 102400,
+      ioBytesPerSec: 0,
       priority: "normal",
       protected: false,
       protectedReason: null,
       accessLimited: false,
+      tamed: false,
       listeningPorts: [3000],
     },
   ],
@@ -107,6 +117,7 @@ const sampleSnapshot: ProcessesSnapshot = {
     },
   ],
   accessLimitedCount: 1,
+  ioReady: true,
   capturedAt: "2026-12-07T14:00:00Z",
 };
 
@@ -132,6 +143,48 @@ describe("ProcessesView", () => {
     mockCommands.revealProcessFolder.mockResolvedValue({
       status: "ok",
       data: "C:\\Program Files\\nodejs\\node.exe",
+    });
+    mockCommands.setProcessTamed.mockResolvedValue({
+      status: "ok",
+      data: {
+        targetName: "node.exe",
+        tamed: true,
+        appliedCount: 1,
+        skippedProtectedCount: 0,
+        skippedAccessDeniedCount: 0,
+        skippedAlreadyInStateCount: 0,
+        failedCount: 0,
+      },
+    });
+    mockCommands.tameProcessesByName.mockResolvedValue({
+      status: "ok",
+      data: {
+        targetName: "node.exe",
+        tamed: true,
+        appliedCount: 1,
+        skippedProtectedCount: 0,
+        skippedAccessDeniedCount: 0,
+        skippedAlreadyInStateCount: 0,
+        failedCount: 0,
+      },
+    });
+    mockCommands.inspectFileLocks.mockResolvedValue({
+      status: "ok",
+      data: {
+        queriedPaths: [],
+        registeredFileCount: 0,
+        discoveredFileCount: 0,
+        truncated: false,
+        reparseSkippedCount: 0,
+        missingPaths: [],
+        hasDirectoryInput: false,
+        holders: [],
+        capturedAt: "2026-12-07T14:00:00Z",
+      },
+    });
+    mockCommands.pickLockTargetPath.mockResolvedValue({
+      status: "ok",
+      data: null,
     });
   });
 
@@ -612,14 +665,17 @@ describe("ProcessesView", () => {
         creationTime: `13380000000000${String(idx).padStart(4, "0")}`,
         cpuTenths: 1,
         memoryKb: 10_240 + (400 - idx) * 10,
+        ioBytesPerSec: 0,
         priority: "normal",
         protected: false,
         protectedReason: null,
         accessLimited: false,
+        tamed: false,
         listeningPorts: [],
       })),
       ports: [],
       accessLimitedCount: 0,
+      ioReady: true,
       capturedAt: "2026-12-07T14:00:00Z",
     };
 
@@ -909,14 +965,17 @@ describe("ProcessesView", () => {
         creationTime: `13380000000000${String(idx).padStart(4, "0")}`,
         cpuTenths: 1,
         memoryKb: 10_240 + (400 - idx) * 10,
+        ioBytesPerSec: 0,
         priority: "normal",
         protected: false,
         protectedReason: null,
         accessLimited: false,
+        tamed: false,
         listeningPorts: [],
       })),
       ports: [],
       accessLimitedCount: 0,
+      ioReady: true,
       capturedAt: "2026-12-07T14:00:00Z",
     };
 
@@ -1210,10 +1269,12 @@ describe("ProcessesView", () => {
             creationTime: null,
             cpuTenths: targetCpuTenths > 0 ? 1 : 0,
             memoryKb: 10_000,
+            ioBytesPerSec: 0,
             priority: "normal",
             protected: false,
             protectedReason: null,
             accessLimited: false,
+            tamed: false,
             listeningPorts: [],
           });
         }
@@ -1227,10 +1288,12 @@ describe("ProcessesView", () => {
           creationTime: null,
           cpuTenths: targetCpuTenths,
           memoryKb: 10_000,
+          ioBytesPerSec: 0,
           priority: "normal",
           protected: false,
           protectedReason: null,
           accessLimited: false,
+          tamed: false,
           listeningPorts: [],
         });
         return list;
@@ -1506,10 +1569,12 @@ describe("ProcessesView", () => {
           creationTime: null,
           cpuTenths: targetCpuTenths,
           memoryKb: 10_000,
+          ioBytesPerSec: 0,
           priority: "normal",
           protected: false,
           protectedReason: null,
           accessLimited: false,
+          tamed: false,
           listeningPorts: [],
         });
         for (let i = 1; i <= 35; i += 1) {
@@ -1523,10 +1588,12 @@ describe("ProcessesView", () => {
             // When primed, give all filler processes higher CPU so aaa-culprit.exe drops to the bottom!
             cpuTenths: targetCpuTenths > 0 ? 500 : 0,
             memoryKb: 10_000,
+            ioBytesPerSec: 0,
             priority: "normal",
             protected: false,
             protectedReason: null,
             accessLimited: false,
+            tamed: false,
             listeningPorts: [],
           });
         }

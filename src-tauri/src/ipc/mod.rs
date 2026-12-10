@@ -50,6 +50,10 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::set_process_priority,
             commands::reveal_process_folder,
             commands::get_process_icons,
+            commands::set_process_tamed,
+            commands::tame_processes_by_name,
+            commands::inspect_file_locks,
+            commands::pick_lock_target_path,
             commands::get_hygiene_storage_overview,
             commands::scan_hygiene_caches,
             commands::clean_hygiene_caches,
@@ -154,6 +158,30 @@ mod tests {
         assert!(
             generated.contains("hotkeyStatusUpdatedEvent"),
             "Generated bindings must include hotkeyStatusUpdatedEvent"
+        );
+        assert!(
+            generated.contains("setProcessTamed"),
+            "Generated bindings must include setProcessTamed command"
+        );
+        assert!(
+            generated.contains("tameProcessesByName"),
+            "Generated bindings must include tameProcessesByName command"
+        );
+        assert!(
+            generated.contains("inspectFileLocks"),
+            "Generated bindings must include inspectFileLocks command"
+        );
+        assert!(
+            generated.contains("pickLockTargetPath"),
+            "Generated bindings must include pickLockTargetPath command"
+        );
+        assert!(
+            generated.contains("FileLockReport"),
+            "Generated bindings must include FileLockReport type"
+        );
+        assert!(
+            generated.contains("TameResult"),
+            "Generated bindings must include TameResult type"
         );
     }
 

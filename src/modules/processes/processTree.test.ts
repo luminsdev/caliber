@@ -27,10 +27,12 @@ function makeProc(
     creationTime: null,
     cpuTenths: 0,
     memoryKb: 10_240,
+    ioBytesPerSec: 0,
     priority: "normal",
     protected: false,
     protectedReason: null,
     accessLimited: false,
+    tamed: false,
     listeningPorts: [],
     ...overrides,
   };
