@@ -84,7 +84,7 @@ jobs:
 
   security:
     name: Rust Security & Licenses (audit + deny)
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     permissions:
       contents: read
       checks: write
