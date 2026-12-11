@@ -32,4 +32,6 @@ jobs:
         run: cargo audit --file src-tauri/Cargo.lock
 
       - name: License & advisory policy (cargo-deny)
+        env:
+          RUSTUP_TOOLCHAIN: stable
         run: cargo deny --locked --manifest-path src-tauri/Cargo.toml --config src-tauri/deny.toml check
