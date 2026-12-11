@@ -38,6 +38,81 @@ pub struct RawPowerPlan {
     pub is_active: bool,
 }
 
+/// Raw snapshot of `GetSystemPowerStatus` (`SYSTEM_POWER_STATUS`) for pure-Rust normalization.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawSystemPowerStatus {
+    pub ac_line_status: u8,
+    pub battery_flag: u8,
+    pub battery_life_percent: u8,
+    pub battery_life_time_secs: u32,
+}
+
+/// Raw snapshot of a single system battery pack read via Battery IOCTLs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawBatteryDeviceSample {
+    pub capabilities: u32,
+    pub designed_capacity: u32,
+    pub full_charged_capacity: u32,
+    pub cycle_count: u32,
+    pub power_state: u32,
+    pub current_capacity: u32,
+    pub voltage_mv: u32,
+    pub rate_mw: i32,
+    pub estimated_time_secs: Option<u32>,
+}
+
+/// Combined raw battery hardware read returned by [`PowerPlatform::read_battery_snapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RawBatterySnapshot {
+    pub system_power: Option<RawSystemPowerStatus>,
+    pub devices: Vec<RawBatteryDeviceSample>,
+    pub device_interfaces_found: u8,
+    pub ioctl_error: Option<String>,
+}
+
+/// Decoded system-wide `SystemExecutionState` flags from `CallNtPowerInformation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RawExecutionState {
+    pub system_required: bool,
+    pub display_required: bool,
+    pub away_mode_required: bool,
+}
+
+#[cfg(any(windows, test))]
+const EXECUTION_STATE_SYSTEM_REQUIRED: u32 = 0x0000_0001;
+#[cfg(any(windows, test))]
+const EXECUTION_STATE_DISPLAY_REQUIRED: u32 = 0x0000_0002;
+#[cfg(any(windows, test))]
+const EXECUTION_STATE_AWAYMODE_REQUIRED: u32 = 0x0000_0040;
+#[cfg(any(windows, test))]
+const CAPABILITY_SYSTEM_BATTERY: u32 = 0x8000_0000;
+#[cfg(any(windows, test))]
+const CAPABILITY_IS_SHORT_TERM: u32 = 0x2000_0000;
+
+/// Extracts system/display/away-mode sleep-lock bits from a raw `EXECUTION_STATE` bitmask.
+#[cfg(any(windows, test))]
+pub(crate) fn parse_execution_state_flags(raw_flags: u32) -> RawExecutionState {
+    RawExecutionState {
+        system_required: (raw_flags & EXECUTION_STATE_SYSTEM_REQUIRED) != 0,
+        display_required: (raw_flags & EXECUTION_STATE_DISPLAY_REQUIRED) != 0,
+        away_mode_required: (raw_flags & EXECUTION_STATE_AWAYMODE_REQUIRED) != 0,
+    }
+}
+
+/// Returns `true` iff a battery device capability bitmask represents a primary system battery
+/// (excluding short-term UPS/backup cells and non-system peripherals).
+#[cfg(any(windows, test))]
+pub(crate) fn is_system_battery_capability(capabilities: u32) -> bool {
+    (capabilities & CAPABILITY_SYSTEM_BATTERY) != 0 && (capabilities & CAPABILITY_IS_SHORT_TERM) == 0
+}
+
+/// Decodes a UTF-16 slice up to the first NUL terminator.
+#[cfg(any(windows, test))]
+pub(crate) fn extract_utf16_nul_terminated(units: &[u16]) -> String {
+    let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end])
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IdleMetricsSample {
     /// Seconds elapsed since the last keyboard or mouse input event.
@@ -173,6 +248,16 @@ pub trait PowerPlatform: Send + Sync {
 
     /// Triggers a Smart Idle OS power action (`DisplayOff` or `Sleep`).
     fn execute_idle_action(&self, action: SmartIdleAction) -> Result<(), AppError>;
+
+    /// Reads Standard-User battery status and per-pack IOCTL telemetry (read-only).
+    fn read_battery_snapshot(&self) -> RawBatterySnapshot {
+        RawBatterySnapshot::default()
+    }
+
+    /// Reads system-wide execution state flags (`SystemExecutionState`) to detect active sleep locks.
+    fn read_system_execution_state(&self) -> Result<RawExecutionState, AppError> {
+        Ok(RawExecutionState::default())
+    }
 }
 
 #[cfg(any(windows, test))]
@@ -327,18 +412,32 @@ fn update_net_baseline_and_compute(
 #[cfg(windows)]
 mod win32_impl {
     use std::ffi::c_void;
-    use std::mem::size_of;
+    use std::mem::{offset_of, size_of};
     use std::ptr;
 
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        DIGCF_DEVICEINTERFACE, DIGCF_PRESENT, HDEVINFO, SP_DEVICE_INTERFACE_DATA,
+        SP_DEVICE_INTERFACE_DETAIL_DATA_W, SetupDiDestroyDeviceInfoList,
+        SetupDiEnumDeviceInterfaces, SetupDiGetClassDevsW, SetupDiGetDeviceInterfaceDetailW,
+    };
     use windows::Win32::Foundation::{
-        ERROR_ACCESS_DENIED, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FILETIME, HLOCAL, LPARAM,
-        LocalFree, WPARAM,
+        CloseHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS,
+        ERROR_SUCCESS, FILETIME, HANDLE, HLOCAL, LPARAM, LocalFree, WPARAM,
     };
     use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE,
+        OPEN_EXISTING,
+    };
+    use windows::Win32::System::IO::DeviceIoControl;
     use windows::Win32::System::Power::{
-        ACCESS_SCHEME, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, EXECUTION_STATE,
+        ACCESS_SCHEME, BATTERY_INFORMATION, BATTERY_QUERY_INFORMATION, BATTERY_STATUS,
+        BATTERY_TAG_INVALID, BATTERY_WAIT_STATUS, BatteryEstimatedTime, BatteryInformation,
+        CallNtPowerInformation, ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED,
+        EXECUTION_STATE, GUID_DEVICE_BATTERY, GetSystemPowerStatus,
+        IOCTL_BATTERY_QUERY_INFORMATION, IOCTL_BATTERY_QUERY_STATUS, IOCTL_BATTERY_QUERY_TAG,
         PowerEnumerate, PowerGetActiveScheme, PowerReadFriendlyName, PowerSetActiveScheme,
-        SetSuspendState, SetThreadExecutionState,
+        SYSTEM_POWER_STATUS, SetSuspendState, SetThreadExecutionState, SystemExecutionState,
     };
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::System::Threading::GetSystemTimes;
@@ -346,11 +445,40 @@ mod win32_impl {
     use windows::Win32::UI::WindowsAndMessaging::{
         HWND_BROADCAST, SC_MONITORPOWER, SendNotifyMessageW, WM_SYSCOMMAND,
     };
-    use windows::core::GUID;
+    use windows::core::{GUID, PCWSTR};
 
     use super::*;
 
     const MAX_ENUMERATED_PLANS: u32 = 256;
+    const MAX_ENUMERATED_BATTERIES: u32 = 8;
+
+    struct DeviceInfoSetGuard(HDEVINFO);
+
+    impl Drop for DeviceInfoSetGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: `self.0` is a valid device information set returned by
+                // `SetupDiGetClassDevsW` and is destroyed exactly once on drop.
+                unsafe {
+                    let _ = SetupDiDestroyDeviceInfoList(self.0);
+                }
+            }
+        }
+    }
+
+    struct OwnedHandleGuard(HANDLE);
+
+    impl Drop for OwnedHandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: `self.0` is a valid OS handle returned by `CreateFileW`
+                // and is closed exactly once when this guard drops.
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+    }
 
     struct IdleBaselineSlot {
         prev_cpu: Mutex<Option<CpuTimesSnapshot>>,
@@ -605,6 +733,328 @@ mod win32_impl {
                 }
             }
         }
+
+        fn read_battery_snapshot(&self) -> RawBatterySnapshot {
+            let system_power = read_system_power_status();
+            let mut snapshot = RawBatterySnapshot {
+                system_power,
+                devices: Vec::new(),
+                device_interfaces_found: 0,
+                ioctl_error: None,
+            };
+
+            // SAFETY: `GUID_DEVICE_BATTERY` is a valid static GUID; flags request present battery
+            // device interfaces only, and the returned `HDEVINFO` is wrapped in `DeviceInfoSetGuard`.
+            let dev_info = match unsafe {
+                SetupDiGetClassDevsW(
+                    Some(&GUID_DEVICE_BATTERY),
+                    PCWSTR::null(),
+                    None,
+                    DIGCF_PRESENT | DIGCF_DEVICEINTERFACE,
+                )
+            } {
+                Ok(handle) if !handle.is_invalid() => DeviceInfoSetGuard(handle),
+                Ok(_) => return snapshot,
+                Err(err) => {
+                    snapshot.ioctl_error = Some(err.to_string());
+                    return snapshot;
+                }
+            };
+
+            for index in 0..MAX_ENUMERATED_BATTERIES {
+                let mut interface_data = SP_DEVICE_INTERFACE_DATA {
+                    cbSize: size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+                    ..Default::default()
+                };
+
+                // SAFETY: `dev_info.0` is valid and `interface_data` has `cbSize` initialized.
+                let enum_res = unsafe {
+                    SetupDiEnumDeviceInterfaces(
+                        dev_info.0,
+                        None,
+                        &GUID_DEVICE_BATTERY,
+                        index,
+                        &mut interface_data,
+                    )
+                };
+                if let Err(err) = enum_res {
+                    if err.code() != ERROR_NO_MORE_ITEMS.to_hresult()
+                        && snapshot.ioctl_error.is_none()
+                    {
+                        snapshot.ioctl_error = Some(err.to_string());
+                    }
+                    break;
+                }
+
+                snapshot.device_interfaces_found =
+                    snapshot.device_interfaces_found.saturating_add(1);
+
+                let device_path = match read_battery_device_path(dev_info.0, &interface_data) {
+                    Ok(path) => path,
+                    Err(err) => {
+                        if snapshot.ioctl_error.is_none() {
+                            snapshot.ioctl_error = Some(err);
+                        }
+                        continue;
+                    }
+                };
+
+                match query_battery_device(&device_path) {
+                    Ok(Some(sample)) => snapshot.devices.push(sample),
+                    Ok(None) => {}
+                    Err(err) => {
+                        if snapshot.ioctl_error.is_none() {
+                            snapshot.ioctl_error = Some(err);
+                        }
+                    }
+                }
+            }
+
+            snapshot
+        }
+
+        fn read_system_execution_state(&self) -> Result<RawExecutionState, AppError> {
+            let mut raw_state: u32 = 0;
+
+            // SAFETY: `raw_state` is a valid writable 4-byte stack variable matching
+            // `outputbufferlength = size_of::<u32>()` for `SystemExecutionState`.
+            let status = unsafe {
+                CallNtPowerInformation(
+                    SystemExecutionState,
+                    None,
+                    0,
+                    Some((&mut raw_state as *mut u32).cast::<c_void>()),
+                    size_of::<u32>() as u32,
+                )
+            };
+
+            if !status.is_ok() {
+                return Err(AppError::new(
+                    ErrorCode::PowerApiFailed,
+                    crate::core::error::ErrorCategory::Unavailable,
+                    "Failed to query Windows system execution state",
+                    true,
+                )
+                .with_detail(format!("ntstatus=0x{:08x}", status.0 as u32)));
+            }
+
+            Ok(parse_execution_state_flags(raw_state))
+        }
+    }
+
+    fn read_system_power_status() -> Option<RawSystemPowerStatus> {
+        let mut sps = SYSTEM_POWER_STATUS::default();
+        // SAFETY: `sps` is a valid writable stack-allocated `SYSTEM_POWER_STATUS`.
+        unsafe { GetSystemPowerStatus(&mut sps) }.ok()?;
+        Some(RawSystemPowerStatus {
+            ac_line_status: sps.ACLineStatus,
+            battery_flag: sps.BatteryFlag,
+            battery_life_percent: sps.BatteryLifePercent,
+            battery_life_time_secs: sps.BatteryLifeTime,
+        })
+    }
+
+    fn read_battery_device_path(
+        dev_info: HDEVINFO,
+        interface_data: &SP_DEVICE_INTERFACE_DATA,
+    ) -> Result<Vec<u16>, String> {
+        let mut required_bytes: u32 = 0;
+
+        // SAFETY: First pass queries the required byte size with `detail_data = None`.
+        let probe_res = unsafe {
+            SetupDiGetDeviceInterfaceDetailW(
+                dev_info,
+                interface_data,
+                None,
+                0,
+                Some(&mut required_bytes),
+                None,
+            )
+        };
+        if let Err(err) = probe_res
+            && err.code() != ERROR_INSUFFICIENT_BUFFER.to_hresult()
+        {
+            return Err(err.to_string());
+        }
+
+        let header_size = size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
+        let path_offset = offset_of!(SP_DEVICE_INTERFACE_DETAIL_DATA_W, DevicePath);
+        if (required_bytes as usize) < header_size {
+            return Err("Battery device interface path buffer size too small".to_string());
+        }
+
+        // Allocate `u32`-aligned storage so casting to `*mut SP_DEVICE_INTERFACE_DETAIL_DATA_W`
+        // satisfies its 4-byte alignment requirement on x64 Windows.
+        let mut aligned_buf = vec![0u32; (required_bytes as usize).div_ceil(size_of::<u32>())];
+        let detail_ptr = aligned_buf
+            .as_mut_ptr()
+            .cast::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>();
+
+        // SAFETY: `aligned_buf` is at least `required_bytes` (>= `header_size`) bytes long
+        // and properly aligned for `SP_DEVICE_INTERFACE_DETAIL_DATA_W`; `cbSize` is set to
+        // `size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>()` as required by Win32 SetupAPI.
+        unsafe {
+            (*detail_ptr).cbSize = header_size as u32;
+            SetupDiGetDeviceInterfaceDetailW(
+                dev_info,
+                interface_data,
+                Some(detail_ptr),
+                required_bytes,
+                Some(&mut required_bytes),
+                None,
+            )
+        }
+        .map_err(|err| err.to_string())?;
+
+        let valid_bytes = (required_bytes as usize).min(aligned_buf.len() * size_of::<u32>());
+        if valid_bytes <= path_offset {
+            return Err("Battery device interface returned empty path".to_string());
+        }
+
+        let path_u16_len = (valid_bytes - path_offset) / size_of::<u16>();
+        // SAFETY: `path_offset` is 4-byte aligned (after `cbSize: u32`), so adding it to
+        // `aligned_buf.as_ptr()` yields a 2-byte aligned `*const u16` valid for `path_u16_len` units.
+        let path_slice = unsafe {
+            let byte_ptr = aligned_buf.as_ptr().cast::<u8>().add(path_offset);
+            std::slice::from_raw_parts(byte_ptr.cast::<u16>(), path_u16_len)
+        };
+
+        let decoded = extract_utf16_nul_terminated(path_slice);
+        if decoded.is_empty() {
+            return Err("Battery device interface path was empty".to_string());
+        }
+
+        let mut wide: Vec<u16> = decoded.encode_utf16().collect();
+        wide.push(0);
+        Ok(wide)
+    }
+
+    fn query_battery_device(
+        device_path_nul: &[u16],
+    ) -> Result<Option<RawBatteryDeviceSample>, String> {
+        // SAFETY: `device_path_nul` is NUL-terminated UTF-16; handle is opened strictly read-only
+        // with shared access and wrapped immediately in `OwnedHandleGuard`.
+        let handle = unsafe {
+            CreateFileW(
+                PCWSTR(device_path_nul.as_ptr()),
+                FILE_GENERIC_READ.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                None,
+            )
+        }
+        .map_err(|err| err.to_string())?;
+        let guard = OwnedHandleGuard(handle);
+
+        let wait_timeout: u32 = 0;
+        let mut battery_tag: u32 = BATTERY_TAG_INVALID;
+        let mut bytes_returned: u32 = 0;
+
+        // SAFETY: `wait_timeout` and `battery_tag` are valid stack variables matching their byte sizes.
+        unsafe {
+            DeviceIoControl(
+                guard.0,
+                IOCTL_BATTERY_QUERY_TAG,
+                Some((&wait_timeout as *const u32).cast::<c_void>()),
+                size_of::<u32>() as u32,
+                Some((&mut battery_tag as *mut u32).cast::<c_void>()),
+                size_of::<u32>() as u32,
+                Some(&mut bytes_returned),
+                None,
+            )
+        }
+        .map_err(|err| err.to_string())?;
+
+        if battery_tag == BATTERY_TAG_INVALID {
+            return Ok(None);
+        }
+
+        let info_query = BATTERY_QUERY_INFORMATION {
+            BatteryTag: battery_tag,
+            InformationLevel: BatteryInformation,
+            AtRate: 0,
+        };
+        let mut battery_info = BATTERY_INFORMATION::default();
+
+        // SAFETY: `info_query` and `battery_info` are valid stack structs matching their byte sizes.
+        unsafe {
+            DeviceIoControl(
+                guard.0,
+                IOCTL_BATTERY_QUERY_INFORMATION,
+                Some((&info_query as *const BATTERY_QUERY_INFORMATION).cast::<c_void>()),
+                size_of::<BATTERY_QUERY_INFORMATION>() as u32,
+                Some((&mut battery_info as *mut BATTERY_INFORMATION).cast::<c_void>()),
+                size_of::<BATTERY_INFORMATION>() as u32,
+                Some(&mut bytes_returned),
+                None,
+            )
+        }
+        .map_err(|err| err.to_string())?;
+
+        if !is_system_battery_capability(battery_info.Capabilities) {
+            return Ok(None);
+        }
+
+        let wait_status = BATTERY_WAIT_STATUS {
+            BatteryTag: battery_tag,
+            Timeout: 0,
+            PowerState: 0,
+            LowCapacity: 0,
+            HighCapacity: 0,
+        };
+        let mut battery_status = BATTERY_STATUS::default();
+
+        // SAFETY: `wait_status` and `battery_status` are valid stack structs matching their byte sizes.
+        unsafe {
+            DeviceIoControl(
+                guard.0,
+                IOCTL_BATTERY_QUERY_STATUS,
+                Some((&wait_status as *const BATTERY_WAIT_STATUS).cast::<c_void>()),
+                size_of::<BATTERY_WAIT_STATUS>() as u32,
+                Some((&mut battery_status as *mut BATTERY_STATUS).cast::<c_void>()),
+                size_of::<BATTERY_STATUS>() as u32,
+                Some(&mut bytes_returned),
+                None,
+            )
+        }
+        .map_err(|err| err.to_string())?;
+
+        let time_query = BATTERY_QUERY_INFORMATION {
+            BatteryTag: battery_tag,
+            InformationLevel: BatteryEstimatedTime,
+            AtRate: 0,
+        };
+        let mut est_time_secs: u32 = 0;
+
+        // SAFETY: `time_query` and `est_time_secs` are valid stack variables matching their byte sizes.
+        let estimated_time_secs = unsafe {
+            DeviceIoControl(
+                guard.0,
+                IOCTL_BATTERY_QUERY_INFORMATION,
+                Some((&time_query as *const BATTERY_QUERY_INFORMATION).cast::<c_void>()),
+                size_of::<BATTERY_QUERY_INFORMATION>() as u32,
+                Some((&mut est_time_secs as *mut u32).cast::<c_void>()),
+                size_of::<u32>() as u32,
+                Some(&mut bytes_returned),
+                None,
+            )
+        }
+        .ok()
+        .map(|()| est_time_secs);
+
+        Ok(Some(RawBatteryDeviceSample {
+            capabilities: battery_info.Capabilities,
+            designed_capacity: battery_info.DesignedCapacity,
+            full_charged_capacity: battery_info.FullChargedCapacity,
+            cycle_count: battery_info.CycleCount,
+            power_state: battery_status.PowerState,
+            current_capacity: battery_status.Capacity,
+            voltage_mv: battery_status.Voltage,
+            rate_mw: battery_status.Rate,
+            estimated_time_secs,
+        }))
     }
 
     fn get_active_scheme_guid() -> Result<GUID, AppError> {
@@ -826,6 +1276,16 @@ mod fallback_impl {
                 "Windows Smart Idle actions are only supported on Windows",
             ))
         }
+
+        fn read_battery_snapshot(&self) -> RawBatterySnapshot {
+            RawBatterySnapshot::default()
+        }
+
+        fn read_system_execution_state(&self) -> Result<RawExecutionState, AppError> {
+            Err(AppError::unavailable(
+                "Windows system execution state is only supported on Windows",
+            ))
+        }
     }
 }
 
@@ -1008,6 +1468,64 @@ mod tests {
             octets_by_luid: HashMap::from([(1_u64, 11_264_u64)]),
         };
         assert_eq!(update_net_baseline_and_compute(&net_slot, n1), Some(10));
+    }
+
+    #[test]
+    fn parse_execution_state_flags_extracts_sleep_lock_bits() {
+        assert_eq!(
+            parse_execution_state_flags(0),
+            RawExecutionState {
+                system_required: false,
+                display_required: false,
+                away_mode_required: false,
+            }
+        );
+
+        assert_eq!(
+            parse_execution_state_flags(0x01 | 0x02 | 0x40),
+            RawExecutionState {
+                system_required: true,
+                display_required: true,
+                away_mode_required: true,
+            }
+        );
+
+        assert_eq!(
+            parse_execution_state_flags(0x8000_0001),
+            RawExecutionState {
+                system_required: true,
+                display_required: false,
+                away_mode_required: false,
+            }
+        );
+    }
+
+    #[test]
+    fn is_system_battery_capability_filters_short_term_and_non_system_devices() {
+        const SYSTEM_BATTERY: u32 = 0x8000_0000;
+        const SHORT_TERM: u32 = 0x2000_0000;
+        const CAPACITY_RELATIVE: u32 = 0x4000_0000;
+
+        assert!(is_system_battery_capability(SYSTEM_BATTERY));
+        assert!(is_system_battery_capability(
+            SYSTEM_BATTERY | CAPACITY_RELATIVE
+        ));
+        assert!(!is_system_battery_capability(0));
+        assert!(!is_system_battery_capability(SYSTEM_BATTERY | SHORT_TERM));
+        assert!(!is_system_battery_capability(SHORT_TERM));
+    }
+
+    #[test]
+    fn extract_utf16_nul_terminated_stops_at_first_nul() {
+        assert_eq!(
+            extract_utf16_nul_terminated(&[b'a' as u16, b'b' as u16, 0, b'c' as u16]),
+            "ab"
+        );
+        assert_eq!(extract_utf16_nul_terminated(&[0, b'x' as u16]), "");
+        assert_eq!(
+            extract_utf16_nul_terminated(&[b'o' as u16, b'k' as u16]),
+            "ok"
+        );
     }
 
     mod prop_tests {
