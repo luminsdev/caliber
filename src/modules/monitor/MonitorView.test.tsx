@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AppConfig,
   AppError,
+  FlightIncident,
   ModuleStatus,
   MonitorConfig,
   MonitorFpsEvent,
@@ -1553,5 +1554,299 @@ describe("MonitorView", () => {
     expect(
       screen.queryByLabelText("Committed memory usage"),
     ).not.toBeInTheDocument();
+  });
+
+  it("memory_scope_plots_commit_trace_and_filters_out_of_window_markers", async () => {
+    const inWindowIncident: FlightIncident = {
+      id: 7,
+      kind: "commit_pressure",
+      severity: "critical",
+      timestampMs: 1_765_199_999_000,
+      title: "Committed memory saturated",
+      summary:
+        "Committed memory reached 96% (41.2 GB / 42.9 GB) while physical RAM was at 44%.",
+      triggerValueLabel: "Commit 96%",
+      metrics: {
+        cpuUsagePercent: 38.4,
+        cpuTemperatureC: 61.5,
+        ramUsagePercent: 43.8,
+        ramUsedBytes: 15_032_385_536,
+        commitUsagePercent: 96.0,
+        commitUsedBytes: 44_238_162_739,
+        commitLimitBytes: 46_063_524_249,
+        gpuUsagePercent: 52.0,
+        gpuTemperatureC: 58.0,
+        fps: null,
+        fps1PercentLow: null,
+        frameTimeMs: null,
+        fpsProcessName: null,
+      },
+      topCpu: [],
+      topMemory: [],
+    };
+    const oldIncident: FlightIncident = {
+      ...inWindowIncident,
+      id: 5,
+      timestampMs: 1_765_199_900_000,
+      title: "Older out-of-window spike",
+    };
+    const nullTimestampIncident: FlightIncident = {
+      ...inWindowIncident,
+      id: 4,
+      timestampMs: null,
+      title: "Null timestamp incident",
+    };
+
+    mockCommands.getMonitorSnapshot.mockResolvedValueOnce({
+      status: "ok",
+      data: makeSnapshot({
+        incidents: [inWindowIncident, oldIncident, nullTimestampIncident],
+      }),
+    });
+
+    const { container } = render(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("incident-marker-7")).toBeInTheDocument();
+    });
+
+    // Out-of-window and null-timestamp incidents must be filtered out from SVG overlay markers.
+    expect(screen.queryByTestId("incident-marker-5")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("incident-marker-4")).not.toBeInTheDocument();
+
+    const marker = screen.getByTestId("incident-marker-7");
+    expect(marker.getAttribute("style")).not.toContain("NaN");
+    expect(marker.getAttribute("style")).toMatch(/left:\s*\d+(\.\d+)?%/);
+
+    // Switch scope lens to Memory -> Commit dashed trace and legend appear.
+    const scopeFilter = screen.getByRole("group", {
+      name: "Scope channel filter",
+    });
+    fireEvent.click(within(scopeFilter).getByRole("button", { name: "Memory" }));
+    expect(screen.getByTestId("scope-commit-trace")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("scope-readout")).getByText(/Commit 50%/i),
+    ).toBeInTheDocument();
+
+    // Clicking the marker opens FlightRecorderPanel with incident #7 selected.
+    fireEvent.click(marker);
+    expect(screen.getByTestId("flight-recorder-panel")).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId("flight-recorder-panel")).getByText(
+        "Committed memory reached 96% (41.2 GB / 42.9 GB) while physical RAM was at 44%.",
+      ),
+    ).toBeInTheDocument();
+    // Out-of-window incident remains selectable inside the panel list.
+    expect(
+      within(screen.getByTestId("flight-recorder-panel")).getByText(
+        "Older out-of-window spike",
+      ),
+    ).toBeInTheDocument();
+    expect(container.textContent).not.toContain("K32GetPerformanceInfo");
+  });
+
+  it("flight_recorder_panel_collapsed_by_default_and_handles_empty_state", async () => {
+    render(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Flight Recorder/i }),
+      ).toBeInTheDocument();
+    });
+
+    // Collapsed by default -> 0 px (not mounted).
+    const toggle = screen.getByRole("button", { name: /Flight Recorder/i });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByTestId("flight-recorder-panel"),
+    ).not.toBeInTheDocument();
+
+    // Clicking toggle opens empty state explaining zero disk writes.
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    const panel = screen.getByTestId("flight-recorder-panel");
+    expect(panel).toBeInTheDocument();
+    expect(
+      within(panel).getByText(/In-memory · Zero disk writes/i),
+    ).toBeInTheDocument();
+    expect(
+      within(panel).getByText(/No anomalies recorded in this session/i),
+    ).toBeInTheDocument();
+  });
+
+  it("flight_recorder_panel_supports_single_and_session_export_clear_and_process_handoff", async () => {
+    const onInspectProcesses = vi.fn();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const incident: FlightIncident = {
+      id: 12,
+      kind: "cpu_spike",
+      severity: "warning",
+      timestampMs: 1_765_199_999_000,
+      title: "Sustained CPU spike",
+      summary:
+        "CPU utilization stayed at 95% at 4.65 GHz across 16 logical threads.",
+      triggerValueLabel: "CPU 95%",
+      metrics: {
+        cpuUsagePercent: 95.0,
+        cpuTemperatureC: 79.0,
+        ramUsagePercent: 52.0,
+        ramUsedBytes: 17_179_869_184,
+        commitUsagePercent: 60.0,
+        commitUsedBytes: 25_769_803_776,
+        commitLimitBytes: 42_949_672_960,
+        gpuUsagePercent: 20.0,
+        gpuTemperatureC: 48.0,
+        fps: null,
+        fps1PercentLow: null,
+        frameTimeMs: null,
+        fpsProcessName: null,
+      },
+      topCpu: [
+        {
+          pid: 9100,
+          name: "rustc.exe",
+          processCount: 3,
+          cpuUsagePercent: 68.5,
+          memoryBytes: 1_610_612_736,
+        },
+      ],
+      topMemory: [
+        {
+          pid: 4200,
+          name: "vmmemWSL",
+          processCount: 1,
+          cpuUsagePercent: 4.0,
+          memoryBytes: 8_589_934_592,
+        },
+      ],
+    };
+
+    mockCommands.getMonitorSnapshot.mockResolvedValueOnce({
+      status: "ok",
+      data: makeSnapshot({ incidents: [incident] }),
+    });
+    mockCommands.renderMonitorIncidentsReport.mockResolvedValueOnce({
+      status: "ok",
+      data: "# Incident #12 Markdown",
+    });
+    mockCommands.saveMonitorIncidentsReport
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: "C:\\Reports\\caliber-incident-12.md",
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: "C:\\Reports\\caliber-incidents-session.json",
+      });
+
+    render(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+        onInspectProcesses={onInspectProcesses}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Flight Recorder/i }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Flight Recorder/i }));
+    const panel = screen.getByTestId("flight-recorder-panel");
+
+    // Culprit chip deep-links into Processes.
+    fireEvent.click(
+      within(panel).getByRole("button", {
+        name: /Inspect rustc\.exe .*CPU.* in Processes/i,
+      }),
+    );
+    expect(onInspectProcesses).toHaveBeenCalledWith("focus:cpu:9100:rustc.exe");
+
+    fireEvent.click(
+      within(panel).getByRole("button", {
+        name: /Inspect vmmemWSL .*memory.* in Processes/i,
+      }),
+    );
+    expect(onInspectProcesses).toHaveBeenCalledWith(
+      "focus:memory:4200:vmmemWSL",
+    );
+
+    // Per-incident Copy Markdown.
+    fireEvent.click(
+      within(panel).getByRole("button", { name: "Copy Markdown" }),
+    );
+    await waitFor(() => {
+      expect(mockCommands.renderMonitorIncidentsReport).toHaveBeenCalledWith(
+        12,
+        "markdown",
+      );
+      expect(writeText).toHaveBeenCalledWith("# Incident #12 Markdown");
+    });
+
+    // Per-incident Save .md.
+    fireEvent.click(within(panel).getByRole("button", { name: "Save .md" }));
+    await waitFor(() => {
+      expect(mockCommands.saveMonitorIncidentsReport).toHaveBeenCalledWith(
+        12,
+        "markdown",
+      );
+    });
+
+    // Header Export Session -> verify native [popover="auto"] target and trigger Save Session .json (incidentId: null).
+    const exportSessionBtn = within(panel).getByRole("button", {
+      name: "Export Session",
+    });
+    const exportPopoverId = exportSessionBtn.getAttribute("popovertarget");
+    expect(exportPopoverId).toBeTruthy();
+    const exportPopover = panel.querySelector(
+      `#${CSS.escape(exportPopoverId!)}`,
+    );
+    expect(exportPopover).not.toBeNull();
+    expect(exportPopover).toHaveAttribute("popover", "auto");
+    fireEvent.click(exportSessionBtn);
+    fireEvent.click(
+      within(exportPopover as HTMLElement).getByRole("button", {
+        name: "Save Session .json",
+        hidden: true,
+      }),
+    );
+    await waitFor(() => {
+      expect(mockCommands.saveMonitorIncidentsReport).toHaveBeenCalledWith(
+        null,
+        "json",
+      );
+    });
+
+    // Clear empties incidents.
+    fireEvent.click(within(panel).getByRole("button", { name: "Clear" }));
+    await waitFor(() => {
+      expect(mockCommands.clearMonitorIncidents).toHaveBeenCalledTimes(1);
+    });
   });
 });

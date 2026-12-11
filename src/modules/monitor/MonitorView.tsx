@@ -8,7 +8,11 @@ import {
   Play,
   RotateCcw,
 } from "lucide-react";
-import type { ModuleStatus, MonitorConfig } from "@/shared/ipc";
+import type {
+  IncidentExportFormat,
+  ModuleStatus,
+  MonitorConfig,
+} from "@/shared/ipc";
 import { cn } from "@/shared/ui/cn";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { ModuleHeader } from "@/shared/ui/ModuleHeader";
@@ -22,7 +26,9 @@ import {
   SegmentedControl,
   type SegmentedOption,
 } from "@/shared/ui/SegmentedControl";
+import { ToastNotice } from "@/shared/ui/ToastNotice";
 import { ChannelStrip, type MonitorChannel } from "./components/ChannelStrip";
+import { FlightRecorderPanel } from "./components/FlightRecorderPanel";
 import { FocusLens } from "./components/FocusLens";
 import { HardwareStatusBar } from "./components/HardwareStatusBar";
 import { TelemetryScope, type ScopeLens } from "./components/TelemetryScope";
@@ -119,8 +125,21 @@ export function MonitorView({
     selectedChannel,
   );
   const [scopeLens, setScopeLens] = useState<ScopeLens>("all");
+  const [incidentsOpen, setIncidentsOpen] = useState(false);
+  const [selectedIncidentId, setSelectedIncidentId] = useState<number | null>(
+    null,
+  );
+  const [prevActive, setPrevActive] = useState(isModuleActive);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedSnapshot, setCopiedSnapshot] = useState(false);
+
+  if (isModuleActive !== prevActive) {
+    setPrevActive(isModuleActive);
+    if (!isModuleActive) {
+      setIncidentsOpen(false);
+      setSelectedIncidentId(null);
+    }
+  }
 
   const copyUrlTimerRef = useRef<number | null>(null);
   const copySnapTimerRef = useRef<number | null>(null);
@@ -216,6 +235,61 @@ export function MonitorView({
         setSelectedChannel("fps");
       }
       void monitor.toggleFpsTracking(nextEnabled);
+    },
+    [monitor],
+  );
+
+  const effectiveSelectedIncidentId = useMemo(() => {
+    if (
+      selectedIncidentId !== null &&
+      monitor.incidents.some((inc) => inc.id === selectedIncidentId)
+    ) {
+      return selectedIncidentId;
+    }
+    return monitor.incidents[0]?.id ?? null;
+  }, [monitor.incidents, selectedIncidentId]);
+
+  const handleToggleIncidents = useCallback(() => {
+    setIncidentsOpen((prev) => !prev);
+  }, []);
+
+  const handleSelectIncidentFromScope = useCallback((id: number) => {
+    setSelectedIncidentId(id);
+    setIncidentsOpen(true);
+  }, []);
+
+  const handleCopyIncidentReport = useCallback(
+    (incidentId: number | null, format: IncidentExportFormat) => {
+      if (
+        typeof navigator === "undefined" ||
+        typeof navigator.clipboard?.writeText !== "function"
+      ) {
+        announceStatus("Unable to copy Flight Recorder report");
+        return;
+      }
+
+      void monitor.renderIncidentsReport(incidentId, format).then((text) => {
+        if (!text) return;
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => {
+            announceStatus(
+              incidentId === null
+                ? "Flight Recorder session copied"
+                : `Incident #${incidentId} copied as Markdown`,
+            );
+          })
+          .catch(() => {
+            announceStatus("Unable to copy Flight Recorder report");
+          });
+      });
+    },
+    [announceStatus, monitor],
+  );
+
+  const handleSaveIncidentReport = useCallback(
+    (incidentId: number | null, format: IncidentExportFormat) => {
+      void monitor.saveIncidentsReport(incidentId, format);
     },
     [monitor],
   );
@@ -390,8 +464,13 @@ export function MonitorView({
                   hasGpu={tick.gpu !== null}
                   sampleIntervalMs={monitor.activeConfig.sampleIntervalMs}
                   paused={monitor.paused}
+                  incidents={monitor.incidents}
+                  incidentsOpen={incidentsOpen}
+                  selectedIncidentId={effectiveSelectedIncidentId}
                   onLensChange={handleScopeLensChange}
                   onTogglePaused={monitor.togglePaused}
+                  onToggleIncidents={handleToggleIncidents}
+                  onSelectIncident={handleSelectIncidentFromScope}
                 />
 
                 <ChannelStrip
@@ -417,6 +496,24 @@ export function MonitorView({
                 />
               </div>
 
+              {incidentsOpen ? (
+                <FlightRecorderPanel
+                  incidents={monitor.incidents}
+                  selectedIncidentId={effectiveSelectedIncidentId}
+                  busy={
+                    monitor.busyAction === "incidents-clear" ||
+                    monitor.busyAction === "incidents-export" ||
+                    monitor.busyAction === "incidents-save"
+                  }
+                  onSelectIncident={setSelectedIncidentId}
+                  onCopyReport={handleCopyIncidentReport}
+                  onSaveReport={handleSaveIncidentReport}
+                  onClear={() => void monitor.clearIncidents()}
+                  onClose={() => setIncidentsOpen(false)}
+                  onInspectProcesses={onInspectProcesses}
+                />
+              ) : null}
+
               <HardwareStatusBar
                 systemInfo={monitor.snapshot.systemInfo}
                 uptimeSeconds={tick.uptimeSeconds}
@@ -430,6 +527,12 @@ export function MonitorView({
           ) : null}
         </ModuleStateView>
       )}
+
+      <ToastNotice
+        message={monitor.statusNotice}
+        noticeKey={monitor.statusNoticeKey}
+        onDismiss={monitor.clearStatusNotice}
+      />
 
       <div role="status" aria-live="polite" className="sr-only">
         {monitor.statusNotice ?? ""}
