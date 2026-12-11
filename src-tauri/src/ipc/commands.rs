@@ -11,8 +11,8 @@ use crate::core::error::{AppError, ErrorCode};
 use crate::core::event_bus::HotkeyStatus;
 use crate::core::module::{ModuleId, ModuleStatus};
 use crate::modules::hygiene::types::{
-    CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview, StartupEntry,
-    StartupSnapshot,
+    CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview,
+    StartupBootTaxSnapshot, StartupEntry, StartupSnapshot,
 };
 use crate::modules::monitor::types::{
     FpsSnapshot, IncidentExportFormat, MonitorSnapshot, MonitorTopConsumers,
@@ -487,6 +487,25 @@ pub async fn set_startup_entry_enabled(
     let hygiene = state.hygiene();
     run_blocking("Startup toggle", move || {
         hygiene.set_startup_entry_enabled(&entry_id, enabled)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_startup_boot_tax(
+    state: State<'_, AppRuntime>,
+) -> Result<StartupBootTaxSnapshot, AppError> {
+    let hygiene = state.hygiene();
+    run_blocking("Startup Boot-Tax", move || hygiene.get_startup_boot_tax()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn open_windows_startup_settings(state: State<'_, AppRuntime>) -> Result<(), AppError> {
+    let hygiene = state.hygiene();
+    run_blocking("Windows Startup Settings", move || {
+        hygiene.open_windows_startup_settings()
     })
     .await
 }
