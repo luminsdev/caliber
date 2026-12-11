@@ -503,6 +503,7 @@ impl Module for HygieneModule {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::fs;
     use std::path::Path;
     use std::sync::Mutex;
@@ -513,7 +514,8 @@ mod tests {
     use crate::core::audit::AuditLog;
     use crate::core::event_bus::EventBus;
     use crate::core::platform::hygiene::{
-        DeleteStatus, KnownCacheSpec, RadarEnvRoots, RawRegistryStartupEntry, StartupFolders,
+        DeleteStatus, KnownCacheSpec, RadarEnvRoots, RawRegistryStartupEntry, StartupApprovedScope,
+        StartupFolders,
     };
     use crate::modules::hygiene::types::{
         CacheCategory, CacheSafetyTier, DriveStorageOverview, StartupSource,
@@ -535,6 +537,7 @@ mod tests {
         resolve_target_calls: AtomicUsize,
         revealed_paths: Mutex<Vec<PathBuf>>,
         open_recycle_bin_calls: AtomicUsize,
+        approved: Mutex<HashMap<StartupApprovedScope, HashMap<String, Vec<u8>>>>,
     }
 
     impl MockHygienePlatform {
@@ -553,6 +556,7 @@ mod tests {
                 resolve_target_calls: AtomicUsize::new(0),
                 revealed_paths: Mutex::new(Vec::new()),
                 open_recycle_bin_calls: AtomicUsize::new(0),
+                approved: Mutex::new(HashMap::new()),
             }
         }
     }
@@ -677,6 +681,45 @@ mod tests {
 
         fn open_recycle_bin(&self) -> Result<(), AppError> {
             self.open_recycle_bin_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn read_startup_approved(
+            &self,
+            scope: StartupApprovedScope,
+        ) -> Result<HashMap<String, Vec<u8>>, AppError> {
+            Ok(self
+                .approved
+                .lock()
+                .unwrap()
+                .get(&scope)
+                .cloned()
+                .unwrap_or_default())
+        }
+
+        fn write_hkcu_startup_approved(
+            &self,
+            scope: StartupApprovedScope,
+            value_name: &str,
+            bytes: &[u8; 12],
+        ) -> Result<(), AppError> {
+            self.approved
+                .lock()
+                .unwrap()
+                .entry(scope)
+                .or_default()
+                .insert(value_name.to_ascii_lowercase(), bytes.to_vec());
+            Ok(())
+        }
+
+        fn delete_hkcu_startup_approved(
+            &self,
+            scope: StartupApprovedScope,
+            value_name: &str,
+        ) -> Result<(), AppError> {
+            if let Some(map) = self.approved.lock().unwrap().get_mut(&scope) {
+                map.remove(&value_name.to_ascii_lowercase());
+            }
             Ok(())
         }
     }
@@ -857,11 +900,11 @@ mod tests {
             .unwrap_err();
         assert_eq!(perm_err.code, ErrorCode::PermissionDenied);
 
-        // Disable then restore HKCU entry
+        // Disable then restore HKCU entry via StartupApproved (Run value remains intact)
         let hkcu_id = startup::make_entry_id(StartupSource::HkcuRun, "DevHelper");
         let disabled = module.set_startup_entry_enabled(&hkcu_id, false).unwrap();
         assert!(!disabled.enabled);
-        assert!(platform.hkcu_entries.lock().unwrap().is_empty());
+        assert_eq!(platform.hkcu_entries.lock().unwrap().len(), 1);
 
         // Still appears in snapshot as disabled!
         let mid = module.list_startup_entries().unwrap();
@@ -880,11 +923,11 @@ mod tests {
             "REG_EXPAND_SZ expand_env flag must be preserved across disable/restore"
         );
 
-        // Disable then restore User Startup folder shortcut
+        // Disable then restore User Startup folder shortcut via StartupApproved (file stays in place)
         let folder_id = startup::make_entry_id(StartupSource::UserStartupFolder, "MyTool.lnk");
         let disabled_shortcut = module.set_startup_entry_enabled(&folder_id, false).unwrap();
         assert!(!disabled_shortcut.enabled);
-        assert!(!shortcut.exists());
+        assert!(shortcut.exists());
 
         let restored_shortcut = module.set_startup_entry_enabled(&folder_id, true).unwrap();
         assert!(restored_shortcut.enabled);
@@ -957,6 +1000,7 @@ mod tests {
 
         struct BlockingDeletePlatform {
             hkcu_entries: Mutex<Vec<(String, String, bool)>>,
+            approved: Mutex<HashMap<StartupApprovedScope, HashMap<String, Vec<u8>>>>,
             entered_tx: Mutex<Option<mpsc::Sender<()>>>,
             release_rx: Mutex<Option<mpsc::Receiver<()>>>,
             mutation_calls: AtomicUsize,
@@ -1004,14 +1048,41 @@ mod tests {
             }
             fn delete_hkcu_run_value(&self, name: &str) -> Result<(), AppError> {
                 self.mutation_calls.fetch_add(1, Ordering::SeqCst);
+                let mut list = self.hkcu_entries.lock().unwrap();
+                list.retain(|(n, _, _)| !n.eq_ignore_ascii_case(name));
+                Ok(())
+            }
+            fn read_startup_approved(
+                &self,
+                scope: StartupApprovedScope,
+            ) -> Result<HashMap<String, Vec<u8>>, AppError> {
+                Ok(self
+                    .approved
+                    .lock()
+                    .unwrap()
+                    .get(&scope)
+                    .cloned()
+                    .unwrap_or_default())
+            }
+            fn write_hkcu_startup_approved(
+                &self,
+                scope: StartupApprovedScope,
+                value_name: &str,
+                bytes: &[u8; 12],
+            ) -> Result<(), AppError> {
+                self.mutation_calls.fetch_add(1, Ordering::SeqCst);
                 if let Some(tx) = self.entered_tx.lock().unwrap().take() {
                     let _ = tx.send(());
                 }
                 if let Some(rx) = self.release_rx.lock().unwrap().take() {
                     let _ = rx.recv_timeout(Duration::from_secs(5));
                 }
-                let mut list = self.hkcu_entries.lock().unwrap();
-                list.retain(|(n, _, _)| !n.eq_ignore_ascii_case(name));
+                self.approved
+                    .lock()
+                    .unwrap()
+                    .entry(scope)
+                    .or_default()
+                    .insert(value_name.to_ascii_lowercase(), bytes.to_vec());
                 Ok(())
             }
             fn startup_folders(&self) -> StartupFolders {
@@ -1032,6 +1103,7 @@ mod tests {
                 r"C:\Apps\GateApp.exe".to_string(),
                 false,
             )]),
+            approved: Mutex::new(HashMap::new()),
             entered_tx: Mutex::new(Some(entered_tx)),
             release_rx: Mutex::new(Some(release_rx)),
             mutation_calls: AtomicUsize::new(0),
