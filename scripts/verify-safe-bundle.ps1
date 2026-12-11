@@ -18,10 +18,10 @@ $forbiddenPatterns = @(
 )
 
 $searchRoots = @(
-    (Join-Path $Root "src-tauri\vendor"),
-    (Join-Path $Root "src-tauri\binaries"),
-    (Join-Path $Root "src-tauri\target\release\bundle"),
-    (Join-Path $Root "src-tauri\target\debug\bundle")
+    [System.IO.Path]::Combine($Root, "src-tauri", "vendor"),
+    [System.IO.Path]::Combine($Root, "src-tauri", "binaries"),
+    [System.IO.Path]::Combine($Root, "src-tauri", "target", "release", "bundle"),
+    [System.IO.Path]::Combine($Root, "src-tauri", "target", "debug", "bundle")
 )
 
 $violations = @()
