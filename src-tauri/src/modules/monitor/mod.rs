@@ -1,5 +1,6 @@
 pub(crate) mod collector;
 pub(crate) mod culprits;
+pub(crate) mod flight_recorder;
 pub(crate) mod fps;
 pub(crate) mod prometheus;
 pub(crate) mod sensors;
@@ -436,6 +437,7 @@ impl MonitorModule {
                     fps: self.fps_engine.snapshot(),
                     prometheus: self.current_prometheus_status(),
                     config: cfg,
+                    incidents: Vec::new(),
                 });
             }
             cfg
@@ -505,6 +507,7 @@ impl MonitorModule {
             fps: fps_snapshot,
             prometheus: self.current_prometheus_status(),
             config: latest_cfg,
+            incidents: Vec::new(),
         })
     }
 

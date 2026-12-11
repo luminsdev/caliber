@@ -250,6 +250,63 @@ pub struct MonitorSnapshot {
     pub fps: FpsSnapshot,
     pub prometheus: PrometheusStatus,
     pub config: MonitorConfig,
+    pub incidents: Vec<FlightIncident>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum FlightIncidentKind {
+    CommitPressure,
+    CpuSpike,
+    ThermalThrottle,
+    FpsCollapse,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum FlightIncidentSeverity {
+    Warning,
+    Critical,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FlightIncidentMetrics {
+    pub cpu_usage_percent: f32,
+    pub cpu_temperature_c: Option<f32>,
+    pub ram_usage_percent: f32,
+    pub ram_used_bytes: f64,
+    pub commit_usage_percent: Option<f32>,
+    pub commit_used_bytes: Option<f64>,
+    pub commit_limit_bytes: Option<f64>,
+    pub gpu_usage_percent: Option<f32>,
+    pub gpu_temperature_c: Option<f32>,
+    pub fps: Option<f32>,
+    pub fps_1_percent_low: Option<f32>,
+    pub frame_time_ms: Option<f32>,
+    pub fps_process_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FlightIncident {
+    pub id: u32,
+    pub kind: FlightIncidentKind,
+    pub severity: FlightIncidentSeverity,
+    pub timestamp_ms: f64,
+    pub title: String,
+    pub summary: String,
+    pub trigger_value_label: String,
+    pub metrics: FlightIncidentMetrics,
+    pub top_cpu: Vec<TopConsumerEntry>,
+    pub top_memory: Vec<TopConsumerEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum IncidentExportFormat {
+    Markdown,
+    Json,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
@@ -379,6 +436,44 @@ mod tests {
                 port: 9464,
             },
             config: MonitorConfig::default(),
+            incidents: vec![FlightIncident {
+                id: 1,
+                kind: FlightIncidentKind::CommitPressure,
+                severity: FlightIncidentSeverity::Critical,
+                timestamp_ms: 1_765_267_477_000.0,
+                title: "Committed memory saturated".to_string(),
+                summary: "Committed memory reached 96% (41.2 GB / 42.9 GB) while physical RAM was at 44%.".to_string(),
+                trigger_value_label: "Commit 96%".to_string(),
+                metrics: FlightIncidentMetrics {
+                    cpu_usage_percent: 24.5,
+                    cpu_temperature_c: Some(61.2),
+                    ram_usage_percent: 43.75,
+                    ram_used_bytes: 15_032_385_536.0,
+                    commit_usage_percent: Some(96.0),
+                    commit_used_bytes: Some(41_231_686_041.0),
+                    commit_limit_bytes: Some(42_949_672_960.0),
+                    gpu_usage_percent: Some(32.0),
+                    gpu_temperature_c: Some(54.0),
+                    fps: Some(118.4),
+                    fps_1_percent_low: Some(94.2),
+                    frame_time_ms: Some(8.45),
+                    fps_process_name: Some("cyberpunk2077.exe".to_string()),
+                },
+                top_cpu: vec![TopConsumerEntry {
+                    pid: 8820,
+                    name: "rustc.exe".to_string(),
+                    process_count: 2,
+                    cpu_usage_percent: 41.2,
+                    memory_bytes: 1_073_741_824.0,
+                }],
+                top_memory: vec![TopConsumerEntry {
+                    pid: 4100,
+                    name: "Code.exe".to_string(),
+                    process_count: 14,
+                    cpu_usage_percent: 4.5,
+                    memory_bytes: 4_294_967_296.0,
+                }],
+            }],
         };
 
         let value = serde_json::to_value(&snapshot).unwrap();
@@ -444,6 +539,29 @@ mod tests {
                 "url": "http://127.0.0.1:9464/metrics",
                 "port": 9464
             })
+        );
+        assert_eq!(value["incidents"][0]["id"], json!(1));
+        assert_eq!(value["incidents"][0]["kind"], json!("commit_pressure"));
+        assert_eq!(value["incidents"][0]["severity"], json!("critical"));
+        assert_eq!(
+            value["incidents"][0]["triggerValueLabel"],
+            json!("Commit 96%")
+        );
+        assert_eq!(
+            value["incidents"][0]["metrics"]["commitUsagePercent"],
+            json!(96.0)
+        );
+        assert_eq!(
+            value["incidents"][0]["metrics"]["fps1PercentLow"],
+            json!(94.2_f32)
+        );
+        assert_eq!(
+            serde_json::to_value(IncidentExportFormat::Markdown).unwrap(),
+            json!("markdown")
+        );
+        assert_eq!(
+            serde_json::to_value(IncidentExportFormat::Json).unwrap(),
+            json!("json")
         );
 
         let round_tripped: MonitorSnapshot = serde_json::from_value(value).unwrap();
@@ -526,6 +644,7 @@ mod tests {
             .disable_serde_phases()
             .typ::<MonitorSnapshot>()
             .typ::<MonitorTopConsumers>()
+            .typ::<IncidentExportFormat>()
             .export(Typescript::default(), &output_path)
             .expect("all monitor types must export cleanly without BigInt errors");
 
@@ -541,6 +660,11 @@ mod tests {
         assert!(exported.contains("export type TelemetryHistoryPoint ="));
         assert!(exported.contains("export type TopConsumerEntry ="));
         assert!(exported.contains("export type MonitorTopConsumers ="));
+        assert!(exported.contains("export type FlightIncident ="));
+        assert!(exported.contains("export type FlightIncidentKind ="));
+        assert!(exported.contains("export type FlightIncidentSeverity ="));
+        assert!(exported.contains("export type FlightIncidentMetrics ="));
+        assert!(exported.contains("export type IncidentExportFormat ="));
         assert!(exported.contains("idleSeconds: number"));
         assert!(exported.contains("cpuReady: boolean"));
         assert!(exported.contains("processCount: number"));
