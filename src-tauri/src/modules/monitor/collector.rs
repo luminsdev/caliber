@@ -2,9 +2,13 @@ use nvml_wrapper::Nvml;
 use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
-use crate::core::platform::monitor::{CpuFrequencyReader, PdhCpuFrequencyReader};
+use crate::core::platform::monitor::{
+    CpuFrequencyReader, MemoryPerformanceReader, PdhCpuFrequencyReader, RawSystemMemoryPerformance,
+    Win32MemoryPerformanceReader,
+};
 use crate::modules::monitor::types::{
-    CpuTelemetry, GpuSource, GpuTelemetry, RamTelemetry, SystemHardwareInfo, TemperatureSource,
+    CommitMemoryTelemetry, CpuTelemetry, GpuSource, GpuTelemetry, RamTelemetry, SystemHardwareInfo,
+    TemperatureSource,
 };
 
 /// Computes effective CPU frequency in MHz by scaling `base_mhz` with the Windows
@@ -41,13 +45,51 @@ pub fn nvml_clock_mhz(clock: Option<u32>) -> Option<u32> {
     clock.filter(|&mhz| mhz > 0)
 }
 
-/// Core hardware collector for CPU (`sysinfo` + PDH boost frequency), RAM (`sysinfo`),
+/// Converts raw page-based Windows performance counters into byte-denominated
+/// [`CommitMemoryTelemetry`], using `u128` saturating arithmetic to avoid overflow.
+pub fn commit_telemetry_from_raw(raw: RawSystemMemoryPerformance) -> Option<CommitMemoryTelemetry> {
+    if raw.page_size_bytes == 0 || raw.commit_limit_pages == 0 {
+        return None;
+    }
+
+    let page_size = u128::from(raw.page_size_bytes);
+    let used_bytes = u128::from(raw.commit_total_pages).saturating_mul(page_size) as f64;
+    let limit_bytes = u128::from(raw.commit_limit_pages).saturating_mul(page_size) as f64;
+    let peak_bytes = u128::from(raw.commit_peak_pages).saturating_mul(page_size) as f64;
+    let system_cache_bytes = u128::from(raw.system_cache_pages).saturating_mul(page_size) as f64;
+
+    if !used_bytes.is_finite()
+        || !limit_bytes.is_finite()
+        || !peak_bytes.is_finite()
+        || !system_cache_bytes.is_finite()
+    {
+        return None;
+    }
+
+    let ratio = raw.commit_total_pages as f64 / raw.commit_limit_pages as f64;
+    let usage_percent = if ratio.is_finite() {
+        (ratio * 100.0).clamp(0.0, 100.0) as f32
+    } else {
+        0.0
+    };
+
+    Some(CommitMemoryTelemetry {
+        used_bytes,
+        limit_bytes,
+        peak_bytes,
+        system_cache_bytes,
+        usage_percent,
+    })
+}
+
+/// Core hardware collector for CPU (`sysinfo` + PDH boost frequency), RAM (`sysinfo` + Commit Charge),
 /// optional NVIDIA GPU (`NVML`), and static system identity.
 ///
 /// Strictly avoids scanning OS processes so Monitor's polling footprint stays minimal.
 pub struct HardwareCollector {
     system: System,
     freq_reader: Option<Box<dyn CpuFrequencyReader>>,
+    memory_perf_reader: Option<Box<dyn MemoryPerformanceReader>>,
     nvml: Option<Nvml>,
 }
 
@@ -57,12 +99,23 @@ impl HardwareCollector {
     pub fn new_live() -> Self {
         let freq_reader = PdhCpuFrequencyReader::new()
             .map(|reader| Box::new(reader) as Box<dyn CpuFrequencyReader>);
-        Self::with_readers(freq_reader, true)
+        let memory_perf_reader: Option<Box<dyn MemoryPerformanceReader>> =
+            Some(Box::new(Win32MemoryPerformanceReader));
+        Self::with_readers_and_memory_perf(freq_reader, memory_perf_reader, true)
     }
 
     /// Creates a hardware collector with an explicit frequency reader and optional NVML init.
     pub fn with_readers(
         freq_reader: Option<Box<dyn CpuFrequencyReader>>,
+        enable_nvml: bool,
+    ) -> Self {
+        Self::with_readers_and_memory_perf(freq_reader, None, enable_nvml)
+    }
+
+    /// Creates a hardware collector with explicit frequency and memory performance readers.
+    pub fn with_readers_and_memory_perf(
+        freq_reader: Option<Box<dyn CpuFrequencyReader>>,
+        memory_perf_reader: Option<Box<dyn MemoryPerformanceReader>>,
         enable_nvml: bool,
     ) -> Self {
         let system = System::new_with_specifics(
@@ -75,6 +128,7 @@ impl HardwareCollector {
         Self {
             system,
             freq_reader,
+            memory_perf_reader,
             nvml,
         }
     }
@@ -175,11 +229,18 @@ impl HardwareCollector {
             0.0
         };
 
+        let commit = self
+            .memory_perf_reader
+            .as_ref()
+            .and_then(|reader| reader.read_memory_performance())
+            .and_then(commit_telemetry_from_raw);
+
         RamTelemetry {
             total_bytes: total as f64,
             used_bytes: used as f64,
             available_bytes: available as f64,
             usage_percent,
+            commit,
         }
     }
 
@@ -251,8 +312,10 @@ fn sanitize_percent(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::platform::monitor::CpuFrequencyReader;
-    use crate::modules::monitor::types::TemperatureSource;
+    use crate::core::platform::monitor::{
+        CpuFrequencyReader, MemoryPerformanceReader, RawSystemMemoryPerformance,
+    };
+    use crate::modules::monitor::types::{CommitMemoryTelemetry, TemperatureSource};
 
     struct MockCpuFrequencyReader {
         percent: Option<f64>,
@@ -262,6 +325,117 @@ mod tests {
         fn refresh_performance_percent(&mut self) -> Option<f64> {
             self.percent
         }
+    }
+
+    struct MockMemoryPerformanceReader {
+        reading: Option<RawSystemMemoryPerformance>,
+    }
+
+    impl MemoryPerformanceReader for MockMemoryPerformanceReader {
+        fn read_memory_performance(&self) -> Option<RawSystemMemoryPerformance> {
+            self.reading
+        }
+    }
+
+    #[test]
+    fn commit_telemetry_handles_normal_overflow_and_zero_limit_inputs() {
+        let normal = commit_telemetry_from_raw(RawSystemMemoryPerformance {
+            page_size_bytes: 4096,
+            commit_total_pages: 2_000_000,
+            commit_limit_pages: 4_000_000,
+            commit_peak_pages: 3_000_000,
+            system_cache_pages: 500_000,
+        })
+        .expect("normal reading should convert to CommitMemoryTelemetry");
+        assert_eq!(
+            normal,
+            CommitMemoryTelemetry {
+                used_bytes: 8_192_000_000.0,
+                limit_bytes: 16_384_000_000.0,
+                peak_bytes: 12_288_000_000.0,
+                system_cache_bytes: 2_048_000_000.0,
+                usage_percent: 50.0,
+            }
+        );
+
+        let clamped = commit_telemetry_from_raw(RawSystemMemoryPerformance {
+            page_size_bytes: 4096,
+            commit_total_pages: 5_000_000,
+            commit_limit_pages: 4_000_000,
+            commit_peak_pages: 5_500_000,
+            system_cache_pages: 100_000,
+        })
+        .expect("over-limit reading should clamp usage_percent to 100");
+        assert_eq!(clamped.usage_percent, 100.0);
+
+        assert!(
+            commit_telemetry_from_raw(RawSystemMemoryPerformance {
+                page_size_bytes: 0,
+                commit_total_pages: 100,
+                commit_limit_pages: 200,
+                commit_peak_pages: 150,
+                system_cache_pages: 10,
+            })
+            .is_none()
+        );
+        assert!(
+            commit_telemetry_from_raw(RawSystemMemoryPerformance {
+                page_size_bytes: 4096,
+                commit_total_pages: 100,
+                commit_limit_pages: 0,
+                commit_peak_pages: 150,
+                system_cache_pages: 10,
+            })
+            .is_none()
+        );
+
+        let huge = commit_telemetry_from_raw(RawSystemMemoryPerformance {
+            page_size_bytes: u64::MAX,
+            commit_total_pages: u64::MAX,
+            commit_limit_pages: u64::MAX,
+            commit_peak_pages: u64::MAX,
+            system_cache_pages: u64::MAX,
+        })
+        .expect("near-u64::MAX values must stay finite without overflow panic");
+        assert!(huge.used_bytes.is_finite());
+        assert!(huge.limit_bytes.is_finite());
+        assert!(huge.peak_bytes.is_finite());
+        assert!(huge.system_cache_bytes.is_finite());
+        assert_eq!(huge.usage_percent, 100.0);
+    }
+
+    #[test]
+    fn collector_populates_commit_from_mock_reader_and_degrades_when_none() {
+        let mut with_commit = HardwareCollector::with_readers_and_memory_perf(
+            None,
+            Some(Box::new(MockMemoryPerformanceReader {
+                reading: Some(RawSystemMemoryPerformance {
+                    page_size_bytes: 4096,
+                    commit_total_pages: 1_500_000,
+                    commit_limit_pages: 3_000_000,
+                    commit_peak_pages: 2_000_000,
+                    system_cache_pages: 250_000,
+                }),
+            })),
+            false,
+        );
+        let (_, ram, _, _) = with_commit.refresh_tick();
+        let commit = ram
+            .commit
+            .expect("mock memory performance reader should populate ram.commit");
+        assert_eq!(commit.usage_percent, 50.0);
+        assert_eq!(commit.used_bytes, 6_144_000_000.0);
+        assert_eq!(commit.limit_bytes, 12_288_000_000.0);
+        assert_eq!(commit.peak_bytes, 8_192_000_000.0);
+        assert_eq!(commit.system_cache_bytes, 1_024_000_000.0);
+
+        let mut degraded = HardwareCollector::with_readers_and_memory_perf(
+            None,
+            Some(Box::new(MockMemoryPerformanceReader { reading: None })),
+            false,
+        );
+        let (_, degraded_ram, _, _) = degraded.refresh_tick();
+        assert!(degraded_ram.commit.is_none());
     }
 
     #[test]
@@ -334,6 +508,14 @@ mod tests {
         let (cpu, ram, gpu, uptime_seconds) = collector.refresh_tick();
         assert!(cpu.logical_cores > 0);
         assert!(ram.total_bytes > 0.0);
+        #[cfg(windows)]
+        {
+            let commit = ram
+                .commit
+                .expect("live collector on Windows must populate Commit Charge telemetry");
+            assert!(commit.limit_bytes > 0.0);
+            assert!((0.0..=100.0).contains(&commit.usage_percent));
+        }
         assert!(uptime_seconds >= 0.0);
         if let Some(gpu) = gpu {
             assert_eq!(gpu.source, GpuSource::Nvml);
