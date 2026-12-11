@@ -2,11 +2,15 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
+use jiff::Timestamp;
+
 use crate::core::audit::{AuditEntry, AuditOutcome};
 use crate::core::config::HygieneConfig;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
-use crate::core::platform::hygiene::{HygienePlatform, Win32HygienePlatform};
+use crate::core::platform::hygiene::{
+    HygienePlatform, StartupProcessReader, Win32HygienePlatform, Win32StartupProcessReader,
+};
 
 pub mod artifacts;
 pub mod boot_tax;
@@ -17,8 +21,8 @@ pub mod startup;
 pub mod types;
 
 use crate::modules::hygiene::types::{
-    CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview, StartupEntry,
-    StartupSnapshot,
+    CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview,
+    StartupBootTaxSnapshot, StartupEntry, StartupSnapshot,
 };
 
 const ZONE1_LOCAL_APPDATA_DENIED_SUBDIRS: &[&str] = &[
@@ -156,6 +160,7 @@ fn validate_lazy_wsl_local_state(
 pub struct HygieneModule {
     lifecycle: ModuleLifecycle,
     platform: Arc<dyn HygienePlatform>,
+    process_reader: Arc<dyn StartupProcessReader>,
     config: RwLock<HygieneConfig>,
     data_dir: PathBuf,
     startup_lock: Mutex<()>,
@@ -171,9 +176,24 @@ impl HygieneModule {
         config: HygieneConfig,
         data_dir: PathBuf,
     ) -> Self {
+        Self::with_platform_and_process_reader(
+            platform,
+            Arc::new(Win32StartupProcessReader::new()),
+            config,
+            data_dir,
+        )
+    }
+
+    pub fn with_platform_and_process_reader(
+        platform: Arc<dyn HygienePlatform>,
+        process_reader: Arc<dyn StartupProcessReader>,
+        config: HygieneConfig,
+        data_dir: PathBuf,
+    ) -> Self {
         Self {
             lifecycle: ModuleLifecycle::new(),
             platform,
+            process_reader,
             config: RwLock::new(config.sanitized()),
             data_dir,
             startup_lock: Mutex::new(()),
@@ -411,9 +431,44 @@ impl HygieneModule {
     }
 
     pub fn list_startup_entries(&self) -> Result<StartupSnapshot, AppError> {
-        let _guard = self.lock_startup();
+        let (ctx, snapshot) = {
+            let _guard = self.lock_startup();
+            let ctx = self.lifecycle.ensure_active("Hygiene")?;
+            let snapshot = startup::list_startup_entries(self.platform.as_ref(), &self.data_dir)?;
+            (ctx, snapshot)
+        };
+
+        if snapshot.migrated_legacy_count > 0 {
+            ctx.record_audit(AuditEntry::new(
+                "hygiene",
+                "startup.migrate_approved",
+                format!("{} legacy startup entries", snapshot.migrated_legacy_count),
+                false,
+                AuditOutcome::Success,
+            ));
+        }
+
+        Ok(snapshot)
+    }
+
+    pub fn get_startup_boot_tax(&self) -> Result<StartupBootTaxSnapshot, AppError> {
+        let hints = {
+            let _guard = self.lock_startup();
+            self.lifecycle.ensure_active("Hygiene")?;
+            startup::collect_startup_match_hints(self.platform.as_ref())?
+        };
+
+        let batch = self.process_reader.sample_processes()?;
+        Ok(boot_tax::compute_startup_boot_tax(
+            &hints,
+            &batch,
+            Timestamp::now().to_string(),
+        ))
+    }
+
+    pub fn open_windows_startup_settings(&self) -> Result<(), AppError> {
         self.lifecycle.ensure_active("Hygiene")?;
-        startup::list_startup_entries(self.platform.as_ref(), &self.data_dir)
+        self.platform.open_startup_settings()
     }
 
     pub fn set_startup_entry_enabled(
@@ -430,7 +485,7 @@ impl HygieneModule {
         let (ctx, outcome) = {
             let _guard = self.lock_startup();
             let ctx = self.lifecycle.ensure_active("Hygiene")?;
-            let outcome = startup::set_startup_entry_enabled(
+            let outcome = startup::set_startup_entry_enabled_with_migration(
                 self.platform.as_ref(),
                 &self.data_dir,
                 entry_id,
@@ -440,7 +495,16 @@ impl HygieneModule {
         };
 
         match outcome {
-            Ok(updated) => {
+            Ok((updated, migrated_count)) => {
+                if migrated_count > 0 {
+                    ctx.record_audit(AuditEntry::new(
+                        "hygiene",
+                        "startup.migrate_approved",
+                        format!("{migrated_count} legacy startup entries"),
+                        false,
+                        AuditOutcome::Success,
+                    ));
+                }
                 let hint = if enabled {
                     format!("Disable '{}' in Hygiene -> Startup Manager", updated.name)
                 } else {
@@ -490,6 +554,7 @@ impl Module for HygieneModule {
     fn stop(&self) -> Result<(), AppError> {
         let _guard = self.lock_startup();
         self.lifecycle.stop();
+        self.process_reader.reset();
         Ok(())
     }
 
@@ -515,8 +580,8 @@ mod tests {
     use crate::core::audit::AuditLog;
     use crate::core::event_bus::EventBus;
     use crate::core::platform::hygiene::{
-        DeleteStatus, KnownCacheSpec, RadarEnvRoots, RawRegistryStartupEntry, StartupApprovedScope,
-        StartupFolders,
+        DeleteStatus, KnownCacheSpec, RadarEnvRoots, RawRegistryStartupEntry, RawStartupProcess,
+        RawStartupProcessBatch, StartupApprovedScope, StartupFolders, StartupProcessReader,
     };
     use crate::modules::hygiene::types::{
         CacheCategory, CacheSafetyTier, DriveStorageOverview, StartupSource,
@@ -538,6 +603,7 @@ mod tests {
         resolve_target_calls: AtomicUsize,
         revealed_paths: Mutex<Vec<PathBuf>>,
         open_recycle_bin_calls: AtomicUsize,
+        open_startup_settings_calls: AtomicUsize,
         approved: Mutex<HashMap<StartupApprovedScope, HashMap<String, Vec<u8>>>>,
     }
 
@@ -557,6 +623,7 @@ mod tests {
                 resolve_target_calls: AtomicUsize::new(0),
                 revealed_paths: Mutex::new(Vec::new()),
                 open_recycle_bin_calls: AtomicUsize::new(0),
+                open_startup_settings_calls: AtomicUsize::new(0),
                 approved: Mutex::new(HashMap::new()),
             }
         }
@@ -682,6 +749,12 @@ mod tests {
 
         fn open_recycle_bin(&self) -> Result<(), AppError> {
             self.open_recycle_bin_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        fn open_startup_settings(&self) -> Result<(), AppError> {
+            self.open_startup_settings_calls
+                .fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
 
@@ -1499,5 +1572,141 @@ mod tests {
         );
         assert!(report_without_radar.space_radar.is_empty());
         assert!(report_without_radar.warnings.is_empty());
+    }
+
+    struct MockStartupProcessReader {
+        batch: RawStartupProcessBatch,
+        reset_calls: AtomicUsize,
+    }
+
+    impl StartupProcessReader for MockStartupProcessReader {
+        fn sample_processes(&self) -> Result<RawStartupProcessBatch, AppError> {
+            Ok(self.batch.clone())
+        }
+
+        fn reset(&self) {
+            self.reset_calls.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn disabled_hygiene_rejects_boot_tax_and_startup_settings() {
+        let dir = TempDir::new().unwrap();
+        let platform = Arc::new(MockHygienePlatform::empty());
+        let module = HygieneModule::with_platform(
+            platform,
+            HygieneConfig::default(),
+            dir.path().to_path_buf(),
+        );
+        assert_eq!(
+            module.get_startup_boot_tax().unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+        assert_eq!(
+            module.open_windows_startup_settings().unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+    }
+
+    #[test]
+    fn stop_resets_startup_process_reader_state() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let platform = Arc::new(MockHygienePlatform {
+            hkcu_entries: Mutex::new(vec![(
+                "DevHelper".to_string(),
+                r"C:\Tools\DevHelper.exe".to_string(),
+                false,
+            )]),
+            ..MockHygienePlatform::empty()
+        });
+        let reader = Arc::new(MockStartupProcessReader {
+            batch: RawStartupProcessBatch {
+                cpu_ready: true,
+                processes: vec![RawStartupProcess {
+                    pid: 512,
+                    parent_pid: None,
+                    name: "DevHelper.exe".to_string(),
+                    exe_path: Some(r"C:\Tools\DevHelper.exe".to_string()),
+                    cpu_tenths: 12,
+                    memory_kb: 64 * 1024,
+                    access_limited: false,
+                }],
+            },
+            reset_calls: AtomicUsize::new(0),
+        });
+
+        let audit_log = Arc::new(AuditLog::new(data_dir.join("audit.jsonl")));
+        let ctx = ModuleContext {
+            event_bus: EventBus::default(),
+            audit_log,
+        };
+        let module = HygieneModule::with_platform_and_process_reader(
+            platform,
+            Arc::clone(&reader) as Arc<dyn StartupProcessReader>,
+            HygieneConfig::default(),
+            data_dir,
+        );
+        module.start(&ctx).unwrap();
+
+        let tax = module.get_startup_boot_tax().unwrap();
+        assert!(tax.cpu_ready);
+        assert_eq!(tax.footprints.len(), 1);
+        assert_eq!(tax.footprints[0].primary_pid, 512);
+        assert_eq!(reader.reset_calls.load(Ordering::SeqCst), 0);
+
+        module.stop().unwrap();
+        assert_eq!(reader.reset_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn list_startup_entries_records_audit_entry_when_legacy_migration_runs() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        fs::write(
+            data_dir.join("startup-backup.json"),
+            r#"{
+                "entries": [{
+                    "id": "hkcu:legacyapp",
+                    "name": "LegacyApp",
+                    "command": "C:\\Tools\\LegacyApp.exe",
+                    "location": "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                    "source": "hkcu_run",
+                    "disabledAt": "2026-01-01T00:00:00Z",
+                    "expandEnv": false,
+                    "originalFilePath": null,
+                    "backupFilePath": null
+                }]
+            }"#,
+        )
+        .unwrap();
+
+        let platform = Arc::new(MockHygienePlatform::empty());
+        let (module, audit_log) = start_hygiene(platform, HygieneConfig::default(), &data_dir);
+
+        let first = module.list_startup_entries().unwrap();
+        assert_eq!(first.migrated_legacy_count, 1);
+        let audit_after_first = audit_log.recent(5).unwrap();
+        assert_eq!(audit_after_first.len(), 1);
+        assert_eq!(audit_after_first[0].action, "startup.migrate_approved");
+        assert_eq!(audit_after_first[0].outcome, AuditOutcome::Success);
+
+        let second = module.list_startup_entries().unwrap();
+        assert_eq!(second.migrated_legacy_count, 0);
+        assert_eq!(audit_log.recent(5).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn open_windows_startup_settings_delegates_to_platform() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let platform = Arc::new(MockHygienePlatform::empty());
+        let (module, _) =
+            start_hygiene(Arc::clone(&platform), HygieneConfig::default(), &data_dir);
+
+        module.open_windows_startup_settings().unwrap();
+        assert_eq!(platform.open_startup_settings_calls.load(Ordering::SeqCst), 1);
     }
 }

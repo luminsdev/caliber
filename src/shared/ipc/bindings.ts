@@ -40,6 +40,8 @@ export const commands = {
 	updateHygieneConfig: (config: HygieneConfig, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_hygiene_config", { config }, options)),
 	listStartupEntries: (options?: InvokeOptions) => typedError<StartupSnapshot, AppError>(__TAURI_INVOKE("list_startup_entries", undefined, options)),
 	setStartupEntryEnabled: (entryId: string, enabled: boolean, options?: InvokeOptions) => typedError<StartupEntry, AppError>(__TAURI_INVOKE("set_startup_entry_enabled", { entryId, enabled }, options)),
+	getStartupBootTax: (options?: InvokeOptions) => typedError<StartupBootTaxSnapshot, AppError>(__TAURI_INVOKE("get_startup_boot_tax", undefined, options)),
+	openWindowsStartupSettings: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("open_windows_startup_settings", undefined, options)),
 	getMonitorSnapshot: (options?: InvokeOptions) => typedError<MonitorSnapshot, AppError>(__TAURI_INVOKE("get_monitor_snapshot", undefined, options)),
 	getMonitorTopConsumers: (options?: InvokeOptions) => typedError<MonitorTopConsumers, AppError>(__TAURI_INVOKE("get_monitor_top_consumers", undefined, options)),
 	updateMonitorConfig: (monitorConfig: MonitorConfig, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_monitor_config", { monitorConfig }, options)),
@@ -640,6 +642,13 @@ export type SpaceRadarItem = {
 	truncated: boolean,
 };
 
+export type StartupBootTaxSnapshot = {
+	cpuReady: boolean,
+	footprints: StartupEntryFootprint[],
+	uniqueRoots: StartupRootFootprint[],
+	capturedAt: string,
+};
+
 export type StartupEntry = {
 	id: string,
 	name: string,
@@ -648,16 +657,40 @@ export type StartupEntry = {
 	source: StartupSource,
 	enabled: boolean,
 	canModify: boolean,
+	readOnlyKind: StartupReadOnlyKind | null,
 	readOnlyReason: string | null,
+	packageFamilyName: string | null,
+};
+
+export type StartupEntryFootprint = {
+	entryId: string,
+	primaryPid: number,
+	primaryProcessName: string,
+	matchedRootPids: number[],
+	processCount: number,
+	memoryBytes: number | null,
+	cpuUsagePercent: number | null,
+	accessLimited: boolean,
+};
+
+export type StartupReadOnlyKind = "admin_required" | "policy_managed" | "windows_settings_managed";
+
+export type StartupRootFootprint = {
+	pid: number,
+	memoryBytes: number | null,
+	cpuUsagePercent: number | null,
+	accessLimited: boolean,
 };
 
 export type StartupSnapshot = {
 	entries: StartupEntry[],
 	readOnlyCount: number,
+	migratedLegacyCount: number,
+	warnings: string[],
 	capturedAt: string,
 };
 
-export type StartupSource = "hkcu_run" | "hklm_run" | "hklm_run_wow64" | "user_startup_folder" | "common_startup_folder";
+export type StartupSource = "hkcu_run" | "hklm_run" | "hklm_run_wow64" | "user_startup_folder" | "common_startup_folder" | "msix_startup_task";
 
 export type SystemHardwareInfo = {
 	cpuName: string,

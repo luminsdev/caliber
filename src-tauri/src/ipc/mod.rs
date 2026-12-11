@@ -63,6 +63,8 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::update_hygiene_config,
             commands::list_startup_entries,
             commands::set_startup_entry_enabled,
+            commands::get_startup_boot_tax,
+            commands::open_windows_startup_settings,
             commands::get_monitor_snapshot,
             commands::get_monitor_top_consumers,
             commands::update_monitor_config,
@@ -227,6 +229,30 @@ mod tests {
         assert!(
             generated.contains("SleepLockStatus"),
             "Generated bindings must include SleepLockStatus type"
+        );
+        assert!(
+            generated.contains("getStartupBootTax"),
+            "Generated bindings must include getStartupBootTax command"
+        );
+        assert!(
+            generated.contains("openWindowsStartupSettings"),
+            "Generated bindings must include openWindowsStartupSettings command"
+        );
+        assert!(
+            generated.contains("StartupBootTaxSnapshot"),
+            "Generated bindings must include StartupBootTaxSnapshot type"
+        );
+        assert!(
+            generated.contains("StartupEntryFootprint"),
+            "Generated bindings must include StartupEntryFootprint type"
+        );
+        assert!(
+            generated.contains("StartupRootFootprint"),
+            "Generated bindings must include StartupRootFootprint type"
+        );
+        assert!(
+            generated.contains("StartupReadOnlyKind"),
+            "Generated bindings must include StartupReadOnlyKind type"
         );
     }
 
