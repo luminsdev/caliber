@@ -51,6 +51,32 @@ const sampleSnapshot: PowerSnapshot = {
     lastCpuPercent: null,
     lastNetKbps: null,
   },
+  battery: {
+    availability: "not_present",
+    powerSource: "ac",
+    chargeState: "unknown",
+    chargePercent: null,
+    powerMw: null,
+    estimatedRuntimeSeconds: null,
+    designedCapacityMwh: null,
+    fullChargedCapacityMwh: null,
+    currentCapacityMwh: null,
+    healthPercent: null,
+    wearPercent: null,
+    cycleCount: null,
+    voltageMv: null,
+    batteryCount: 0,
+    capacityRelative: false,
+    degradedReason: null,
+  },
+  sleepLock: {
+    available: true,
+    systemLock: "clear",
+    displayLock: "clear",
+    awayModeExternal: false,
+    hasExternalLock: false,
+    unavailableReason: null,
+  },
 };
 
 const allEnabledCtx = {

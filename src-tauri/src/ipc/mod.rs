@@ -38,6 +38,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::navigate_main_view,
             commands::update_palette_shortcut,
             commands::get_power_state,
+            commands::get_power_telemetry,
             commands::start_keep_awake,
             commands::stop_keep_awake,
             commands::switch_power_plan,
@@ -210,6 +211,22 @@ mod tests {
         assert!(
             generated.contains("FlightIncident"),
             "Generated bindings must include FlightIncident type"
+        );
+        assert!(
+            generated.contains("getPowerTelemetry"),
+            "Generated bindings must include getPowerTelemetry command"
+        );
+        assert!(
+            generated.contains("PowerTelemetry"),
+            "Generated bindings must include PowerTelemetry type"
+        );
+        assert!(
+            generated.contains("BatteryTelemetry"),
+            "Generated bindings must include BatteryTelemetry type"
+        );
+        assert!(
+            generated.contains("SleepLockStatus"),
+            "Generated bindings must include SleepLockStatus type"
         );
     }
 

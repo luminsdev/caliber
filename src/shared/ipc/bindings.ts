@@ -15,6 +15,7 @@ export const commands = {
 	navigateMainView: (section: MainSection, query: string | null, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("navigate_main_view", { section, query }, options)),
 	updatePaletteShortcut: (shortcut: string, options?: InvokeOptions) => typedError<HotkeyStatus, AppError>(__TAURI_INVOKE("update_palette_shortcut", { shortcut }, options)),
 	getPowerState: (options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("get_power_state", undefined, options)),
+	getPowerTelemetry: (options?: InvokeOptions) => typedError<PowerTelemetry, AppError>(__TAURI_INVOKE("get_power_telemetry", undefined, options)),
 	startKeepAwake: (durationMinutes: number | null, keepDisplayOn: boolean, options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("start_keep_awake", { durationMinutes, keepDisplayOn }, options)),
 	stopKeepAwake: (options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("stop_keep_awake", undefined, options)),
 	switchPowerPlan: (planGuid: string, options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("switch_power_plan", { planGuid }, options)),
@@ -109,6 +110,34 @@ export type AuditLogUpdatedEvent = {
 };
 
 export type AuditOutcome = "success" | "failed" | "dry_run";
+
+export type BatteryAvailability = "not_present" | "ready" | "degraded";
+
+export type BatteryChargeState = "charging" | "discharging" | "full" | "plugged_in_not_charging" | "critical" | "unknown";
+
+export type BatteryTelemetry = {
+	availability: BatteryAvailability,
+	powerSource: PowerSource,
+	chargeState: BatteryChargeState,
+	chargePercent: number | null,
+	/**  Signed power rate in milliwatts (negative = discharging, positive = charging, 0 = idle). */
+	powerMw: number | null,
+	/**  Estimated remaining discharge runtime in seconds (only populated while discharging). */
+	estimatedRuntimeSeconds: number | null,
+	designedCapacityMwh: number | null,
+	fullChargedCapacityMwh: number | null,
+	currentCapacityMwh: number | null,
+	/**  Battery health percentage (`0..=100`, clamped at 100 when full > designed). */
+	healthPercent: number | null,
+	/**  Battery wear percentage (`0..=100`, equal to `100 - health_percent`). */
+	wearPercent: number | null,
+	/**  Reported charge cycle count (maximum non-zero count across packs when multi-battery). */
+	cycleCount: number | null,
+	voltageMv: number | null,
+	batteryCount: number,
+	capacityRelative: boolean,
+	degradedReason: string | null,
+};
 
 export type CacheCategory = "system" | "browser" | "ide" | "developer";
 
@@ -473,10 +502,19 @@ export type PowerSnapshot = {
 	modernStandbyLimited: boolean,
 	plansError: string | null,
 	smartIdle: SmartIdleStatus,
+	battery: BatteryTelemetry,
+	sleepLock: SleepLockStatus,
 };
+
+export type PowerSource = "ac" | "battery" | "unknown";
 
 export type PowerStateEvent = {
 	snapshot: PowerSnapshot,
+};
+
+export type PowerTelemetry = {
+	battery: BatteryTelemetry,
+	sleepLock: SleepLockStatus,
 };
 
 export type ProcessInfo = {
@@ -544,6 +582,17 @@ export type SelfDiagnosticsSnapshot = {
 export type SensorProviderKind = "none" | "hwinfo" | "acpi_thermal_zone";
 
 export type SensorStatus = { state: "disabled" } | { state: "running"; provider: SensorProviderKind; detail: string } | { state: "degraded"; reason: string } | { state: "error"; message: string };
+
+export type SleepLockState = "clear" | "external_active" | "masked_by_caliber";
+
+export type SleepLockStatus = {
+	available: boolean,
+	systemLock: SleepLockState,
+	displayLock: SleepLockState,
+	awayModeExternal: boolean,
+	hasExternalLock: boolean,
+	unavailableReason: string | null,
+};
 
 export type SmartIdleAction = "display_off" | "sleep";
 

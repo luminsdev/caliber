@@ -222,4 +222,6 @@ pub struct PowerSnapshot {
     pub modern_standby_limited: bool,
     pub plans_error: Option<String>,
     pub smart_idle: SmartIdleStatus,
+    pub battery: BatteryTelemetry,
+    pub sleep_lock: SleepLockStatus,
 }
