@@ -1,6 +1,7 @@
-//! Reversible Windows Startup Manager (`HKCU`/`HKLM` Run keys + Startup folders).
+//! Reversible Windows Startup Manager (`HKCU`/`HKLM` Run keys, Startup folders, and MSIX apps)
+//! synchronized with Windows 11 `StartupApproved` state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,16 +12,19 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::atomic_io::{atomic_write_json, rename_with_retry};
 use crate::core::error::{AppError, ErrorCode};
-use crate::core::platform::hygiene::HygienePlatform;
+use crate::core::platform::hygiene::{HygienePlatform, StartupApprovedScope};
 use crate::modules::hygiene::path_guard;
-use crate::modules::hygiene::types::{StartupEntry, StartupSnapshot, StartupSource};
+use crate::modules::hygiene::types::{
+    StartupEntry, StartupReadOnlyKind, StartupSnapshot, StartupSource,
+};
 
 const BACKUP_FILE_NAME: &str = "startup-backup.json";
 const DISABLED_STARTUP_DIR: &str = "disabled-startup";
 const MAX_CORRUPT_RENAME_ATTEMPTS: usize = 64;
+const WINDOWS_TO_UNIX_EPOCH_SECS: i64 = 11_644_473_600;
+const FILETIME_TICKS_PER_SEC: u64 = 10_000_000;
 
 static CORRUPT_BACKUP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
-static BACKUP_FILE_NONCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -45,14 +49,59 @@ struct StartupBackupStore {
     entries: Vec<DisabledStartupBackup>,
 }
 
+pub(crate) struct LiveStartupState {
+    pub(crate) entries: Vec<StartupEntry>,
+    pub(crate) approved_value_name_by_id: HashMap<String, String>,
+}
+
 struct CollectedStartupState {
     snapshot: StartupSnapshot,
-    expand_env_by_id: HashMap<String, bool>,
-    user_startup_dir: Option<PathBuf>,
+    approved_value_name_by_id: HashMap<String, String>,
 }
 
 pub fn make_entry_id(source: StartupSource, name: &str) -> String {
     format!("{}:{}", source.prefix(), name.to_ascii_lowercase())
+}
+
+/// Decodes a Windows `StartupApproved` `REG_BINARY` value into an enabled flag.
+///
+/// Missing or empty values default to `true` (enabled). For non-empty slices,
+/// even first bytes (`0x02`, `0x06`, ...) indicate enabled and odd first bytes
+/// (`0x01`, `0x03`, `0x05`, `0x07`, ...) indicate disabled.
+pub fn decode_startup_approved_enabled(bytes: Option<&[u8]>) -> bool {
+    match bytes {
+        None | Some([]) => true,
+        Some(slice) => (slice[0] & 0x01) == 0,
+    }
+}
+
+/// Encodes the canonical 12-byte Windows `StartupApproved` enabled payload.
+pub fn encode_startup_approved_enabled() -> [u8; 12] {
+    [0x02, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// Encodes the canonical 12-byte Windows `StartupApproved` disabled payload
+/// with `filetime_100ns` stored little-endian in bytes `4..12`.
+pub fn encode_startup_approved_disabled(filetime_100ns: u64) -> [u8; 12] {
+    let mut bytes = [0_u8; 12];
+    bytes[0] = 0x03;
+    bytes[4..12].copy_from_slice(&filetime_100ns.to_le_bytes());
+    bytes
+}
+
+/// Converts a UTC [`Timestamp`] to a Windows FILETIME (100ns intervals since `1601-01-01T00:00:00Z`),
+/// saturating at `0` for timestamps preceding 1601.
+pub fn timestamp_to_windows_filetime(ts: Timestamp) -> u64 {
+    let Some(secs) = ts.as_second().checked_add(WINDOWS_TO_UNIX_EPOCH_SECS) else {
+        return 0;
+    };
+    if secs < 0 {
+        return 0;
+    }
+    let subsec_ticks = (ts.subsec_nanosecond().max(0) as u64) / 100;
+    (secs as u64)
+        .saturating_mul(FILETIME_TICKS_PER_SEC)
+        .saturating_add(subsec_ticks)
 }
 
 fn normalized_backup_entry_id(disabled: &DisabledStartupBackup) -> String {
@@ -183,295 +232,6 @@ fn save_backup_store(data_dir: &Path, store: &StartupBackupStore) -> Result<(), 
     atomic_write_json(&path, store, ErrorCode::Internal)
 }
 
-fn read_folder_entries(folder: &Path, source: StartupSource, out: &mut Vec<StartupEntry>) {
-    let Ok(entries) = fs::read_dir(folder) else {
-        return;
-    };
-    let location = folder.to_string_lossy().into_owned();
-    let can_modify = source.is_user_modifiable();
-    let read_only_reason = if can_modify {
-        None
-    } else {
-        Some("All-Users startup folder requires administrator privileges".to_string())
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if path_guard::metadata_is_reparse_or_symlink(&meta) || !meta.is_file() {
-            continue;
-        }
-        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if file_name.eq_ignore_ascii_case("desktop.ini") {
-            continue;
-        }
-
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or(file_name)
-            .to_string();
-
-        out.push(StartupEntry {
-            id: make_entry_id(source, file_name),
-            name,
-            command: path.to_string_lossy().into_owned(),
-            location: location.clone(),
-            source,
-            enabled: true,
-            can_modify,
-            read_only_kind: None,
-            read_only_reason: read_only_reason.clone(),
-            package_family_name: None,
-        });
-    }
-}
-
-fn collect_startup_entries(
-    platform: &dyn HygienePlatform,
-    data_dir: &Path,
-) -> Result<CollectedStartupState, AppError> {
-    let mut entries: Vec<StartupEntry> = Vec::new();
-    let mut seen_ids: HashMap<String, usize> = HashMap::new();
-    let mut expand_env_by_id: HashMap<String, bool> = HashMap::new();
-
-    for raw in platform.list_registry_run_entries()? {
-        let can_modify = raw.source.is_user_modifiable();
-        let read_only_reason = if can_modify {
-            None
-        } else {
-            Some("System-wide startup entry requires administrator privileges".to_string())
-        };
-        let id = make_entry_id(raw.source, &raw.name);
-        if seen_ids.contains_key(&id) {
-            continue;
-        }
-        seen_ids.insert(id.clone(), entries.len());
-        if raw.source == StartupSource::HkcuRun {
-            expand_env_by_id.insert(id.clone(), raw.expand_env);
-        }
-        entries.push(StartupEntry {
-            id,
-            name: raw.name,
-            command: raw.command,
-            location: raw.location,
-            source: raw.source,
-            enabled: true,
-            can_modify,
-            read_only_kind: None,
-            read_only_reason,
-            package_family_name: None,
-        });
-    }
-
-    let folders = platform.startup_folders();
-    if let Some(ref user_dir) = folders.user_folder {
-        let start = entries.len();
-        read_folder_entries(user_dir, StartupSource::UserStartupFolder, &mut entries);
-        for (offset, item) in entries[start..].iter().enumerate() {
-            seen_ids.insert(item.id.clone(), start + offset);
-        }
-    }
-    if let Some(ref common_dir) = folders.common_folder {
-        let start = entries.len();
-        read_folder_entries(common_dir, StartupSource::CommonStartupFolder, &mut entries);
-        for (offset, item) in entries[start..].iter().enumerate() {
-            seen_ids.insert(item.id.clone(), start + offset);
-        }
-    }
-
-    // Merge backed-up disabled entries so the user can restore them in one click.
-    let backup = load_backup_store(data_dir)?;
-    for disabled in backup.entries {
-        if seen_ids.contains_key(&disabled.id) {
-            continue;
-        }
-        seen_ids.insert(disabled.id.clone(), entries.len());
-        let can_modify = disabled.source.is_user_modifiable();
-        let read_only_reason = if can_modify {
-            None
-        } else {
-            Some("System-wide startup entry requires administrator privileges".to_string())
-        };
-        entries.push(StartupEntry {
-            id: disabled.id,
-            name: disabled.name,
-            command: disabled.command,
-            location: disabled.location,
-            source: disabled.source,
-            enabled: false,
-            can_modify,
-            read_only_kind: None,
-            read_only_reason,
-            package_family_name: None,
-        });
-    }
-
-    entries.sort_by(|a, b| {
-        b.can_modify.cmp(&a.can_modify).then_with(|| {
-            a.name
-                .to_ascii_lowercase()
-                .cmp(&b.name.to_ascii_lowercase())
-        })
-    });
-
-    let read_only_count =
-        u32::try_from(entries.iter().filter(|e| !e.can_modify).count()).unwrap_or(u32::MAX);
-
-    Ok(CollectedStartupState {
-        snapshot: StartupSnapshot {
-            entries,
-            read_only_count,
-            migrated_legacy_count: 0,
-            warnings: Vec::new(),
-            captured_at: Timestamp::now().to_string(),
-        },
-        expand_env_by_id,
-        user_startup_dir: folders.user_folder,
-    })
-}
-
-pub fn list_startup_entries(
-    platform: &dyn HygienePlatform,
-    data_dir: &Path,
-) -> Result<StartupSnapshot, AppError> {
-    Ok(collect_startup_entries(platform, data_dir)?.snapshot)
-}
-
-pub fn set_startup_entry_enabled(
-    platform: &dyn HygienePlatform,
-    data_dir: &Path,
-    entry_id: &str,
-    enabled: bool,
-) -> Result<StartupEntry, AppError> {
-    let collected = collect_startup_entries(platform, data_dir)?;
-    let target = collected
-        .snapshot
-        .entries
-        .into_iter()
-        .find(|e| e.id == entry_id)
-        .ok_or_else(|| {
-            AppError::user(
-                ErrorCode::InvalidInput,
-                format!("Startup entry '{entry_id}' was not found."),
-            )
-        })?;
-
-    if !target.can_modify || !target.source.is_user_modifiable() {
-        return Err(AppError::permission(format!(
-            "Cannot modify system-wide startup entry '{}': requires administrator privileges.",
-            target.name
-        )));
-    }
-
-    if target.enabled == enabled {
-        return Ok(target);
-    }
-
-    match (target.source, enabled) {
-        (StartupSource::HkcuRun, false) => {
-            let expand_env = collected
-                .expand_env_by_id
-                .get(&target.id)
-                .copied()
-                .unwrap_or(false);
-            disable_hkcu_entry(platform, data_dir, target, expand_env)
-        }
-        (StartupSource::HkcuRun, true) => restore_hkcu_entry(platform, data_dir, target),
-        (StartupSource::UserStartupFolder, false) => {
-            disable_folder_entry(data_dir, collected.user_startup_dir.as_deref(), target)
-        }
-        (StartupSource::UserStartupFolder, true) => {
-            restore_folder_entry(data_dir, collected.user_startup_dir.as_deref(), target)
-        }
-        _ => Err(AppError::permission(
-            "System-wide startup entries cannot be modified in Standard User mode.",
-        )),
-    }
-}
-
-fn disable_hkcu_entry(
-    platform: &dyn HygienePlatform,
-    data_dir: &Path,
-    mut entry: StartupEntry,
-    expand_env: bool,
-) -> Result<StartupEntry, AppError> {
-    let mut store = load_backup_store(data_dir)?;
-    let previous = store.clone();
-
-    store.entries.retain(|b| b.id != entry.id);
-    store.entries.push(DisabledStartupBackup {
-        id: entry.id.clone(),
-        name: entry.name.clone(),
-        command: entry.command.clone(),
-        location: entry.location.clone(),
-        source: StartupSource::HkcuRun,
-        disabled_at: Timestamp::now().to_string(),
-        expand_env,
-        original_file_path: None,
-        backup_file_path: None,
-    });
-
-    save_backup_store(data_dir, &store)?;
-
-    if let Err(err) = platform.delete_hkcu_run_value(&entry.name) {
-        if let Err(rollback_err) = save_backup_store(data_dir, &previous) {
-            tracing::warn!(
-                entry = %entry.name,
-                error = %rollback_err,
-                "Failed to roll back startup backup store after HKCU delete failure"
-            );
-        }
-        return Err(err);
-    }
-
-    entry.enabled = false;
-    Ok(entry)
-}
-
-fn restore_hkcu_entry(
-    platform: &dyn HygienePlatform,
-    data_dir: &Path,
-    mut entry: StartupEntry,
-) -> Result<StartupEntry, AppError> {
-    let mut store = load_backup_store(data_dir)?;
-    let backup = store
-        .entries
-        .iter()
-        .find(|b| b.id == entry.id)
-        .cloned()
-        .ok_or_else(|| {
-            AppError::user(
-                ErrorCode::InvalidInput,
-                format!(
-                    "Original backup for startup entry '{}' is missing.",
-                    entry.name
-                ),
-            )
-        })?;
-
-    platform.set_hkcu_run_value(&backup.name, &backup.command, backup.expand_env)?;
-
-    store.entries.retain(|b| b.id != entry.id);
-    if let Err(err) = save_backup_store(data_dir, &store) {
-        if let Err(rollback_err) = platform.delete_hkcu_run_value(&backup.name) {
-            tracing::warn!(
-                entry = %backup.name,
-                error = %rollback_err,
-                "Failed to roll back restored HKCU startup entry after backup save failure"
-            );
-        }
-        return Err(err);
-    }
-
-    entry.enabled = true;
-    Ok(entry)
-}
-
 fn ensure_regular_non_reparse_file(path: &Path, action: &str) -> Result<(), AppError> {
     let meta = fs::symlink_metadata(path).map_err(|err| {
         AppError::internal(ErrorCode::Internal, "Failed to inspect startup shortcut")
@@ -502,7 +262,6 @@ fn move_file_resilient(from: &Path, to: &Path) -> Result<(), AppError> {
     match fs::rename(from, to) {
         Ok(()) => Ok(()),
         Err(rename_err) => {
-            // Re-verify non-symlink regular file before cross-volume copy+delete fallback.
             ensure_regular_non_reparse_file(from, "copy")?;
             if let Ok(dst_meta) = fs::symlink_metadata(to)
                 && (path_guard::metadata_is_reparse_or_symlink(&dst_meta) || dst_meta.is_dir())
@@ -532,91 +291,6 @@ fn move_file_resilient(from: &Path, to: &Path) -> Result<(), AppError> {
     }
 }
 
-fn disable_folder_entry(
-    data_dir: &Path,
-    user_startup_dir: Option<&Path>,
-    mut entry: StartupEntry,
-) -> Result<StartupEntry, AppError> {
-    // Load and validate backup store BEFORE moving the startup shortcut out of Startup.
-    let mut store = load_backup_store(data_dir)?;
-
-    let Some(user_dir) = user_startup_dir else {
-        return Err(AppError::unavailable(
-            "User Startup folder could not be resolved.",
-        ));
-    };
-
-    let original_path = PathBuf::from(&entry.command);
-    let validated_original = path_guard::validate_candidate_under_root(user_dir, &original_path)?;
-    ensure_regular_non_reparse_file(&validated_original, "disable")?;
-
-    let file_name = original_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("startup-item");
-    let backup_dir = data_dir.join(DISABLED_STARTUP_DIR);
-    fs::create_dir_all(&backup_dir).map_err(|err| {
-        AppError::internal(
-            ErrorCode::Internal,
-            "Failed to create disabled startup backup directory",
-        )
-        .with_detail(err.to_string())
-    })?;
-
-    let stamp = Timestamp::now().as_millisecond();
-    let nonce = BACKUP_FILE_NONCE.fetch_add(1, Ordering::Relaxed);
-    let backup_file = backup_dir.join(format!("{stamp}-{nonce}-{file_name}"));
-    let validated_backup = path_guard::validate_destination_under_root(&backup_dir, &backup_file)?;
-
-    let superseded_backups: Vec<PathBuf> = store
-        .entries
-        .iter()
-        .filter(|b| b.id == entry.id)
-        .filter_map(|b| b.backup_file_path.as_deref())
-        .filter(|p| !p.is_empty())
-        .map(PathBuf::from)
-        .collect();
-
-    move_file_resilient(&validated_original, &validated_backup)?;
-
-    store.entries.retain(|b| b.id != entry.id);
-    store.entries.push(DisabledStartupBackup {
-        id: entry.id.clone(),
-        name: entry.name.clone(),
-        command: entry.command.clone(),
-        location: entry.location.clone(),
-        source: StartupSource::UserStartupFolder,
-        disabled_at: Timestamp::now().to_string(),
-        expand_env: false,
-        original_file_path: Some(original_path.to_string_lossy().into_owned()),
-        backup_file_path: Some(backup_file.to_string_lossy().into_owned()),
-    });
-
-    if let Err(err) = save_backup_store(data_dir, &store) {
-        if let Err(rollback_err) = move_file_resilient(&validated_backup, &validated_original) {
-            tracing::warn!(
-                entry = %entry.name,
-                error = %rollback_err,
-                "Failed to roll back disabled startup shortcut after backup save failure"
-            );
-        }
-        return Err(err);
-    }
-
-    // Delete any superseded disabled-startup backups only AFTER the new store is persisted.
-    for old_path in superseded_backups {
-        if let Ok(canon_old) = path_guard::validate_candidate_under_root(&backup_dir, &old_path)
-            && canon_old != validated_backup
-            && ensure_regular_non_reparse_file(&canon_old, "remove").is_ok()
-        {
-            let _ = fs::remove_file(&canon_old);
-        }
-    }
-
-    entry.enabled = false;
-    Ok(entry)
-}
-
 fn is_direct_child_of_missing_dir(backup_dir: &Path, stored: &Path) -> bool {
     if stored.as_os_str().is_empty() || path_guard::is_drive_relative(stored) {
         return false;
@@ -642,8 +316,6 @@ fn is_direct_child_of_missing_dir(backup_dir: &Path, stored: &Path) -> bool {
         return true;
     }
 
-    // Handle 8.3 short-path vs long-path differences in the existing parent directory
-    // while still rejecting reparse parents and paths outside `backup_dir`.
     if let (Some(backup_root), Some(backup_leaf), Some(stored_root), Some(stored_leaf)) = (
         backup_dir.parent(),
         backup_dir.file_name(),
@@ -709,69 +381,570 @@ fn validate_stored_backup_file(
     }
 }
 
-fn restore_folder_entry(
+/// Atomically migrates any legacy `startup-backup.json` / `disabled-startup/` records
+/// into native Windows `StartupApproved` disabled state.
+///
+/// Fast-paths with zero disk writes when `startup-backup.json` does not exist.
+/// Records that fail migration (e.g. missing or symlink-tampered backup shortcuts)
+/// are retained safely in `startup-backup.json` and surfaced via warnings.
+fn migrate_legacy_backup_store(
+    platform: &dyn HygienePlatform,
     data_dir: &Path,
     user_startup_dir: Option<&Path>,
-    mut entry: StartupEntry,
-) -> Result<StartupEntry, AppError> {
-    let mut store = load_backup_store(data_dir)?;
-    let backup = store
+    live_hkcu_names: &mut HashSet<String>,
+    existing_hkcu_approved: &mut HashSet<String>,
+    existing_folder_approved: &mut HashSet<String>,
+) -> Result<(u32, Vec<String>), AppError> {
+    let store_path = backup_store_path(data_dir);
+    if matches!(
+        fs::symlink_metadata(&store_path),
+        Err(err) if err.kind() == io::ErrorKind::NotFound
+    ) {
+        return Ok((0, Vec::new()));
+    }
+
+    let store = load_backup_store(data_dir)?;
+    let backup_dir = data_dir.join(DISABLED_STARTUP_DIR);
+    let disabled_bytes =
+        encode_startup_approved_disabled(timestamp_to_windows_filetime(Timestamp::now()));
+
+    let mut migrated_count: u32 = 0;
+    let mut warnings: Vec<String> = Vec::new();
+    let mut remaining: Vec<DisabledStartupBackup> = Vec::new();
+
+    for entry in store.entries {
+        match entry.source {
+            StartupSource::HkcuRun => {
+                let key_lower = entry.name.to_ascii_lowercase();
+                if live_hkcu_names.contains(&key_lower) {
+                    // Live Run entry already exists (user/installer recreated it): do not clobber.
+                    migrated_count = migrated_count.saturating_add(1);
+                    continue;
+                }
+
+                let had_existing_approved = existing_hkcu_approved.contains(&key_lower);
+                if let Err(err) = platform.write_hkcu_startup_approved(
+                    StartupApprovedScope::HkcuRun,
+                    &entry.name,
+                    &disabled_bytes,
+                ) {
+                    warnings.push(format!(
+                        "Could not migrate disabled startup entry '{}': {}",
+                        entry.name, err.message
+                    ));
+                    remaining.push(entry);
+                    continue;
+                }
+
+                if let Err(err) =
+                    platform.set_hkcu_run_value(&entry.name, &entry.command, entry.expand_env)
+                {
+                    if !had_existing_approved
+                        && let Err(rb_err) = platform.delete_hkcu_startup_approved(
+                            StartupApprovedScope::HkcuRun,
+                            &entry.name,
+                        )
+                    {
+                        tracing::warn!(
+                            entry = %entry.name,
+                            error = %rb_err,
+                            "Failed to roll back StartupApproved value after legacy HKCU restore error"
+                        );
+                    }
+                    warnings.push(format!(
+                        "Could not migrate disabled startup entry '{}': {}",
+                        entry.name, err.message
+                    ));
+                    remaining.push(entry);
+                    continue;
+                }
+
+                live_hkcu_names.insert(key_lower.clone());
+                existing_hkcu_approved.insert(key_lower);
+                migrated_count = migrated_count.saturating_add(1);
+            }
+            StartupSource::UserStartupFolder => {
+                let Some(user_dir) = user_startup_dir else {
+                    warnings.push(format!(
+                        "Could not migrate disabled startup shortcut '{}': User Startup folder is unavailable.",
+                        entry.name
+                    ));
+                    remaining.push(entry);
+                    continue;
+                };
+
+                let orig = PathBuf::from(
+                    entry
+                        .original_file_path
+                        .as_deref()
+                        .unwrap_or(&entry.command),
+                );
+                let validated_orig = match path_guard::validate_destination_under_root(user_dir, &orig)
+                {
+                    Ok(path) => path,
+                    Err(err) => {
+                        warnings.push(format!(
+                            "Could not migrate disabled startup shortcut '{}': {}",
+                            entry.name, err.message
+                        ));
+                        remaining.push(entry);
+                        continue;
+                    }
+                };
+                let Some(file_name) = validated_orig.file_name().and_then(|n| n.to_str()) else {
+                    warnings.push(format!(
+                        "Could not migrate disabled startup shortcut '{}': invalid shortcut filename.",
+                        entry.name
+                    ));
+                    remaining.push(entry);
+                    continue;
+                };
+
+                match fs::symlink_metadata(&validated_orig) {
+                    Ok(meta) => {
+                        if path_guard::metadata_is_reparse_or_symlink(&meta) || !meta.is_file() {
+                            warnings.push(format!(
+                                "Could not migrate disabled startup shortcut '{}': destination is a directory or symbolic link.",
+                                entry.name
+                            ));
+                            remaining.push(entry);
+                            continue;
+                        }
+                        // Live shortcut already exists: preserve live file and clean up obsolete backup.
+                        if let Some(stored_str) = entry.backup_file_path.as_deref()
+                            && let Ok(valid_backup) = validate_stored_backup_file(
+                                &backup_dir,
+                                Path::new(stored_str),
+                                &entry.name,
+                            )
+                        {
+                            let _ = fs::remove_file(valid_backup);
+                        }
+                        migrated_count = migrated_count.saturating_add(1);
+                        continue;
+                    }
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                    Err(err) => {
+                        warnings.push(format!(
+                            "Could not migrate disabled startup shortcut '{}': {}",
+                            entry.name, err
+                        ));
+                        remaining.push(entry);
+                        continue;
+                    }
+                }
+
+                let stored = PathBuf::from(entry.backup_file_path.as_deref().unwrap_or(""));
+                let validated_stored =
+                    match validate_stored_backup_file(&backup_dir, &stored, &entry.name) {
+                        Ok(path) => path,
+                        Err(err) => {
+                            warnings.push(format!(
+                                "Could not migrate disabled startup shortcut '{}': {}",
+                                entry.name, err.message
+                            ));
+                            remaining.push(entry);
+                            continue;
+                        }
+                    };
+
+                let key_lower = file_name.to_ascii_lowercase();
+                let had_existing_approved = existing_folder_approved.contains(&key_lower);
+                if let Err(err) = platform.write_hkcu_startup_approved(
+                    StartupApprovedScope::HkcuStartupFolder,
+                    file_name,
+                    &disabled_bytes,
+                ) {
+                    warnings.push(format!(
+                        "Could not migrate disabled startup shortcut '{}': {}",
+                        entry.name, err.message
+                    ));
+                    remaining.push(entry);
+                    continue;
+                }
+
+                if let Err(err) = move_file_resilient(&validated_stored, &validated_orig) {
+                    if !had_existing_approved
+                        && let Err(rb_err) = platform.delete_hkcu_startup_approved(
+                            StartupApprovedScope::HkcuStartupFolder,
+                            file_name,
+                        )
+                    {
+                        tracing::warn!(
+                            entry = %entry.name,
+                            error = %rb_err,
+                            "Failed to roll back StartupApproved folder value after shortcut move error"
+                        );
+                    }
+                    warnings.push(format!(
+                        "Could not migrate disabled startup shortcut '{}': {}",
+                        entry.name, err.message
+                    ));
+                    remaining.push(entry);
+                    continue;
+                }
+
+                existing_folder_approved.insert(key_lower);
+                migrated_count = migrated_count.saturating_add(1);
+            }
+            _ => {
+                warnings.push(format!(
+                    "Skipped unsupported legacy startup backup entry '{}'.",
+                    entry.name
+                ));
+                remaining.push(entry);
+            }
+        }
+    }
+
+    if remaining.is_empty() {
+        if let Err(err) = fs::remove_file(&store_path)
+            && err.kind() != io::ErrorKind::NotFound
+        {
+            return Err(AppError::internal(
+                ErrorCode::Internal,
+                "Failed to remove migrated legacy startup backup file.",
+            )
+            .with_detail(err.to_string()));
+        }
+        let _ = fs::remove_dir(&backup_dir);
+    } else {
+        save_backup_store(data_dir, &StartupBackupStore { entries: remaining })?;
+    }
+
+    Ok((migrated_count, warnings))
+}
+
+fn read_folder_entries(
+    folder: &Path,
+    source: StartupSource,
+    approved_map: &HashMap<String, Vec<u8>>,
+    out: &mut Vec<StartupEntry>,
+    approved_value_name_by_id: &mut HashMap<String, String>,
+) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    let location = folder.to_string_lossy().into_owned();
+    let can_modify = source.is_user_modifiable();
+    let (read_only_kind, read_only_reason) = if can_modify {
+        (None, None)
+    } else {
+        (
+            Some(StartupReadOnlyKind::AdminRequired),
+            Some("All-Users startup folder requires administrator privileges".to_string()),
+        )
+    };
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if path_guard::metadata_is_reparse_or_symlink(&meta) || !meta.is_file() {
+            continue;
+        }
+        let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if file_name.eq_ignore_ascii_case("desktop.ini") {
+            continue;
+        }
+
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(file_name)
+            .to_string();
+        let id = make_entry_id(source, file_name);
+        let enabled = decode_startup_approved_enabled(
+            approved_map
+                .get(&file_name.to_ascii_lowercase())
+                .map(Vec::as_slice),
+        );
+
+        if source == StartupSource::UserStartupFolder {
+            approved_value_name_by_id.insert(id.clone(), file_name.to_string());
+        }
+
+        out.push(StartupEntry {
+            id,
+            name,
+            command: path.to_string_lossy().into_owned(),
+            location: location.clone(),
+            source,
+            enabled,
+            can_modify,
+            read_only_kind,
+            read_only_reason: read_only_reason.clone(),
+            package_family_name: None,
+        });
+    }
+}
+
+/// Strictly read-only enumeration of live Windows startup entries.
+///
+/// Never reads or mutates `startup-backup.json`.
+pub(crate) fn collect_live_startup_state(
+    platform: &dyn HygienePlatform,
+) -> Result<LiveStartupState, AppError> {
+    let hkcu_run_approved = platform.read_startup_approved(StartupApprovedScope::HkcuRun)?;
+    let hkcu_folder_approved =
+        platform.read_startup_approved(StartupApprovedScope::HkcuStartupFolder)?;
+    let hklm_run_approved = platform.read_startup_approved(StartupApprovedScope::HklmRun)?;
+    let hklm_run32_approved = platform.read_startup_approved(StartupApprovedScope::HklmRun32)?;
+    let hklm_folder_approved =
+        platform.read_startup_approved(StartupApprovedScope::HklmStartupFolder)?;
+
+    let mut entries: Vec<StartupEntry> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut approved_value_name_by_id: HashMap<String, String> = HashMap::new();
+
+    for raw in platform.list_registry_run_entries()? {
+        let can_modify = raw.source.is_user_modifiable();
+        let (read_only_kind, read_only_reason) = if can_modify {
+            (None, None)
+        } else {
+            (
+                Some(StartupReadOnlyKind::AdminRequired),
+                Some("System-wide startup entry requires administrator privileges".to_string()),
+            )
+        };
+        let id = make_entry_id(raw.source, &raw.name);
+        if !seen_ids.insert(id.clone()) {
+            continue;
+        }
+
+        let name_lower = raw.name.to_ascii_lowercase();
+        let approved_bytes = match raw.source {
+            StartupSource::HkcuRun => hkcu_run_approved.get(&name_lower).map(Vec::as_slice),
+            StartupSource::HklmRun => hklm_run_approved.get(&name_lower).map(Vec::as_slice),
+            StartupSource::HklmRunWow64 => hklm_run32_approved.get(&name_lower).map(Vec::as_slice),
+            _ => None,
+        };
+        let enabled = decode_startup_approved_enabled(approved_bytes);
+
+        if raw.source == StartupSource::HkcuRun {
+            approved_value_name_by_id.insert(id.clone(), raw.name.clone());
+        }
+
+        entries.push(StartupEntry {
+            id,
+            name: raw.name,
+            command: raw.command,
+            location: raw.location,
+            source: raw.source,
+            enabled,
+            can_modify,
+            read_only_kind,
+            read_only_reason,
+            package_family_name: None,
+        });
+    }
+
+    let folders = platform.startup_folders();
+    if let Some(ref user_dir) = folders.user_folder {
+        let start = entries.len();
+        read_folder_entries(
+            user_dir,
+            StartupSource::UserStartupFolder,
+            &hkcu_folder_approved,
+            &mut entries,
+            &mut approved_value_name_by_id,
+        );
+        for item in &entries[start..] {
+            seen_ids.insert(item.id.clone());
+        }
+    }
+    if let Some(ref common_dir) = folders.common_folder {
+        let start = entries.len();
+        read_folder_entries(
+            common_dir,
+            StartupSource::CommonStartupFolder,
+            &hklm_folder_approved,
+            &mut entries,
+            &mut approved_value_name_by_id,
+        );
+        for item in &entries[start..] {
+            seen_ids.insert(item.id.clone());
+        }
+    }
+
+    entries.sort_by(|a, b| {
+        b.can_modify.cmp(&a.can_modify).then_with(|| {
+            a.name
+                .to_ascii_lowercase()
+                .cmp(&b.name.to_ascii_lowercase())
+        })
+    });
+
+    Ok(LiveStartupState {
+        entries,
+        approved_value_name_by_id,
+    })
+}
+
+fn collect_startup_entries(
+    platform: &dyn HygienePlatform,
+    data_dir: &Path,
+) -> Result<CollectedStartupState, AppError> {
+    let (migrated_legacy_count, warnings) = if !matches!(
+        fs::symlink_metadata(backup_store_path(data_dir)),
+        Err(err) if err.kind() == io::ErrorKind::NotFound
+    ) {
+        let mut live_hkcu_names: HashSet<String> = platform
+            .list_registry_run_entries()?
+            .into_iter()
+            .filter(|raw| raw.source == StartupSource::HkcuRun)
+            .map(|raw| raw.name.to_ascii_lowercase())
+            .collect();
+        let mut existing_hkcu_approved: HashSet<String> = platform
+            .read_startup_approved(StartupApprovedScope::HkcuRun)?
+            .into_keys()
+            .collect();
+        let mut existing_folder_approved: HashSet<String> = platform
+            .read_startup_approved(StartupApprovedScope::HkcuStartupFolder)?
+            .into_keys()
+            .collect();
+        let folders = platform.startup_folders();
+
+        migrate_legacy_backup_store(
+            platform,
+            data_dir,
+            folders.user_folder.as_deref(),
+            &mut live_hkcu_names,
+            &mut existing_hkcu_approved,
+            &mut existing_folder_approved,
+        )?
+    } else {
+        (0, Vec::new())
+    };
+
+    let live = collect_live_startup_state(platform)?;
+    let read_only_count =
+        u32::try_from(live.entries.iter().filter(|e| !e.can_modify).count()).unwrap_or(u32::MAX);
+
+    Ok(CollectedStartupState {
+        snapshot: StartupSnapshot {
+            entries: live.entries,
+            read_only_count,
+            migrated_legacy_count,
+            warnings,
+            captured_at: Timestamp::now().to_string(),
+        },
+        approved_value_name_by_id: live.approved_value_name_by_id,
+    })
+}
+
+pub fn list_startup_entries(
+    platform: &dyn HygienePlatform,
+    data_dir: &Path,
+) -> Result<StartupSnapshot, AppError> {
+    Ok(collect_startup_entries(platform, data_dir)?.snapshot)
+}
+
+pub(crate) fn set_startup_entry_enabled_with_migration(
+    platform: &dyn HygienePlatform,
+    data_dir: &Path,
+    entry_id: &str,
+    enabled: bool,
+) -> Result<(StartupEntry, u32), AppError> {
+    let collected = collect_startup_entries(platform, data_dir)?;
+    let migrated_count = collected.snapshot.migrated_legacy_count;
+
+    let mut target = collected
+        .snapshot
         .entries
-        .iter()
-        .find(|b| b.id == entry.id)
-        .cloned()
+        .into_iter()
+        .find(|e| e.id == entry_id)
         .ok_or_else(|| {
             AppError::user(
                 ErrorCode::InvalidInput,
-                format!("Backup shortcut for '{}' was not found.", entry.name),
+                format!("Startup entry '{entry_id}' was not found."),
             )
         })?;
 
-    let Some(user_dir) = user_startup_dir else {
-        return Err(AppError::unavailable(
-            "User Startup folder could not be resolved.",
-        ));
-    };
-
-    let backup_dir = data_dir.join(DISABLED_STARTUP_DIR);
-    let orig = PathBuf::from(
-        backup
-            .original_file_path
-            .as_deref()
-            .unwrap_or(&entry.command),
-    );
-    let stored = PathBuf::from(backup.backup_file_path.as_deref().unwrap_or(""));
-
-    let validated_stored = validate_stored_backup_file(&backup_dir, &stored, &entry.name)?;
-    let validated_orig = path_guard::validate_destination_under_root(user_dir, &orig)?;
-    if let Ok(existing_meta) = fs::symlink_metadata(&validated_orig)
-        && existing_meta.is_dir()
-    {
-        return Err(AppError::user(
-            ErrorCode::PathNotAllowed,
-            format!(
-                "Refused destination '{}': cannot restore shortcut over a directory.",
-                orig.display()
-            ),
-        ));
+    if !target.can_modify || !target.source.is_user_modifiable() {
+        return Err(AppError::permission(format!(
+            "Cannot modify startup entry '{}': {}",
+            target.name,
+            target
+                .read_only_reason
+                .as_deref()
+                .unwrap_or("requires administrator privileges.")
+        )));
     }
 
-    move_file_resilient(&validated_stored, &validated_orig)?;
+    if target.enabled == enabled {
+        return Ok((target, migrated_count));
+    }
 
-    store.entries.retain(|b| b.id != entry.id);
-    if let Err(err) = save_backup_store(data_dir, &store) {
-        if let Err(rollback_err) = move_file_resilient(&validated_orig, &validated_stored) {
-            tracing::warn!(
-                entry = %entry.name,
-                error = %rollback_err,
-                "Failed to roll back restored startup shortcut after backup save failure"
-            );
+    match target.source {
+        StartupSource::HkcuRun => {
+            let value_name = collected
+                .approved_value_name_by_id
+                .get(&target.id)
+                .cloned()
+                .unwrap_or_else(|| target.name.clone());
+            set_approved_entry_enabled(
+                platform,
+                StartupApprovedScope::HkcuRun,
+                &value_name,
+                &mut target,
+                enabled,
+            )?;
+            Ok((target, migrated_count))
         }
-        return Err(err);
+        StartupSource::UserStartupFolder => {
+            let value_name = collected
+                .approved_value_name_by_id
+                .get(&target.id)
+                .map(String::as_str)
+                .ok_or_else(|| {
+                    AppError::internal(
+                        ErrorCode::Internal,
+                        format!("Startup shortcut filename for '{}' was unavailable.", target.name),
+                    )
+                })?;
+            set_approved_entry_enabled(
+                platform,
+                StartupApprovedScope::HkcuStartupFolder,
+                value_name,
+                &mut target,
+                enabled,
+            )?;
+            Ok((target, migrated_count))
+        }
+        _ => Err(AppError::permission(
+            "System-wide startup entries cannot be modified in Standard User mode.",
+        )),
     }
+}
 
-    entry.enabled = true;
-    Ok(entry)
+pub fn set_startup_entry_enabled(
+    platform: &dyn HygienePlatform,
+    data_dir: &Path,
+    entry_id: &str,
+    enabled: bool,
+) -> Result<StartupEntry, AppError> {
+    Ok(set_startup_entry_enabled_with_migration(platform, data_dir, entry_id, enabled)?.0)
+}
+
+fn set_approved_entry_enabled(
+    platform: &dyn HygienePlatform,
+    scope: StartupApprovedScope,
+    value_name: &str,
+    entry: &mut StartupEntry,
+    enabled: bool,
+) -> Result<(), AppError> {
+    let bytes = if enabled {
+        encode_startup_approved_enabled()
+    } else {
+        encode_startup_approved_disabled(timestamp_to_windows_filetime(Timestamp::now()))
+    };
+    platform.write_hkcu_startup_approved(scope, value_name, &bytes)?;
+    entry.enabled = enabled;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -779,21 +952,56 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
     use tempfile::TempDir;
 
     use crate::core::error::{AppError, ErrorCode};
     use crate::core::platform::hygiene::{
-        DeleteStatus, HygienePlatform, KnownCacheSpec, RawRegistryStartupEntry, StartupFolders,
+        DeleteStatus, HygienePlatform, KnownCacheSpec, RawRegistryStartupEntry,
+        StartupApprovedScope, StartupFolders,
     };
-    use crate::modules::hygiene::types::StartupSource;
+    use crate::modules::hygiene::types::{StartupReadOnlyKind, StartupSource};
 
     use super::*;
 
     struct MockStartupPlatform {
         hkcu_entries: Mutex<Vec<(String, String, bool)>>,
+        hklm_entries: Vec<(String, String)>,
+        hklm_wow64_entries: Vec<(String, String)>,
         user_startup_dir: Option<PathBuf>,
         common_startup_dir: Option<PathBuf>,
+        approved: Mutex<HashMap<StartupApprovedScope, HashMap<String, Vec<u8>>>>,
+        approved_exact_names: Mutex<Vec<(StartupApprovedScope, String, [u8; 12])>>,
+        deleted_approved: Mutex<Vec<(StartupApprovedScope, String)>>,
+        op_log: Mutex<Vec<String>>,
+        fail_set_hkcu: AtomicBool,
+    }
+
+    impl MockStartupPlatform {
+        fn empty() -> Self {
+            Self {
+                hkcu_entries: Mutex::new(Vec::new()),
+                hklm_entries: Vec::new(),
+                hklm_wow64_entries: Vec::new(),
+                user_startup_dir: None,
+                common_startup_dir: None,
+                approved: Mutex::new(HashMap::new()),
+                approved_exact_names: Mutex::new(Vec::new()),
+                deleted_approved: Mutex::new(Vec::new()),
+                op_log: Mutex::new(Vec::new()),
+                fail_set_hkcu: AtomicBool::new(false),
+            }
+        }
+
+        fn seed_approved(&self, scope: StartupApprovedScope, name: &str, bytes: &[u8]) {
+            self.approved
+                .lock()
+                .unwrap()
+                .entry(scope)
+                .or_default()
+                .insert(name.to_ascii_lowercase(), bytes.to_vec());
+        }
     }
 
     impl HygienePlatform for MockStartupPlatform {
@@ -814,17 +1022,36 @@ mod tests {
         }
 
         fn list_registry_run_entries(&self) -> Result<Vec<RawRegistryStartupEntry>, AppError> {
-            let entries = self.hkcu_entries.lock().unwrap();
-            Ok(entries
-                .iter()
-                .map(|(name, command, expand_env)| RawRegistryStartupEntry {
+            let mut out = Vec::new();
+            for (name, command, expand_env) in self.hkcu_entries.lock().unwrap().iter() {
+                out.push(RawRegistryStartupEntry {
                     source: StartupSource::HkcuRun,
                     name: name.clone(),
                     command: command.clone(),
                     location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
                     expand_env: *expand_env,
-                })
-                .collect())
+                });
+            }
+            for (name, command) in &self.hklm_entries {
+                out.push(RawRegistryStartupEntry {
+                    source: StartupSource::HklmRun,
+                    name: name.clone(),
+                    command: command.clone(),
+                    location: r"HKLM\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
+                    expand_env: false,
+                });
+            }
+            for (name, command) in &self.hklm_wow64_entries {
+                out.push(RawRegistryStartupEntry {
+                    source: StartupSource::HklmRunWow64,
+                    name: name.clone(),
+                    command: command.clone(),
+                    location: r"HKLM\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+                        .to_string(),
+                    expand_env: false,
+                });
+            }
+            Ok(out)
         }
 
         fn set_hkcu_run_value(
@@ -833,6 +1060,16 @@ mod tests {
             command: &str,
             expand_env: bool,
         ) -> Result<(), AppError> {
+            self.op_log
+                .lock()
+                .unwrap()
+                .push(format!("set_hkcu:{name}"));
+            if self.fail_set_hkcu.load(AtomicOrdering::SeqCst) {
+                return Err(AppError::internal(
+                    ErrorCode::RegistryError,
+                    "Injected HKCU registry write failure",
+                ));
+            }
             let mut entries = self.hkcu_entries.lock().unwrap();
             entries.retain(|(existing, _, _)| !existing.eq_ignore_ascii_case(name));
             entries.push((name.to_string(), command.to_string(), expand_env));
@@ -858,6 +1095,61 @@ mod tests {
                 common_folder: self.common_startup_dir.clone(),
             }
         }
+
+        fn read_startup_approved(
+            &self,
+            scope: StartupApprovedScope,
+        ) -> Result<HashMap<String, Vec<u8>>, AppError> {
+            Ok(self
+                .approved
+                .lock()
+                .unwrap()
+                .get(&scope)
+                .cloned()
+                .unwrap_or_default())
+        }
+
+        fn write_hkcu_startup_approved(
+            &self,
+            scope: StartupApprovedScope,
+            value_name: &str,
+            bytes: &[u8; 12],
+        ) -> Result<(), AppError> {
+            self.op_log
+                .lock()
+                .unwrap()
+                .push(format!("write_approved:{scope:?}:{value_name}"));
+            self.approved_exact_names
+                .lock()
+                .unwrap()
+                .push((scope, value_name.to_string(), *bytes));
+            self.approved
+                .lock()
+                .unwrap()
+                .entry(scope)
+                .or_default()
+                .insert(value_name.to_ascii_lowercase(), bytes.to_vec());
+            Ok(())
+        }
+
+        fn delete_hkcu_startup_approved(
+            &self,
+            scope: StartupApprovedScope,
+            value_name: &str,
+        ) -> Result<(), AppError> {
+            self.op_log
+                .lock()
+                .unwrap()
+                .push(format!("delete_approved:{scope:?}:{value_name}"));
+            self.deleted_approved
+                .lock()
+                .unwrap()
+                .push((scope, value_name.to_string()));
+            if let Some(map) = self.approved.lock().unwrap().get_mut(&scope) {
+                map.remove(&value_name.to_ascii_lowercase());
+            }
+            Ok(())
+        }
     }
 
     fn corrupt_backup_files(data_dir: &Path) -> Vec<PathBuf> {
@@ -871,6 +1163,420 @@ mod tests {
                     .is_some_and(|n| n.starts_with("startup-backup.json.corrupt."))
             })
             .collect()
+    }
+
+    #[test]
+    fn timestamp_to_windows_filetime_handles_unix_epoch_and_pre_1601() {
+        let unix_epoch = Timestamp::from_second(0).unwrap();
+        assert_eq!(
+            timestamp_to_windows_filetime(unix_epoch),
+            116_444_736_000_000_000
+        );
+
+        let unix_plus_half_sec = Timestamp::new(1, 500_000_000).unwrap();
+        assert_eq!(
+            timestamp_to_windows_filetime(unix_plus_half_sec),
+            116_444_736_015_000_000
+        );
+
+        let pre_1601 = Timestamp::from_second(-11_644_473_601).unwrap();
+        assert_eq!(timestamp_to_windows_filetime(pre_1601), 0);
+    }
+
+    #[test]
+    fn toggle_hkcu_run_and_user_folder_writes_startup_approved_without_deleting_or_moving() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let user_startup = dir.path().join("user-startup");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&user_startup).unwrap();
+
+        let shortcut = user_startup.join("Discord.lnk");
+        fs::write(&shortcut, b"discord-shortcut").unwrap();
+
+        let platform = MockStartupPlatform {
+            hkcu_entries: Mutex::new(vec![(
+                "DevHelper".to_string(),
+                r"C:\Tools\DevHelper.exe --tray".to_string(),
+                true,
+            )]),
+            user_startup_dir: Some(user_startup.clone()),
+            ..MockStartupPlatform::empty()
+        };
+
+        let hkcu_id = make_entry_id(StartupSource::HkcuRun, "DevHelper");
+        let folder_id = make_entry_id(StartupSource::UserStartupFolder, "Discord.lnk");
+
+        // Disable HKCU Run -> value remains intact, StartupApproved\Run written with 0x03.
+        let disabled_run = set_startup_entry_enabled(&platform, &data_dir, &hkcu_id, false).unwrap();
+        assert!(!disabled_run.enabled);
+        assert_eq!(
+            platform.hkcu_entries.lock().unwrap().len(),
+            1,
+            "HKCU Run value must stay intact when disabled via StartupApproved"
+        );
+        assert!(!backup_store_path(&data_dir).exists());
+
+        // Disable User Startup Folder -> shortcut file stays in place, StartupApproved\StartupFolder
+        // written under exact filename `Discord.lnk` (not stem `Discord`).
+        let disabled_folder =
+            set_startup_entry_enabled(&platform, &data_dir, &folder_id, false).unwrap();
+        assert!(!disabled_folder.enabled);
+        assert!(shortcut.exists());
+        assert!(!backup_store_path(&data_dir).exists());
+
+        {
+            let writes = platform.approved_exact_names.lock().unwrap();
+            assert_eq!(writes[0].0, StartupApprovedScope::HkcuRun);
+            assert_eq!(writes[0].1, "DevHelper");
+            assert_eq!(&writes[0].2[0..4], &[0x03, 0, 0, 0]);
+            assert_eq!(writes[1].0, StartupApprovedScope::HkcuStartupFolder);
+            assert_eq!(writes[1].1, "Discord.lnk");
+            assert_eq!(&writes[1].2[0..4], &[0x03, 0, 0, 0]);
+        }
+
+        // Snapshot reflects both disabled via StartupApproved.
+        let mid = list_startup_entries(&platform, &data_dir).unwrap();
+        assert!(mid.entries.iter().all(|e| !e.enabled));
+
+        // Re-enable both -> writes 0x02 + zeroes.
+        let enabled_run = set_startup_entry_enabled(&platform, &data_dir, &hkcu_id, true).unwrap();
+        let enabled_folder =
+            set_startup_entry_enabled(&platform, &data_dir, &folder_id, true).unwrap();
+        assert!(enabled_run.enabled);
+        assert!(enabled_folder.enabled);
+
+        {
+            let writes = platform.approved_exact_names.lock().unwrap();
+            assert_eq!(writes[2].2, encode_startup_approved_enabled());
+            assert_eq!(writes[3].2, encode_startup_approved_enabled());
+        }
+    }
+
+    #[test]
+    fn hklm_and_common_folder_entries_reflect_readonly_startup_approved_state() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let common_startup = dir.path().join("common-startup");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::create_dir_all(&common_startup).unwrap();
+        fs::write(common_startup.join("GlobalAgent.lnk"), b"agent").unwrap();
+
+        let platform = MockStartupPlatform {
+            hklm_entries: vec![(
+                "SecurityHealth".to_string(),
+                r"C:\Windows\System32\SecurityHealthSystray.exe".to_string(),
+            )],
+            hklm_wow64_entries: vec![(
+                "Legacy32".to_string(),
+                r"C:\Program Files (x86)\Legacy\app.exe".to_string(),
+            )],
+            common_startup_dir: Some(common_startup),
+            ..MockStartupPlatform::empty()
+        };
+
+        let disabled_bytes = encode_startup_approved_disabled(133_000_000_000_000_000);
+        platform.seed_approved(StartupApprovedScope::HklmRun, "SecurityHealth", &disabled_bytes);
+        platform.seed_approved(StartupApprovedScope::HklmRun32, "Legacy32", &disabled_bytes);
+        platform.seed_approved(
+            StartupApprovedScope::HklmStartupFolder,
+            "GlobalAgent.lnk",
+            &disabled_bytes,
+        );
+
+        let snapshot = list_startup_entries(&platform, &data_dir).unwrap();
+        assert_eq!(snapshot.entries.len(), 3);
+        assert_eq!(snapshot.read_only_count, 3);
+        for entry in &snapshot.entries {
+            assert!(!entry.enabled, "HKLM entry '{}' must reflect StartupApproved disabled", entry.name);
+            assert!(!entry.can_modify);
+            assert_eq!(entry.read_only_kind, Some(StartupReadOnlyKind::AdminRequired));
+        }
+    }
+
+    #[test]
+    fn migrates_legacy_hkcu_and_folder_backups_atomically_and_cleans_up_files() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let backup_dir = data_dir.join(DISABLED_STARTUP_DIR);
+        let user_startup = dir.path().join("user-startup");
+        fs::create_dir_all(&backup_dir).unwrap();
+        fs::create_dir_all(&user_startup).unwrap();
+
+        let orig_shortcut = user_startup.join("MyTool.lnk");
+        let stored_backup = backup_dir.join("1000-1-MyTool.lnk");
+        fs::write(&stored_backup, b"shortcut-payload").unwrap();
+
+        let legacy_store = StartupBackupStore {
+            entries: vec![
+                DisabledStartupBackup {
+                    id: make_entry_id(StartupSource::HkcuRun, "ExpandApp"),
+                    name: "ExpandApp".to_string(),
+                    command: r"%LOCALAPPDATA%\ExpandApp\app.exe".to_string(),
+                    location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
+                    source: StartupSource::HkcuRun,
+                    disabled_at: Timestamp::now().to_string(),
+                    expand_env: true,
+                    original_file_path: None,
+                    backup_file_path: None,
+                },
+                DisabledStartupBackup {
+                    id: make_entry_id(StartupSource::UserStartupFolder, "MyTool.lnk"),
+                    name: "MyTool".to_string(),
+                    command: orig_shortcut.to_string_lossy().into_owned(),
+                    location: user_startup.to_string_lossy().into_owned(),
+                    source: StartupSource::UserStartupFolder,
+                    disabled_at: Timestamp::now().to_string(),
+                    expand_env: false,
+                    original_file_path: Some(orig_shortcut.to_string_lossy().into_owned()),
+                    backup_file_path: Some(stored_backup.to_string_lossy().into_owned()),
+                },
+            ],
+        };
+        fs::write(
+            backup_store_path(&data_dir),
+            serde_json::to_string_pretty(&legacy_store).unwrap(),
+        )
+        .unwrap();
+
+        let platform = MockStartupPlatform {
+            user_startup_dir: Some(user_startup),
+            ..MockStartupPlatform::empty()
+        };
+
+        let snapshot = list_startup_entries(&platform, &data_dir).unwrap();
+        assert_eq!(snapshot.migrated_legacy_count, 2);
+        assert!(snapshot.warnings.is_empty());
+        assert_eq!(snapshot.entries.len(), 2);
+        assert!(snapshot.entries.iter().all(|e| !e.enabled));
+
+        // Verify crash-safe ordering: StartupApproved written BEFORE HKCU Run restore.
+        let log = platform.op_log.lock().unwrap();
+        let write_pos = log
+            .iter()
+            .position(|op| op == "write_approved:HkcuRun:ExpandApp")
+            .unwrap();
+        let set_pos = log
+            .iter()
+            .position(|op| op == "set_hkcu:ExpandApp")
+            .unwrap();
+        assert!(
+            write_pos < set_pos,
+            "StartupApproved disabled flag must be written before restoring HKCU Run value"
+        );
+
+        // Verify expand_env preserved and shortcut moved back.
+        let hkcu = platform.hkcu_entries.lock().unwrap();
+        assert_eq!(hkcu.len(), 1);
+        assert!(hkcu[0].2, "REG_EXPAND_SZ expand_env must be preserved");
+        assert!(orig_shortcut.exists());
+        assert_eq!(fs::read(&orig_shortcut).unwrap(), b"shortcut-payload");
+
+        // Verify legacy backup file and empty disabled-startup dir cleaned up.
+        assert!(!backup_store_path(&data_dir).exists());
+        assert!(!backup_dir.exists());
+    }
+
+    #[test]
+    fn legacy_migration_does_not_clobber_reinstalled_live_entry() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let backup_dir = data_dir.join(DISABLED_STARTUP_DIR);
+        let user_startup = dir.path().join("user-startup");
+        fs::create_dir_all(&backup_dir).unwrap();
+        fs::create_dir_all(&user_startup).unwrap();
+
+        let live_shortcut = user_startup.join("Reinstalled.lnk");
+        fs::write(&live_shortcut, b"new-live-version").unwrap();
+        let stale_backup = backup_dir.join("1000-1-Reinstalled.lnk");
+        fs::write(&stale_backup, b"old-stale-version").unwrap();
+
+        let legacy_store = StartupBackupStore {
+            entries: vec![
+                DisabledStartupBackup {
+                    id: "hkcu:spacedapp".to_string(),
+                    name: " SpacedApp ".to_string(),
+                    command: r"C:\Old\SpacedApp.exe".to_string(),
+                    location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
+                    source: StartupSource::HkcuRun,
+                    disabled_at: Timestamp::now().to_string(),
+                    expand_env: false,
+                    original_file_path: None,
+                    backup_file_path: None,
+                },
+                DisabledStartupBackup {
+                    id: make_entry_id(StartupSource::UserStartupFolder, "Reinstalled.lnk"),
+                    name: "Reinstalled".to_string(),
+                    command: live_shortcut.to_string_lossy().into_owned(),
+                    location: user_startup.to_string_lossy().into_owned(),
+                    source: StartupSource::UserStartupFolder,
+                    disabled_at: Timestamp::now().to_string(),
+                    expand_env: false,
+                    original_file_path: Some(live_shortcut.to_string_lossy().into_owned()),
+                    backup_file_path: Some(stale_backup.to_string_lossy().into_owned()),
+                },
+            ],
+        };
+        fs::write(
+            backup_store_path(&data_dir),
+            serde_json::to_string_pretty(&legacy_store).unwrap(),
+        )
+        .unwrap();
+
+        let platform = MockStartupPlatform {
+            hkcu_entries: Mutex::new(vec![(
+                " SpacedApp ".to_string(),
+                r"C:\New\SpacedApp.exe".to_string(),
+                false,
+            )]),
+            user_startup_dir: Some(user_startup),
+            ..MockStartupPlatform::empty()
+        };
+
+        let snapshot = list_startup_entries(&platform, &data_dir).unwrap();
+        assert_eq!(snapshot.migrated_legacy_count, 2);
+        assert!(snapshot.warnings.is_empty());
+        assert!(!backup_store_path(&data_dir).exists());
+        assert!(!stale_backup.exists());
+        assert_eq!(fs::read(&live_shortcut).unwrap(), b"new-live-version");
+
+        let run_entry = snapshot
+            .entries
+            .iter()
+            .find(|e| e.source == StartupSource::HkcuRun)
+            .unwrap();
+        assert_eq!(run_entry.command, r"C:\New\SpacedApp.exe");
+        assert!(run_entry.enabled);
+    }
+
+    #[test]
+    fn legacy_migration_retains_missing_or_symlink_backup_with_warning_and_omits_from_entries() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let backup_dir = data_dir.join(DISABLED_STARTUP_DIR);
+        let user_startup = dir.path().join("user-startup");
+        let outside_dir = dir.path().join("outside");
+        fs::create_dir_all(&backup_dir).unwrap();
+        fs::create_dir_all(&user_startup).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+
+        let outside_victim = outside_dir.join("Victim.lnk");
+        fs::write(&outside_victim, b"do-not-touch").unwrap();
+
+        let missing_dest = user_startup.join("MissingApp.lnk");
+        let missing_stored = backup_dir.join("1000-1-MissingApp.lnk");
+        let escaped_dest = user_startup.join("Victim.lnk");
+
+        let legacy_store = StartupBackupStore {
+            entries: vec![
+                DisabledStartupBackup {
+                    id: make_entry_id(StartupSource::HkcuRun, "ValidRun"),
+                    name: "ValidRun".to_string(),
+                    command: r"C:\Apps\ValidRun.exe".to_string(),
+                    location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
+                    source: StartupSource::HkcuRun,
+                    disabled_at: Timestamp::now().to_string(),
+                    expand_env: false,
+                    original_file_path: None,
+                    backup_file_path: None,
+                },
+                DisabledStartupBackup {
+                    id: make_entry_id(StartupSource::UserStartupFolder, "MissingApp.lnk"),
+                    name: "MissingApp".to_string(),
+                    command: missing_dest.to_string_lossy().into_owned(),
+                    location: user_startup.to_string_lossy().into_owned(),
+                    source: StartupSource::UserStartupFolder,
+                    disabled_at: Timestamp::now().to_string(),
+                    expand_env: false,
+                    original_file_path: Some(missing_dest.to_string_lossy().into_owned()),
+                    backup_file_path: Some(missing_stored.to_string_lossy().into_owned()),
+                },
+                DisabledStartupBackup {
+                    id: make_entry_id(StartupSource::UserStartupFolder, "Victim.lnk"),
+                    name: "Victim".to_string(),
+                    command: escaped_dest.to_string_lossy().into_owned(),
+                    location: user_startup.to_string_lossy().into_owned(),
+                    source: StartupSource::UserStartupFolder,
+                    disabled_at: Timestamp::now().to_string(),
+                    expand_env: false,
+                    original_file_path: Some(escaped_dest.to_string_lossy().into_owned()),
+                    backup_file_path: Some(outside_victim.to_string_lossy().into_owned()),
+                },
+            ],
+        };
+        fs::write(
+            backup_store_path(&data_dir),
+            serde_json::to_string_pretty(&legacy_store).unwrap(),
+        )
+        .unwrap();
+
+        let platform = MockStartupPlatform {
+            user_startup_dir: Some(user_startup),
+            ..MockStartupPlatform::empty()
+        };
+
+        let snapshot = list_startup_entries(&platform, &data_dir).unwrap();
+        assert_eq!(snapshot.migrated_legacy_count, 1);
+        assert_eq!(snapshot.warnings.len(), 2);
+        assert_eq!(
+            snapshot.entries.len(),
+            1,
+            "retained unmigrated records must be omitted from StartupSnapshot.entries"
+        );
+        assert_eq!(snapshot.entries[0].name, "ValidRun");
+        assert!(!snapshot.entries[0].enabled);
+
+        // Failing records remain safely preserved in startup-backup.json; outside file untouched.
+        let retained = load_backup_store(&data_dir).unwrap();
+        assert_eq!(retained.entries.len(), 2);
+        assert!(outside_victim.exists());
+        assert!(!escaped_dest.exists());
+    }
+
+    #[test]
+    fn legacy_migration_rolls_back_startup_approved_when_hkcu_restore_fails() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let legacy_store = StartupBackupStore {
+            entries: vec![DisabledStartupBackup {
+                id: make_entry_id(StartupSource::HkcuRun, "FailingApp"),
+                name: "FailingApp".to_string(),
+                command: r"C:\Apps\FailingApp.exe".to_string(),
+                location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
+                source: StartupSource::HkcuRun,
+                disabled_at: Timestamp::now().to_string(),
+                expand_env: false,
+                original_file_path: None,
+                backup_file_path: None,
+            }],
+        };
+        fs::write(
+            backup_store_path(&data_dir),
+            serde_json::to_string_pretty(&legacy_store).unwrap(),
+        )
+        .unwrap();
+
+        let platform = MockStartupPlatform::empty();
+        platform.fail_set_hkcu.store(true, AtomicOrdering::SeqCst);
+
+        let snapshot = list_startup_entries(&platform, &data_dir).unwrap();
+        assert_eq!(snapshot.migrated_legacy_count, 0);
+        assert_eq!(snapshot.warnings.len(), 1);
+        assert!(snapshot.entries.is_empty());
+
+        assert_eq!(
+            platform.deleted_approved.lock().unwrap().as_slice(),
+            &[(StartupApprovedScope::HkcuRun, "FailingApp".to_string())]
+        );
+        assert!(
+            platform
+                .read_startup_approved(StartupApprovedScope::HkcuRun)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(load_backup_store(&data_dir).unwrap().entries.len(), 1);
     }
 
     #[test]
@@ -890,185 +1596,26 @@ mod tests {
                 r"C:\Tools\DevHelper.exe".to_string(),
                 false,
             )]),
-            user_startup_dir: Some(user_startup.clone()),
-            common_startup_dir: None,
+            user_startup_dir: Some(user_startup),
+            ..MockStartupPlatform::empty()
         };
 
-        // 1. Corrupt backup during HKCU registry disable: returns Err, renames corrupt file,
-        // leaves HKCU entry untouched, and subsequent refresh recovers cleanly.
         let backup_path = data_dir.join(BACKUP_FILE_NAME);
         fs::write(&backup_path, "{broken").unwrap();
 
         let hkcu_id = make_entry_id(StartupSource::HkcuRun, "DevHelper");
         let reg_err = set_startup_entry_enabled(&platform, &data_dir, &hkcu_id, false).unwrap_err();
         assert_eq!(reg_err.code, ErrorCode::Internal);
-        assert!(
-            !backup_path.exists(),
-            "corrupt startup-backup.json must be renamed away, not left in place"
-        );
-        let corrupt_after_reg = corrupt_backup_files(&data_dir);
-        assert_eq!(corrupt_after_reg.len(), 1);
-        assert_eq!(
-            fs::read_to_string(&corrupt_after_reg[0]).unwrap(),
-            "{broken"
-        );
-        assert_eq!(
-            platform.hkcu_entries.lock().unwrap().len(),
-            1,
-            "HKCU entry must not be deleted when backup store is corrupt"
-        );
+        assert!(!backup_path.exists());
+        let corrupt_after = corrupt_backup_files(&data_dir);
+        assert_eq!(corrupt_after.len(), 1);
+        assert_eq!(fs::read_to_string(&corrupt_after[0]).unwrap(), "{broken");
+        assert_eq!(platform.hkcu_entries.lock().unwrap().len(), 1);
+        assert!(shortcut.exists());
 
         let refreshed = list_startup_entries(&platform, &data_dir).unwrap();
         assert_eq!(refreshed.entries.len(), 2);
-        assert_eq!(
-            corrupt_backup_files(&data_dir).len(),
-            1,
-            "subsequent refresh must not create duplicate .corrupt.* files"
-        );
-
-        // 2. Corrupt backup during User Startup Folder disable: returns Err, renames corrupt file,
-        // and does NOT move/strand the startup shortcut out of the Startup folder.
-        fs::write(&backup_path, "{broken").unwrap();
-        let folder_id = make_entry_id(StartupSource::UserStartupFolder, "MyTool.lnk");
-        let folder_err =
-            set_startup_entry_enabled(&platform, &data_dir, &folder_id, false).unwrap_err();
-        assert_eq!(folder_err.code, ErrorCode::Internal);
-        assert!(!backup_path.exists());
-        assert_eq!(corrupt_backup_files(&data_dir).len(), 2);
-        assert!(
-            shortcut.exists(),
-            "startup shortcut must NOT be moved when backup store is corrupt"
-        );
-        assert_eq!(fs::read(&shortcut).unwrap(), b"shortcut-bytes");
-
-        let refreshed_after_folder = list_startup_entries(&platform, &data_dir).unwrap();
-        assert!(
-            refreshed_after_folder
-                .entries
-                .iter()
-                .any(|e| e.id == folder_id && e.enabled)
-        );
-        assert_eq!(corrupt_backup_files(&data_dir).len(), 2);
-    }
-
-    #[test]
-    fn restore_folder_entry_rejects_backup_paths_outside_allowed_directories_and_restores_valid_destination()
-     {
-        let dir = TempDir::new().unwrap();
-        let data_dir = dir.path().join("data");
-        let backup_dir = data_dir.join(DISABLED_STARTUP_DIR);
-        let user_startup = dir.path().join("user-startup");
-        let outside_dir = dir.path().join("outside");
-        fs::create_dir_all(&backup_dir).unwrap();
-        fs::create_dir_all(&user_startup).unwrap();
-        fs::create_dir_all(&outside_dir).unwrap();
-
-        let platform = MockStartupPlatform {
-            hkcu_entries: Mutex::new(Vec::new()),
-            user_startup_dir: Some(user_startup.clone()),
-            common_startup_dir: None,
-        };
-
-        // 1. original_file_path outside user startup dir -> Err(PathNotAllowed), file not moved.
-        let valid_backup_file = backup_dir.join("1000-1-Escaped.lnk");
-        fs::write(&valid_backup_file, b"escaped-payload").unwrap();
-        let outside_dest = outside_dir.join("Escaped.lnk");
-        let escaped_id = make_entry_id(StartupSource::UserStartupFolder, "Escaped.lnk");
-
-        let outside_dest_store = StartupBackupStore {
-            entries: vec![DisabledStartupBackup {
-                id: escaped_id.clone(),
-                name: "Escaped".to_string(),
-                command: outside_dest.to_string_lossy().into_owned(),
-                location: user_startup.to_string_lossy().into_owned(),
-                source: StartupSource::UserStartupFolder,
-                disabled_at: Timestamp::now().to_string(),
-                expand_env: false,
-                original_file_path: Some(outside_dest.to_string_lossy().into_owned()),
-                backup_file_path: Some(valid_backup_file.to_string_lossy().into_owned()),
-            }],
-        };
-        fs::write(
-            data_dir.join(BACKUP_FILE_NAME),
-            serde_json::to_string_pretty(&outside_dest_store).unwrap(),
-        )
-        .unwrap();
-
-        let dest_err =
-            set_startup_entry_enabled(&platform, &data_dir, &escaped_id, true).unwrap_err();
-        assert_eq!(dest_err.code, ErrorCode::PathNotAllowed);
-        assert!(
-            valid_backup_file.exists(),
-            "backup file must not be moved when original_file_path escapes Startup folder"
-        );
-        assert!(!outside_dest.exists());
-
-        // 2. backup_file_path outside data_dir/disabled-startup -> Err(PathNotAllowed), file not moved.
-        let outside_src = outside_dir.join("Victim.lnk");
-        fs::write(&outside_src, b"do-not-touch").unwrap();
-        let inside_dest = user_startup.join("Victim.lnk");
-        let victim_id = make_entry_id(StartupSource::UserStartupFolder, "Victim.lnk");
-
-        let outside_src_store = StartupBackupStore {
-            entries: vec![DisabledStartupBackup {
-                id: victim_id.clone(),
-                name: "Victim".to_string(),
-                command: inside_dest.to_string_lossy().into_owned(),
-                location: user_startup.to_string_lossy().into_owned(),
-                source: StartupSource::UserStartupFolder,
-                disabled_at: Timestamp::now().to_string(),
-                expand_env: false,
-                original_file_path: Some(inside_dest.to_string_lossy().into_owned()),
-                backup_file_path: Some(outside_src.to_string_lossy().into_owned()),
-            }],
-        };
-        fs::write(
-            data_dir.join(BACKUP_FILE_NAME),
-            serde_json::to_string_pretty(&outside_src_store).unwrap(),
-        )
-        .unwrap();
-
-        let src_err =
-            set_startup_entry_enabled(&platform, &data_dir, &victim_id, true).unwrap_err();
-        assert_eq!(src_err.code, ErrorCode::PathNotAllowed);
-        assert!(
-            outside_src.exists(),
-            "file outside disabled-startup must not be moved"
-        );
-        assert!(!inside_dest.exists());
-
-        // 3. Valid backup_file_path inside disabled-startup + valid non-existent original_file_path
-        // inside user Startup dir -> succeeds cleanly.
-        let good_backup = backup_dir.join("2000-1-ValidApp.lnk");
-        fs::write(&good_backup, b"valid-shortcut").unwrap();
-        let good_dest = user_startup.join("ValidApp.lnk");
-        assert!(!good_dest.exists());
-        let good_id = make_entry_id(StartupSource::UserStartupFolder, "ValidApp.lnk");
-
-        let valid_store = StartupBackupStore {
-            entries: vec![DisabledStartupBackup {
-                id: good_id.clone(),
-                name: "ValidApp".to_string(),
-                command: good_dest.to_string_lossy().into_owned(),
-                location: user_startup.to_string_lossy().into_owned(),
-                source: StartupSource::UserStartupFolder,
-                disabled_at: Timestamp::now().to_string(),
-                expand_env: false,
-                original_file_path: Some(good_dest.to_string_lossy().into_owned()),
-                backup_file_path: Some(good_backup.to_string_lossy().into_owned()),
-            }],
-        };
-        fs::write(
-            data_dir.join(BACKUP_FILE_NAME),
-            serde_json::to_string_pretty(&valid_store).unwrap(),
-        )
-        .unwrap();
-
-        let restored = set_startup_entry_enabled(&platform, &data_dir, &good_id, true).unwrap();
-        assert!(restored.enabled);
-        assert!(good_dest.exists());
-        assert_eq!(fs::read(&good_dest).unwrap(), b"valid-shortcut");
-        assert!(!good_backup.exists());
+        assert_eq!(corrupt_backup_files(&data_dir).len(), 1);
     }
 
     #[test]
@@ -1077,324 +1624,6 @@ mod tests {
             make_entry_id(StartupSource::HkcuRun, "MyApp"),
             make_entry_id(StartupSource::HkcuRun, " MyApp ")
         );
-    }
-
-    #[test]
-    fn legacy_backup_entries_normalize_ids_on_load_without_duplicating_reinstalled_apps() {
-        let dir = TempDir::new().unwrap();
-        let data_dir = dir.path().join("data");
-        let backup_dir = data_dir.join(DISABLED_STARTUP_DIR);
-        let user_startup = dir.path().join("user-startup");
-        fs::create_dir_all(&backup_dir).unwrap();
-        fs::create_dir_all(&user_startup).unwrap();
-
-        let padded_shortcut_path = user_startup.join(" MyTool.lnk");
-        let stored_shortcut_backup = backup_dir.join("1000-1-MyTool.lnk");
-        fs::write(&stored_shortcut_backup, b"legacy-lnk").unwrap();
-
-        // Craft legacy startup-backup.json where IDs were previously trimmed.
-        let legacy_store = StartupBackupStore {
-            entries: vec![
-                DisabledStartupBackup {
-                    id: "hkcu:spacedapp".to_string(),
-                    name: " SpacedApp ".to_string(),
-                    command: r"C:\Apps\SpacedApp.exe".to_string(),
-                    location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
-                    source: StartupSource::HkcuRun,
-                    disabled_at: Timestamp::now().to_string(),
-                    expand_env: false,
-                    original_file_path: None,
-                    backup_file_path: None,
-                },
-                DisabledStartupBackup {
-                    id: "user_folder:mytool.lnk".to_string(),
-                    name: " MyTool".to_string(),
-                    command: padded_shortcut_path.to_string_lossy().into_owned(),
-                    location: user_startup.to_string_lossy().into_owned(),
-                    source: StartupSource::UserStartupFolder,
-                    disabled_at: Timestamp::now().to_string(),
-                    expand_env: false,
-                    original_file_path: Some(padded_shortcut_path.to_string_lossy().into_owned()),
-                    backup_file_path: Some(stored_shortcut_backup.to_string_lossy().into_owned()),
-                },
-            ],
-        };
-        fs::write(
-            data_dir.join(BACKUP_FILE_NAME),
-            serde_json::to_string_pretty(&legacy_store).unwrap(),
-        )
-        .unwrap();
-
-        // Case 1: Reinstalled " SpacedApp " in HKCU must not produce a duplicate row alongside
-        // the legacy disabled backup, while " MyTool.lnk" remains restorable by its normalized ID.
-        let platform = MockStartupPlatform {
-            hkcu_entries: Mutex::new(vec![(
-                " SpacedApp ".to_string(),
-                r"C:\Apps\SpacedApp.exe".to_string(),
-                false,
-            )]),
-            user_startup_dir: Some(user_startup.clone()),
-            common_startup_dir: None,
-        };
-
-        let snapshot = list_startup_entries(&platform, &data_dir).unwrap();
-        let spaced_rows: Vec<_> = snapshot
-            .entries
-            .iter()
-            .filter(|e| e.source == StartupSource::HkcuRun)
-            .collect();
-        assert_eq!(
-            spaced_rows.len(),
-            1,
-            "reinstalled registry app must deduplicate against legacy trimmed backup ID"
-        );
-        assert!(spaced_rows[0].enabled);
-
-        let expected_folder_id = make_entry_id(StartupSource::UserStartupFolder, " MyTool.lnk");
-        assert!(
-            snapshot
-                .entries
-                .iter()
-                .any(|e| e.id == expected_folder_id && !e.enabled)
-        );
-
-        let restored =
-            set_startup_entry_enabled(&platform, &data_dir, &expected_folder_id, true).unwrap();
-        assert!(restored.enabled);
-        assert!(padded_shortcut_path.exists());
-        assert_eq!(fs::read(&padded_shortcut_path).unwrap(), b"legacy-lnk");
-    }
-
-    #[test]
-    fn disable_hkcu_enumerates_registry_once_and_restore_rolls_back_on_backup_save_failure() {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-        struct InstrumentedPlatform {
-            hkcu_entries: Mutex<Vec<(String, String, bool)>>,
-            list_calls: AtomicUsize,
-            sabotage_backup_path: Option<PathBuf>,
-            sabotage_armed: AtomicBool,
-        }
-
-        impl HygienePlatform for InstrumentedPlatform {
-            fn resolve_known_cache_targets(&self, _temp_min_age_hours: u32) -> Vec<KnownCacheSpec> {
-                Vec::new()
-            }
-            fn delete_to_recycle_bin(&self, _path: &Path) -> DeleteStatus {
-                DeleteStatus::Deleted
-            }
-            fn delete_batch_to_recycle_bin(&self, paths: &[PathBuf]) -> Vec<DeleteStatus> {
-                vec![DeleteStatus::Deleted; paths.len()]
-            }
-            fn delete_permanently(&self, _path: &Path) -> DeleteStatus {
-                DeleteStatus::Deleted
-            }
-            fn list_registry_run_entries(&self) -> Result<Vec<RawRegistryStartupEntry>, AppError> {
-                self.list_calls.fetch_add(1, Ordering::SeqCst);
-                let entries = self.hkcu_entries.lock().unwrap();
-                Ok(entries
-                    .iter()
-                    .map(|(name, command, expand_env)| RawRegistryStartupEntry {
-                        source: StartupSource::HkcuRun,
-                        name: name.clone(),
-                        command: command.clone(),
-                        location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
-                        expand_env: *expand_env,
-                    })
-                    .collect())
-            }
-            fn set_hkcu_run_value(
-                &self,
-                name: &str,
-                command: &str,
-                expand_env: bool,
-            ) -> Result<(), AppError> {
-                let mut entries = self.hkcu_entries.lock().unwrap();
-                entries.retain(|(existing, _, _)| !existing.eq_ignore_ascii_case(name));
-                entries.push((name.to_string(), command.to_string(), expand_env));
-                drop(entries);
-
-                // Simulate disk failure on the subsequent `save_backup_store` by replacing
-                // `startup-backup.json` with a directory so atomic rename fails.
-                if self.sabotage_armed.swap(false, Ordering::SeqCst)
-                    && let Some(ref backup_path) = self.sabotage_backup_path
-                {
-                    let _ = fs::remove_file(backup_path);
-                    fs::create_dir(backup_path).unwrap();
-                }
-                Ok(())
-            }
-            fn delete_hkcu_run_value(&self, name: &str) -> Result<(), AppError> {
-                let mut entries = self.hkcu_entries.lock().unwrap();
-                entries.retain(|(existing, _, _)| !existing.eq_ignore_ascii_case(name));
-                Ok(())
-            }
-            fn startup_folders(&self) -> StartupFolders {
-                StartupFolders {
-                    user_folder: None,
-                    common_folder: None,
-                }
-            }
-        }
-
-        let dir = TempDir::new().unwrap();
-        let data_dir = dir.path().join("data");
-        let backup_path = data_dir.join(BACKUP_FILE_NAME);
-        let platform = InstrumentedPlatform {
-            hkcu_entries: Mutex::new(vec![(
-                "ExpandTool".to_string(),
-                r"%LOCALAPPDATA%\ExpandTool.exe".to_string(),
-                true,
-            )]),
-            list_calls: AtomicUsize::new(0),
-            sabotage_backup_path: Some(backup_path.clone()),
-            sabotage_armed: AtomicBool::new(false),
-        };
-
-        let id = make_entry_id(StartupSource::HkcuRun, "ExpandTool");
-        let disabled = set_startup_entry_enabled(&platform, &data_dir, &id, false).unwrap();
-        assert!(!disabled.enabled);
-        assert_eq!(
-            platform.list_calls.load(Ordering::SeqCst),
-            1,
-            "disabling HKCU entry must enumerate registry keys only once"
-        );
-        let stored = load_backup_store(&data_dir).unwrap();
-        assert_eq!(stored.entries.len(), 1);
-        assert!(stored.entries[0].expand_env);
-
-        // Arm sabotage so restore's `save_backup_store` fails -> HKCU value must be rolled back!
-        platform.sabotage_armed.store(true, Ordering::SeqCst);
-        let err = set_startup_entry_enabled(&platform, &data_dir, &id, true).unwrap_err();
-        assert_eq!(err.code, ErrorCode::Internal);
-        assert!(
-            platform.hkcu_entries.lock().unwrap().is_empty(),
-            "restored HKCU entry must be rolled back when save_backup_store fails"
-        );
-    }
-
-    #[test]
-    fn disable_folder_entry_cleans_up_superseded_backup_only_after_save_succeeds() {
-        let dir = TempDir::new().unwrap();
-        let data_dir = dir.path().join("data");
-        let user_startup = dir.path().join("user-startup");
-        fs::create_dir_all(&user_startup).unwrap();
-
-        let shortcut = user_startup.join("ReinstallApp.lnk");
-        fs::write(&shortcut, b"v1").unwrap();
-
-        let platform = MockStartupPlatform {
-            hkcu_entries: Mutex::new(Vec::new()),
-            user_startup_dir: Some(user_startup.clone()),
-            common_startup_dir: None,
-        };
-        let id = make_entry_id(StartupSource::UserStartupFolder, "ReinstallApp.lnk");
-
-        // Disable v1 -> moves to first nonce-stamped backup file.
-        set_startup_entry_enabled(&platform, &data_dir, &id, false).unwrap();
-        let store_v1 = load_backup_store(&data_dir).unwrap();
-        let backup_v1 = PathBuf::from(store_v1.entries[0].backup_file_path.as_deref().unwrap());
-        assert!(backup_v1.exists());
-
-        // App reinstalls shortcut into Startup folder -> disable v2.
-        fs::write(&shortcut, b"v2").unwrap();
-        set_startup_entry_enabled(&platform, &data_dir, &id, false).unwrap();
-
-        let store_v2 = load_backup_store(&data_dir).unwrap();
-        assert_eq!(store_v2.entries.len(), 1);
-        let backup_v2 = PathBuf::from(store_v2.entries[0].backup_file_path.as_deref().unwrap());
-        assert_ne!(
-            backup_v1, backup_v2,
-            "atomic counter nonce must produce distinct backup filenames"
-        );
-        assert!(backup_v2.exists());
-        assert_eq!(fs::read(&backup_v2).unwrap(), b"v2");
-        assert!(
-            !backup_v1.exists(),
-            "superseded disabled-startup backup must be removed after save succeeds"
-        );
-    }
-
-    #[test]
-    fn restore_folder_entry_when_disabled_startup_dir_deleted_returns_unavailable_for_direct_child_and_path_not_allowed_for_escape()
-     {
-        let dir = TempDir::new().unwrap();
-        let data_dir = dir.path().join("data");
-        let backup_dir = data_dir.join(DISABLED_STARTUP_DIR);
-        let user_startup = dir.path().join("user-startup");
-        let outside_dir = dir.path().join("outside");
-        fs::create_dir_all(&data_dir).unwrap();
-        fs::create_dir_all(&user_startup).unwrap();
-        fs::create_dir_all(&outside_dir).unwrap();
-
-        let platform = MockStartupPlatform {
-            hkcu_entries: Mutex::new(Vec::new()),
-            user_startup_dir: Some(user_startup.clone()),
-            common_startup_dir: None,
-        };
-
-        // Case (a): Legitimate direct child inside a deleted `disabled-startup` dir -> Unavailable.
-        let shortcut = user_startup.join("VanishedApp.lnk");
-        fs::write(&shortcut, b"lnk-bytes").unwrap();
-        let id = make_entry_id(StartupSource::UserStartupFolder, "VanishedApp.lnk");
-        set_startup_entry_enabled(&platform, &data_dir, &id, false).unwrap();
-        assert!(backup_dir.exists());
-
-        // Externally delete the entire `disabled-startup` directory.
-        fs::remove_dir_all(&backup_dir).unwrap();
-        assert!(!backup_dir.exists());
-
-        let missing_err = set_startup_entry_enabled(&platform, &data_dir, &id, true).unwrap_err();
-        assert_eq!(missing_err.code, ErrorCode::Unavailable);
-
-        // Case (b): With `disabled-startup` still missing, tampered/escaped backup paths MUST
-        // still return `PathNotAllowed` and never touch outside files.
-        let outside_victim = outside_dir.join("Victim.lnk");
-        fs::write(&outside_victim, b"keep-untouched").unwrap();
-        let restore_dest = user_startup.join("Victim.lnk");
-        let victim_id = make_entry_id(StartupSource::UserStartupFolder, "Victim.lnk");
-
-        let mut bad_paths = vec![
-            outside_victim.clone(),
-            backup_dir.join("..").join("Victim.lnk"),
-            backup_dir.join("nested").join("Victim.lnk"),
-            backup_dir.join("desktop.ini"),
-        ];
-        #[cfg(windows)]
-        bad_paths.push(PathBuf::from("C:Victim.lnk"));
-
-        for bad_path in bad_paths {
-            let store = StartupBackupStore {
-                entries: vec![DisabledStartupBackup {
-                    id: victim_id.clone(),
-                    name: "Victim".to_string(),
-                    command: restore_dest.to_string_lossy().into_owned(),
-                    location: user_startup.to_string_lossy().into_owned(),
-                    source: StartupSource::UserStartupFolder,
-                    disabled_at: Timestamp::now().to_string(),
-                    expand_env: false,
-                    original_file_path: Some(restore_dest.to_string_lossy().into_owned()),
-                    backup_file_path: Some(bad_path.to_string_lossy().into_owned()),
-                }],
-            };
-            fs::write(
-                data_dir.join(BACKUP_FILE_NAME),
-                serde_json::to_string_pretty(&store).unwrap(),
-            )
-            .unwrap();
-
-            let err =
-                set_startup_entry_enabled(&platform, &data_dir, &victim_id, true).unwrap_err();
-            assert_eq!(
-                err.code,
-                ErrorCode::PathNotAllowed,
-                "escaped/tampered path '{}' must return PathNotAllowed even when disabled-startup is missing",
-                bad_path.display()
-            );
-        }
-
-        assert!(outside_victim.exists());
-        assert!(!restore_dest.exists());
     }
 
     #[cfg(windows)]
@@ -1419,273 +1648,44 @@ mod tests {
         assert!(status.success(), "mklink /J should succeed");
         fs::remove_dir(&target).unwrap();
 
-        assert!(
-            !broken_link.exists(),
-            "Path::exists() returns false on a broken junction"
-        );
-        assert!(
-            path_slot_occupied(&broken_link),
-            "symlink_metadata-based check must treat a broken junction as occupied"
-        );
+        assert!(!broken_link.exists());
+        assert!(path_slot_occupied(&broken_link));
         assert!(!path_slot_occupied(&unused_slot));
 
         let _ = fs::remove_dir(&broken_link);
     }
 
     mod prop_tests {
-        use std::collections::HashSet;
-        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
-
         use proptest::prelude::*;
 
         use super::*;
 
-        struct FaultMockPlatform {
-            hkcu_entries: Mutex<Vec<(String, String, bool)>>,
-            fail_delete: AtomicBool,
-            fail_set: AtomicBool,
-            sabotage_dir_on_set: Mutex<Option<(PathBuf, PathBuf)>>,
-        }
-
-        impl FaultMockPlatform {
-            fn new(entries: Vec<(String, String, bool)>) -> Self {
-                Self {
-                    hkcu_entries: Mutex::new(entries),
-                    fail_delete: AtomicBool::new(false),
-                    fail_set: AtomicBool::new(false),
-                    sabotage_dir_on_set: Mutex::new(None),
-                }
-            }
-
-            fn sorted_entries(&self) -> Vec<(String, String, bool)> {
-                let mut rows = self.hkcu_entries.lock().unwrap().clone();
-                rows.sort_by_key(|a| a.0.to_ascii_lowercase());
-                rows
-            }
-        }
-
-        impl HygienePlatform for FaultMockPlatform {
-            fn resolve_known_cache_targets(&self, _temp_min_age_hours: u32) -> Vec<KnownCacheSpec> {
-                Vec::new()
-            }
-
-            fn delete_to_recycle_bin(&self, _path: &Path) -> DeleteStatus {
-                DeleteStatus::Deleted
-            }
-
-            fn delete_batch_to_recycle_bin(&self, paths: &[PathBuf]) -> Vec<DeleteStatus> {
-                vec![DeleteStatus::Deleted; paths.len()]
-            }
-
-            fn delete_permanently(&self, _path: &Path) -> DeleteStatus {
-                DeleteStatus::Deleted
-            }
-
-            fn list_registry_run_entries(&self) -> Result<Vec<RawRegistryStartupEntry>, AppError> {
-                let entries = self.hkcu_entries.lock().unwrap();
-                Ok(entries
-                    .iter()
-                    .map(|(name, command, expand_env)| RawRegistryStartupEntry {
-                        source: StartupSource::HkcuRun,
-                        name: name.clone(),
-                        command: command.clone(),
-                        location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
-                        expand_env: *expand_env,
-                    })
-                    .collect())
-            }
-
-            fn set_hkcu_run_value(
-                &self,
-                name: &str,
-                command: &str,
-                expand_env: bool,
-            ) -> Result<(), AppError> {
-                if self.fail_set.load(AtomicOrdering::SeqCst) {
-                    return Err(AppError::internal(
-                        ErrorCode::RegistryError,
-                        "Injected HKCU registry write failure",
-                    ));
-                }
-
-                {
-                    let mut entries = self.hkcu_entries.lock().unwrap();
-                    entries.retain(|(existing, _, _)| !existing.eq_ignore_ascii_case(name));
-                    entries.push((name.to_string(), command.to_string(), expand_env));
-                }
-
-                // Inject an immediate (non-retryable) filesystem failure for `save_backup_store`
-                // by moving `data_dir` aside and occupying its path with a regular file.
-                if let Some((data_dir, saved_dir)) = self.sabotage_dir_on_set.lock().unwrap().take()
-                {
-                    fs::rename(&data_dir, &saved_dir).unwrap();
-                    fs::write(&data_dir, b"blocking-file").unwrap();
-                }
-
-                Ok(())
-            }
-
-            fn delete_hkcu_run_value(&self, name: &str) -> Result<(), AppError> {
-                if self.fail_delete.load(AtomicOrdering::SeqCst) {
-                    return Err(AppError::internal(
-                        ErrorCode::RegistryError,
-                        "Injected HKCU registry delete failure",
-                    ));
-                }
-
-                let mut entries = self.hkcu_entries.lock().unwrap();
-                let before = entries.len();
-                entries.retain(|(existing, _, _)| !existing.eq_ignore_ascii_case(name));
-                if entries.len() == before {
-                    return Err(AppError::user(
-                        ErrorCode::RegistryError,
-                        format!("Startup entry '{name}' was not found."),
-                    ));
-                }
-                Ok(())
-            }
-
-            fn startup_folders(&self) -> StartupFolders {
-                StartupFolders {
-                    user_folder: None,
-                    common_folder: None,
-                }
-            }
-        }
-
-        fn entry_name_strategy() -> impl Strategy<Value = String> {
-            prop::collection::vec(
-                prop_oneof![
-                    prop::char::range('a', 'z'),
-                    prop::char::range('A', 'Z'),
-                    prop::char::range('0', '9'),
-                    prop::sample::select(vec![' ', '_', '-', '.', 'é', '日']),
-                ],
-                1..=24,
-            )
-            .prop_map(|chars| chars.into_iter().collect())
-        }
-
-        fn command_strategy() -> impl Strategy<Value = String> {
-            prop_oneof![
-                3 => prop::collection::vec(
-                    prop_oneof![
-                        prop::char::range('a', 'z'),
-                        prop::char::range('A', 'Z'),
-                        prop::char::range('0', '9'),
-                        prop::sample::select(vec!['\\', '/', ':', '%', '"', ' ', '-', '_', '.', 'é', '🚀']),
-                    ],
-                    0..=64,
-                )
-                .prop_map(|chars| chars.into_iter().collect()),
-                1 => any::<String>(),
-            ]
-        }
-
-        fn unique_entries_strategy() -> impl Strategy<Value = Vec<(String, String, bool)>> {
-            prop::collection::vec(
-                (entry_name_strategy(), command_strategy(), any::<bool>()),
-                1..=4,
-            )
-            .prop_map(|raw| {
-                let mut seen = HashSet::new();
-                let mut deduped = Vec::new();
-                for (name, command, expand_env) in raw {
-                    let key = name.to_ascii_lowercase();
-                    if !name.is_empty() && seen.insert(key) {
-                        deduped.push((name, command, expand_env));
-                    }
-                }
-                deduped
-            })
-            .prop_filter("must contain at least one entry", |v| !v.is_empty())
-        }
-
         proptest! {
             #![proptest_config(ProptestConfig {
                 failure_persistence: None,
-                cases: 32,
+                cases: 256,
                 ..ProptestConfig::default()
             })]
 
             #[test]
-            fn prop_startup_disable_restore_roundtrip(
-                initial in unique_entries_strategy(),
-                reverse_restore_order in any::<bool>(),
+            fn startup_approved_codec_round_trip_and_flag_parity(
+                filetime in any::<u64>(),
+                raw_bytes in prop::collection::vec(any::<u8>(), 0..=24),
             ) {
-                let dir = TempDir::new().unwrap();
-                let data_dir = dir.path().join("data");
-                let saved_dir = dir.path().join("data-saved");
-                fs::create_dir_all(&data_dir).unwrap();
+                prop_assert!(decode_startup_approved_enabled(None));
+                prop_assert!(decode_startup_approved_enabled(Some(&[])));
 
-                let mut expected_sorted = initial.clone();
-                expected_sorted.sort_by_key(|a| a.0.to_ascii_lowercase());
+                let enabled = encode_startup_approved_enabled();
+                prop_assert_eq!(enabled, [0x02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+                prop_assert!(decode_startup_approved_enabled(Some(&enabled)));
 
-                let platform = FaultMockPlatform::new(initial.clone());
+                let disabled = encode_startup_approved_disabled(filetime);
+                prop_assert_eq!(&disabled[0..4], &[0x03, 0, 0, 0]);
+                prop_assert_eq!(&disabled[4..12], &filetime.to_le_bytes());
+                prop_assert!(!decode_startup_approved_enabled(Some(&disabled)));
 
-                // 1. Injected registry delete fault during disable: backup store must roll back cleanly.
-                let first_id = make_entry_id(StartupSource::HkcuRun, &initial[0].0);
-                platform.fail_delete.store(true, AtomicOrdering::SeqCst);
-                let del_err = set_startup_entry_enabled(&platform, &data_dir, &first_id, false)
-                    .expect_err("injected delete failure must propagate");
-                prop_assert_eq!(del_err.code, ErrorCode::RegistryError);
-                prop_assert_eq!(&platform.sorted_entries(), &expected_sorted);
-                prop_assert!(load_backup_store(&data_dir).unwrap().entries.is_empty());
-                platform.fail_delete.store(false, AtomicOrdering::SeqCst);
-
-                // 2. Disable all entries and verify backup store captures exact metadata.
-                let ids: Vec<String> = initial
-                    .iter()
-                    .map(|(name, _, _)| make_entry_id(StartupSource::HkcuRun, name))
-                    .collect();
-                for id in &ids {
-                    let disabled = set_startup_entry_enabled(&platform, &data_dir, id, false).unwrap();
-                    prop_assert!(!disabled.enabled);
-                }
-                prop_assert!(platform.hkcu_entries.lock().unwrap().is_empty());
-                let backed_up = load_backup_store(&data_dir).unwrap();
-                prop_assert_eq!(backed_up.entries.len(), initial.len());
-
-                // 3. Injected registry write fault during restore: backup store remains intact, registry untouched.
-                platform.fail_set.store(true, AtomicOrdering::SeqCst);
-                let set_err = set_startup_entry_enabled(&platform, &data_dir, &first_id, true)
-                    .expect_err("injected set failure must propagate");
-                prop_assert_eq!(set_err.code, ErrorCode::RegistryError);
-                prop_assert!(platform.hkcu_entries.lock().unwrap().is_empty());
-                prop_assert_eq!(load_backup_store(&data_dir).unwrap().entries.len(), initial.len());
-                platform.fail_set.store(false, AtomicOrdering::SeqCst);
-
-                // 4. Injected backup save I/O fault during restore: restored HKCU key must roll back
-                //    and backup store must remain completely intact once storage recovers.
-                *platform.sabotage_dir_on_set.lock().unwrap() = Some((data_dir.clone(), saved_dir.clone()));
-                let save_err = set_startup_entry_enabled(&platform, &data_dir, &first_id, true)
-                    .expect_err("injected save_backup_store I/O failure must propagate");
-                prop_assert_eq!(save_err.code, ErrorCode::Internal);
-                prop_assert!(
-                    platform.hkcu_entries.lock().unwrap().is_empty(),
-                    "restored HKCU registry entry must be rolled back on backup save failure"
-                );
-                // Recover data_dir and verify zero silent backup loss.
-                fs::remove_file(&data_dir).unwrap();
-                fs::rename(&saved_dir, &data_dir).unwrap();
-                prop_assert_eq!(load_backup_store(&data_dir).unwrap().entries.len(), initial.len());
-
-                // 5. Restore all entries and verify lossless roundtrip + empty backup store.
-                let mut restore_ids = ids;
-                if reverse_restore_order {
-                    restore_ids.reverse();
-                }
-                for id in &restore_ids {
-                    let restored = set_startup_entry_enabled(&platform, &data_dir, id, true).unwrap();
-                    prop_assert!(restored.enabled);
-                }
-
-                prop_assert_eq!(&platform.sorted_entries(), &expected_sorted);
-                prop_assert!(load_backup_store(&data_dir).unwrap().entries.is_empty());
-
-                let snapshot = list_startup_entries(&platform, &data_dir).unwrap();
-                prop_assert_eq!(snapshot.entries.len(), initial.len());
-                prop_assert!(snapshot.entries.iter().all(|e| e.enabled));
+                let expected = raw_bytes.first().map_or(true, |&b| (b & 0x01) == 0);
+                prop_assert_eq!(decode_startup_approved_enabled(Some(&raw_bytes)), expected);
             }
         }
     }
