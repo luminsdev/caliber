@@ -636,7 +636,7 @@ export function TelemetryScope({
               <StatusDot tone={highestIncidentTone} />
               <span>Flight Recorder</span>
               {incidents.length > 0 ? (
-                <span className="rounded-full bg-[var(--surface-raised)] px-1.5 py-0.25 font-mono text-[0.6875rem] tabular-nums text-[var(--ink-primary)]">
+                <span className="rounded-full bg-[var(--surface-raised)] px-1.5 py-px font-mono text-[0.6875rem] tabular-nums text-[var(--ink-primary)]">
                   {incidents.length}
                 </span>
               ) : null}
@@ -918,12 +918,13 @@ export function TelemetryScope({
                   style={{ left: `${xPct.toFixed(2)}%` }}
                   onPointerDown={(e) => e.stopPropagation()}
                   onPointerMove={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
                     onSelectIncident?.(incident.id);
                   }}
                   className={cn(
-                    "pointer-events-auto absolute top-0 inline-flex h-5 w-5 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full transition-transform duration-150 hover:scale-115",
+                    "pointer-events-auto absolute top-0 inline-flex h-5 w-5 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full transition-transform duration-150 hover:scale-110",
                     isSelected
                       ? "bg-[var(--surface-raised)] ring-1 ring-[var(--accent)]"
                       : "hover:bg-[var(--surface-raised)]/80",

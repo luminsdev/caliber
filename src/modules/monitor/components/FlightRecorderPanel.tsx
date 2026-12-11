@@ -207,7 +207,7 @@ export function FlightRecorderPanel({
                     positionAnchor: exportAnchorName,
                   } as CSSProperties
                 }
-                className="caliber-popover caliber-anchored-popover w-52 p-1.5"
+                className="caliber-popover caliber-anchored-popover w-52"
               >
                 <div className="flex flex-col gap-0.5">
                   <button
@@ -294,11 +294,13 @@ export function FlightRecorderPanel({
             {incidents.map((incident) => {
               const isSelected = incident.id === selected.id;
               const isCritical = incident.severity === "critical";
+              const timeLabel = formatIncidentTime(incident.timestampMs);
               return (
                 <button
                   key={incident.id}
                   type="button"
                   aria-current={isSelected ? "true" : undefined}
+                  aria-label={`${incident.title}, ${incident.triggerValueLabel}, ${timeLabel}`}
                   onClick={() => onSelectIncident(incident.id)}
                   className={cn(
                     "flex w-full cursor-pointer flex-col gap-1 px-3.5 py-2.5 text-left transition-colors duration-150",
@@ -315,7 +317,7 @@ export function FlightRecorderPanel({
                       </span>
                     </span>
                     <span className="shrink-0 font-mono text-xs tabular-nums text-[var(--ink-muted)]">
-                      {formatIncidentTime(incident.timestampMs)}
+                      {timeLabel}
                     </span>
                   </div>
 
