@@ -128,6 +128,89 @@ pub struct SmartIdleDryRunResult {
     pub summary: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BatteryAvailability {
+    #[default]
+    NotPresent,
+    Ready,
+    Degraded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PowerSource {
+    Ac,
+    Battery,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BatteryChargeState {
+    Charging,
+    Discharging,
+    Full,
+    PluggedInNotCharging,
+    Critical,
+    #[default]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BatteryTelemetry {
+    pub availability: BatteryAvailability,
+    pub power_source: PowerSource,
+    pub charge_state: BatteryChargeState,
+    pub charge_percent: Option<u8>,
+    /// Signed power rate in milliwatts (negative = discharging, positive = charging, 0 = idle).
+    pub power_mw: Option<i32>,
+    /// Estimated remaining discharge runtime in seconds (only populated while discharging).
+    pub estimated_runtime_seconds: Option<u32>,
+    pub designed_capacity_mwh: Option<u32>,
+    pub full_charged_capacity_mwh: Option<u32>,
+    pub current_capacity_mwh: Option<u32>,
+    /// Battery health percentage (`0..=100`, clamped at 100 when full > designed).
+    pub health_percent: Option<u8>,
+    /// Battery wear percentage (`0..=100`, equal to `100 - health_percent`).
+    pub wear_percent: Option<u8>,
+    /// Reported charge cycle count (maximum non-zero count across packs when multi-battery).
+    pub cycle_count: Option<u32>,
+    pub voltage_mv: Option<u32>,
+    pub battery_count: u8,
+    pub capacity_relative: bool,
+    pub degraded_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SleepLockState {
+    #[default]
+    Clear,
+    ExternalActive,
+    MaskedByCaliber,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SleepLockStatus {
+    pub available: bool,
+    pub system_lock: SleepLockState,
+    pub display_lock: SleepLockState,
+    pub away_mode_external: bool,
+    pub has_external_lock: bool,
+    pub unavailable_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerTelemetry {
+    pub battery: BatteryTelemetry,
+    pub sleep_lock: SleepLockStatus,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PowerSnapshot {
