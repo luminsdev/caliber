@@ -3,7 +3,9 @@ import {
   commands,
   events,
   type AppError,
+  type FlightIncident,
   type FpsSnapshot,
+  type IncidentExportFormat,
   type MonitorConfig,
   type MonitorSnapshot,
   type MonitorTelemetryTick,
@@ -47,6 +49,7 @@ function buildHistoryPoint(
     cpuPowerWatts: finiteOrNull(tick.cpu.powerWatts),
     ramUsagePercent: clampPercentOrNull(tick.ram.usagePercent),
     ramUsedBytes: finiteOrNull(tick.ram.usedBytes),
+    commitUsagePercent: clampPercentOrNull(tick.ram.commit?.usagePercent),
     gpuUsagePercent: clampPercentOrNull(tick.gpu?.usagePercent),
     gpuTemperatureC: finiteOrNull(tick.gpu?.temperatureC),
     gpuVramUsedBytes: finiteOrNull(tick.gpu?.memoryUsedBytes),
@@ -109,13 +112,16 @@ export interface UseMonitorStateResult {
   snapshot: MonitorSnapshot | null;
   activeConfig: MonitorConfig;
   history: readonly TelemetryHistoryPoint[];
+  incidents: readonly FlightIncident[];
   paused: boolean;
   loading: boolean;
   loadError: AppError | null;
   actionError: AppError | null;
   busyAction: string | null;
   statusNotice: string | null;
+  statusNoticeKey: number;
   clearActionError: () => void;
+  clearStatusNotice: () => void;
   announceStatus: (message: string) => void;
   refresh: () => Promise<void>;
   togglePaused: () => void;
@@ -123,6 +129,15 @@ export interface UseMonitorStateResult {
   setSampleIntervalMs: (sampleIntervalMs: number) => Promise<void>;
   toggleFpsTracking: (nextEnabled: boolean) => Promise<void>;
   resumeFpsTracking: () => Promise<void>;
+  clearIncidents: () => Promise<void>;
+  renderIncidentsReport: (
+    incidentId: number | null,
+    format: IncidentExportFormat,
+  ) => Promise<string | null>;
+  saveIncidentsReport: (
+    incidentId: number | null,
+    format: IncidentExportFormat,
+  ) => Promise<string | null>;
 }
 
 export function useMonitorState(
@@ -133,20 +148,23 @@ export function useMonitorState(
   const [prevConfig, setPrevConfig] = useState(config);
   const [snapshot, setSnapshot] = useState<MonitorSnapshot | null>(null);
   const [history, setHistory] = useState<TelemetryHistoryPoint[]>([]);
+  const [incidents, setIncidents] = useState<FlightIncident[]>([]);
   const [paused, setPaused] = useState(false);
   const [loading, setLoading] = useState(enabled);
   const [loadError, setLoadError] = useState<AppError | null>(null);
   const [actionError, setActionError] = useState<AppError | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [statusNoticeKey, setStatusNoticeKey] = useState(0);
 
-  // Reset cached telemetry, history, and paused state synchronously
+  // Reset cached telemetry, history, incidents, and paused state synchronously
   // when Monitor flips disabled <-> enabled so re-enable always starts clean.
   if (enabled !== prevEnabled) {
     setPrevEnabled(enabled);
     setPrevConfig(config);
     setSnapshot(null);
     setHistory([]);
+    setIncidents([]);
     setPaused(false);
     setLoading(enabled);
     setLoadError(null);
@@ -177,8 +195,10 @@ export function useMonitorState(
   const hydrationSeqRef = useRef(0);
   const liveTickSeqRef = useRef(0);
   const liveFpsSeqRef = useRef(0);
+  const liveIncidentsSeqRef = useRef(0);
   const latestLiveTickRef = useRef<MonitorTelemetryTick | null>(null);
   const latestLiveFpsRef = useRef<FpsSnapshot | null>(null);
+  const latestLiveIncidentsRef = useRef<FlightIncident[] | null>(null);
   const snapshotRef = useRef(snapshot);
   const configRef = useRef(config);
   const noticeTimerRef = useRef<number | null>(null);
@@ -201,6 +221,7 @@ export function useMonitorState(
       hydrationSeqRef.current += 1;
       latestLiveTickRef.current = null;
       latestLiveFpsRef.current = null;
+      latestLiveIncidentsRef.current = null;
       return;
     }
 
@@ -209,6 +230,7 @@ export function useMonitorState(
       hydrationSeqRef.current += 1;
       latestLiveTickRef.current = null;
       latestLiveFpsRef.current = null;
+      latestLiveIncidentsRef.current = null;
     };
   }, [enabled]);
 
@@ -229,6 +251,7 @@ export function useMonitorState(
       data: MonitorSnapshot,
       tickSeqBefore: number,
       fpsSeqBefore: number,
+      incidentsSeqBefore: number,
     ) => {
       const midFlightTick =
         liveTickSeqRef.current > tickSeqBefore
@@ -242,11 +265,19 @@ export function useMonitorState(
         liveFpsSeqRef.current > fpsSeqBefore ? latestLiveFpsRef.current : null;
       const effectiveFps = midFlightFps ?? data.fps;
 
+      const midFlightIncidents =
+        liveIncidentsSeqRef.current > incidentsSeqBefore
+          ? latestLiveIncidentsRef.current
+          : null;
+      const effectiveIncidents = midFlightIncidents ?? data.incidents ?? [];
+
       setSnapshot({
         ...data,
         tick: effectiveTick,
         fps: effectiveFps,
+        incidents: effectiveIncidents,
       });
+      setIncidents(effectiveIncidents);
       setLoadError(null);
 
       const effectivePoint = buildHistoryPoint(effectiveTick, effectiveFps);
@@ -264,6 +295,7 @@ export function useMonitorState(
       const seq = ++hydrationSeqRef.current;
       const tickSeqBefore = liveTickSeqRef.current;
       const fpsSeqBefore = liveFpsSeqRef.current;
+      const incidentsSeqBefore = liveIncidentsSeqRef.current;
 
       if (isInitial) {
         setLoading(true);
@@ -285,7 +317,12 @@ export function useMonitorState(
         }
 
         if (result.status === "ok") {
-          applyHydratedSnapshot(result.data, tickSeqBefore, fpsSeqBefore);
+          applyHydratedSnapshot(
+            result.data,
+            tickSeqBefore,
+            fpsSeqBefore,
+            incidentsSeqBefore,
+          );
         } else if (snapshotRef.current === null) {
           setLoadError(result.error);
         } else {
@@ -315,6 +352,7 @@ export function useMonitorState(
     const seq = ++hydrationSeqRef.current;
     const tickSeqBefore = liveTickSeqRef.current;
     const fpsSeqBefore = liveFpsSeqRef.current;
+    const incidentsSeqBefore = liveIncidentsSeqRef.current;
 
     const hydrate = async () => {
       const result = await commands.getMonitorSnapshot();
@@ -329,7 +367,12 @@ export function useMonitorState(
       }
 
       if (result.status === "ok") {
-        applyHydratedSnapshot(result.data, tickSeqBefore, fpsSeqBefore);
+        applyHydratedSnapshot(
+          result.data,
+          tickSeqBefore,
+          fpsSeqBefore,
+          incidentsSeqBefore,
+        );
       } else {
         setLoadError(result.error);
       }
@@ -407,8 +450,23 @@ export function useMonitorState(
     enabled,
   );
 
+  useTauriEvent(
+    events.monitorIncidentsEvent,
+    (payload) => {
+      if (!enabledRef.current) return;
+      liveIncidentsSeqRef.current += 1;
+      latestLiveIncidentsRef.current = payload.incidents;
+      setIncidents(payload.incidents);
+      setSnapshot((prev) =>
+        prev ? { ...prev, incidents: payload.incidents } : prev,
+      );
+    },
+    enabled,
+  );
+
   const announceStatus = useCallback((message: string) => {
     setStatusNotice(message);
+    setStatusNoticeKey((prev) => prev + 1);
     if (noticeTimerRef.current !== null) {
       window.clearTimeout(noticeTimerRef.current);
     }
@@ -416,7 +474,15 @@ export function useMonitorState(
       if (mountedRef.current) {
         setStatusNotice(null);
       }
-    }, 3000);
+    }, 3500);
+  }, []);
+
+  const clearStatusNotice = useCallback(() => {
+    if (noticeTimerRef.current !== null) {
+      window.clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    setStatusNotice(null);
   }, []);
 
   const refresh = useCallback(async () => {
@@ -557,19 +623,137 @@ export function useMonitorState(
     }
   }, []);
 
+  const clearIncidents = useCallback(async () => {
+    if (!enabledRef.current) return;
+    const session = sessionSeqRef.current;
+    setBusyAction("incidents-clear");
+    setActionError(null);
+    try {
+      const result = await commands.clearMonitorIncidents();
+      if (
+        !mountedRef.current ||
+        !enabledRef.current ||
+        session !== sessionSeqRef.current
+      ) {
+        return;
+      }
+      if (result.status === "ok") {
+        liveIncidentsSeqRef.current += 1;
+        latestLiveIncidentsRef.current = [];
+        setIncidents([]);
+        setSnapshot((prev) => (prev ? { ...prev, incidents: [] } : prev));
+        announceStatus("Flight Recorder history cleared");
+      } else {
+        setActionError(result.error);
+      }
+    } finally {
+      if (
+        mountedRef.current &&
+        enabledRef.current &&
+        session === sessionSeqRef.current
+      ) {
+        setBusyAction(null);
+      }
+    }
+  }, [announceStatus]);
+
+  const renderIncidentsReport = useCallback(
+    async (
+      incidentId: number | null,
+      format: IncidentExportFormat,
+    ): Promise<string | null> => {
+      if (!enabledRef.current) return null;
+      const session = sessionSeqRef.current;
+      setBusyAction("incidents-export");
+      setActionError(null);
+      try {
+        const result = await commands.renderMonitorIncidentsReport(
+          incidentId,
+          format,
+        );
+        if (
+          !mountedRef.current ||
+          !enabledRef.current ||
+          session !== sessionSeqRef.current
+        ) {
+          return null;
+        }
+        if (result.status === "ok") {
+          return result.data;
+        }
+        setActionError(result.error);
+        return null;
+      } finally {
+        if (
+          mountedRef.current &&
+          enabledRef.current &&
+          session === sessionSeqRef.current
+        ) {
+          setBusyAction(null);
+        }
+      }
+    },
+    [],
+  );
+
+  const saveIncidentsReport = useCallback(
+    async (
+      incidentId: number | null,
+      format: IncidentExportFormat,
+    ): Promise<string | null> => {
+      if (!enabledRef.current) return null;
+      const session = sessionSeqRef.current;
+      setBusyAction("incidents-save");
+      setActionError(null);
+      try {
+        const result = await commands.saveMonitorIncidentsReport(
+          incidentId,
+          format,
+        );
+        if (
+          !mountedRef.current ||
+          !enabledRef.current ||
+          session !== sessionSeqRef.current
+        ) {
+          return null;
+        }
+        if (result.status === "ok") {
+          if (result.data) {
+            announceStatus(`Saved report to ${result.data}`);
+          }
+          return result.data;
+        }
+        setActionError(result.error);
+        return null;
+      } finally {
+        if (
+          mountedRef.current &&
+          enabledRef.current &&
+          session === sessionSeqRef.current
+        ) {
+          setBusyAction(null);
+        }
+      }
+    },
+    [announceStatus],
+  );
+
   const clearActionError = useCallback(() => setActionError(null), []);
 
   return {
     snapshot: enabled ? snapshot : null,
     activeConfig: enabled ? (snapshot?.config ?? config) : config,
     history: enabled ? history : [],
+    incidents: enabled ? incidents : [],
     paused: enabled ? paused : false,
     loading: enabled ? loading : false,
     loadError: enabled ? loadError : null,
     actionError: enabled ? actionError : null,
     busyAction: enabled ? busyAction : null,
     statusNotice: enabled ? statusNotice : null,
+    statusNoticeKey,
     clearActionError,
+    clearStatusNotice,
     announceStatus,
     refresh,
     togglePaused,
@@ -577,5 +761,8 @@ export function useMonitorState(
     setSampleIntervalMs,
     toggleFpsTracking,
     resumeFpsTracking,
+    clearIncidents,
+    renderIncidentsReport,
+    saveIncidentsReport,
   };
 }

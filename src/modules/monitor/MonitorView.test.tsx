@@ -24,12 +24,16 @@ const mockCommands = vi.hoisted(() => ({
   updateMonitorConfig: vi.fn(),
   setFpsTracking: vi.fn(),
   resumeFpsTracking: vi.fn(),
+  clearMonitorIncidents: vi.fn(),
+  renderMonitorIncidentsReport: vi.fn(),
+  saveMonitorIncidentsReport: vi.fn(),
   toggleWindow: vi.fn(),
 }));
 
 const mockEvents = vi.hoisted(() => ({
   monitorTelemetryEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   monitorFpsEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  monitorIncidentsEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -84,6 +88,13 @@ function makeSnapshot(
         usedBytes: 15_032_385_536,
         availableBytes: 19_327_352_832,
         usagePercent: 43.8,
+        commit: {
+          usedBytes: 21_474_836_480,
+          limitBytes: 42_949_672_960,
+          peakBytes: 25_769_803_776,
+          systemCacheBytes: 3_221_225_472,
+          usagePercent: 50.0,
+        },
       },
       gpu: {
         name: "NVIDIA GeForce RTX 4080",
@@ -114,6 +125,7 @@ function makeSnapshot(
         cpuPowerWatts: 40.0,
         ramUsagePercent: 42.0,
         ramUsedBytes: 14_495_514_624,
+        commitUsagePercent: 48.0,
         gpuUsagePercent: 30.0,
         gpuTemperatureC: 51.0,
         gpuVramUsedBytes: 5_368_709_120,
@@ -128,6 +140,7 @@ function makeSnapshot(
         cpuPowerWatts: 81.5,
         ramUsagePercent: 43.0,
         ramUsedBytes: 14_763_950_080,
+        commitUsagePercent: 49.0,
         gpuUsagePercent: 48.0,
         gpuTemperatureC: 56.0,
         gpuVramUsedBytes: 6_000_000_000,
@@ -142,6 +155,7 @@ function makeSnapshot(
         cpuPowerWatts: 54.2,
         ramUsagePercent: 43.8,
         ramUsedBytes: 15_032_385_536,
+        commitUsagePercent: 50.0,
         gpuUsagePercent: 52.0,
         gpuTemperatureC: 58.0,
         gpuVramUsedBytes: 6_442_450_944,
@@ -175,6 +189,7 @@ function makeSnapshot(
       port: 9464,
     },
     config: baseMonitorConfig,
+    incidents: [],
     ...overrides,
   };
 }
@@ -217,6 +232,19 @@ describe("MonitorView", () => {
     vi.resetAllMocks();
     mockEvents.monitorTelemetryEvent.listen.mockResolvedValue(() => {});
     mockEvents.monitorFpsEvent.listen.mockResolvedValue(() => {});
+    mockEvents.monitorIncidentsEvent.listen.mockResolvedValue(() => {});
+    mockCommands.clearMonitorIncidents.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
+    mockCommands.renderMonitorIncidentsReport.mockResolvedValue({
+      status: "ok",
+      data: "# Caliber Flight Recorder Report\n",
+    });
+    mockCommands.saveMonitorIncidentsReport.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
     mockCommands.getMonitorSnapshot.mockResolvedValue({
       status: "ok",
       data: makeSnapshot(),
@@ -1448,5 +1476,82 @@ describe("MonitorView", () => {
     expect(onInspectProcesses).toHaveBeenCalledWith(
       "focus:cpu:4242:cyberpunk2077.exe",
     );
+  });
+
+  it("renders_commit_meter_and_system_cache_in_memory_lens_and_degrades_when_null", async () => {
+    const { rerender, container } = render(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: /Memory/i })).toBeInTheDocument();
+    });
+
+    // ChannelStrip Memory cell shows Commit readout alongside available memory.
+    expect(
+      within(screen.getByRole("tab", { name: /Memory/i })).getByText(
+        /Commit 50%/i,
+      ),
+    ).toBeInTheDocument();
+
+    // Switch to Memory lens -> shows Committed Memory meter, Commit Peak, System Cache, and plain-language popover.
+    fireEvent.click(screen.getByRole("tab", { name: /Memory/i }));
+    expect(
+      screen.getByLabelText("Committed memory usage"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("20.0 GB")).toBeInTheDocument();
+    expect(screen.getByText(/50% of 40\.0 GB limit/i)).toBeInTheDocument();
+    expect(screen.getByText("Commit Peak")).toBeInTheDocument();
+    expect(screen.getByText("24.0 GB")).toBeInTheDocument();
+    expect(screen.getByText("System Cache")).toBeInTheDocument();
+    expect(screen.getByText("3.0 GB")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /About committed memory/i }),
+    ).toBeInTheDocument();
+    expect(container.textContent).not.toContain("K32GetPerformanceInfo");
+    expect(container.textContent).not.toContain("PERFORMANCE_INFORMATION");
+    expect(container.textContent).not.toContain("CommitTotal");
+
+    // Degraded state when commit is null -> renders graceful fallback without crashing.
+    const degradedSnap = makeSnapshot();
+    degradedSnap.tick.ram.commit = null;
+    mockCommands.getMonitorSnapshot.mockResolvedValueOnce({
+      status: "ok",
+      data: degradedSnap,
+    });
+
+    rerender(
+      <MonitorView
+        status={disabledStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+    rerender(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Commit details unavailable"),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByLabelText("Committed memory usage"),
+    ).not.toBeInTheDocument();
   });
 });

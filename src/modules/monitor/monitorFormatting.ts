@@ -256,6 +256,11 @@ export function computeOperatingPosture(
     tick.ram.usagePercent != null && Number.isFinite(tick.ram.usagePercent)
       ? tick.ram.usagePercent
       : 0;
+  const commitUsage =
+    tick.ram.commit?.usagePercent != null &&
+    Number.isFinite(tick.ram.commit.usagePercent)
+      ? tick.ram.commit.usagePercent
+      : null;
   const gpuUsage =
     tick.gpu?.usagePercent != null && Number.isFinite(tick.gpu.usagePercent)
       ? tick.gpu.usagePercent
@@ -269,6 +274,14 @@ export function computeOperatingPosture(
       label: "Thermal High",
       tone: "danger",
       detail: `Peak thermal reading at ${formatTemperature(Math.max(cpuTemp ?? 0, gpuTemp ?? 0))}`,
+    };
+  }
+
+  if (commitUsage !== null && commitUsage >= 95) {
+    return {
+      label: "Commit Saturated",
+      tone: "danger",
+      detail: `Committed memory at ${formatPercent(commitUsage)} (${formatBytesGb(tick.ram.commit?.usedBytes)} / ${formatBytesGb(tick.ram.commit?.limitBytes)})`,
     };
   }
 
@@ -294,6 +307,14 @@ export function computeOperatingPosture(
       label: "Thermal Warm",
       tone: "warn",
       detail: `Elevated temperature at ${formatTemperature(Math.max(cpuTemp ?? 0, gpuTemp ?? 0))}`,
+    };
+  }
+
+  if (commitUsage !== null && commitUsage >= 88) {
+    return {
+      label: "Commit Pressure",
+      tone: "warn",
+      detail: `Committed memory at ${formatPercent(commitUsage)} while physical RAM is at ${formatPercent(ramUsage)}`,
     };
   }
 
@@ -357,6 +378,12 @@ export function buildTelemetrySnapshotText(
     `CPU: ${systemInfo.cpuName || tick.cpu.name} (${tick.cpu.physicalCores}c/${tick.cpu.logicalCores}t) — ${formatPercent(tick.cpu.usagePercent)} @ ${formatFrequencyGhz(tick.cpu.frequencyMhz)} · Temp ${formatTemperature(tick.cpu.temperatureC)} · Power ${formatWatts(tick.cpu.powerWatts)} (Peak ${formatPercent(cpuPeak)})`,
     `Memory: ${formatPercent(tick.ram.usagePercent)} — ${formatBytesGb(tick.ram.usedBytes)} / ${formatBytesGb(tick.ram.totalBytes)} (${formatBytesGb(tick.ram.availableBytes)} free, Peak ${formatPercent(ramPeak)})`,
   ];
+
+  if (tick.ram.commit) {
+    lines.push(
+      `Commit: ${formatPercent(tick.ram.commit.usagePercent)} — ${formatBytesGb(tick.ram.commit.usedBytes)} / ${formatBytesGb(tick.ram.commit.limitBytes)} (Peak ${formatBytesGb(tick.ram.commit.peakBytes)}, System Cache ${formatBytesGb(tick.ram.commit.systemCacheBytes)})`,
+    );
+  }
 
   if (tick.gpu) {
     lines.push(

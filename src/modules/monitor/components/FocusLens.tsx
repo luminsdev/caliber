@@ -188,6 +188,8 @@ export function FocusLens({
 }: FocusLensProps) {
   const acpiPopoverId = useId();
   const acpiAnchorName = toAnchorIdent(acpiPopoverId);
+  const commitPopoverId = useId();
+  const commitAnchorName = toAnchorIdent(commitPopoverId);
 
   const cpuStats = computeSeriesStats(history.map((p) => p.cpuUsagePercent));
   const ramStats = computeSeriesStats(history.map((p) => p.ramUsagePercent));
@@ -378,32 +380,107 @@ export function FocusLens({
             ) : null}
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-[0.8125rem] tabular-nums">
-              <span className="text-[var(--ink-secondary)]">
-                <span className="font-mono font-medium text-[var(--ink-primary)]">
-                  {formatBytesGb(tick.ram.usedBytes)}
-                </span>{" "}
-                in use
-              </span>
-              <span className="font-mono text-[var(--ink-muted)]">
-                {formatBytesGb(tick.ram.availableBytes)} free of{" "}
-                {formatBytesGb(tick.ram.totalBytes)}
-              </span>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-[0.8125rem] tabular-nums">
+                <span className="text-[var(--ink-secondary)]">
+                  <span className="font-mono font-medium text-[var(--ink-primary)]">
+                    {formatBytesGb(tick.ram.usedBytes)}
+                  </span>{" "}
+                  in use
+                </span>
+                <span className="font-mono text-[var(--ink-muted)]">
+                  {formatBytesGb(tick.ram.availableBytes)} free of{" "}
+                  {formatBytesGb(tick.ram.totalBytes)}
+                </span>
+              </div>
+              <meter
+                className="caliber-meter"
+                min={0}
+                max={100}
+                low={80}
+                high={92}
+                optimum={0}
+                value={tick.ram.usagePercent ?? 0}
+                aria-label="Memory usage"
+              />
             </div>
-            <meter
-              className="caliber-meter"
-              min={0}
-              max={100}
-              low={80}
-              high={92}
-              optimum={0}
-              value={tick.ram.usagePercent ?? 0}
-              aria-label="Memory usage"
-            />
+
+            {tick.ram.commit ? (
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] tabular-nums">
+                  <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
+                    <span>
+                      <span className="font-mono font-medium text-[var(--ink-primary)]">
+                        {formatBytesGb(tick.ram.commit.usedBytes)}
+                      </span>{" "}
+                      committed
+                    </span>
+                    <button
+                      type="button"
+                      popoverTarget={commitPopoverId}
+                      aria-label="About committed memory"
+                      style={
+                        {
+                          anchorName: commitAnchorName,
+                        } as CSSProperties
+                      }
+                      className="caliber-pressable inline-flex min-h-5 min-w-5 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      <Info aria-hidden="true" className="h-3.5 w-3.5" />
+                    </button>
+                    <div
+                      id={commitPopoverId}
+                      popover="auto"
+                      style={
+                        {
+                          positionAnchor: commitAnchorName,
+                        } as CSSProperties
+                      }
+                      className="caliber-popover caliber-anchored-popover text-[0.8125rem] leading-relaxed"
+                    >
+                      <p className="font-semibold text-[var(--ink-primary)]">
+                        Committed memory limit
+                      </p>
+                      <p className="mt-1 text-[var(--ink-secondary)]">
+                        Total memory reserved by running apps across physical
+                        RAM and the Windows paging file. Apps can run out of
+                        memory near 100% commit even when physical RAM appears
+                        available.
+                      </p>
+                    </div>
+                  </span>
+                  <span className="font-mono text-[var(--ink-muted)]">
+                    {formatPercent(tick.ram.commit.usagePercent)} of{" "}
+                    {formatBytesGb(tick.ram.commit.limitBytes)} limit
+                  </span>
+                </div>
+                <meter
+                  className="caliber-meter"
+                  min={0}
+                  max={100}
+                  low={80}
+                  high={90}
+                  optimum={0}
+                  value={tick.ram.commit.usagePercent ?? 0}
+                  aria-label="Committed memory usage"
+                />
+              </div>
+            ) : (
+              <p className="text-xs text-[var(--ink-muted)]">
+                Commit details unavailable
+              </p>
+            )}
           </div>
 
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[0.8125rem] sm:grid-cols-4">
+          <dl
+            className={cn(
+              "grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[0.8125rem]",
+              tick.ram.commit
+                ? "sm:grid-cols-3 lg:grid-cols-6"
+                : "sm:grid-cols-4",
+            )}
+          >
             <div className="space-y-0.5">
               <dt className="text-[var(--ink-muted)]">In Use</dt>
               <dd
@@ -422,6 +499,28 @@ export function FocusLens({
                 {formatBytesGb(tick.ram.availableBytes)}
               </dd>
             </div>
+            {tick.ram.commit ? (
+              <>
+                <div className="space-y-0.5">
+                  <dt className="text-[var(--ink-muted)]">Commit Peak</dt>
+                  <dd
+                    aria-live="off"
+                    className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
+                  >
+                    {formatBytesGb(tick.ram.commit.peakBytes)}
+                  </dd>
+                </div>
+                <div className="space-y-0.5">
+                  <dt className="text-[var(--ink-muted)]">System Cache</dt>
+                  <dd
+                    aria-live="off"
+                    className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
+                  >
+                    {formatBytesGb(tick.ram.commit.systemCacheBytes)}
+                  </dd>
+                </div>
+              </>
+            ) : null}
             <div className="space-y-0.5">
               <dt className="text-[var(--ink-muted)]">Window Drift</dt>
               <dd

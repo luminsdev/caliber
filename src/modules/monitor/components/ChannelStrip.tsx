@@ -83,6 +83,26 @@ export function ChannelStrip({
     [onSelect],
   );
 
+  const commitPct =
+    tick.ram.commit?.usagePercent != null &&
+    Number.isFinite(tick.ram.commit.usagePercent)
+      ? tick.ram.commit.usagePercent
+      : null;
+
+  const memorySecondaryClass =
+    commitPct !== null && commitPct >= 95
+      ? "text-[var(--signal-danger)]"
+      : commitPct !== null && commitPct >= 88
+        ? "text-[var(--signal-warn)]"
+        : "text-[var(--ink-secondary)]";
+
+  const memorySecondaryDetail =
+    commitPct === null
+      ? `${formatBytesGb(tick.ram.availableBytes)} available`
+      : commitPct >= 80
+        ? `Commit ${formatPercent(commitPct)} · ${formatBytesGb(tick.ram.availableBytes)} free`
+        : `${formatBytesGb(tick.ram.availableBytes)} available · Commit ${formatPercent(commitPct)}`;
+
   const fpsDisabled = !fps.enabled || fps.status.state === "disabled";
   const fpsTone = resolveFpsTone(fps);
 
@@ -226,9 +246,12 @@ export function ChannelStrip({
 
         <span
           aria-live="off"
-          className="truncate font-mono text-xs tabular-nums text-[var(--ink-secondary)]"
+          className={cn(
+            "truncate font-mono text-xs tabular-nums",
+            memorySecondaryClass,
+          )}
         >
-          {formatBytesGb(tick.ram.availableBytes)} available
+          {memorySecondaryDetail}
         </span>
 
         {selected === "memory" ? (

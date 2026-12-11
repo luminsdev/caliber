@@ -103,6 +103,7 @@ function makeTick(overrides?: Partial<MonitorTelemetryTick>): MonitorTelemetryTi
       usedBytes: 15_032_385_536,
       availableBytes: 19_327_352_832,
       usagePercent: 44.1,
+      commit: null,
     },
     gpu: {
       name: "NVIDIA GeForce RTX 4080",
@@ -156,6 +157,7 @@ function makeSnapshot(
     },
     prometheus: { state: "disabled" },
     config: makeBootstrap(true).config.monitor,
+    incidents: [],
   };
 }
 
