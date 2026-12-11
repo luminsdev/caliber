@@ -7,8 +7,9 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from "react";
-import type { TelemetryHistoryPoint } from "@/shared/ipc";
+import type { FlightIncident, TelemetryHistoryPoint } from "@/shared/ipc";
 import { cn } from "@/shared/ui/cn";
+import { StatusDot } from "@/shared/ui/StatusDot";
 import {
   computeSeriesStats,
   formatBytesGb,
@@ -28,8 +29,13 @@ export interface TelemetryScopeProps {
   hasGpu: boolean;
   sampleIntervalMs: number;
   paused: boolean;
+  incidents?: readonly FlightIncident[];
+  incidentsOpen?: boolean;
+  selectedIncidentId?: number | null;
   onLensChange: (lens: ScopeLens) => void;
   onTogglePaused: () => void;
+  onToggleIncidents?: () => void;
+  onSelectIncident?: (id: number) => void;
 }
 
 const VIEW_WIDTH = 720;
@@ -152,8 +158,13 @@ export function TelemetryScope({
   hasGpu,
   sampleIntervalMs,
   paused,
+  incidents = [],
+  incidentsOpen = false,
+  selectedIncidentId = null,
   onLensChange,
   onTogglePaused,
+  onToggleIncidents,
+  onSelectIncident,
 }: TelemetryScopeProps) {
   const areaGradId = useId();
   const canvasRef = useRef<HTMLDivElement | null>(null);
@@ -178,6 +189,10 @@ export function TelemetryScope({
   );
   const ramSeries = useMemo(
     () => history.map((p) => p.ramUsagePercent),
+    [history],
+  );
+  const commitSeries = useMemo(
+    () => history.map((p) => p.commitUsagePercent),
     [history],
   );
   const gpuSeries = useMemo(
@@ -219,6 +234,10 @@ export function TelemetryScope({
   const ramCoords = useMemo(
     () => buildCoords(ramSeries, totalSlots, 100),
     [ramSeries, totalSlots],
+  );
+  const commitCoords = useMemo(
+    () => buildCoords(commitSeries, totalSlots, 100),
+    [commitSeries, totalSlots],
   );
   const gpuCoords = useMemo(
     () => (hasGpu ? buildCoords(gpuSeries, totalSlots, 100) : []),
@@ -311,6 +330,69 @@ export function TelemetryScope({
       : null;
 
   const latestPoint = history.at(-1) ?? null;
+  const latestCommitPercent =
+    latestPoint?.commitUsagePercent != null &&
+    Number.isFinite(latestPoint.commitUsagePercent)
+      ? latestPoint.commitUsagePercent
+      : null;
+  const commitTraceColor =
+    latestCommitPercent !== null && latestCommitPercent >= 85
+      ? "var(--signal-warn)"
+      : "var(--signal-info)";
+
+  const highestIncidentTone = useMemo(() => {
+    if (incidents.some((inc) => inc.severity === "critical")) return "error";
+    if (incidents.length > 0) return "degraded";
+    return "disabled";
+  }, [incidents]);
+
+  const visibleMarkers = useMemo(() => {
+    if (count < 2 || incidents.length === 0) {
+      return [];
+    }
+    const firstTs = history[0]?.timestampMs;
+    const lastTs = history[count - 1]?.timestampMs;
+    if (
+      firstTs == null ||
+      lastTs == null ||
+      !Number.isFinite(firstTs) ||
+      !Number.isFinite(lastTs) ||
+      lastTs < firstTs
+    ) {
+      return [];
+    }
+
+    const denom = Math.max(1, totalSlots - 1);
+    const startSlot = totalSlots - count;
+    const markers: Array<{ incident: FlightIncident; xPct: number }> = [];
+
+    for (const incident of incidents) {
+      const ts = incident.timestampMs;
+      if (ts == null || !Number.isFinite(ts) || ts < firstTs || ts > lastTs) {
+        continue;
+      }
+
+      let nearestIdx = 0;
+      let nearestDiff = Number.POSITIVE_INFINITY;
+      for (let i = 0; i < count; i += 1) {
+        const ptTs = history[i]?.timestampMs;
+        if (ptTs == null || !Number.isFinite(ptTs)) continue;
+        const diff = Math.abs(ptTs - ts);
+        if (diff < nearestDiff) {
+          nearestDiff = diff;
+          nearestIdx = i;
+        }
+      }
+
+      const xPct = Math.min(100, Math.max(0, ((startSlot + nearestIdx) / denom) * 100));
+      if (Number.isFinite(xPct)) {
+        markers.push({ incident, xPct });
+      }
+    }
+
+    return markers;
+  }, [count, history, incidents, totalSlots]);
+
   const windowSpanSeconds = Math.max(
     Math.round(((totalSlots - 1) * Math.max(250, sampleIntervalMs)) / 1000),
     1,
@@ -394,12 +476,13 @@ export function TelemetryScope({
           })}
         </div>
 
-        {/* Synchronized Live / Scrubbed Readout */}
-        <div
-          aria-live="off"
-          data-testid="scope-readout"
-          className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[0.8125rem] tabular-nums"
-        >
+        {/* Synchronized Live / Scrubbed Readout + Flight Recorder Pill */}
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
+          <div
+            aria-live="off"
+            data-testid="scope-readout"
+            className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[0.8125rem] tabular-nums"
+          >
           {scrubbedPoint ? (
             <>
               <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent)]">
@@ -417,6 +500,9 @@ export function TelemetryScope({
               <span className="text-[var(--ink-secondary)]">
                 RAM {formatPercent(scrubbedPoint.ramUsagePercent)} (
                 {formatBytesGb(scrubbedPoint.ramUsedBytes)})
+                {scrubbedPoint.commitUsagePercent != null
+                  ? ` · Commit ${formatPercent(scrubbedPoint.commitUsagePercent)}`
+                  : ""}
               </span>
               {hasGpu && scrubbedPoint.gpuUsagePercent != null ? (
                 <span className="text-[var(--signal-info)]">
@@ -494,6 +580,23 @@ export function TelemetryScope({
                       Temp {formatTemperature(latestPoint?.cpuTemperatureC)}
                     </span>
                   ) : null}
+                  {lens === "memory" && commitCoords.length > 0 ? (
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1",
+                        latestCommitPercent !== null && latestCommitPercent >= 85
+                          ? "text-[var(--signal-warn)]"
+                          : "text-[var(--signal-info)]",
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        style={{ borderColor: commitTraceColor }}
+                        className="inline-block w-2.5 border-t border-dashed"
+                      />
+                      Commit {formatPercent(latestPoint?.commitUsagePercent)}
+                    </span>
+                  ) : null}
                   {lens === "gpu" && gpuTempCoords.length > 0 ? (
                     <span className="inline-flex items-center gap-1 text-[var(--signal-warn)]">
                       <span
@@ -516,6 +619,29 @@ export function TelemetryScope({
               )}
             </>
           )}
+          </div>
+
+          {onToggleIncidents ? (
+            <button
+              type="button"
+              aria-expanded={incidentsOpen}
+              onClick={onToggleIncidents}
+              className={cn(
+                "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium transition-colors duration-150",
+                incidentsOpen
+                  ? "border-[var(--border-strong)] bg-[var(--surface-active)] text-[var(--ink-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--well)]/80 text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)]",
+              )}
+            >
+              <StatusDot tone={highestIncidentTone} />
+              <span>Flight Recorder</span>
+              {incidents.length > 0 ? (
+                <span className="rounded-full bg-[var(--surface-raised)] px-1.5 py-0.25 font-mono text-[0.6875rem] tabular-nums text-[var(--ink-primary)]">
+                  {incidents.length}
+                </span>
+              ) : null}
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -667,17 +793,32 @@ export function TelemetryScope({
                 ) : null}
               </>
             ) : lens === "memory" ? (
-              ramCoords.length > 0 ? (
-                <path
-                  d={toLinePath(ramCoords)}
-                  fill="none"
-                  stroke="var(--ink-primary)"
-                  strokeWidth="1.85"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  vectorEffect="non-scaling-stroke"
-                />
-              ) : null
+              <>
+                {commitCoords.length > 0 ? (
+                  <path
+                    data-testid="scope-commit-trace"
+                    d={toLinePath(commitCoords)}
+                    fill="none"
+                    stroke={commitTraceColor}
+                    strokeWidth="1.35"
+                    strokeDasharray="4 3"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : null}
+                {ramCoords.length > 0 ? (
+                  <path
+                    d={toLinePath(ramCoords)}
+                    fill="none"
+                    stroke="var(--ink-primary)"
+                    strokeWidth="1.85"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                ) : null}
+              </>
             ) : lens === "gpu" ? (
               <>
                 {gpuTempCoords.length > 0 ? (
@@ -759,6 +900,54 @@ export function TelemetryScope({
             ) : null}
           </svg>
         )}
+
+        {/* Clickable, Keyboard-Accessible Incident Timeline Markers */}
+        {visibleMarkers.length > 0 ? (
+          <div className="pointer-events-none absolute inset-x-2 top-1.5 z-10 h-5">
+            {visibleMarkers.map(({ incident, xPct }) => {
+              const isCritical = incident.severity === "critical";
+              const isSelected =
+                incidentsOpen && selectedIncidentId === incident.id;
+              return (
+                <button
+                  key={incident.id}
+                  type="button"
+                  data-testid={`incident-marker-${incident.id}`}
+                  aria-label={`Inspect incident #${incident.id}: ${incident.title} (${incident.triggerValueLabel})`}
+                  title={`${incident.title} · ${incident.triggerValueLabel}`}
+                  style={{ left: `${xPct.toFixed(2)}%` }}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onPointerMove={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onSelectIncident?.(incident.id);
+                  }}
+                  className={cn(
+                    "pointer-events-auto absolute top-0 inline-flex h-5 w-5 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full transition-transform duration-150 hover:scale-115",
+                    isSelected
+                      ? "bg-[var(--surface-raised)] ring-1 ring-[var(--accent)]"
+                      : "hover:bg-[var(--surface-raised)]/80",
+                  )}
+                >
+                  <svg
+                    viewBox="0 0 12 12"
+                    aria-hidden="true"
+                    className="h-2.5 w-2.5"
+                  >
+                    <path
+                      d="M6 1L11 6L6 11L1 6Z"
+                      fill={
+                        isCritical
+                          ? "var(--signal-danger)"
+                          : "var(--signal-warn)"
+                      }
+                    />
+                  </svg>
+                </button>
+              );
+            })}
+          </div>
+        ) : null}
 
         {/* Calibrated Scale & Time Axis Footer */}
         <div className="mt-0.5 flex items-center justify-between font-mono text-xs tabular-nums text-[var(--ink-muted)]">
