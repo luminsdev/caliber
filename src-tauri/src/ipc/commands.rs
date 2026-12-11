@@ -17,7 +17,7 @@ use crate::modules::hygiene::types::{
 use crate::modules::monitor::types::{
     FpsSnapshot, IncidentExportFormat, MonitorSnapshot, MonitorTopConsumers,
 };
-use crate::modules::power::types::{PowerSnapshot, SmartIdleDryRunResult};
+use crate::modules::power::types::{PowerSnapshot, PowerTelemetry, SmartIdleDryRunResult};
 use crate::modules::processes::types::{
     FileLockReport, PortBinding, ProcessPriority, ProcessesSnapshot, TameResult, TerminateResult,
 };
@@ -171,6 +171,15 @@ pub async fn update_palette_shortcut(
 pub async fn get_power_state(state: State<'_, AppRuntime>) -> Result<PowerSnapshot, AppError> {
     let power = state.power();
     run_blocking("Power snapshot", move || power.snapshot()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_power_telemetry(
+    state: State<'_, AppRuntime>,
+) -> Result<PowerTelemetry, AppError> {
+    let power = state.power();
+    run_blocking("Power telemetry", move || power.telemetry()).await
 }
 
 #[tauri::command]

@@ -4,16 +4,30 @@ pub mod telemetry;
 pub mod types;
 
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 
 use crate::core::audit::{AuditEntry, AuditOutcome};
 use crate::core::config::{PowerConfig, SmartIdleAction, SmartIdleConfig};
 use crate::core::error::AppError;
 use crate::core::event_bus::CoreEvent;
 use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
-use crate::core::platform::power::{PowerPlatform, SystemPowerPlatform, normalize_guid};
+use crate::core::platform::power::{
+    PowerPlatform, RawExecutionState, SystemPowerPlatform, normalize_guid,
+};
 use crate::modules::power::keep_awake::KeepAwakeController;
 use crate::modules::power::smart_idle::SmartIdleController;
-use crate::modules::power::types::{PowerPlan, PowerSnapshot, SmartIdleDryRunResult};
+use crate::modules::power::telemetry::{build_battery_telemetry, resolve_sleep_lock_status};
+use crate::modules::power::types::{
+    BatteryTelemetry, PowerPlan, PowerSnapshot, PowerTelemetry, SmartIdleDryRunResult,
+};
+
+const TELEMETRY_CACHE_TTL: Duration = Duration::from_millis(800);
+
+#[derive(Debug, Clone)]
+struct RawTelemetryCache {
+    battery: BatteryTelemetry,
+    exec_state: Result<RawExecutionState, String>,
+}
 
 fn guids_match(left: &str, right: &str) -> bool {
     match (normalize_guid(left), normalize_guid(right)) {
@@ -23,7 +37,7 @@ fn guids_match(left: &str, right: &str) -> bool {
 }
 
 enum SmartIdleUpdateOutcome {
-    Updated(ModuleContext, PowerSnapshot),
+    Updated(ModuleContext, Box<PowerSnapshot>),
     DisabledAfterPersist(AppError),
     Failed(ModuleContext, AppError),
 }
@@ -32,13 +46,14 @@ enum SmartIdleUpdateOutcome {
 ///
 /// Lock hierarchy (strictly acyclic with `AppRuntime` and `ModuleRegistry`):
 /// `config_write_lock` -> `transition_lock` / `smart_idle_update_lock` -> `op_gate`
-/// -> `{keep_awake, smart_idle, lifecycle, previous_plan, cached_snapshot, degraded_reason}`
+/// -> `{keep_awake, smart_idle, lifecycle, previous_plan, cached_snapshot, degraded_reason, telemetry_cache}`
 /// -> `AuditLog` / `EventBus`.
 ///
 /// Invariants:
 /// - `PowerModule::stop()` never acquires `smart_idle_update_lock` (only `op_gate.write()`).
 /// - `update_smart_idle_with_hooks()` never holds `op_gate` across `persist(...)`.
 /// - `cached_snapshot()` stays strictly free of `op_gate` so the `EventBus` bridge never stalls.
+/// - `telemetry_cache` is strictly a leaf lock and is NEVER held across `platform.*` I/O calls.
 pub struct PowerModule {
     platform: Arc<dyn PowerPlatform>,
     lifecycle: ModuleLifecycle,
@@ -49,6 +64,7 @@ pub struct PowerModule {
     previous_plan: RwLock<Option<(String, String)>>,
     cached_snapshot: RwLock<Option<PowerSnapshot>>,
     degraded_reason: RwLock<Option<String>>,
+    telemetry_cache: Mutex<Option<(Instant, RawTelemetryCache)>>,
 }
 
 impl PowerModule {
@@ -80,6 +96,7 @@ impl PowerModule {
             previous_plan: RwLock::new(None),
             cached_snapshot: RwLock::new(None),
             degraded_reason: RwLock::new(None),
+            telemetry_cache: Mutex::new(None),
         }
     }
 
@@ -106,6 +123,57 @@ impl PowerModule {
             })
     }
 
+    fn lock_telemetry_cache(&self) -> MutexGuard<'_, Option<(Instant, RawTelemetryCache)>> {
+        self.telemetry_cache.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("PowerModule telemetry_cache lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    fn invalidate_telemetry_cache(&self) {
+        *self.lock_telemetry_cache() = None;
+    }
+
+    fn read_telemetry_with_cache(&self, force_refresh: bool) -> PowerTelemetry {
+        let cached_raw = if force_refresh {
+            None
+        } else {
+            let guard = self.lock_telemetry_cache();
+            guard
+                .as_ref()
+                .filter(|(captured_at, _)| captured_at.elapsed() < TELEMETRY_CACHE_TTL)
+                .map(|(_, entry)| entry.clone())
+        };
+
+        let raw = if let Some(entry) = cached_raw {
+            entry
+        } else {
+            // Never hold `telemetry_cache` across Win32 platform I/O calls.
+            let battery = build_battery_telemetry(&self.platform.read_battery_snapshot());
+            let exec_state = self
+                .platform
+                .read_system_execution_state()
+                .map_err(|err| err.message);
+            let fresh = RawTelemetryCache {
+                battery,
+                exec_state,
+            };
+            *self.lock_telemetry_cache() = Some((Instant::now(), fresh.clone()));
+            fresh
+        };
+
+        let keep_awake = self.keep_awake.state();
+        let sleep_lock = resolve_sleep_lock_status(
+            raw.exec_state.as_ref().copied().map_err(String::as_str),
+            &keep_awake,
+        );
+
+        PowerTelemetry {
+            battery: raw.battery,
+            sleep_lock,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn has_active_workers(&self) -> bool {
         self.keep_awake.is_worker_running() || self.smart_idle.is_watcher_running()
@@ -122,6 +190,19 @@ impl PowerModule {
         Ok(self.refresh_snapshot())
     }
 
+    pub fn telemetry(&self) -> Result<PowerTelemetry, AppError> {
+        let _op = self.read_op_gate();
+        self.lifecycle.ensure_active("Power")?;
+        let telemetry = self.read_telemetry_with_cache(false);
+        if let Ok(mut cache) = self.cached_snapshot.write()
+            && let Some(cached) = cache.as_mut()
+        {
+            cached.battery = telemetry.battery.clone();
+            cached.sleep_lock = telemetry.sleep_lock.clone();
+        }
+        Ok(telemetry)
+    }
+
     pub fn cached_snapshot(&self) -> Option<PowerSnapshot> {
         if !self.lifecycle.is_active() {
             return None;
@@ -129,6 +210,13 @@ impl PowerModule {
         let mut snap = self.cached_snapshot.read().ok().and_then(|g| g.clone())?;
         snap.keep_awake = self.keep_awake.state();
         snap.smart_idle = self.smart_idle.status();
+        if let Some((_, raw)) = self.lock_telemetry_cache().as_ref() {
+            snap.battery = raw.battery.clone();
+            snap.sleep_lock = resolve_sleep_lock_status(
+                raw.exec_state.as_ref().copied().map_err(String::as_str),
+                &snap.keep_awake,
+            );
+        }
         Some(snap)
     }
 
@@ -162,7 +250,10 @@ impl PowerModule {
                             .publish(CoreEvent::PowerStateChanged);
                     });
 
-            let outcome = start_result.map(|_| self.snapshot_with_cached_plans());
+            let outcome = start_result.map(|_| {
+                self.invalidate_telemetry_cache();
+                self.snapshot_with_cached_plans()
+            });
             (ctx, outcome)
         };
 
@@ -202,6 +293,7 @@ impl PowerModule {
             let _op = self.read_op_gate();
             let ctx = self.lifecycle.ensure_active("Power")?;
             let was_active = self.keep_awake.stop();
+            self.invalidate_telemetry_cache();
             let snapshot = self.snapshot_with_cached_plans();
             (ctx, was_active, snapshot)
         };
@@ -381,7 +473,7 @@ impl PowerModule {
                             match sync_watcher(&ctx, sanitized.enabled) {
                                 Ok(()) => {
                                     let snapshot = self.snapshot_with_cached_plans();
-                                    SmartIdleUpdateOutcome::Updated(ctx, snapshot)
+                                    SmartIdleUpdateOutcome::Updated(ctx, Box::new(snapshot))
                                 }
                                 Err(watcher_err) => {
                                     self.smart_idle.update_config(previous.clone());
@@ -423,7 +515,7 @@ impl PowerModule {
                     AuditOutcome::Success,
                 ));
                 ctx.event_bus.publish(CoreEvent::PowerStateChanged);
-                Ok(snapshot)
+                Ok(*snapshot)
             }
             SmartIdleUpdateOutcome::Failed(ctx, err) => {
                 ctx.record_audit(
@@ -517,12 +609,15 @@ impl PowerModule {
     fn snapshot_with_cached_plans(&self) -> PowerSnapshot {
         let keep_awake = self.keep_awake.state();
         let smart_idle = self.smart_idle.status();
+        let telemetry = self.read_telemetry_with_cache(false);
 
         if let Ok(mut cache) = self.cached_snapshot.write()
             && let Some(cached) = cache.as_mut()
         {
             cached.keep_awake = keep_awake;
             cached.smart_idle = smart_idle;
+            cached.battery = telemetry.battery;
+            cached.sleep_lock = telemetry.sleep_lock;
             return cached.clone();
         }
 
@@ -556,6 +651,8 @@ impl PowerModule {
             .and_then(|g| g.clone())
             .map_or((None, None), |(g, n)| (Some(g), Some(n)));
 
+        let telemetry = self.read_telemetry_with_cache(false);
+
         let snapshot = PowerSnapshot {
             keep_awake: self.keep_awake.state(),
             plans,
@@ -565,6 +662,8 @@ impl PowerModule {
             modern_standby_limited,
             plans_error,
             smart_idle: self.smart_idle.status(),
+            battery: telemetry.battery,
+            sleep_lock: telemetry.sleep_lock,
         };
 
         if let Ok(mut cache) = self.cached_snapshot.write() {
@@ -606,6 +705,7 @@ impl Module for PowerModule {
             self.smart_idle.stop_watcher();
             let was_awake = self.keep_awake.stop();
             self.platform.reset_baselines();
+            self.invalidate_telemetry_cache();
             self.lifecycle.stop();
             if let Ok(mut cache) = self.cached_snapshot.write() {
                 *cache = None;
@@ -650,8 +750,13 @@ mod tests {
     use crate::core::audit::AuditLog;
     use crate::core::error::ErrorCode;
     use crate::core::event_bus::EventBus;
-    use crate::core::platform::power::{IdleMetricsSample, RawPowerPlan};
-    use crate::modules::power::types::{GUID_BALANCED, GUID_HIGH_PERFORMANCE, PowerPlanKind};
+    use crate::core::platform::power::{
+        IdleMetricsSample, RawBatterySnapshot, RawExecutionState, RawPowerPlan,
+        RawSystemPowerStatus,
+    };
+    use crate::modules::power::types::{
+        BatteryAvailability, GUID_BALANCED, GUID_HIGH_PERFORMANCE, PowerPlanKind, SleepLockState,
+    };
 
     use super::*;
 
@@ -662,6 +767,10 @@ mod tests {
         list_calls: AtomicUsize,
         dry_run_calls: AtomicUsize,
         reset_calls: AtomicUsize,
+        battery_snapshot: Mutex<RawBatterySnapshot>,
+        exec_state: Mutex<Result<RawExecutionState, String>>,
+        battery_read_calls: AtomicUsize,
+        exec_state_calls: AtomicUsize,
     }
 
     impl MockPowerPlatform {
@@ -684,6 +793,20 @@ mod tests {
                 list_calls: AtomicUsize::new(0),
                 dry_run_calls: AtomicUsize::new(0),
                 reset_calls: AtomicUsize::new(0),
+                battery_snapshot: Mutex::new(RawBatterySnapshot {
+                    system_power: Some(RawSystemPowerStatus {
+                        ac_line_status: 1,
+                        battery_flag: 128,
+                        battery_life_percent: 255,
+                        battery_life_time_secs: u32::MAX,
+                    }),
+                    devices: Vec::new(),
+                    device_interfaces_found: 0,
+                    ioctl_error: None,
+                }),
+                exec_state: Mutex::new(Ok(RawExecutionState::default())),
+                battery_read_calls: AtomicUsize::new(0),
+                exec_state_calls: AtomicUsize::new(0),
             }
         }
 
@@ -699,6 +822,10 @@ mod tests {
                 list_calls: AtomicUsize::new(0),
                 dry_run_calls: AtomicUsize::new(0),
                 reset_calls: AtomicUsize::new(0),
+                battery_snapshot: Mutex::new(RawBatterySnapshot::default()),
+                exec_state: Mutex::new(Ok(RawExecutionState::default())),
+                battery_read_calls: AtomicUsize::new(0),
+                exec_state_calls: AtomicUsize::new(0),
             }
         }
     }
@@ -750,6 +877,19 @@ mod tests {
 
         fn execute_idle_action(&self, _: SmartIdleAction) -> Result<(), AppError> {
             Ok(())
+        }
+
+        fn read_battery_snapshot(&self) -> RawBatterySnapshot {
+            self.battery_read_calls.fetch_add(1, Ordering::SeqCst);
+            self.battery_snapshot.lock().unwrap().clone()
+        }
+
+        fn read_system_execution_state(&self) -> Result<RawExecutionState, AppError> {
+            self.exec_state_calls.fetch_add(1, Ordering::SeqCst);
+            match self.exec_state.lock().unwrap().clone() {
+                Ok(state) => Ok(state),
+                Err(msg) => Err(AppError::unavailable(msg)),
+            }
         }
     }
 
@@ -1237,5 +1377,109 @@ mod tests {
         );
         assert_eq!(module.smart_idle.status().config, initial.smart_idle);
         assert!(module.cached_snapshot().is_none());
+    }
+
+    #[test]
+    fn telemetry_refuses_when_power_module_disabled() {
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        let module = PowerModule::with_platform_and_config(platform, PowerConfig::default());
+
+        let err = module.telemetry().unwrap_err();
+        assert_eq!(err.code, ErrorCode::ModuleDisabled);
+    }
+
+    #[test]
+    fn telemetry_coalesces_platform_reads_within_ttl_and_spawns_zero_threads() {
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        let module =
+            PowerModule::with_platform_and_config(platform.clone(), PowerConfig::default());
+        module.start(&ctx).unwrap();
+
+        // Reset counters after start() initial snapshot so we strictly measure telemetry() calls.
+        platform.battery_read_calls.store(0, Ordering::SeqCst);
+        platform.exec_state_calls.store(0, Ordering::SeqCst);
+        module.stop().unwrap();
+        module.start(&ctx).unwrap();
+        // start() populates the initial snapshot and fills the 800ms coalescing cache (1 read).
+        assert_eq!(platform.battery_read_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(platform.exec_state_calls.load(Ordering::SeqCst), 1);
+
+        let first = module.telemetry().unwrap();
+        let second = module.telemetry().unwrap();
+        assert_eq!(first, second);
+        assert_eq!(platform.battery_read_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(platform.exec_state_calls.load(Ordering::SeqCst), 1);
+        assert!(!module.has_active_workers());
+    }
+
+    #[test]
+    fn keep_awake_toggle_immediately_updates_sleep_lock_without_waiting_for_cache_ttl() {
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        *platform.exec_state.lock().unwrap() = Ok(RawExecutionState {
+            system_required: true,
+            display_required: false,
+            away_mode_required: false,
+        });
+
+        let module =
+            PowerModule::with_platform_and_config(platform.clone(), PowerConfig::default());
+        module.start(&ctx).unwrap();
+
+        let before = module.telemetry().unwrap();
+        assert_eq!(before.sleep_lock.system_lock, SleepLockState::ExternalActive);
+        assert!(before.sleep_lock.has_external_lock);
+
+        let started = module.start_keep_awake(None, false).unwrap();
+        assert_eq!(
+            started.sleep_lock.system_lock,
+            SleepLockState::MaskedByCaliber
+        );
+        assert!(!started.sleep_lock.has_external_lock);
+
+        let while_active = module.telemetry().unwrap();
+        assert_eq!(
+            while_active.sleep_lock.system_lock,
+            SleepLockState::MaskedByCaliber
+        );
+
+        let stopped = module.stop_keep_awake().unwrap();
+        assert_eq!(
+            stopped.sleep_lock.system_lock,
+            SleepLockState::ExternalActive
+        );
+        assert!(stopped.sleep_lock.has_external_lock);
+    }
+
+    #[test]
+    fn module_stop_clears_telemetry_cache_and_desktop_not_present_keeps_health_running() {
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        let module =
+            PowerModule::with_platform_and_config(platform.clone(), PowerConfig::default());
+        module.start(&ctx).unwrap();
+
+        let telemetry = module.telemetry().unwrap();
+        assert_eq!(telemetry.battery.availability, BatteryAvailability::NotPresent);
+        assert_eq!(module.health(), ModuleHealth::Running);
+        let reads_before_stop = platform.battery_read_calls.load(Ordering::SeqCst);
+
+        module.stop().unwrap();
+        assert_eq!(module.health(), ModuleHealth::Disabled);
+        assert_eq!(
+            module.telemetry().unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+
+        module.start(&ctx).unwrap();
+        let _ = module.telemetry().unwrap();
+        assert!(
+            platform.battery_read_calls.load(Ordering::SeqCst) > reads_before_stop,
+            "stop() must invalidate telemetry_cache so restart performs a fresh platform read"
+        );
     }
 }
