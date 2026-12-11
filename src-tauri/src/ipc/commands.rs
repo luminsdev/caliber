@@ -175,9 +175,7 @@ pub async fn get_power_state(state: State<'_, AppRuntime>) -> Result<PowerSnapsh
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_power_telemetry(
-    state: State<'_, AppRuntime>,
-) -> Result<PowerTelemetry, AppError> {
+pub async fn get_power_telemetry(state: State<'_, AppRuntime>) -> Result<PowerTelemetry, AppError> {
     let power = state.power();
     run_blocking("Power telemetry", move || power.telemetry()).await
 }

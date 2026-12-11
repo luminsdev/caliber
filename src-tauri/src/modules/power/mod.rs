@@ -1430,7 +1430,10 @@ mod tests {
         module.start(&ctx).unwrap();
 
         let before = module.telemetry().unwrap();
-        assert_eq!(before.sleep_lock.system_lock, SleepLockState::ExternalActive);
+        assert_eq!(
+            before.sleep_lock.system_lock,
+            SleepLockState::ExternalActive
+        );
         assert!(before.sleep_lock.has_external_lock);
 
         let started = module.start_keep_awake(None, false).unwrap();
@@ -1464,7 +1467,10 @@ mod tests {
         module.start(&ctx).unwrap();
 
         let telemetry = module.telemetry().unwrap();
-        assert_eq!(telemetry.battery.availability, BatteryAvailability::NotPresent);
+        assert_eq!(
+            telemetry.battery.availability,
+            BatteryAvailability::NotPresent
+        );
         assert_eq!(module.health(), ModuleHealth::Running);
         let reads_before_stop = platform.battery_read_calls.load(Ordering::SeqCst);
 

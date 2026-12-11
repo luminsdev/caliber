@@ -103,13 +103,17 @@ pub(crate) fn parse_execution_state_flags(raw_flags: u32) -> RawExecutionState {
 /// (excluding short-term UPS/backup cells and non-system peripherals).
 #[cfg(any(windows, test))]
 pub(crate) fn is_system_battery_capability(capabilities: u32) -> bool {
-    (capabilities & CAPABILITY_SYSTEM_BATTERY) != 0 && (capabilities & CAPABILITY_IS_SHORT_TERM) == 0
+    (capabilities & CAPABILITY_SYSTEM_BATTERY) != 0
+        && (capabilities & CAPABILITY_IS_SHORT_TERM) == 0
 }
 
 /// Decodes a UTF-16 slice up to the first NUL terminator.
 #[cfg(any(windows, test))]
 pub(crate) fn extract_utf16_nul_terminated(units: &[u16]) -> String {
-    let end = units.iter().position(|&unit| unit == 0).unwrap_or(units.len());
+    let end = units
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or(units.len());
     String::from_utf16_lossy(&units[..end])
 }
 
