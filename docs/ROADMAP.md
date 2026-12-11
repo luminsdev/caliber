@@ -71,8 +71,9 @@ Waves are ordered so that each wave reuses architectural primitives delivered by
 
 ---
 
-### Wave 2 — Non-Destructive Process Control (`EcoQoS` & Disk I/O) + Zero-Driver Lock Inspector
+### Wave 2 — Non-Destructive Process Control (`EcoQoS` & Disk I/O) + Zero-Driver Lock Inspector *(Shipped in PR #13)*
 
+- **Delivered:** Merged via [PR #13](https://github.com/luminsdev/caliber/pull/13) (`8286a38`)
 - **User Problem Solved:**
   1. Landing on a resource hog in `Processes` currently offers only blunt `Terminate` (losing browser tabs/work) or legacy `PriorityClass` (which fails to keep noisy Electron/browser/indexer apps off laptop P-cores), and `Processes` is blind to per-process Disk I/O saturation.
   2. Developers hit Windows `ERROR_SHARING_VIOLATION` (`os error 32`) daily on `target/`, `node_modules/`, and `.git`, and `Hygiene` cache cleanup reports `"X locked skipped"` without revealing *which* process holds the lock.
@@ -90,10 +91,14 @@ Waves are ordered so that each wave reuses architectural primitives delivered by
 
 ---
 
-### Wave 3 — Bottleneck Intelligence (Commit & RAM Flight Recorder), Laptop Energy & Win11 Startup Ledger
+### Wave 3 — Bottleneck Intelligence (Commit & RAM Flight Recorder), Laptop Energy & Win11 Startup Ledger *(In Progress — `monitor` & `power` Complete; `hygiene` Pending)*
 
 *(Laptop battery telemetry is prioritized directly in Wave 3 per confirmed primary laptop dogfooding hardware.)*
 
+- **Delivery Progress:**
+  - **`monitor` (Commit Pressure & Flight Recorder):** Merged via [PR #14](https://github.com/luminsdev/caliber/pull/14) (`2c2c211`)
+  - **`power` (Battery Wattage/Wear & External Sleep-Lock):** Implemented on `feat/power-battery-sleep-lock` (`SetupDi*` + `GUID_DEVICE_BATTERY` IOCTLs, `CallNtPowerInformation`, `PowerView`, `MiniShell` DC slot, `Alt+Space` `battery` command)
+  - **`hygiene` (Win11 `StartupApproved`/MSIX & Boot-Tax):** Planned next
 - **User Problem Solved:**
   1. Compiler/game/WSL2 OOM crashes happen at 65% physical RAM due to invisible Windows Commit Charge exhaustion, and transient 3-second stutters vanish before the user can `Alt+Tab` to inspect culprits.
   2. Laptop users cannot see real-time battery discharge wattage (`Watts`), true battery wear (`Wh` health %), or why an external app is preventing Windows from sleeping.
@@ -111,7 +116,7 @@ Waves are ordered so that each wave reuses architectural primitives delivered by
     - On-demand **Live Always-On Tax** banner correlating startup entries against currently running user process trees (e.g., *"8 startup apps active · 2.1 GB RAM · 2.4% CPU"*).
 - **Verified Standard-User Win32 APIs:**
   - `K32GetPerformanceInfo` (`PERFORMANCE_INFORMATION` — zero PDH group permissions required).
-  - `SetupDiGetClassDevsW(&GUID_DEVINTERFACE_BATTERY)` + `CreateFileW` + `DeviceIoControl` (`IOCTL_BATTERY_QUERY_TAG`, `IOCTL_BATTERY_QUERY_INFORMATION`, `IOCTL_BATTERY_QUERY_STATUS`) and `CallNtPowerInformation(SystemExecutionState)`.
+  - `SetupDiGetClassDevsW(&GUID_DEVICE_BATTERY)` + `CreateFileW` + `DeviceIoControl` (`IOCTL_BATTERY_QUERY_TAG`, `IOCTL_BATTERY_QUERY_INFORMATION`, `IOCTL_BATTERY_QUERY_STATUS`) and `CallNtPowerInformation(SystemExecutionState)`.
   - `HKCU\...\Explorer\StartupApproved\*` & `HKCU\...\AppModel\SystemAppData\*`.
 
 ---
