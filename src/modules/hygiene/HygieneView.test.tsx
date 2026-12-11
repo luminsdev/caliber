@@ -284,7 +284,7 @@ describe("HygieneView", () => {
 
     // Entry updates in-place without triggering a redundant list refetch and surfaces toast in Notifications region.
     expect(mockCommands.listStartupEntries).toHaveBeenCalledTimes(1);
-    expect(screen.getByText("Disabled · Restorable")).toBeInTheDocument();
+    expect(screen.getByText("Disabled")).toBeInTheDocument();
     expect(
       screen.getByRole("region", { name: "Notifications" }),
     ).toHaveTextContent(
@@ -1413,6 +1413,22 @@ describe("useHygieneState v2", () => {
       status: "ok",
       data: null,
     });
+    mockCommands.listStartupEntries.mockResolvedValue({
+      status: "ok",
+      data: sampleStartup,
+    });
+    mockCommands.setStartupEntryEnabled.mockResolvedValue({
+      status: "ok",
+      data: { ...sampleStartup.entries[0], enabled: false },
+    });
+    mockCommands.getStartupBootTax.mockResolvedValue({
+      status: "ok",
+      data: emptyBootTax,
+    });
+    mockCommands.openWindowsStartupSettings.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
   });
 
   it("auto-fetches storageOverview on active caches tab, avoids loading flash when hydrated, and resets cleanly on disable", async () => {
@@ -1988,5 +2004,260 @@ describe("useHygieneState v2", () => {
       await result.current.openWindowsStartupSettings();
     });
     expect(result.current.actionError?.message).toBe("Settings app unavailable");
+  });
+
+  it("renders Live Boot-Tax banner states (loading shimmer, measuring CPU, ready, restricted, zero, error), warnings, honest read-only badges, and zero Win32 jargon", async () => {
+    const richStartup: StartupSnapshot = {
+      entries: [
+        {
+          id: "hkcu:devhelper",
+          name: "DevHelper",
+          command: "C:\\Tools\\DevHelper.exe",
+          location: "Current User",
+          source: "hkcu_run",
+          enabled: true,
+          canModify: true,
+          readOnlyKind: null,
+          readOnlyReason: null,
+          packageFamilyName: null,
+        },
+        {
+          id: "msix:msteams_8wekyb3d8bbwe/teams",
+          name: "Microsoft Teams",
+          command: "C:\\Program Files\\WindowsApps\\MSTeams_26260",
+          location: "Windows App Startup",
+          source: "msix_startup_task",
+          enabled: true,
+          canModify: true,
+          readOnlyKind: null,
+          readOnlyReason: null,
+          packageFamilyName: "MSTeams_8wekyb3d8bbwe",
+        },
+        {
+          id: "hklm:securityhealth",
+          name: "SecurityHealth",
+          command: "C:\\Windows\\System32\\SecurityHealthSystray.exe",
+          location: "All Users",
+          source: "hklm_run",
+          enabled: true,
+          canModify: false,
+          readOnlyKind: "admin_required",
+          readOnlyReason: "System-wide startup entry requires administrator privileges",
+          packageFamilyName: null,
+        },
+        {
+          id: "msix:orgapp_pub/policy",
+          name: "Enterprise Sync",
+          command: "C:\\Program Files\\WindowsApps\\OrgApp",
+          location: "Windows App Startup",
+          source: "msix_startup_task",
+          enabled: true,
+          canModify: false,
+          readOnlyKind: "policy_managed",
+          readOnlyReason: "Managed by Windows or organization policy",
+          packageFamilyName: "OrgApp_pub",
+        },
+        {
+          id: "msix:future_pub/task",
+          name: "Future Store App",
+          command: "C:\\Program Files\\WindowsApps\\Future",
+          location: "Windows App Startup",
+          source: "msix_startup_task",
+          enabled: false,
+          canModify: false,
+          readOnlyKind: "windows_settings_managed",
+          readOnlyReason: "Manage this app in Windows Startup Settings",
+          packageFamilyName: "Future_pub",
+        },
+      ],
+      readOnlyCount: 3,
+      migratedLegacyCount: 0,
+      warnings: ["Could not migrate disabled startup shortcut 'OldTool': backup file missing."],
+      capturedAt: "2026-12-12T00:00:00Z",
+    };
+
+    type TaxResult = { status: "ok"; data: StartupBootTaxSnapshot };
+    let resolveTax1!: (v: TaxResult) => void;
+    const taxSample1: StartupBootTaxSnapshot = {
+      cpuReady: false,
+      footprints: [
+        {
+          entryId: "hkcu:devhelper",
+          primaryPid: 700,
+          primaryProcessName: "DevHelper.exe",
+          matchedRootPids: [700],
+          processCount: 1,
+          memoryBytes: 256 * 1024 * 1024,
+          cpuUsagePercent: 0,
+          accessLimited: false,
+        },
+        {
+          entryId: "hklm:securityhealth",
+          primaryPid: 800,
+          primaryProcessName: "SecurityHealthSystray.exe",
+          matchedRootPids: [800],
+          processCount: 1,
+          memoryBytes: 0,
+          cpuUsagePercent: 0,
+          accessLimited: true,
+        },
+      ],
+      uniqueRoots: [
+        { pid: 700, memoryBytes: 256 * 1024 * 1024, cpuUsagePercent: 0, accessLimited: false },
+        { pid: 800, memoryBytes: 0, cpuUsagePercent: 0, accessLimited: true },
+      ],
+      capturedAt: "2026-12-12T00:00:00Z",
+    };
+    const taxSample2: StartupBootTaxSnapshot = {
+      ...taxSample1,
+      cpuReady: true,
+      footprints: [
+        { ...taxSample1.footprints[0]!, cpuUsagePercent: 1.4 },
+        taxSample1.footprints[1]!,
+      ],
+      uniqueRoots: [
+        { ...taxSample1.uniqueRoots[0]!, cpuUsagePercent: 1.4 },
+        taxSample1.uniqueRoots[1]!,
+      ],
+    };
+
+    mockCommands.listStartupEntries.mockResolvedValue({
+      status: "ok",
+      data: richStartup,
+    });
+    mockCommands.getStartupBootTax
+      .mockImplementationOnce(
+        () =>
+          new Promise<TaxResult>((resolve) => {
+            resolveTax1 = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ status: "ok", data: taxSample2 });
+
+    const onInspectProcess = vi.fn();
+    const { container } = render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+        activeTab="startup"
+        onTabChange={vi.fn()}
+        onInspectProcess={onInspectProcess}
+      />,
+    );
+
+    // Loading state for Boot-Tax banner renders shimmer skeleton with aria-busy="true".
+    await waitFor(() => {
+      expect(screen.getByText("DevHelper")).toBeInTheDocument();
+    });
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+
+    // Migration warning alert renders cleanly.
+    expect(
+      screen.getByText(/Could not migrate disabled startup shortcut 'OldTool'/i),
+    ).toBeInTheDocument();
+
+    // Honest read-only controls for all 3 readOnlyKind variants.
+    expect(screen.getByText("Admin required")).toBeInTheDocument();
+    expect(screen.getByText("Managed by policy")).toBeInTheDocument();
+    const settingsButtons = screen.getAllByRole("button", {
+      name: /Windows Settings/i,
+    });
+    expect(settingsButtons.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(settingsButtons[0]!);
+    expect(mockCommands.openWindowsStartupSettings).toHaveBeenCalledTimes(1);
+
+    // Sample #1 resolves (cpuReady: false) -> Measuring CPU... + 1 restricted + Metrics restricted.
+    await act(async () => {
+      resolveTax1({ status: "ok", data: taxSample1 });
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(screen.getByText(/2 enabled startup apps running/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Measuring CPU/i)).toBeInTheDocument();
+    expect(screen.getByText(/1 restricted/i)).toBeInTheDocument();
+    expect(screen.getByText(/Running · Metrics restricted/i)).toBeInTheDocument();
+
+    // Wait for 400ms Sample #2 (cpuReady: true) -> 1.4% CPU shown.
+    await waitFor(
+      () => {
+        expect(screen.getAllByText(/1\.4% CPU/i).length).toBeGreaterThanOrEqual(1);
+      },
+      { timeout: 1500 },
+    );
+
+    // Inspect button invokes onInspectProcess(primaryPid, primaryProcessName).
+    const inspectDevHelper = screen.getByRole("button", {
+      name: /Inspect DevHelper/i,
+    });
+    fireEvent.click(inspectDevHelper);
+    expect(onInspectProcess).toHaveBeenCalledWith(700, "DevHelper.exe");
+
+    // Toggling DevHelper off updates banner count reactively (2 -> 1) and shows Disabled for next sign-in + Running now.
+    mockCommands.setStartupEntryEnabled.mockResolvedValueOnce({
+      status: "ok",
+      data: { ...richStartup.entries[0]!, enabled: false },
+    });
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Toggle startup entry DevHelper" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText(/1 enabled startup app running/i)).toBeInTheDocument();
+    });
+    expect(screen.getByText("Disabled for next sign-in")).toBeInTheDocument();
+    expect(screen.getByText(/Running now · 256\.0 MB/i)).toBeInTheDocument();
+
+    // Zero raw Win32 jargon anywhere in visible rendered text.
+    const visibleText = container.textContent ?? "";
+    for (const forbidden of [
+      "HKCU",
+      "HKLM",
+      "StartupApproved",
+      "SystemAppData",
+      "REG_BINARY",
+      "ms-resource:",
+    ]) {
+      expect(visibleText).not.toContain(forbidden);
+    }
+
+    // Boot-Tax error degrades gracefully while startup switches stay interactive.
+    mockCommands.getStartupBootTax.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "internal",
+        category: "internal",
+        message: "ToolHelp failed",
+        detail: null,
+        recoverable: true,
+      },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText("Live resource footprint unavailable"),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("switch", { name: "Toggle startup entry Microsoft Teams" }),
+    ).not.toBeDisabled();
+  });
+
+  it("renders zero running enabled startup apps banner cleanly", async () => {
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+        activeTab="startup"
+        onTabChange={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("0 enabled startup apps currently running"),
+      ).toBeInTheDocument();
+    });
   });
 });
