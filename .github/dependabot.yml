@@ -15,6 +15,13 @@ updates:
       - dependency-name: "@types/node"
         update-types:
           - "version-update:semver-major"
+      # Tauri JS and Rust packages must move minor releases in lockstep.
+      - dependency-name: "@tauri-apps/api"
+        update-types:
+          - "version-update:semver-minor"
+      - dependency-name: "@tauri-apps/cli"
+        update-types:
+          - "version-update:semver-minor"
 
   - package-ecosystem: "cargo"
     directory: "/src-tauri"
@@ -27,6 +34,11 @@ updates:
         update-types:
           - "minor"
           - "patch"
+    ignore:
+      # Keep Rust tauri minor version in lockstep with @tauri-apps/api and @tauri-apps/cli.
+      - dependency-name: "tauri"
+        update-types:
+          - "version-update:semver-minor"
 
   - package-ecosystem: "github-actions"
     directory: "/"

@@ -289,4 +289,66 @@ mod tests {
             "src/shared/ipc/bindings.ts is out of sync with Rust IPC contracts. Regenerate with CALIBER_UPDATE_BINDINGS=1 cargo test ts_bindings_are_up_to_date"
         );
     }
+
+    fn parse_major_minor(spec: &str) -> (u64, u64) {
+        let trimmed = spec.trim().trim_start_matches(['~', '^', '=']);
+        let mut parts = trimmed.split('.');
+        let major = parts
+            .next()
+            .and_then(|part| part.parse::<u64>().ok())
+            .expect("valid semver major component");
+        let minor = parts
+            .next()
+            .and_then(|part| part.parse::<u64>().ok())
+            .expect("valid semver minor component");
+        (major, minor)
+    }
+
+    fn locked_crate_version(lockfile: &str, crate_name: &str) -> Option<String> {
+        let target_name = format!("name = \"{crate_name}\"");
+        let mut lines = lockfile.lines();
+        while let Some(line) = lines.next() {
+            if line.trim() == target_name {
+                let version_line = lines.next()?.trim();
+                return version_line
+                    .strip_prefix("version = \"")
+                    .and_then(|rest| rest.strip_suffix('"'))
+                    .map(str::to_string);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn tauri_js_and_rust_minor_versions_match() {
+        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        let package_json_raw = fs::read_to_string(manifest_dir.join("..").join("package.json"))
+            .expect("read root package.json");
+        let package_json: serde_json::Value =
+            serde_json::from_str(&package_json_raw).expect("parse root package.json");
+
+        let api_spec = package_json["dependencies"]["@tauri-apps/api"]
+            .as_str()
+            .expect("@tauri-apps/api in dependencies");
+        let cli_spec = package_json["devDependencies"]["@tauri-apps/cli"]
+            .as_str()
+            .expect("@tauri-apps/cli in devDependencies");
+
+        let lockfile =
+            fs::read_to_string(manifest_dir.join("Cargo.lock")).expect("read src-tauri/Cargo.lock");
+        let rust_tauri =
+            locked_crate_version(&lockfile, "tauri").expect("tauri crate in src-tauri/Cargo.lock");
+
+        let rust_mm = parse_major_minor(&rust_tauri);
+        assert_eq!(
+            rust_mm,
+            parse_major_minor(api_spec),
+            "Rust tauri ({rust_tauri}) and @tauri-apps/api ({api_spec}) must stay on the same major.minor release"
+        );
+        assert_eq!(
+            rust_mm,
+            parse_major_minor(cli_spec),
+            "Rust tauri ({rust_tauri}) and @tauri-apps/cli ({cli_spec}) must stay on the same major.minor release"
+        );
+    }
 }
