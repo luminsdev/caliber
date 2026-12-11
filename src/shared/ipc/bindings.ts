@@ -44,6 +44,9 @@ export const commands = {
 	updateMonitorConfig: (monitorConfig: MonitorConfig, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_monitor_config", { monitorConfig }, options)),
 	setFpsTracking: (enabled: boolean, options?: InvokeOptions) => typedError<FpsSnapshot, AppError>(__TAURI_INVOKE("set_fps_tracking", { enabled }, options)),
 	resumeFpsTracking: (options?: InvokeOptions) => typedError<FpsSnapshot, AppError>(__TAURI_INVOKE("resume_fps_tracking", undefined, options)),
+	clearMonitorIncidents: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("clear_monitor_incidents", undefined, options)),
+	renderMonitorIncidentsReport: (incidentId: number | null, format: IncidentExportFormat, options?: InvokeOptions) => typedError<string, AppError>(__TAURI_INVOKE("render_monitor_incidents_report", { incidentId, format }, options)),
+	saveMonitorIncidentsReport: (incidentId: number | null, format: IncidentExportFormat, options?: InvokeOptions) => typedError<string | null, AppError>(__TAURI_INVOKE("save_monitor_incidents_report", { incidentId, format }, options)),
 	getSelfDiagnostics: (options?: InvokeOptions) => typedError<SelfDiagnosticsSnapshot, AppError>(__TAURI_INVOKE("get_self_diagnostics", undefined, options)),
 };
 
@@ -55,6 +58,7 @@ export const events = {
 	mainNavigateEvent: makeEvent<MainNavigateEvent, MainNavigateEvent>("main-navigate-event"),
 	moduleHealthEvent: makeEvent<ModuleHealthEvent, ModuleHealthEvent>("module-health-event"),
 	monitorFpsEvent: makeEvent<MonitorFpsEvent, MonitorFpsEvent>("monitor-fps-event"),
+	monitorIncidentsEvent: makeEvent<MonitorIncidentsEvent, MonitorIncidentsEvent>("monitor-incidents-event"),
 	monitorTelemetryEvent: makeEvent<MonitorTelemetryEvent, MonitorTelemetryEvent>("monitor-telemetry-event"),
 	paletteOpenedEvent: makeEvent<PaletteOpenedEvent, PaletteOpenedEvent>("palette-opened-event"),
 	powerStateEvent: makeEvent<PowerStateEvent, PowerStateEvent>("power-state-event"),
@@ -169,6 +173,14 @@ export type CleanItemFailure = {
 	locked: boolean,
 };
 
+export type CommitMemoryTelemetry = {
+	usedBytes: number | null,
+	limitBytes: number | null,
+	peakBytes: number | null,
+	systemCacheBytes: number | null,
+	usagePercent: number | null,
+};
+
 export type ConfigNotice = {
 	code: ErrorCode,
 	message: string,
@@ -243,6 +255,39 @@ export type FileLockReport = {
 	capturedAt: string,
 };
 
+export type FlightIncident = {
+	id: number,
+	kind: FlightIncidentKind,
+	severity: FlightIncidentSeverity,
+	timestampMs: number | null,
+	title: string,
+	summary: string,
+	triggerValueLabel: string,
+	metrics: FlightIncidentMetrics,
+	topCpu: TopConsumerEntry[],
+	topMemory: TopConsumerEntry[],
+};
+
+export type FlightIncidentKind = "commit_pressure" | "cpu_spike" | "thermal_throttle" | "fps_collapse";
+
+export type FlightIncidentMetrics = {
+	cpuUsagePercent: number | null,
+	cpuTemperatureC: number | null,
+	ramUsagePercent: number | null,
+	ramUsedBytes: number | null,
+	commitUsagePercent: number | null,
+	commitUsedBytes: number | null,
+	commitLimitBytes: number | null,
+	gpuUsagePercent: number | null,
+	gpuTemperatureC: number | null,
+	fps: number | null,
+	fps1PercentLow: number | null,
+	frameTimeMs: number | null,
+	fpsProcessName: string | null,
+};
+
+export type FlightIncidentSeverity = "warning" | "critical";
+
 export type FpsProviderKind = "none" | "rtss" | "presentmon";
 
 export type FpsSample = {
@@ -294,6 +339,8 @@ export type HygieneConfig = {
 	radarThresholdMb: number,
 	radarExtraRoots: string[],
 };
+
+export type IncidentExportFormat = "markdown" | "json";
 
 export type KeepAwakeMode = "off" | "indefinite" | "timed";
 
@@ -351,6 +398,10 @@ export type MonitorFpsEvent = {
 	fps: FpsSnapshot,
 };
 
+export type MonitorIncidentsEvent = {
+	incidents: FlightIncident[],
+};
+
 export type MonitorSnapshot = {
 	tick: MonitorTelemetryTick,
 	history: TelemetryHistoryPoint[],
@@ -358,6 +409,7 @@ export type MonitorSnapshot = {
 	fps: FpsSnapshot,
 	prometheus: PrometheusStatus,
 	config: MonitorConfig,
+	incidents: FlightIncident[],
 };
 
 export type MonitorTelemetryEvent = {
@@ -476,6 +528,7 @@ export type RamTelemetry = {
 	usedBytes: number | null,
 	availableBytes: number | null,
 	usagePercent: number | null,
+	commit: CommitMemoryTelemetry | null,
 };
 
 export type SelfDiagnosticsSnapshot = {
@@ -587,6 +640,7 @@ export type TelemetryHistoryPoint = {
 	cpuPowerWatts: number | null,
 	ramUsagePercent: number | null,
 	ramUsedBytes: number | null,
+	commitUsagePercent: number | null,
 	gpuUsagePercent: number | null,
 	gpuTemperatureC: number | null,
 	gpuVramUsedBytes: number | null,

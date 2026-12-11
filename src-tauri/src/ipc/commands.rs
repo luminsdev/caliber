@@ -14,7 +14,9 @@ use crate::modules::hygiene::types::{
     CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview, StartupEntry,
     StartupSnapshot,
 };
-use crate::modules::monitor::types::{FpsSnapshot, MonitorSnapshot, MonitorTopConsumers};
+use crate::modules::monitor::types::{
+    FpsSnapshot, IncidentExportFormat, MonitorSnapshot, MonitorTopConsumers,
+};
 use crate::modules::power::types::{PowerSnapshot, SmartIdleDryRunResult};
 use crate::modules::processes::types::{
     FileLockReport, PortBinding, ProcessPriority, ProcessesSnapshot, TameResult, TerminateResult,
@@ -531,6 +533,56 @@ pub async fn set_fps_tracking(
 pub async fn resume_fps_tracking(state: State<'_, AppRuntime>) -> Result<FpsSnapshot, AppError> {
     let monitor = state.monitor();
     run_blocking("FPS tracking resume", move || monitor.resume_fps_tracking()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn clear_monitor_incidents(state: State<'_, AppRuntime>) -> Result<(), AppError> {
+    let monitor = state.monitor();
+    run_blocking("Clear Flight Recorder incidents", move || {
+        monitor.clear_incidents()
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn render_monitor_incidents_report(
+    incident_id: Option<u32>,
+    format: IncidentExportFormat,
+    state: State<'_, AppRuntime>,
+) -> Result<String, AppError> {
+    let monitor = state.monitor();
+    run_blocking("Render Flight Recorder report", move || {
+        monitor.render_incidents_report(incident_id, format)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_monitor_incidents_report(
+    incident_id: Option<u32>,
+    format: IncidentExportFormat,
+    app: tauri::AppHandle,
+    state: State<'_, AppRuntime>,
+) -> Result<Option<String>, AppError> {
+    #[cfg(windows)]
+    let parent_hwnd = app
+        .get_webview_window("main")
+        .and_then(|win| win.hwnd().ok())
+        .map(|hwnd| hwnd.0 as isize);
+    #[cfg(not(windows))]
+    let parent_hwnd = {
+        let _ = &app;
+        None
+    };
+
+    let monitor = state.monitor();
+    run_blocking("Save Flight Recorder report", move || {
+        monitor.save_incidents_report(incident_id, format, parent_hwnd)
+    })
+    .await
 }
 
 #[tauri::command]
