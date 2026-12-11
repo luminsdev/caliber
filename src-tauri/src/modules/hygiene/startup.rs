@@ -67,6 +67,7 @@ fn normalized_backup_entry_id(disabled: &DisabledStartupBackup) -> String {
             .and_then(|n| n.to_str())
             .map(|file_name| make_entry_id(disabled.source, file_name))
             .unwrap_or_else(|| disabled.id.clone()),
+        StartupSource::MsixStartupTask => disabled.id.clone(),
     }
 }
 
@@ -223,7 +224,9 @@ fn read_folder_entries(folder: &Path, source: StartupSource, out: &mut Vec<Start
             source,
             enabled: true,
             can_modify,
+            read_only_kind: None,
             read_only_reason: read_only_reason.clone(),
+            package_family_name: None,
         });
     }
 }
@@ -259,7 +262,9 @@ fn collect_startup_entries(
             source: raw.source,
             enabled: true,
             can_modify,
+            read_only_kind: None,
             read_only_reason,
+            package_family_name: None,
         });
     }
 
@@ -300,7 +305,9 @@ fn collect_startup_entries(
             source: disabled.source,
             enabled: false,
             can_modify,
+            read_only_kind: None,
             read_only_reason,
+            package_family_name: None,
         });
     }
 
@@ -319,6 +326,8 @@ fn collect_startup_entries(
         snapshot: StartupSnapshot {
             entries,
             read_only_count,
+            migrated_legacy_count: 0,
+            warnings: Vec::new(),
             captured_at: Timestamp::now().to_string(),
         },
         expand_env_by_id,

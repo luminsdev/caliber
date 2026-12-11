@@ -159,11 +159,15 @@ pub enum StartupSource {
     HklmRunWow64,
     UserStartupFolder,
     CommonStartupFolder,
+    MsixStartupTask,
 }
 
 impl StartupSource {
     pub fn is_user_modifiable(self) -> bool {
-        matches!(self, Self::HkcuRun | Self::UserStartupFolder)
+        matches!(
+            self,
+            Self::HkcuRun | Self::UserStartupFolder | Self::MsixStartupTask
+        )
     }
 
     pub fn prefix(self) -> &'static str {
@@ -173,8 +177,17 @@ impl StartupSource {
             Self::HklmRunWow64 => "hklm_wow64",
             Self::UserStartupFolder => "user_folder",
             Self::CommonStartupFolder => "common_folder",
+            Self::MsixStartupTask => "msix",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum StartupReadOnlyKind {
+    AdminRequired,
+    PolicyManaged,
+    WindowsSettingsManaged,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -187,7 +200,9 @@ pub struct StartupEntry {
     pub source: StartupSource,
     pub enabled: bool,
     pub can_modify: bool,
+    pub read_only_kind: Option<StartupReadOnlyKind>,
     pub read_only_reason: Option<String>,
+    pub package_family_name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -195,5 +210,38 @@ pub struct StartupEntry {
 pub struct StartupSnapshot {
     pub entries: Vec<StartupEntry>,
     pub read_only_count: u32,
+    pub migrated_legacy_count: u32,
+    pub warnings: Vec<String>,
+    pub captured_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupEntryFootprint {
+    pub entry_id: String,
+    pub primary_pid: u32,
+    pub primary_process_name: String,
+    pub matched_root_pids: Vec<u32>,
+    pub process_count: u32,
+    pub memory_bytes: f64,
+    pub cpu_usage_percent: f32,
+    pub access_limited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupRootFootprint {
+    pub pid: u32,
+    pub memory_bytes: f64,
+    pub cpu_usage_percent: f32,
+    pub access_limited: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupBootTaxSnapshot {
+    pub cpu_ready: bool,
+    pub footprints: Vec<StartupEntryFootprint>,
+    pub unique_roots: Vec<StartupRootFootprint>,
     pub captured_at: String,
 }
