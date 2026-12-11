@@ -91,14 +91,14 @@ Waves are ordered so that each wave reuses architectural primitives delivered by
 
 ---
 
-### Wave 3 — Bottleneck Intelligence (Commit & RAM Flight Recorder), Laptop Energy & Win11 Startup Ledger *(In Progress — `monitor` & `power` Complete; `hygiene` Pending)*
+### Wave 3 — Bottleneck Intelligence (Commit & RAM Flight Recorder), Laptop Energy & Win11 Startup Ledger *(Complete — `monitor`, `power` & `hygiene`)*
 
 *(Laptop battery telemetry is prioritized directly in Wave 3 per confirmed primary laptop dogfooding hardware.)*
 
 - **Delivery Progress:**
   - **`monitor` (Commit Pressure & Flight Recorder):** Merged via [PR #14](https://github.com/luminsdev/caliber/pull/14) (`2c2c211`)
-  - **`power` (Battery Wattage/Wear & External Sleep-Lock):** Implemented on `feat/power-battery-sleep-lock` (`SetupDi*` + `GUID_DEVICE_BATTERY` IOCTLs, `CallNtPowerInformation`, `PowerView`, `MiniShell` DC slot, `Alt+Space` `battery` command)
-  - **`hygiene` (Win11 `StartupApproved`/MSIX & Boot-Tax):** Planned next
+  - **`power` (Battery Wattage/Wear & External Sleep-Lock):** Merged via [PR #15](https://github.com/luminsdev/caliber/pull/15) (`f900ab9`)
+  - **`hygiene` (Win11 `StartupApproved`/MSIX & Boot-Tax):** Implemented on `feat/hygiene-startup-win11-boot-tax` (`StartupApproved` 12-byte parity + atomic legacy migration, MSIX `StartupTask` discovery & guarded toggling, on-demand Live Boot-Tax engine & `Processes` deep-link)
 - **User Problem Solved:**
   1. Compiler/game/WSL2 OOM crashes happen at 65% physical RAM due to invisible Windows Commit Charge exhaustion, and transient 3-second stutters vanish before the user can `Alt+Tab` to inspect culprits.
   2. Laptop users cannot see real-time battery discharge wattage (`Watts`), true battery wear (`Wh` health %), or why an external app is preventing Windows from sleeping.
