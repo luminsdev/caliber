@@ -1,4 +1,4 @@
-import type { TameResult } from "@/shared/ipc";
+import type { BatteryTelemetry, TameResult } from "@/shared/ipc";
 
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || bytes <= 0 || !Number.isFinite(bytes)) {
@@ -83,4 +83,75 @@ export function formatTameSummary(
     notes.push(`${result.failedCount} failed`);
   }
   return notes.length > 0 ? `${prefix} (${notes.join(", ")}).` : `${prefix}.`;
+}
+
+export function formatPowerWatts(
+  powerMw: number | null | undefined,
+  options?: { compact?: boolean },
+): string | null {
+  if (powerMw === null || powerMw === undefined || !Number.isFinite(powerMw)) {
+    return null;
+  }
+  const absTenths = Math.round(Math.abs(powerMw) / 100);
+  const unit = options?.compact ? "W" : " W";
+  if (absTenths === 0) {
+    return `0.0${unit}`;
+  }
+  const sign = powerMw < 0 ? "-" : "+";
+  return `${sign}${(absTenths / 10).toFixed(1)}${unit}`;
+}
+
+export function formatCapacityWh(
+  mwh: number | null | undefined,
+): string | null {
+  if (mwh === null || mwh === undefined || !Number.isFinite(mwh) || mwh <= 0) {
+    return null;
+  }
+  const tenths = Math.round(mwh / 100);
+  return `${(tenths / 10).toFixed(1)} Wh`;
+}
+
+export function formatBatteryRuntime(
+  seconds: number | null | undefined,
+): string | null {
+  if (
+    seconds === null ||
+    seconds === undefined ||
+    !Number.isFinite(seconds) ||
+    seconds <= 0
+  ) {
+    return null;
+  }
+  const totalMinutes = Math.floor(seconds / 60);
+  if (totalMinutes < 1) {
+    return "< 1m";
+  }
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return hours > 0 ? `${hours}h ${minutes}m` : `${minutes}m`;
+}
+
+export function formatBatteryPaletteBadge(
+  battery: BatteryTelemetry | null | undefined,
+): string | null {
+  if (!battery || battery.availability === "not_present") {
+    return null;
+  }
+  const pct =
+    battery.chargePercent !== null ? `${battery.chargePercent}%` : null;
+  const watts =
+    battery.powerMw !== null && battery.powerMw !== 0
+      ? formatPowerWatts(battery.powerMw, { compact: true })
+      : null;
+
+  if (watts && pct) {
+    return `${watts} · ${pct}`;
+  }
+  if (watts) {
+    return watts;
+  }
+  if (pct && battery.powerSource === "ac") {
+    return `${pct} AC`;
+  }
+  return pct;
 }

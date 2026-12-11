@@ -79,6 +79,8 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
   const sessionSeqRef = useRef(0);
   const snapshotRef = useRef(snapshot);
   const requestSeqRef = useRef(0);
+  const telemetrySeqRef = useRef(0);
+  const telemetryInFlightRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -92,12 +94,16 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
     if (!enabled) {
       sessionSeqRef.current += 1;
       requestSeqRef.current += 1;
+      telemetrySeqRef.current += 1;
+      telemetryInFlightRef.current = false;
       return;
     }
 
     return () => {
       sessionSeqRef.current += 1;
       requestSeqRef.current += 1;
+      telemetrySeqRef.current += 1;
+      telemetryInFlightRef.current = false;
     };
   }, [enabled]);
 
@@ -133,6 +139,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
         return;
       }
       if (result.status === "ok") {
+        telemetrySeqRef.current += 1;
         setSnapshot(result.data);
         setLoadError(null);
         setNowMs(Date.now());
@@ -174,6 +181,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
         return;
       }
       if (result.status === "ok") {
+        telemetrySeqRef.current += 1;
         setSnapshot(result.data);
         setLoadError(null);
         setNowMs(Date.now());
@@ -195,6 +203,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
     (payload) => {
       if (!enabledRef.current) return;
       requestSeqRef.current += 1;
+      telemetrySeqRef.current += 1;
       setSnapshot(payload.snapshot);
       setLoadError(null);
       setLoading(false);
@@ -202,6 +211,69 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
     },
     enabled,
   );
+
+  const pollTelemetry = useCallback(async () => {
+    if (
+      !mountedRef.current ||
+      !enabledRef.current ||
+      document.visibilityState !== "visible" ||
+      telemetryInFlightRef.current ||
+      snapshotRef.current === null
+    ) {
+      return;
+    }
+
+    const session = sessionSeqRef.current;
+    const seq = ++telemetrySeqRef.current;
+    telemetryInFlightRef.current = true;
+
+    try {
+      const result = await commands.getPowerTelemetry();
+      if (
+        !mountedRef.current ||
+        !enabledRef.current ||
+        session !== sessionSeqRef.current ||
+        seq !== telemetrySeqRef.current
+      ) {
+        return;
+      }
+      if (result.status === "ok") {
+        setSnapshot((prev) =>
+          prev
+            ? {
+                ...prev,
+                battery: result.data.battery,
+                sleepLock: result.data.sleepLock,
+              }
+            : prev,
+        );
+      }
+    } finally {
+      telemetryInFlightRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!enabled) {
+      return;
+    }
+
+    const timer = window.setInterval(() => {
+      void pollTelemetry();
+    }, 2000);
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void pollTelemetry();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [enabled, pollTelemetry]);
 
   const effectiveSnapshot = enabled ? snapshot : null;
   const expiresAt =
@@ -243,6 +315,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
         }
         if (result.status === "ok") {
           requestSeqRef.current += 1;
+          telemetrySeqRef.current += 1;
           setSnapshot(result.data);
           setLoadError(null);
           setLoading(false);

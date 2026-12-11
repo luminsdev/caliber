@@ -1,9 +1,21 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ModuleStatus, PowerSnapshot } from "@/shared/ipc";
+import type {
+  ModuleStatus,
+  PowerSnapshot,
+  PowerTelemetry,
+} from "@/shared/ipc";
 
 const mockCommands = vi.hoisted(() => ({
   getPowerState: vi.fn(),
+  getPowerTelemetry: vi.fn(),
   startKeepAwake: vi.fn(),
   stopKeepAwake: vi.fn(),
   switchPowerPlan: vi.fn(),
@@ -22,6 +34,7 @@ vi.mock("@/shared/ipc", () => ({
 }));
 
 import { PowerView } from "./PowerView";
+import { usePowerState } from "./usePowerState";
 
 const runningStatus: ModuleStatus = {
   id: "power",
@@ -102,6 +115,13 @@ const baseSnapshot: PowerSnapshot = {
 describe("PowerView", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockCommands.getPowerTelemetry.mockResolvedValue({
+      status: "ok",
+      data: {
+        battery: baseSnapshot.battery,
+        sleepLock: baseSnapshot.sleepLock,
+      },
+    });
   });
 
   it("renders disabled empty state with Zero-Cost notice and enable CTA", () => {
@@ -733,5 +753,166 @@ describe("PowerView", () => {
 
     expect(highPerfRadio).not.toHaveAttribute("aria-disabled");
     expect(highPerfRadio).toHaveAttribute("aria-checked", "true");
+  });
+
+  it("polls getPowerTelemetry every 2s while visible, pauses while document.hidden, and resyncs immediately on restore", async () => {
+    vi.useFakeTimers();
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "visibilityState",
+    );
+    let visibility: DocumentVisibilityState = "visible";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+
+    try {
+      mockCommands.getPowerState.mockResolvedValueOnce({
+        status: "ok",
+        data: baseSnapshot,
+      });
+
+      const { result, unmount } = renderHook(() => usePowerState(true));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(result.current.snapshot).not.toBeNull();
+      expect(mockCommands.getPowerTelemetry).toHaveBeenCalledTimes(0);
+
+      // Visible: polls at 2s intervals
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(mockCommands.getPowerTelemetry).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(mockCommands.getPowerTelemetry).toHaveBeenCalledTimes(2);
+
+      // Hidden: pauses polling completely
+      visibility = "hidden";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(mockCommands.getPowerTelemetry).toHaveBeenCalledTimes(2);
+
+      // Restored visible: triggers immediate resync
+      visibility = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await Promise.resolve();
+      });
+      expect(mockCommands.getPowerTelemetry).toHaveBeenCalledTimes(3);
+
+      unmount();
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, "visibilityState", originalDescriptor);
+      } else {
+        delete (document as unknown as Record<string, unknown>).visibilityState;
+      }
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores stale getPowerTelemetry response that resolves after a newer Keep Awake mutation", async () => {
+    vi.useFakeTimers();
+    type TelemetryResult = { status: "ok"; data: PowerTelemetry };
+    let resolveStaleTelemetry!: (value: TelemetryResult) => void;
+
+    try {
+      mockCommands.getPowerState.mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          ...baseSnapshot,
+          sleepLock: {
+            available: true,
+            systemLock: "external_active",
+            displayLock: "clear",
+            awayModeExternal: false,
+            hasExternalLock: true,
+            unavailableReason: null,
+          },
+        },
+      });
+      mockCommands.getPowerTelemetry.mockImplementationOnce(
+        () =>
+          new Promise<TelemetryResult>((resolve) => {
+            resolveStaleTelemetry = resolve;
+          }),
+      );
+      mockCommands.startKeepAwake.mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          ...baseSnapshot,
+          keepAwake: {
+            active: true,
+            mode: "indefinite",
+            keepDisplayOn: false,
+            durationMinutes: null,
+            startedAt: "2026-12-11T05:00:00Z",
+            expiresAt: null,
+          },
+          sleepLock: {
+            available: true,
+            systemLock: "masked_by_caliber",
+            displayLock: "clear",
+            awayModeExternal: false,
+            hasExternalLock: false,
+            unavailableReason: null,
+          },
+        },
+      });
+
+      const { result, unmount } = renderHook(() => usePowerState(true));
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      // Trigger a slow telemetry poll at t=2s
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(mockCommands.getPowerTelemetry).toHaveBeenCalledTimes(1);
+
+      // Start Keep Awake while telemetry poll is still in flight
+      await act(async () => {
+        await result.current.startKeepAwake(null, false);
+      });
+      expect(result.current.snapshot?.sleepLock.systemLock).toBe(
+        "masked_by_caliber",
+      );
+
+      // Stale telemetry poll resolves later with old external_active -> must be ignored!
+      await act(async () => {
+        resolveStaleTelemetry({
+          status: "ok",
+          data: {
+            battery: baseSnapshot.battery,
+            sleepLock: {
+              available: true,
+              systemLock: "external_active",
+              displayLock: "clear",
+              awayModeExternal: false,
+              hasExternalLock: true,
+              unavailableReason: null,
+            },
+          },
+        });
+        await Promise.resolve();
+      });
+
+      expect(result.current.snapshot?.sleepLock.systemLock).toBe(
+        "masked_by_caliber",
+      );
+      expect(result.current.snapshot?.sleepLock.hasExternalLock).toBe(false);
+
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

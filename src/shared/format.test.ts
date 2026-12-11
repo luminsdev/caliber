@@ -1,9 +1,14 @@
 import { describe, expect, it } from "vitest";
+import type { BatteryTelemetry } from "@/shared/ipc";
 import {
+  formatBatteryPaletteBadge,
+  formatBatteryRuntime,
   formatBytes,
+  formatCapacityWh,
   formatCpuTenths,
   formatIoRate,
   formatMemoryKb,
+  formatPowerWatts,
   formatTameSummary,
 } from "./format";
 
@@ -123,5 +128,91 @@ describe("formatTameSummary", () => {
     expect(alreadyInState).toBe(
       "All eligible chrome.exe processes are already in Efficiency mode.",
     );
+  });
+});
+
+describe("power battery formatters", () => {
+  const baseBattery: BatteryTelemetry = {
+    availability: "ready",
+    powerSource: "battery",
+    chargeState: "discharging",
+    chargePercent: 78,
+    powerMw: -11_400,
+    estimatedRuntimeSeconds: 15_120,
+    designedCapacityMwh: 54_000,
+    fullChargedCapacityMwh: 48_200,
+    currentCapacityMwh: 37_596,
+    healthPercent: 89,
+    wearPercent: 11,
+    cycleCount: 142,
+    voltageMv: 15_400,
+    batteryCount: 1,
+    capacityRelative: false,
+    degradedReason: null,
+  };
+
+  it("formats signed milliwatts cleanly in standard and compact forms", () => {
+    expect(formatPowerWatts(-11_400)).toBe("-11.4 W");
+    expect(formatPowerWatts(-11_400, { compact: true })).toBe("-11.4W");
+    expect(formatPowerWatts(42_050)).toBe("+42.1 W");
+    expect(formatPowerWatts(42_050, { compact: true })).toBe("+42.1W");
+    expect(formatPowerWatts(0)).toBe("0.0 W");
+    expect(formatPowerWatts(0, { compact: true })).toBe("0.0W");
+    expect(formatPowerWatts(null)).toBeNull();
+    expect(formatPowerWatts(undefined)).toBeNull();
+    expect(formatPowerWatts(Number.NaN)).toBeNull();
+  });
+
+  it("formats capacity milliwatt-hours into Wh", () => {
+    expect(formatCapacityWh(48_240)).toBe("48.2 Wh");
+    expect(formatCapacityWh(54_000)).toBe("54.0 Wh");
+    expect(formatCapacityWh(0)).toBeNull();
+    expect(formatCapacityWh(null)).toBeNull();
+  });
+
+  it("formats remaining discharge runtime in hours and minutes", () => {
+    expect(formatBatteryRuntime(15_120)).toBe("4h 12m");
+    expect(formatBatteryRuntime(3_600)).toBe("1h 0m");
+    expect(formatBatteryRuntime(2_700)).toBe("45m");
+    expect(formatBatteryRuntime(40)).toBe("< 1m");
+    expect(formatBatteryRuntime(0)).toBeNull();
+    expect(formatBatteryRuntime(null)).toBeNull();
+  });
+
+  it("formats compact Command Palette battery badges across desktop, DC, charging, conservation, and degraded states", () => {
+    expect(
+      formatBatteryPaletteBadge({
+        ...baseBattery,
+        availability: "not_present",
+      }),
+    ).toBeNull();
+    expect(formatBatteryPaletteBadge(baseBattery)).toBe("-11.4W · 78%");
+    expect(
+      formatBatteryPaletteBadge({
+        ...baseBattery,
+        powerSource: "ac",
+        chargeState: "charging",
+        chargePercent: 64,
+        powerMw: 42_000,
+      }),
+    ).toBe("+42.0W · 64%");
+    expect(
+      formatBatteryPaletteBadge({
+        ...baseBattery,
+        powerSource: "ac",
+        chargeState: "plugged_in_not_charging",
+        chargePercent: 80,
+        powerMw: 0,
+      }),
+    ).toBe("80% AC");
+    expect(
+      formatBatteryPaletteBadge({
+        ...baseBattery,
+        availability: "degraded",
+        powerSource: "battery",
+        chargePercent: 64,
+        powerMw: null,
+      }),
+    ).toBe("64%");
   });
 });
