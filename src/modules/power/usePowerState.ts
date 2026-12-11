@@ -81,6 +81,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
   const requestSeqRef = useRef(0);
   const telemetrySeqRef = useRef(0);
   const telemetryInFlightRef = useRef(false);
+  const telemetryPollTokenRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -95,6 +96,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
       sessionSeqRef.current += 1;
       requestSeqRef.current += 1;
       telemetrySeqRef.current += 1;
+      telemetryPollTokenRef.current += 1;
       telemetryInFlightRef.current = false;
       return;
     }
@@ -103,6 +105,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
       sessionSeqRef.current += 1;
       requestSeqRef.current += 1;
       telemetrySeqRef.current += 1;
+      telemetryPollTokenRef.current += 1;
       telemetryInFlightRef.current = false;
     };
   }, [enabled]);
@@ -225,6 +228,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
 
     const session = sessionSeqRef.current;
     const seq = ++telemetrySeqRef.current;
+    const token = ++telemetryPollTokenRef.current;
     telemetryInFlightRef.current = true;
 
     try {
@@ -249,7 +253,9 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
         );
       }
     } finally {
-      telemetryInFlightRef.current = false;
+      if (telemetryPollTokenRef.current === token) {
+        telemetryInFlightRef.current = false;
+      }
     }
   }, []);
 

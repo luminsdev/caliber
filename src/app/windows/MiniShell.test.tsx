@@ -726,4 +726,113 @@ describe("MiniShell", () => {
       vi.useRealTimers();
     }
   });
+
+  it("does not poll or keep an idle interval running when mounted while document is hidden", async () => {
+    vi.useFakeTimers();
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "visibilityState",
+    );
+    let visibility: DocumentVisibilityState = "hidden";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+
+    try {
+      mockCommands.getPowerTelemetry.mockResolvedValue({
+        status: "ok",
+        data: makePowerTelemetry({
+          availability: "ready",
+          powerSource: "battery",
+          chargeState: "discharging",
+          chargePercent: 72,
+          powerMw: -10_500,
+          batteryCount: 1,
+        }),
+      });
+
+      const { unmount } = render(<MiniShell />);
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(mockCommands.getPowerTelemetry).not.toHaveBeenCalled();
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+
+      // Becoming visible starts polling and fetches once immediately.
+      visibility = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await Promise.resolve();
+      });
+      expect(mockCommands.getPowerTelemetry).toHaveBeenCalledTimes(1);
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+
+      unmount();
+    } finally {
+      setIntervalSpy.mockRestore();
+      if (originalDescriptor) {
+        Object.defineProperty(document, "visibilityState", originalDescriptor);
+      } else {
+        delete (document as unknown as Record<string, unknown>).visibilityState;
+      }
+      vi.useRealTimers();
+    }
+  });
+
+  it("ignores stale in-flight getPowerTelemetry that resolves after a newer powerStateEvent", async () => {
+    type TelemetryRes = { status: "ok"; data: PowerTelemetry };
+    let resolveStale!: (res: TelemetryRes) => void;
+    mockCommands.getPowerTelemetry.mockImplementationOnce(
+      () =>
+        new Promise<TelemetryRes>((resolve) => {
+          resolveStale = resolve;
+        }),
+    );
+
+    render(<MiniShell />);
+
+    await waitFor(() => {
+      expect(mockCommands.getPowerTelemetry).toHaveBeenCalledTimes(1);
+      expect(emitPowerState).toBeDefined();
+    });
+
+    // Newer powerStateEvent reports AC plugged in while initial getPowerTelemetry is still in flight.
+    act(() => {
+      emitPowerState?.({
+        payload: {
+          snapshot: makePowerSnapshot({
+            availability: "ready",
+            powerSource: "ac",
+            chargeState: "charging",
+            chargePercent: 81,
+            powerMw: 45_000,
+            batteryCount: 1,
+          }),
+        },
+      });
+    });
+    expect(screen.queryByTestId("mini-slot-battery")).not.toBeInTheDocument();
+
+    // Older getPowerTelemetry resolves with stale DC battery -> must be discarded!
+    await act(async () => {
+      resolveStale({
+        status: "ok",
+        data: makePowerTelemetry({
+          availability: "ready",
+          powerSource: "battery",
+          chargeState: "discharging",
+          chargePercent: 79,
+          powerMw: -12_000,
+          batteryCount: 1,
+        }),
+      });
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByTestId("mini-slot-battery")).not.toBeInTheDocument();
+  });
 });

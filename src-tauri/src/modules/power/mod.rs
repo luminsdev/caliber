@@ -3,6 +3,7 @@ pub mod smart_idle;
 pub mod telemetry;
 pub mod types;
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,51 @@ const TELEMETRY_CACHE_TTL: Duration = Duration::from_millis(800);
 struct RawTelemetryCache {
     battery: BatteryTelemetry,
     exec_state: Result<RawExecutionState, String>,
+}
+
+struct TelemetryCache {
+    entry: Mutex<Option<(Instant, RawTelemetryCache)>>,
+    generation: AtomicU64,
+}
+
+impl TelemetryCache {
+    fn new() -> Self {
+        Self {
+            entry: Mutex::new(None),
+            generation: AtomicU64::new(0),
+        }
+    }
+
+    fn lock_entry(&self) -> MutexGuard<'_, Option<(Instant, RawTelemetryCache)>> {
+        self.entry.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("PowerModule telemetry_cache lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    fn invalidate(&self) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        *self.lock_entry() = None;
+    }
+
+    fn get_fresh(&self) -> Option<RawTelemetryCache> {
+        let guard = self.lock_entry();
+        guard
+            .as_ref()
+            .filter(|(captured_at, _)| captured_at.elapsed() < TELEMETRY_CACHE_TTL)
+            .map(|(_, entry)| entry.clone())
+    }
+
+    fn store_if_current(&self, expected_generation: u64, value: RawTelemetryCache) {
+        let mut guard = self.lock_entry();
+        if self.generation.load(Ordering::SeqCst) == expected_generation {
+            *guard = Some((Instant::now(), value));
+        }
+    }
 }
 
 fn guids_match(left: &str, right: &str) -> bool {
@@ -62,9 +108,9 @@ pub struct PowerModule {
     keep_awake: Arc<KeepAwakeController>,
     smart_idle: Arc<SmartIdleController>,
     previous_plan: RwLock<Option<(String, String)>>,
-    cached_snapshot: RwLock<Option<PowerSnapshot>>,
+    cached_snapshot: Arc<RwLock<Option<PowerSnapshot>>>,
     degraded_reason: RwLock<Option<String>>,
-    telemetry_cache: Mutex<Option<(Instant, RawTelemetryCache)>>,
+    telemetry_cache: Arc<TelemetryCache>,
 }
 
 impl PowerModule {
@@ -94,9 +140,9 @@ impl PowerModule {
             keep_awake,
             smart_idle,
             previous_plan: RwLock::new(None),
-            cached_snapshot: RwLock::new(None),
+            cached_snapshot: Arc::new(RwLock::new(None)),
             degraded_reason: RwLock::new(None),
-            telemetry_cache: Mutex::new(None),
+            telemetry_cache: Arc::new(TelemetryCache::new()),
         }
     }
 
@@ -123,31 +169,21 @@ impl PowerModule {
             })
     }
 
-    fn lock_telemetry_cache(&self) -> MutexGuard<'_, Option<(Instant, RawTelemetryCache)>> {
-        self.telemetry_cache.lock().unwrap_or_else(|poisoned| {
-            tracing::error!("PowerModule telemetry_cache lock poisoned; recovering");
-            poisoned.into_inner()
-        })
-    }
-
     fn invalidate_telemetry_cache(&self) {
-        *self.lock_telemetry_cache() = None;
+        self.telemetry_cache.invalidate();
     }
 
     fn read_telemetry_with_cache(&self, force_refresh: bool) -> PowerTelemetry {
         let cached_raw = if force_refresh {
             None
         } else {
-            let guard = self.lock_telemetry_cache();
-            guard
-                .as_ref()
-                .filter(|(captured_at, _)| captured_at.elapsed() < TELEMETRY_CACHE_TTL)
-                .map(|(_, entry)| entry.clone())
+            self.telemetry_cache.get_fresh()
         };
 
         let raw = if let Some(entry) = cached_raw {
             entry
         } else {
+            let expected_gen = self.telemetry_cache.generation();
             // Never hold `telemetry_cache` across Win32 platform I/O calls.
             let battery = build_battery_telemetry(&self.platform.read_battery_snapshot());
             let exec_state = self
@@ -158,7 +194,8 @@ impl PowerModule {
                 battery,
                 exec_state,
             };
-            *self.lock_telemetry_cache() = Some((Instant::now(), fresh.clone()));
+            self.telemetry_cache
+                .store_if_current(expected_gen, fresh.clone());
             fresh
         };
 
@@ -210,8 +247,8 @@ impl PowerModule {
         let mut snap = self.cached_snapshot.read().ok().and_then(|g| g.clone())?;
         snap.keep_awake = self.keep_awake.state();
         snap.smart_idle = self.smart_idle.status();
-        if let Some((_, raw)) = self.lock_telemetry_cache().as_ref() {
-            snap.battery = raw.battery.clone();
+        if let Some(raw) = self.telemetry_cache.get_fresh() {
+            snap.battery = raw.battery;
             snap.sleep_lock = resolve_sleep_lock_status(
                 raw.exec_state.as_ref().copied().map_err(String::as_str),
                 &snap.keep_awake,
@@ -225,6 +262,25 @@ impl PowerModule {
         duration_minutes: Option<u32>,
         keep_display_on: bool,
     ) -> Result<PowerSnapshot, AppError> {
+        self.start_keep_awake_inner(None, duration_minutes, keep_display_on)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_keep_awake_with_duration(
+        &self,
+        duration: Option<Duration>,
+        duration_minutes: Option<u32>,
+        keep_display_on: bool,
+    ) -> Result<PowerSnapshot, AppError> {
+        self.start_keep_awake_inner(duration, duration_minutes, keep_display_on)
+    }
+
+    fn start_keep_awake_inner(
+        &self,
+        custom_duration: Option<Duration>,
+        duration_minutes: Option<u32>,
+        keep_display_on: bool,
+    ) -> Result<PowerSnapshot, AppError> {
         let target_label = match duration_minutes {
             Some(mins) => format!("{mins}m (display={keep_display_on})"),
             None => format!("indefinite (display={keep_display_on})"),
@@ -235,20 +291,54 @@ impl PowerModule {
             let ctx = self.lifecycle.ensure_active("Power")?;
 
             let ctx_for_expiry = ctx.clone();
-            let start_result =
-                self.keep_awake
-                    .start(duration_minutes, keep_display_on, move || {
-                        ctx_for_expiry.record_audit(AuditEntry::new(
-                            "power",
-                            "keep_awake.stop",
-                            "expired",
-                            false,
-                            AuditOutcome::Success,
-                        ));
-                        ctx_for_expiry
-                            .event_bus
-                            .publish(CoreEvent::PowerStateChanged);
-                    });
+            let platform_for_expiry = Arc::clone(&self.platform);
+            let keep_awake_for_expiry = Arc::clone(&self.keep_awake);
+            let telemetry_cache_for_expiry = Arc::clone(&self.telemetry_cache);
+            let cached_snapshot_for_expiry = Arc::clone(&self.cached_snapshot);
+
+            let on_expired = move || {
+                // Invalidate stale pre-expiry execution-state cache and refresh `sleep_lock`
+                // strictly using leaf locks (never `op_gate`, so `PowerModule::stop()` remains
+                // deadlock-free when joining the Keep Awake worker).
+                telemetry_cache_for_expiry.invalidate();
+                let exec_state = platform_for_expiry
+                    .read_system_execution_state()
+                    .map_err(|err| err.message);
+                let live_keep_awake = keep_awake_for_expiry.state();
+                let fresh_sleep_lock = resolve_sleep_lock_status(
+                    exec_state.as_ref().copied().map_err(String::as_str),
+                    &live_keep_awake,
+                );
+                if let Ok(mut snap_guard) = cached_snapshot_for_expiry.write()
+                    && let Some(snap) = snap_guard.as_mut()
+                {
+                    snap.keep_awake = live_keep_awake;
+                    snap.sleep_lock = fresh_sleep_lock;
+                }
+
+                ctx_for_expiry.record_audit(AuditEntry::new(
+                    "power",
+                    "keep_awake.stop",
+                    "expired",
+                    false,
+                    AuditOutcome::Success,
+                ));
+                ctx_for_expiry
+                    .event_bus
+                    .publish(CoreEvent::PowerStateChanged);
+            };
+
+            let start_result = match custom_duration {
+                Some(dur) => self.keep_awake.start_with_duration(
+                    Some(dur),
+                    duration_minutes,
+                    keep_display_on,
+                    on_expired,
+                ),
+                None => self
+                    .keep_awake
+                    .start(duration_minutes, keep_display_on, on_expired),
+            };
 
             let outcome = start_result.map(|_| {
                 self.invalidate_telemetry_cache();
@@ -1487,5 +1577,79 @@ mod tests {
             platform.battery_read_calls.load(Ordering::SeqCst) > reads_before_stop,
             "stop() must invalidate telemetry_cache so restart performs a fresh platform read"
         );
+    }
+
+    #[test]
+    fn timed_keep_awake_expiry_refreshes_sleep_lock_and_does_not_report_false_external_lock() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+
+        // Simulate realistic Windows execution state: OS reports system_required=true ONLY while
+        // Caliber's Keep Awake thread holds ES_SYSTEM_REQUIRED (no external app holds a lock).
+        let module =
+            PowerModule::with_platform_and_config(platform.clone(), PowerConfig::default());
+        module.start(&ctx).unwrap();
+
+        let (evt_tx, evt_rx) = mpsc::channel();
+        let mut sub = ctx.event_bus.subscribe();
+        std::thread::spawn(move || {
+            while let Ok(evt) = sub.blocking_recv() {
+                if matches!(evt, CoreEvent::PowerStateChanged) {
+                    let _ = evt_tx.send(());
+                }
+            }
+        });
+
+        // Simulate Caliber holding ES_SYSTEM_REQUIRED during timed Keep Awake.
+        *platform.exec_state.lock().unwrap() = Ok(RawExecutionState {
+            system_required: true,
+            display_required: false,
+            away_mode_required: false,
+        });
+        let started = module
+            .start_keep_awake_with_duration(Some(Duration::from_millis(35)), Some(1), false)
+            .unwrap();
+        assert_eq!(
+            started.sleep_lock.system_lock,
+            SleepLockState::MaskedByCaliber
+        );
+
+        // Drain the start event.
+        evt_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // Populate telemetry_cache while Keep Awake is still active (caches system_required=true).
+        let active_telemetry = module.telemetry().unwrap();
+        assert_eq!(
+            active_telemetry.sleep_lock.system_lock,
+            SleepLockState::MaskedByCaliber
+        );
+
+        // Once Keep Awake expires, Windows clears ES_SYSTEM_REQUIRED (simulated immediately).
+        *platform.exec_state.lock().unwrap() = Ok(RawExecutionState {
+            system_required: false,
+            display_required: false,
+            away_mode_required: false,
+        });
+
+        // Wait for the expiry PowerStateChanged event.
+        evt_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        // cached_snapshot() used by EventBus bridge MUST report Clear, never false ExternalActive!
+        let expired_cached = module.cached_snapshot().unwrap();
+        assert!(!expired_cached.keep_awake.active);
+        assert_eq!(expired_cached.sleep_lock.system_lock, SleepLockState::Clear);
+        assert!(!expired_cached.sleep_lock.has_external_lock);
+
+        // Immediate telemetry() within the 800ms TTL window MUST ALSO report Clear!
+        let after_telemetry = module.telemetry().unwrap();
+        assert_eq!(
+            after_telemetry.sleep_lock.system_lock,
+            SleepLockState::Clear
+        );
+        assert!(!after_telemetry.sleep_lock.has_external_lock);
     }
 }
