@@ -35,10 +35,7 @@ fn emit_to_visible_monitor_windows<E: Event + serde::Serialize + Clone>(
     }
 }
 
-fn emit_to_main_if_visible<E: Event + serde::Serialize + Clone>(
-    app: &tauri::AppHandle,
-    event: &E,
-) {
+fn emit_to_main_if_visible<E: Event + serde::Serialize + Clone>(app: &tauri::AppHandle, event: &E) {
     if is_window_actively_visible(app, WindowLabel::Main) {
         let _ = event.emit_to(app, WindowLabel::Main.as_str());
     }
