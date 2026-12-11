@@ -1,6 +1,6 @@
-import { useState } from "react";
-import { Coffee, Monitor } from "lucide-react";
-import type { KeepAwakeState } from "@/shared/ipc";
+import { useEffect, useRef, useState } from "react";
+import { Check, Coffee, Copy, Monitor, Moon, ShieldAlert } from "lucide-react";
+import type { KeepAwakeState, SleepLockStatus } from "@/shared/ipc";
 import {
   SegmentedControl,
   type SegmentedOption,
@@ -33,14 +33,75 @@ function minutesFromPreset(preset: DurationPreset): number | null {
 
 export interface KeepAwakeSectionProps {
   keepAwake: KeepAwakeState;
+  sleepLock: SleepLockStatus;
   remainingClock: string | null;
   busy: boolean;
   onStart: (durationMinutes: number | null, keepDisplayOn: boolean) => void;
   onStop: () => void;
 }
 
+function describeSleepLock(sleepLock: SleepLockStatus): {
+  badge: string;
+  tone: "warn" | "neutral" | "muted";
+  subtitle: string;
+} {
+  if (!sleepLock.available) {
+    return {
+      badge: "Unavailable",
+      tone: "muted",
+      subtitle:
+        sleepLock.unavailableReason ??
+        "Windows did not report system sleep-lock state.",
+    };
+  }
+
+  if (sleepLock.hasExternalLock) {
+    const extSystem =
+      sleepLock.systemLock === "external_active" || sleepLock.awayModeExternal;
+    const extDisplay = sleepLock.displayLock === "external_active";
+    const badge =
+      extSystem && extDisplay
+        ? "System & display blocked"
+        : extDisplay
+          ? "Display sleep blocked"
+          : "System sleep blocked";
+
+    const hybridNote =
+      sleepLock.systemLock === "masked_by_caliber" && extDisplay
+        ? " System lock is held by Caliber Keep Awake."
+        : sleepLock.displayLock === "masked_by_caliber" && extSystem
+          ? " Display lock is held by Caliber Keep Awake."
+          : "";
+
+    return {
+      badge,
+      tone: "warn",
+      subtitle: `Another app is preventing Windows from sleeping. Run powercfg /requests in an Administrator terminal to identify it.${hybridNote}`,
+    };
+  }
+
+  if (
+    sleepLock.systemLock === "masked_by_caliber" ||
+    sleepLock.displayLock === "masked_by_caliber"
+  ) {
+    return {
+      badge: "Held by Caliber",
+      tone: "neutral",
+      subtitle:
+        "External sleep locks cannot be separated from Caliber's active Keep Awake without elevation.",
+    };
+  }
+
+  return {
+    badge: "None detected",
+    tone: "muted",
+    subtitle: "No other apps are blocking system or display sleep.",
+  };
+}
+
 export function KeepAwakeSection({
   keepAwake,
+  sleepLock,
   remainingClock,
   busy,
   onStart,
@@ -52,6 +113,40 @@ export function KeepAwakeSection({
   const [keepDisplayOn, setKeepDisplayOn] = useState<boolean>(
     keepAwake.keepDisplayOn,
   );
+  const [copiedCommand, setCopiedCommand] = useState(false);
+  const [copyError, setCopyError] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyPowercfg = async () => {
+    setCopyError(null);
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("Clipboard unavailable");
+      }
+      await navigator.clipboard.writeText("powercfg /requests");
+      setCopiedCommand(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopiedCommand(false);
+        copyTimerRef.current = null;
+      }, 2000);
+    } catch {
+      setCopiedCommand(false);
+      setCopyError("Could not copy command to clipboard.");
+    }
+  };
+
+  const lockInfo = describeSleepLock(sleepLock);
 
   const effectivePreset: DurationPreset | null = keepAwake.active
     ? presetFromState(keepAwake)
@@ -197,6 +292,80 @@ export function KeepAwakeSection({
             ariaLabel="Keep display turned on"
             onChange={handleDisplayToggle}
           />
+        </div>
+
+        {/* External Sleep Locks */}
+        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+          <div className="flex min-w-0 items-start gap-3">
+            {sleepLock.hasExternalLock ? (
+              <ShieldAlert
+                aria-hidden="true"
+                className="mt-0.5 h-4 w-4 shrink-0 text-[var(--signal-warn)]"
+              />
+            ) : (
+              <Moon
+                aria-hidden="true"
+                className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ink-muted)]"
+              />
+            )}
+            <div className="min-w-0 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                  External Sleep Locks
+                </p>
+                {lockInfo.tone === "warn" ? (
+                  <span className="inline-flex items-center rounded-full border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-warn)]">
+                    {lockInfo.badge}
+                  </span>
+                ) : lockInfo.tone === "neutral" ? (
+                  <span className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
+                    {lockInfo.badge}
+                  </span>
+                ) : (
+                  <span className="text-xs text-[var(--ink-muted)]">
+                    {lockInfo.badge}
+                  </span>
+                )}
+              </div>
+              <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-muted)]">
+                {lockInfo.subtitle}
+              </p>
+              {copyError ? (
+                <p
+                  role="alert"
+                  className="text-xs text-[var(--signal-danger)]"
+                >
+                  {copyError}
+                </p>
+              ) : null}
+            </div>
+          </div>
+
+          {sleepLock.hasExternalLock ? (
+            <button
+              type="button"
+              onClick={() => void handleCopyPowercfg()}
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+            >
+              {copiedCommand ? (
+                <>
+                  <Check
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 text-[var(--signal-ok)]"
+                  />
+                  Copied
+                </>
+              ) : (
+                <>
+                  <Copy
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 text-[var(--ink-secondary)]"
+                  />
+                  <span className="font-mono">Copy powercfg /requests</span>
+                </>
+              )}
+            </button>
+          ) : null}
         </div>
       </div>
     </section>

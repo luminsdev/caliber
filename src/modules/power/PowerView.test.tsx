@@ -915,4 +915,313 @@ describe("PowerView", () => {
       vi.useRealTimers();
     }
   });
+
+  it("hides Battery & Energy section completely on desktops without a battery", async () => {
+    mockCommands.getPowerState.mockResolvedValueOnce({
+      status: "ok",
+      data: baseSnapshot,
+    });
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Keep Awake")).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Battery & Energy")).not.toBeInTheDocument();
+  });
+
+  it("renders live discharging battery wattage, runtime, health/wear, capacity, and cycles on laptops", async () => {
+    mockCommands.getPowerState.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...baseSnapshot,
+        battery: {
+          availability: "ready",
+          powerSource: "battery",
+          chargeState: "discharging",
+          chargePercent: 78,
+          powerMw: -11_400,
+          estimatedRuntimeSeconds: 15_120,
+          designedCapacityMwh: 54_000,
+          fullChargedCapacityMwh: 48_200,
+          currentCapacityMwh: 37_596,
+          healthPercent: 89,
+          wearPercent: 11,
+          cycleCount: 142,
+          voltageMv: 15_400,
+          batteryCount: 1,
+          capacityRelative: false,
+          degradedReason: null,
+        },
+      },
+    });
+
+    const { container } = render(
+      <PowerView status={runningStatus} onEnable={vi.fn()} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Battery & Energy")).toBeInTheDocument();
+    });
+    expect(screen.getByText("78%")).toBeInTheDocument();
+    expect(screen.getByText("-11.4 W")).toBeInTheDocument();
+    expect(screen.getByText("4h 12m remaining")).toBeInTheDocument();
+    expect(screen.getByText("Discharging · On battery")).toBeInTheDocument();
+    expect(screen.getByText("89%")).toBeInTheDocument();
+    expect(screen.getByText("(11% wear)")).toBeInTheDocument();
+    expect(screen.getByText("48.2 / 54.0 Wh")).toBeInTheDocument();
+    expect(screen.getByText("142 cycles")).toBeInTheDocument();
+
+    // Zero raw Win32 identifiers in visible copy
+    const visibleText = container.textContent ?? "";
+    expect(visibleText).not.toContain("IOCTL_BATTERY");
+    expect(visibleText).not.toContain("ES_SYSTEM_REQUIRED");
+    expect(visibleText).not.toContain("GUID_DEVICE_BATTERY");
+    expect(visibleText).not.toContain("CallNtPowerInformation");
+  });
+
+  it("renders Plugged in · Not charging conservation mode and Not reported when cycleCount is null", async () => {
+    mockCommands.getPowerState.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...baseSnapshot,
+        battery: {
+          availability: "ready",
+          powerSource: "ac",
+          chargeState: "plugged_in_not_charging",
+          chargePercent: 80,
+          powerMw: 0,
+          estimatedRuntimeSeconds: null,
+          designedCapacityMwh: 54_000,
+          fullChargedCapacityMwh: 50_000,
+          currentCapacityMwh: 40_000,
+          healthPercent: 93,
+          wearPercent: 7,
+          cycleCount: null,
+          voltageMv: 16_200,
+          batteryCount: 1,
+          capacityRelative: false,
+          degradedReason: null,
+        },
+      },
+    });
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Plugged in · Not charging")).toBeInTheDocument();
+    });
+    expect(screen.getByText("80%")).toBeInTheDocument();
+    expect(screen.getByText("0.0 W")).toBeInTheDocument();
+    expect(screen.getByText("Not reported")).toBeInTheDocument();
+  });
+
+  it("renders relative-capacity battery cleanly without fabricated watts or Wh", async () => {
+    mockCommands.getPowerState.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...baseSnapshot,
+        battery: {
+          availability: "ready",
+          powerSource: "battery",
+          chargeState: "discharging",
+          chargePercent: 80,
+          powerMw: null,
+          estimatedRuntimeSeconds: 9_000,
+          designedCapacityMwh: null,
+          fullChargedCapacityMwh: null,
+          currentCapacityMwh: null,
+          healthPercent: 85,
+          wearPercent: 15,
+          cycleCount: 25,
+          voltageMv: null,
+          batteryCount: 1,
+          capacityRelative: true,
+          degradedReason: null,
+        },
+      },
+    });
+
+    const { container } = render(
+      <PowerView status={runningStatus} onEnable={vi.fn()} />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Battery & Energy")).toBeInTheDocument();
+    });
+    expect(screen.getByText("80%")).toBeInTheDocument();
+    expect(screen.getByText("85%")).toBeInTheDocument();
+    expect(
+      screen.getByText("Detailed wattage not reported by battery firmware"),
+    ).toBeInTheDocument();
+    expect(container.textContent ?? "").not.toContain("Wh");
+  });
+
+  it("renders inline degraded battery banner with basic Windows charge status when IOCTLs fail", async () => {
+    mockCommands.getPowerState.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...baseSnapshot,
+        battery: {
+          availability: "degraded",
+          powerSource: "battery",
+          chargeState: "discharging",
+          chargePercent: 64,
+          powerMw: null,
+          estimatedRuntimeSeconds: 7_200,
+          designedCapacityMwh: null,
+          fullChargedCapacityMwh: null,
+          currentCapacityMwh: null,
+          healthPercent: null,
+          wearPercent: null,
+          cycleCount: null,
+          voltageMv: null,
+          batteryCount: 1,
+          capacityRelative: false,
+          degradedReason:
+            "Detailed battery wattage and wear sensors are unavailable on this device; showing basic Windows charge status.",
+        },
+      },
+    });
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Battery & Energy")).toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(
+        "Detailed battery wattage and wear sensors are unavailable on this device; showing basic Windows charge status.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText("64%")).toBeInTheDocument();
+    expect(screen.getByText("Discharging · On battery")).toBeInTheDocument();
+    expect(screen.getByText("2h 0m remaining")).toBeInTheDocument();
+  });
+
+  it("renders External Sleep Locks states and copies powercfg /requests to clipboard", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    let emitPowerState: ((payload: { snapshot: PowerSnapshot }) => void) | null =
+      null;
+    mockEvents.powerStateEvent.listen.mockImplementationOnce(
+      async (cb: (event: { payload: { snapshot: PowerSnapshot } }) => void) => {
+        emitPowerState = (payload) => cb({ payload });
+        return () => {};
+      },
+    );
+
+    mockCommands.getPowerState.mockResolvedValueOnce({
+      status: "ok",
+      data: baseSnapshot,
+    });
+
+    try {
+      render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+
+      // 1. Clear
+      await waitFor(() => {
+        expect(screen.getByText("External Sleep Locks")).toBeInTheDocument();
+      });
+      expect(screen.getByText("None detected")).toBeInTheDocument();
+
+      // 2. ExternalActive (system) + clipboard copy
+      await act(async () => {
+        emitPowerState?.({
+          snapshot: {
+            ...baseSnapshot,
+            sleepLock: {
+              available: true,
+              systemLock: "external_active",
+              displayLock: "clear",
+              awayModeExternal: false,
+              hasExternalLock: true,
+              unavailableReason: null,
+            },
+          },
+        });
+      });
+      expect(screen.getByText("System sleep blocked")).toBeInTheDocument();
+
+      const copyBtn = screen.getByRole("button", {
+        name: /Copy powercfg \/requests/i,
+      });
+      await act(async () => {
+        fireEvent.click(copyBtn);
+        await Promise.resolve();
+      });
+      expect(writeText).toHaveBeenCalledWith("powercfg /requests");
+      expect(screen.getByText("Copied")).toBeInTheDocument();
+
+      // 3. Hybrid (system masked by Caliber, display external)
+      await act(async () => {
+        emitPowerState?.({
+          snapshot: {
+            ...baseSnapshot,
+            sleepLock: {
+              available: true,
+              systemLock: "masked_by_caliber",
+              displayLock: "external_active",
+              awayModeExternal: false,
+              hasExternalLock: true,
+              unavailableReason: null,
+            },
+          },
+        });
+      });
+      expect(screen.getByText("Display sleep blocked")).toBeInTheDocument();
+      expect(
+        screen.getByText(/System lock is held by Caliber Keep Awake/i),
+      ).toBeInTheDocument();
+
+      // 4. MaskedByCaliber (no external lock)
+      await act(async () => {
+        emitPowerState?.({
+          snapshot: {
+            ...baseSnapshot,
+            sleepLock: {
+              available: true,
+              systemLock: "masked_by_caliber",
+              displayLock: "masked_by_caliber",
+              awayModeExternal: false,
+              hasExternalLock: false,
+              unavailableReason: null,
+            },
+          },
+        });
+      });
+      expect(screen.getByText("Held by Caliber")).toBeInTheDocument();
+
+      // 5. Unavailable
+      await act(async () => {
+        emitPowerState?.({
+          snapshot: {
+            ...baseSnapshot,
+            sleepLock: {
+              available: false,
+              systemLock: "clear",
+              displayLock: "clear",
+              awayModeExternal: false,
+              hasExternalLock: false,
+              unavailableReason: "Windows did not report sleep-lock state.",
+            },
+          },
+        });
+      });
+      expect(screen.getByText("Unavailable")).toBeInTheDocument();
+      expect(
+        screen.getByText("Windows did not report sleep-lock state."),
+      ).toBeInTheDocument();
+    } finally {
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
 });

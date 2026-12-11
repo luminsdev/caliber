@@ -8,6 +8,7 @@ import {
   resolveModuleUiState,
 } from "@/shared/ui/moduleState";
 import { ToastNotice } from "@/shared/ui/ToastNotice";
+import { BatterySection } from "./BatterySection";
 import { KeepAwakeSection } from "./KeepAwakeSection";
 import { PowerPlansSection } from "./PowerPlansSection";
 import { SmartIdleSection } from "./SmartIdleSection";
@@ -39,7 +40,7 @@ export function PowerView({ status, onEnable }: PowerViewProps) {
     <div className="space-y-6">
       <ModuleHeader
         title="Power & Keep Awake"
-        description="Timed or indefinite Keep Awake, native Windows Power Plan switching, and Smart Idle automation."
+        description="Timed or indefinite Keep Awake, native Windows Power Plan switching, laptop battery telemetry, and Smart Idle automation."
         status={status}
       />
 
@@ -63,8 +64,11 @@ export function PowerView({ status, onEnable }: PowerViewProps) {
       >
         {power.snapshot ? (
           <div className="space-y-7">
+            <BatterySection battery={power.snapshot.battery} />
+
             <KeepAwakeSection
               keepAwake={power.snapshot.keepAwake}
+              sleepLock={power.snapshot.sleepLock}
               remainingClock={power.remainingClock}
               busy={power.busyAction === "keep_awake"}
               onStart={(mins, display) =>
