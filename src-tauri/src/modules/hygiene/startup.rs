@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::atomic_io::{atomic_write_json, rename_with_retry};
 use crate::core::error::{AppError, ErrorCode};
-use crate::core::platform::hygiene::{HygienePlatform, StartupApprovedScope};
+use crate::core::platform::hygiene::{HygienePlatform, RawMsixStateValue, StartupApprovedScope};
 use crate::modules::hygiene::path_guard;
 use crate::modules::hygiene::types::{
     StartupEntry, StartupReadOnlyKind, StartupSnapshot, StartupSource,
@@ -49,18 +49,162 @@ struct StartupBackupStore {
     entries: Vec<DisabledStartupBackup>,
 }
 
+pub(crate) struct MsixEntryTarget {
+    pub(crate) package_family_name: String,
+    pub(crate) task_id: String,
+    pub(crate) package_root_folder: Option<String>,
+}
+
 pub(crate) struct LiveStartupState {
     pub(crate) entries: Vec<StartupEntry>,
     pub(crate) approved_value_name_by_id: HashMap<String, String>,
+    pub(crate) msix_targets_by_id: HashMap<String, MsixEntryTarget>,
 }
 
 struct CollectedStartupState {
     snapshot: StartupSnapshot,
     approved_value_name_by_id: HashMap<String, String>,
+    msix_targets_by_id: HashMap<String, MsixEntryTarget>,
 }
 
 pub fn make_entry_id(source: StartupSource, name: &str) -> String {
     format!("{}:{}", source.prefix(), name.to_ascii_lowercase())
+}
+
+pub fn make_msix_entry_id(package_family_name: &str, task_id: &str) -> String {
+    format!(
+        "{}:{}/{}",
+        StartupSource::MsixStartupTask.prefix(),
+        package_family_name.to_ascii_lowercase(),
+        task_id.to_ascii_lowercase()
+    )
+}
+
+/// Decodes a Windows 11 MSIX `StartupTask` `State` value into
+/// `(enabled, can_modify, read_only_kind, read_only_reason)`.
+pub fn decode_msix_state(
+    state: RawMsixStateValue,
+) -> (bool, bool, Option<StartupReadOnlyKind>, Option<String>) {
+    match state {
+        RawMsixStateValue::Dword(0 | 1) => (false, true, None, None),
+        RawMsixStateValue::Dword(2) => (true, true, None, None),
+        RawMsixStateValue::Dword(3) => (
+            false,
+            false,
+            Some(StartupReadOnlyKind::PolicyManaged),
+            Some("Managed by Windows or organization policy".to_string()),
+        ),
+        RawMsixStateValue::Dword(4) => (
+            true,
+            false,
+            Some(StartupReadOnlyKind::PolicyManaged),
+            Some("Managed by Windows or organization policy".to_string()),
+        ),
+        RawMsixStateValue::Dword(_) | RawMsixStateValue::Other => (
+            false,
+            false,
+            Some(StartupReadOnlyKind::WindowsSettingsManaged),
+            Some("Manage this app in Windows Startup Settings".to_string()),
+        ),
+    }
+}
+
+fn is_opaque_store_id(token: &str) -> bool {
+    token.len() >= 6
+        && token.chars().all(|c| c.is_ascii_hexdigit())
+        && token.chars().any(|c| c.is_ascii_digit())
+}
+
+fn humanize_identifier(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let chars: Vec<char> = trimmed.chars().collect();
+
+    for (idx, &ch) in chars.iter().enumerate() {
+        if matches!(ch, '.' | '_' | '-' | '/' | '\\') || ch.is_whitespace() {
+            if !current.is_empty() {
+                words.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
+
+        if idx > 0 && ch.is_uppercase() && !current.is_empty() {
+            let prev = chars[idx - 1];
+            let next_is_lower = chars.get(idx + 1).is_some_and(|c| c.is_lowercase());
+            if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_is_lower)
+            {
+                words.push(std::mem::take(&mut current));
+            }
+        }
+        current.push(ch);
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+
+    words
+        .into_iter()
+        .map(|word| {
+            let mut chars = word.chars();
+            match chars.next() {
+                Some(first) if word.chars().all(|c| c.is_lowercase()) => {
+                    let mut titled = String::with_capacity(word.len());
+                    titled.extend(first.to_uppercase());
+                    titled.push_str(chars.as_str());
+                    titled
+                }
+                _ => word,
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Resolves a user-friendly display name for an MSIX `StartupTask`, never leaking
+/// raw `ms-resource:` tokens, `@{...}` indirect strings, or `_<PublisherId>` hashes.
+pub fn humanize_msix_display_name(
+    raw_display_name: Option<&str>,
+    package_family_name: &str,
+    task_id: &str,
+) -> String {
+    if let Some(raw) = raw_display_name.map(str::trim)
+        && !raw.is_empty()
+        && !raw.starts_with("ms-resource:")
+        && !raw.starts_with("@{")
+    {
+        return raw.to_string();
+    }
+
+    let package_name = package_family_name
+        .rsplit_once('_')
+        .map(|(left, _)| left)
+        .unwrap_or(package_family_name);
+    let candidate = package_name
+        .split_once('.')
+        .map(|(_, right)| right)
+        .unwrap_or(package_name);
+
+    let chosen = if candidate.trim().is_empty() || is_opaque_store_id(candidate.trim()) {
+        humanize_identifier(task_id)
+    } else {
+        humanize_identifier(candidate)
+    };
+
+    if !chosen.is_empty() {
+        chosen
+    } else {
+        let fallback = humanize_identifier(package_name);
+        if !fallback.is_empty() {
+            fallback
+        } else {
+            "Windows App".to_string()
+        }
+    }
 }
 
 /// Decodes a Windows `StartupApproved` `REG_BINARY` value into an enabled flag.
@@ -699,6 +843,7 @@ pub(crate) fn collect_live_startup_state(
     let mut entries: Vec<StartupEntry> = Vec::new();
     let mut seen_ids: HashSet<String> = HashSet::new();
     let mut approved_value_name_by_id: HashMap<String, String> = HashMap::new();
+    let mut msix_targets_by_id: HashMap<String, MsixEntryTarget> = HashMap::new();
 
     for raw in platform.list_registry_run_entries()? {
         let can_modify = raw.source.is_user_modifiable();
@@ -770,6 +915,66 @@ pub(crate) fn collect_live_startup_state(
         }
     }
 
+    let msix_tasks = platform.list_msix_startup_tasks()?;
+    let mut family_task_counts: HashMap<String, usize> = HashMap::new();
+    for task in &msix_tasks {
+        *family_task_counts
+            .entry(task.package_family_name.to_ascii_lowercase())
+            .or_insert(0) += 1;
+    }
+
+    for task in msix_tasks {
+        let id = make_msix_entry_id(&task.package_family_name, &task.task_id);
+        if !seen_ids.insert(id.clone()) {
+            continue;
+        }
+        let (enabled, can_modify, read_only_kind, read_only_reason) = decode_msix_state(task.state);
+        let base_name = humanize_msix_display_name(
+            task.display_name.as_deref(),
+            &task.package_family_name,
+            &task.task_id,
+        );
+        let family_lower = task.package_family_name.to_ascii_lowercase();
+        let name = if family_task_counts.get(&family_lower).copied().unwrap_or(0) > 1 {
+            let suffix = humanize_identifier(&task.task_id);
+            if !suffix.is_empty() && !suffix.eq_ignore_ascii_case(&base_name) {
+                format!("{base_name} ({suffix})")
+            } else {
+                base_name
+            }
+        } else {
+            base_name
+        };
+
+        let command = task
+            .package_root_folder
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("{}/{}", task.package_family_name, task.task_id));
+
+        msix_targets_by_id.insert(
+            id.clone(),
+            MsixEntryTarget {
+                package_family_name: task.package_family_name.clone(),
+                task_id: task.task_id.clone(),
+                package_root_folder: task.package_root_folder,
+            },
+        );
+
+        entries.push(StartupEntry {
+            id,
+            name,
+            command,
+            location: "Windows App Startup".to_string(),
+            source: StartupSource::MsixStartupTask,
+            enabled,
+            can_modify,
+            read_only_kind,
+            read_only_reason,
+            package_family_name: Some(task.package_family_name),
+        });
+    }
+
     entries.sort_by(|a, b| {
         b.can_modify.cmp(&a.can_modify).then_with(|| {
             a.name
@@ -781,6 +986,7 @@ pub(crate) fn collect_live_startup_state(
     Ok(LiveStartupState {
         entries,
         approved_value_name_by_id,
+        msix_targets_by_id,
     })
 }
 
@@ -833,6 +1039,7 @@ fn collect_startup_entries(
             captured_at: Timestamp::now().to_string(),
         },
         approved_value_name_by_id: live.approved_value_name_by_id,
+        msix_targets_by_id: live.msix_targets_by_id,
     })
 }
 
@@ -915,6 +1122,58 @@ pub(crate) fn set_startup_entry_enabled_with_migration(
             )?;
             Ok((target, migrated_count))
         }
+        StartupSource::MsixStartupTask => {
+            let msix_target = collected
+                .msix_targets_by_id
+                .get(&target.id)
+                .ok_or_else(|| {
+                    AppError::internal(
+                        ErrorCode::Internal,
+                        format!("Windows App startup metadata for '{}' was unavailable.", target.name),
+                    )
+                })?;
+
+            // Re-read State right before mutating to prevent TOCTOU if Windows policy changed.
+            match platform.read_msix_startup_state(
+                &msix_target.package_family_name,
+                &msix_target.task_id,
+            )? {
+                Some(RawMsixStateValue::Dword(0 | 1 | 2)) => {}
+                Some(RawMsixStateValue::Dword(3 | 4)) => {
+                    return Err(AppError::permission(format!(
+                        "Cannot modify '{}': managed by Windows or organization policy. Use Windows Startup Settings.",
+                        target.name
+                    )));
+                }
+                _ => {
+                    return Err(AppError::permission(format!(
+                        "Cannot modify '{}' directly. Manage this app in Windows Startup Settings.",
+                        target.name
+                    )));
+                }
+            }
+
+            if enabled {
+                platform.write_msix_startup_state(
+                    &msix_target.package_family_name,
+                    &msix_target.task_id,
+                    2,
+                    None,
+                    Some(1),
+                )?;
+            } else {
+                let unix_secs = u64::try_from(Timestamp::now().as_second().max(0)).unwrap_or(0);
+                platform.write_msix_startup_state(
+                    &msix_target.package_family_name,
+                    &msix_target.task_id,
+                    1,
+                    Some(unix_secs),
+                    None,
+                )?;
+            }
+            target.enabled = enabled;
+            Ok((target, migrated_count))
+        }
         _ => Err(AppError::permission(
             "System-wide startup entries cannot be modified in Standard User mode.",
         )),
@@ -958,8 +1217,8 @@ mod tests {
 
     use crate::core::error::{AppError, ErrorCode};
     use crate::core::platform::hygiene::{
-        DeleteStatus, HygienePlatform, KnownCacheSpec, RawRegistryStartupEntry,
-        StartupApprovedScope, StartupFolders,
+        DeleteStatus, HygienePlatform, KnownCacheSpec, RawMsixStartupTask, RawMsixStateValue,
+        RawRegistryStartupEntry, StartupApprovedScope, StartupFolders,
     };
     use crate::modules::hygiene::types::{StartupReadOnlyKind, StartupSource};
 
@@ -976,6 +1235,9 @@ mod tests {
         deleted_approved: Mutex<Vec<(StartupApprovedScope, String)>>,
         op_log: Mutex<Vec<String>>,
         fail_set_hkcu: AtomicBool,
+        msix_tasks: Mutex<Vec<RawMsixStartupTask>>,
+        msix_state_overrides: Mutex<HashMap<(String, String), RawMsixStateValue>>,
+        msix_writes: Mutex<Vec<(String, String, u32, Option<u64>, Option<u32>)>>,
     }
 
     impl MockStartupPlatform {
@@ -991,6 +1253,9 @@ mod tests {
                 deleted_approved: Mutex::new(Vec::new()),
                 op_log: Mutex::new(Vec::new()),
                 fail_set_hkcu: AtomicBool::new(false),
+                msix_tasks: Mutex::new(Vec::new()),
+                msix_state_overrides: Mutex::new(HashMap::new()),
+                msix_writes: Mutex::new(Vec::new()),
             }
         }
 
@@ -1147,6 +1412,61 @@ mod tests {
                 .push((scope, value_name.to_string()));
             if let Some(map) = self.approved.lock().unwrap().get_mut(&scope) {
                 map.remove(&value_name.to_ascii_lowercase());
+            }
+            Ok(())
+        }
+
+        fn list_msix_startup_tasks(&self) -> Result<Vec<RawMsixStartupTask>, AppError> {
+            Ok(self.msix_tasks.lock().unwrap().clone())
+        }
+
+        fn read_msix_startup_state(
+            &self,
+            package_family_name: &str,
+            task_id: &str,
+        ) -> Result<Option<RawMsixStateValue>, AppError> {
+            let key = (
+                package_family_name.to_ascii_lowercase(),
+                task_id.to_ascii_lowercase(),
+            );
+            if let Some(&override_val) = self.msix_state_overrides.lock().unwrap().get(&key) {
+                return Ok(Some(override_val));
+            }
+            Ok(self
+                .msix_tasks
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|t| {
+                    t.package_family_name.eq_ignore_ascii_case(package_family_name)
+                        && t.task_id.eq_ignore_ascii_case(task_id)
+                })
+                .map(|t| t.state))
+        }
+
+        fn write_msix_startup_state(
+            &self,
+            package_family_name: &str,
+            task_id: &str,
+            state: u32,
+            last_disabled_unix_secs: Option<u64>,
+            user_enabled_once: Option<u32>,
+        ) -> Result<(), AppError> {
+            self.msix_writes.lock().unwrap().push((
+                package_family_name.to_string(),
+                task_id.to_string(),
+                state,
+                last_disabled_unix_secs,
+                user_enabled_once,
+            ));
+            for task in self.msix_tasks.lock().unwrap().iter_mut() {
+                if task
+                    .package_family_name
+                    .eq_ignore_ascii_case(package_family_name)
+                    && task.task_id.eq_ignore_ascii_case(task_id)
+                {
+                    task.state = RawMsixStateValue::Dword(state);
+                }
             }
             Ok(())
         }
@@ -1653,6 +1973,189 @@ mod tests {
         assert!(!path_slot_occupied(&unused_slot));
 
         let _ = fs::remove_dir(&broken_link);
+    }
+
+    #[test]
+    fn decode_msix_state_maps_all_known_policy_and_unknown_values() {
+        assert_eq!(decode_msix_state(RawMsixStateValue::Dword(0)), (false, true, None, None));
+        assert_eq!(decode_msix_state(RawMsixStateValue::Dword(1)), (false, true, None, None));
+        assert_eq!(decode_msix_state(RawMsixStateValue::Dword(2)), (true, true, None, None));
+
+        let (en3, mod3, kind3, reason3) = decode_msix_state(RawMsixStateValue::Dword(3));
+        assert!(!en3 && !mod3);
+        assert_eq!(kind3, Some(StartupReadOnlyKind::PolicyManaged));
+        assert!(reason3.is_some());
+
+        let (en4, mod4, kind4, reason4) = decode_msix_state(RawMsixStateValue::Dword(4));
+        assert!(en4 && !mod4);
+        assert_eq!(kind4, Some(StartupReadOnlyKind::PolicyManaged));
+        assert!(reason4.is_some());
+
+        for unknown in [RawMsixStateValue::Dword(5), RawMsixStateValue::Other] {
+            let (en, can_mod, kind, reason) = decode_msix_state(unknown);
+            assert!(!en && !can_mod);
+            assert_eq!(kind, Some(StartupReadOnlyKind::WindowsSettingsManaged));
+            assert!(reason.is_some());
+        }
+    }
+
+    #[test]
+    fn humanize_msix_display_name_handles_verbatim_resource_opaque_hex_and_camel_case() {
+        assert_eq!(
+            humanize_msix_display_name(
+                Some("Microsoft Teams"),
+                "MSTeams_8wekyb3d8bbwe",
+                "TeamsStartupTask"
+            ),
+            "Microsoft Teams"
+        );
+
+        let spotify = humanize_msix_display_name(
+            Some("ms-resource:AppTitle"),
+            "SpotifyAB.SpotifyMusic_zpdnekdrzrea0",
+            "Spotify",
+        );
+        assert_eq!(spotify, "Spotify Music");
+        assert!(!spotify.contains("ms-resource:"));
+        assert!(!spotify.contains("_zpdnekdrzrea0"));
+
+        let defender = humanize_msix_display_name(
+            None,
+            "Microsoft.6365217CE6EB4_8wekyb3d8bbwe",
+            "microsoftdefender",
+        );
+        assert!(!defender.contains("6365217CE6EB4"));
+        assert!(!defender.is_empty());
+
+        let terminal = humanize_msix_display_name(
+            None,
+            "Microsoft.WindowsTerminal_8wekyb3d8bbwe",
+            "StartTerminalOnLoginTask",
+        );
+        assert_eq!(terminal, "Windows Terminal");
+    }
+
+    #[test]
+    fn multi_task_msix_package_disambiguates_display_names_and_ids() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let platform = MockStartupPlatform::empty();
+        *platform.msix_tasks.lock().unwrap() = vec![
+            RawMsixStartupTask {
+                package_family_name: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0".to_string(),
+                task_id: "Spotify".to_string(),
+                state: RawMsixStateValue::Dword(2),
+                package_full_name: Some("SpotifyAB.SpotifyMusic_1.313.0.0_x64__zpdnekdrzrea0".to_string()),
+                display_name: Some("Spotify".to_string()),
+                package_root_folder: Some(r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.313.0.0_x64__zpdnekdrzrea0".to_string()),
+            },
+            RawMsixStartupTask {
+                package_family_name: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0".to_string(),
+                task_id: "SpotifyLauncher".to_string(),
+                state: RawMsixStateValue::Dword(1),
+                package_full_name: Some("SpotifyAB.SpotifyMusic_1.313.0.0_x64__zpdnekdrzrea0".to_string()),
+                display_name: Some("Spotify".to_string()),
+                package_root_folder: Some(r"C:\Program Files\WindowsApps\SpotifyAB.SpotifyMusic_1.313.0.0_x64__zpdnekdrzrea0".to_string()),
+            },
+        ];
+
+        let snapshot = list_startup_entries(&platform, &data_dir).unwrap();
+        assert_eq!(snapshot.entries.len(), 2);
+        let id1 = make_msix_entry_id("SpotifyAB.SpotifyMusic_zpdnekdrzrea0", "Spotify");
+        let id2 = make_msix_entry_id("SpotifyAB.SpotifyMusic_zpdnekdrzrea0", "SpotifyLauncher");
+        assert_eq!(id1, "msix:spotifyab.spotifymusic_zpdnekdrzrea0/spotify");
+        assert_eq!(id2, "msix:spotifyab.spotifymusic_zpdnekdrzrea0/spotifylauncher");
+
+        let e1 = snapshot.entries.iter().find(|e| e.id == id1).unwrap();
+        let e2 = snapshot.entries.iter().find(|e| e.id == id2).unwrap();
+        assert_ne!(e1.name, e2.name, "multi-task MSIX entries must have distinct display names");
+        assert_eq!(e1.location, "Windows App Startup");
+        assert_eq!(
+            e1.package_family_name.as_deref(),
+            Some("SpotifyAB.SpotifyMusic_zpdnekdrzrea0")
+        );
+    }
+
+    #[test]
+    fn toggle_msix_entry_writes_expected_state_qword_and_user_enabled_flag() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let platform = MockStartupPlatform::empty();
+        *platform.msix_tasks.lock().unwrap() = vec![RawMsixStartupTask {
+            package_family_name: "MSTeams_8wekyb3d8bbwe".to_string(),
+            task_id: "TeamsStartupTask".to_string(),
+            state: RawMsixStateValue::Dword(2),
+            package_full_name: Some("MSTeams_26260.0.0.0_x64__8wekyb3d8bbwe".to_string()),
+            display_name: Some("Microsoft Teams".to_string()),
+            package_root_folder: Some(r"C:\Program Files\WindowsApps\MSTeams_26260".to_string()),
+        }];
+
+        let id = make_msix_entry_id("MSTeams_8wekyb3d8bbwe", "TeamsStartupTask");
+        let disabled = set_startup_entry_enabled(&platform, &data_dir, &id, false).unwrap();
+        assert!(!disabled.enabled);
+
+        let enabled = set_startup_entry_enabled(&platform, &data_dir, &id, true).unwrap();
+        assert!(enabled.enabled);
+
+        let writes = platform.msix_writes.lock().unwrap();
+        assert_eq!(writes.len(), 2);
+        assert_eq!(writes[0].2, 1);
+        assert!(writes[0].3.is_some_and(|secs| secs > 0));
+        assert_eq!(writes[0].4, None);
+
+        assert_eq!(writes[1].2, 2);
+        assert_eq!(writes[1].3, None);
+        assert_eq!(writes[1].4, Some(1));
+    }
+
+    #[test]
+    fn toggle_msix_entry_rejects_toctou_policy_transition() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let platform = MockStartupPlatform::empty();
+        *platform.msix_tasks.lock().unwrap() = vec![RawMsixStartupTask {
+            package_family_name: "MSTeams_8wekyb3d8bbwe".to_string(),
+            task_id: "TeamsStartupTask".to_string(),
+            state: RawMsixStateValue::Dword(2),
+            package_full_name: Some("MSTeams_26260.0.0.0_x64__8wekyb3d8bbwe".to_string()),
+            display_name: Some("Microsoft Teams".to_string()),
+            package_root_folder: Some(r"C:\Program Files\WindowsApps\MSTeams_26260".to_string()),
+        }];
+
+        // Simulate Windows policy flipping State to EnabledByPolicy (4) between list and write.
+        platform.msix_state_overrides.lock().unwrap().insert(
+            (
+                "msteams_8wekyb3d8bbwe".to_string(),
+                "teamsstartuptask".to_string(),
+            ),
+            RawMsixStateValue::Dword(4),
+        );
+
+        let id = make_msix_entry_id("MSTeams_8wekyb3d8bbwe", "TeamsStartupTask");
+        let err = set_startup_entry_enabled(&platform, &data_dir, &id, false).unwrap_err();
+        assert_eq!(err.code, ErrorCode::PermissionDenied);
+        assert!(
+            platform.msix_writes.lock().unwrap().is_empty(),
+            "must not write MSIX state when TOCTOU re-read detects policy lock"
+        );
+
+        // Also test transition to unknown/non-DWORD state.
+        platform.msix_state_overrides.lock().unwrap().insert(
+            (
+                "msteams_8wekyb3d8bbwe".to_string(),
+                "teamsstartuptask".to_string(),
+            ),
+            RawMsixStateValue::Other,
+        );
+        let err2 = set_startup_entry_enabled(&platform, &data_dir, &id, false).unwrap_err();
+        assert_eq!(err2.code, ErrorCode::PermissionDenied);
+        assert!(platform.msix_writes.lock().unwrap().is_empty());
     }
 
     mod prop_tests {
