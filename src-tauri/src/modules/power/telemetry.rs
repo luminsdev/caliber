@@ -233,11 +233,9 @@ pub fn build_battery_telemetry(raw: &RawBatterySnapshot) -> BatteryTelemetry {
         None
     };
 
-    let voltage_mv = if voltage_count > 0 {
-        u32::try_from(sum_voltage / voltage_count).ok()
-    } else {
-        None
-    };
+    let voltage_mv = sum_voltage
+        .checked_div(voltage_count)
+        .and_then(|avg| u32::try_from(avg).ok());
 
     let charge_state = if any_critical {
         BatteryChargeState::Critical
