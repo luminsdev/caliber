@@ -9,6 +9,7 @@ use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleL
 use crate::core::platform::hygiene::{HygienePlatform, Win32HygienePlatform};
 
 pub mod artifacts;
+pub mod boot_tax;
 pub mod cache;
 pub mod path_guard;
 pub mod radar;

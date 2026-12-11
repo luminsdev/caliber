@@ -13,6 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::core::atomic_io::{atomic_write_json, rename_with_retry};
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::platform::hygiene::{HygienePlatform, RawMsixStateValue, StartupApprovedScope};
+use crate::modules::hygiene::boot_tax::{
+    StartupMatchHint, build_folder_match_hint, build_msix_match_hint, parse_command_match_hint,
+};
 use crate::modules::hygiene::path_guard;
 use crate::modules::hygiene::types::{
     StartupEntry, StartupReadOnlyKind, StartupSnapshot, StartupSource,
@@ -1050,6 +1053,44 @@ pub fn list_startup_entries(
     Ok(collect_startup_entries(platform, data_dir)?.snapshot)
 }
 
+/// Builds read-only Boot-Tax match hints for all live startup entries without
+/// reading or mutating `startup-backup.json`.
+pub fn collect_startup_match_hints(
+    platform: &dyn HygienePlatform,
+) -> Result<Vec<StartupMatchHint>, AppError> {
+    let live = collect_live_startup_state(platform)?;
+    let env_lookup = |key: &str| std::env::var(key).ok();
+    let mut hints = Vec::with_capacity(live.entries.len());
+
+    for entry in &live.entries {
+        let hint = match entry.source {
+            StartupSource::MsixStartupTask => {
+                let root = live
+                    .msix_targets_by_id
+                    .get(&entry.id)
+                    .and_then(|target| target.package_root_folder.as_deref());
+                build_msix_match_hint(&entry.id, root)
+            }
+            StartupSource::HkcuRun | StartupSource::HklmRun | StartupSource::HklmRunWow64 => {
+                parse_command_match_hint(&entry.id, &entry.command, &env_lookup)
+            }
+            StartupSource::UserStartupFolder | StartupSource::CommonStartupFolder => {
+                let file_path = Path::new(&entry.command);
+                let resolved = file_path
+                    .extension()
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+                    .then(|| platform.resolve_shortcut_target(file_path))
+                    .flatten();
+                build_folder_match_hint(&entry.id, file_path, resolved.as_deref(), &env_lookup)
+            }
+        };
+        hints.push(hint);
+    }
+
+    Ok(hints)
+}
+
 pub(crate) fn set_startup_entry_enabled_with_migration(
     platform: &dyn HygienePlatform,
     data_dir: &Path,
@@ -1138,7 +1179,7 @@ pub(crate) fn set_startup_entry_enabled_with_migration(
                 &msix_target.package_family_name,
                 &msix_target.task_id,
             )? {
-                Some(RawMsixStateValue::Dword(0 | 1 | 2)) => {}
+                Some(RawMsixStateValue::Dword(0..=2)) => {}
                 Some(RawMsixStateValue::Dword(3 | 4)) => {
                     return Err(AppError::permission(format!(
                         "Cannot modify '{}': managed by Windows or organization policy. Use Windows Startup Settings.",
@@ -1224,6 +1265,8 @@ mod tests {
 
     use super::*;
 
+    type MsixWriteRecord = (String, String, u32, Option<u64>, Option<u32>);
+
     struct MockStartupPlatform {
         hkcu_entries: Mutex<Vec<(String, String, bool)>>,
         hklm_entries: Vec<(String, String)>,
@@ -1237,7 +1280,7 @@ mod tests {
         fail_set_hkcu: AtomicBool,
         msix_tasks: Mutex<Vec<RawMsixStartupTask>>,
         msix_state_overrides: Mutex<HashMap<(String, String), RawMsixStateValue>>,
-        msix_writes: Mutex<Vec<(String, String, u32, Option<u64>, Option<u32>)>>,
+        msix_writes: Mutex<Vec<MsixWriteRecord>>,
     }
 
     impl MockStartupPlatform {
@@ -2187,7 +2230,7 @@ mod tests {
                 prop_assert_eq!(&disabled[4..12], &filetime.to_le_bytes());
                 prop_assert!(!decode_startup_approved_enabled(Some(&disabled)));
 
-                let expected = raw_bytes.first().map_or(true, |&b| (b & 0x01) == 0);
+                let expected = raw_bytes.first().is_none_or(|&b| (b & 0x01) == 0);
                 prop_assert_eq!(decode_startup_approved_enabled(Some(&raw_bytes)), expected);
             }
         }
