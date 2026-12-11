@@ -1967,10 +1967,7 @@ mod win32_impl {
                     if name_buf.len() >= MAX_REG_NAME_BUF_UNITS {
                         break;
                     }
-                    let next = name_buf
-                        .len()
-                        .saturating_mul(2)
-                        .min(MAX_REG_NAME_BUF_UNITS);
+                    let next = name_buf.len().saturating_mul(2).min(MAX_REG_NAME_BUF_UNITS);
                     name_buf.resize(next, 0);
                     continue;
                 }
@@ -2289,26 +2286,25 @@ mod win32_impl {
                 }
 
                 // SAFETY: `OpenProcess` takes plain integer arguments and returns an owned HANDLE on success.
-                let handle = match unsafe {
-                    OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-                } {
-                    Ok(h) => HandleGuard(h),
-                    Err(err) if err.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
-                        continue;
-                    }
-                    Err(_) => {
-                        processes.push(RawStartupProcess {
-                            pid,
-                            parent_pid,
-                            name,
-                            exe_path: None,
-                            cpu_tenths: 0,
-                            memory_kb: 0,
-                            access_limited: true,
-                        });
-                        continue;
-                    }
-                };
+                let handle =
+                    match unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) } {
+                        Ok(h) => HandleGuard(h),
+                        Err(err) if err.code() == ERROR_INVALID_PARAMETER.to_hresult() => {
+                            continue;
+                        }
+                        Err(_) => {
+                            processes.push(RawStartupProcess {
+                                pid,
+                                parent_pid,
+                                name,
+                                exe_path: None,
+                                cpu_tenths: 0,
+                                memory_kb: 0,
+                                access_limited: true,
+                            });
+                            continue;
+                        }
+                    };
 
                 let exe_path = query_process_image_path(handle.0);
                 let times = query_process_times(handle.0);
@@ -3043,16 +3039,14 @@ mod win32_impl {
                         continue;
                     };
 
-                    let resolved_display_name =
-                        meta.display_name.as_deref().and_then(|raw_name| {
-                            if raw_name.starts_with("ms-resource:") || raw_name.starts_with("@{") {
-                                let spec =
-                                    indirect_resource_spec(&meta.package_full_name, raw_name);
-                                resolve_indirect_string(&spec)
-                            } else {
-                                Some(raw_name.to_string())
-                            }
-                        });
+                    let resolved_display_name = meta.display_name.as_deref().and_then(|raw_name| {
+                        if raw_name.starts_with("ms-resource:") || raw_name.starts_with("@{") {
+                            let spec = indirect_resource_spec(&meta.package_full_name, raw_name);
+                            resolve_indirect_string(&spec)
+                        } else {
+                            Some(raw_name.to_string())
+                        }
+                    });
 
                     tasks.push(RawMsixStartupTask {
                         package_family_name: family.clone(),
@@ -4192,9 +4186,7 @@ mod tests {
             Some("Microsoft.6365217CE6EB4_8wekyb3d8bbwe".to_string())
         );
         assert_eq!(
-            package_family_from_full_name(
-                "SpotifyAB.SpotifyMusic_1.313.2972.0_x64__zpdnekdrzrea0"
-            ),
+            package_family_from_full_name("SpotifyAB.SpotifyMusic_1.313.2972.0_x64__zpdnekdrzrea0"),
             Some("SpotifyAB.SpotifyMusic_zpdnekdrzrea0".to_string())
         );
         assert_eq!(package_family_from_full_name("malformed"), None);

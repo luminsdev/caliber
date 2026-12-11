@@ -1703,10 +1703,12 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let data_dir = dir.path().join("data");
         let platform = Arc::new(MockHygienePlatform::empty());
-        let (module, _) =
-            start_hygiene(Arc::clone(&platform), HygieneConfig::default(), &data_dir);
+        let (module, _) = start_hygiene(Arc::clone(&platform), HygieneConfig::default(), &data_dir);
 
         module.open_windows_startup_settings().unwrap();
-        assert_eq!(platform.open_startup_settings_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            platform.open_startup_settings_calls.load(Ordering::SeqCst),
+            1
+        );
     }
 }

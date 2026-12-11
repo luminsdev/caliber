@@ -139,7 +139,9 @@ fn humanize_identifier(raw: &str) -> String {
         if idx > 0 && ch.is_uppercase() && !current.is_empty() {
             let prev = chars[idx - 1];
             let next_is_lower = chars.get(idx + 1).is_some_and(|c| c.is_lowercase());
-            if prev.is_lowercase() || prev.is_ascii_digit() || (prev.is_uppercase() && next_is_lower)
+            if prev.is_lowercase()
+                || prev.is_ascii_digit()
+                || (prev.is_uppercase() && next_is_lower)
             {
                 words.push(std::mem::take(&mut current));
             }
@@ -626,18 +628,18 @@ fn migrate_legacy_backup_store(
                         .as_deref()
                         .unwrap_or(&entry.command),
                 );
-                let validated_orig = match path_guard::validate_destination_under_root(user_dir, &orig)
-                {
-                    Ok(path) => path,
-                    Err(err) => {
-                        warnings.push(format!(
-                            "Could not migrate disabled startup shortcut '{}': {}",
-                            entry.name, err.message
-                        ));
-                        remaining.push(entry);
-                        continue;
-                    }
-                };
+                let validated_orig =
+                    match path_guard::validate_destination_under_root(user_dir, &orig) {
+                        Ok(path) => path,
+                        Err(err) => {
+                            warnings.push(format!(
+                                "Could not migrate disabled startup shortcut '{}': {}",
+                                entry.name, err.message
+                            ));
+                            remaining.push(entry);
+                            continue;
+                        }
+                    };
                 let Some(file_name) = validated_orig.file_name().and_then(|n| n.to_str()) else {
                     warnings.push(format!(
                         "Could not migrate disabled startup shortcut '{}': invalid shortcut filename.",
@@ -1151,7 +1153,10 @@ pub(crate) fn set_startup_entry_enabled_with_migration(
                 .ok_or_else(|| {
                     AppError::internal(
                         ErrorCode::Internal,
-                        format!("Startup shortcut filename for '{}' was unavailable.", target.name),
+                        format!(
+                            "Startup shortcut filename for '{}' was unavailable.",
+                            target.name
+                        ),
                     )
                 })?;
             set_approved_entry_enabled(
@@ -1170,15 +1175,17 @@ pub(crate) fn set_startup_entry_enabled_with_migration(
                 .ok_or_else(|| {
                     AppError::internal(
                         ErrorCode::Internal,
-                        format!("Windows App startup metadata for '{}' was unavailable.", target.name),
+                        format!(
+                            "Windows App startup metadata for '{}' was unavailable.",
+                            target.name
+                        ),
                     )
                 })?;
 
             // Re-read State right before mutating to prevent TOCTOU if Windows policy changed.
-            match platform.read_msix_startup_state(
-                &msix_target.package_family_name,
-                &msix_target.task_id,
-            )? {
+            match platform
+                .read_msix_startup_state(&msix_target.package_family_name, &msix_target.task_id)?
+            {
                 Some(RawMsixStateValue::Dword(0..=2)) => {}
                 Some(RawMsixStateValue::Dword(3 | 4)) => {
                     return Err(AppError::permission(format!(
@@ -1368,10 +1375,7 @@ mod tests {
             command: &str,
             expand_env: bool,
         ) -> Result<(), AppError> {
-            self.op_log
-                .lock()
-                .unwrap()
-                .push(format!("set_hkcu:{name}"));
+            self.op_log.lock().unwrap().push(format!("set_hkcu:{name}"));
             if self.fail_set_hkcu.load(AtomicOrdering::SeqCst) {
                 return Err(AppError::internal(
                     ErrorCode::RegistryError,
@@ -1481,7 +1485,8 @@ mod tests {
                 .unwrap()
                 .iter()
                 .find(|t| {
-                    t.package_family_name.eq_ignore_ascii_case(package_family_name)
+                    t.package_family_name
+                        .eq_ignore_ascii_case(package_family_name)
                         && t.task_id.eq_ignore_ascii_case(task_id)
                 })
                 .map(|t| t.state))
@@ -1571,7 +1576,8 @@ mod tests {
         let folder_id = make_entry_id(StartupSource::UserStartupFolder, "Discord.lnk");
 
         // Disable HKCU Run -> value remains intact, StartupApproved\Run written with 0x03.
-        let disabled_run = set_startup_entry_enabled(&platform, &data_dir, &hkcu_id, false).unwrap();
+        let disabled_run =
+            set_startup_entry_enabled(&platform, &data_dir, &hkcu_id, false).unwrap();
         assert!(!disabled_run.enabled);
         assert_eq!(
             platform.hkcu_entries.lock().unwrap().len(),
@@ -1639,7 +1645,11 @@ mod tests {
         };
 
         let disabled_bytes = encode_startup_approved_disabled(133_000_000_000_000_000);
-        platform.seed_approved(StartupApprovedScope::HklmRun, "SecurityHealth", &disabled_bytes);
+        platform.seed_approved(
+            StartupApprovedScope::HklmRun,
+            "SecurityHealth",
+            &disabled_bytes,
+        );
         platform.seed_approved(StartupApprovedScope::HklmRun32, "Legacy32", &disabled_bytes);
         platform.seed_approved(
             StartupApprovedScope::HklmStartupFolder,
@@ -1651,9 +1661,16 @@ mod tests {
         assert_eq!(snapshot.entries.len(), 3);
         assert_eq!(snapshot.read_only_count, 3);
         for entry in &snapshot.entries {
-            assert!(!entry.enabled, "HKLM entry '{}' must reflect StartupApproved disabled", entry.name);
+            assert!(
+                !entry.enabled,
+                "HKLM entry '{}' must reflect StartupApproved disabled",
+                entry.name
+            );
             assert!(!entry.can_modify);
-            assert_eq!(entry.read_only_kind, Some(StartupReadOnlyKind::AdminRequired));
+            assert_eq!(
+                entry.read_only_kind,
+                Some(StartupReadOnlyKind::AdminRequired)
+            );
         }
     }
 
@@ -2020,9 +2037,18 @@ mod tests {
 
     #[test]
     fn decode_msix_state_maps_all_known_policy_and_unknown_values() {
-        assert_eq!(decode_msix_state(RawMsixStateValue::Dword(0)), (false, true, None, None));
-        assert_eq!(decode_msix_state(RawMsixStateValue::Dword(1)), (false, true, None, None));
-        assert_eq!(decode_msix_state(RawMsixStateValue::Dword(2)), (true, true, None, None));
+        assert_eq!(
+            decode_msix_state(RawMsixStateValue::Dword(0)),
+            (false, true, None, None)
+        );
+        assert_eq!(
+            decode_msix_state(RawMsixStateValue::Dword(1)),
+            (false, true, None, None)
+        );
+        assert_eq!(
+            decode_msix_state(RawMsixStateValue::Dword(2)),
+            (true, true, None, None)
+        );
 
         let (en3, mod3, kind3, reason3) = decode_msix_state(RawMsixStateValue::Dword(3));
         assert!(!en3 && !mod3);
@@ -2109,11 +2135,17 @@ mod tests {
         let id1 = make_msix_entry_id("SpotifyAB.SpotifyMusic_zpdnekdrzrea0", "Spotify");
         let id2 = make_msix_entry_id("SpotifyAB.SpotifyMusic_zpdnekdrzrea0", "SpotifyLauncher");
         assert_eq!(id1, "msix:spotifyab.spotifymusic_zpdnekdrzrea0/spotify");
-        assert_eq!(id2, "msix:spotifyab.spotifymusic_zpdnekdrzrea0/spotifylauncher");
+        assert_eq!(
+            id2,
+            "msix:spotifyab.spotifymusic_zpdnekdrzrea0/spotifylauncher"
+        );
 
         let e1 = snapshot.entries.iter().find(|e| e.id == id1).unwrap();
         let e2 = snapshot.entries.iter().find(|e| e.id == id2).unwrap();
-        assert_ne!(e1.name, e2.name, "multi-task MSIX entries must have distinct display names");
+        assert_ne!(
+            e1.name, e2.name,
+            "multi-task MSIX entries must have distinct display names"
+        );
         assert_eq!(e1.location, "Windows App Startup");
         assert_eq!(
             e1.package_family_name.as_deref(),
