@@ -6,6 +6,7 @@ import type {
   ThemeMode,
   WindowLabel,
 } from "@/shared/ipc";
+import { formatBatteryPaletteBadge, formatPowerWatts } from "@/shared/format";
 import { encodeProcessesTopLink } from "@/shared/navigation";
 
 export type PaletteAction =
@@ -322,21 +323,51 @@ export function buildPaletteCommands(
   // --- Power ---
   if (!ctx.powerEnabled) {
     const dynAwake = parseDynamicAwakeQuery(query);
+    const isBatteryQuery = /^battery\b/.test(normalized);
     items.push({
       id: "power-enable",
       label: "Enable Power module",
       description:
-        "Power is currently disabled (Zero Cost). Enable to use Keep Awake, Power Plans, and Smart Idle.",
-      keywords: `power awake idle enable start off stop plan high balanced saver ultimate ${dynAwake ? normalized : ""}`,
+        "Power is currently disabled (Zero Cost). Enable to use Keep Awake, Battery telemetry, Power Plans, and Smart Idle.",
+      keywords: `power awake idle battery wattage watts wear health cycles energy sleep lock enable start off stop plan high balanced saver ultimate ${dynAwake ? normalized : ""}`,
       group: "Power",
       icon: "power",
       badge: "Disabled",
-      priorityMatch: Boolean(dynAwake),
+      priorityMatch: Boolean(dynAwake) || isBatteryQuery,
       action: { type: "enable_module", module: "power" },
     });
   } else {
     const snap = ctx.powerSnapshot;
     const awakeActive = snap?.keepAwake.active ?? false;
+    const battery = snap?.battery;
+    const batteryBadge = formatBatteryPaletteBadge(battery) ?? undefined;
+    const batterySummaryParts: string[] = [];
+    if (battery && battery.availability !== "not_present") {
+      if (battery.chargePercent !== null) {
+        batterySummaryParts.push(`${battery.chargePercent}%`);
+      }
+      const watts = formatPowerWatts(battery.powerMw);
+      if (watts !== null) {
+        batterySummaryParts.push(watts);
+      }
+      if (battery.healthPercent !== null) {
+        batterySummaryParts.push(`${battery.healthPercent}% health`);
+      }
+    }
+
+    items.push({
+      id: "power-battery",
+      label: "battery",
+      description:
+        batterySummaryParts.length > 0
+          ? `Open Battery & Energy telemetry (${batterySummaryParts.join(" · ")})`
+          : "Open Power & Battery telemetry",
+      keywords: "battery wattage watts wear health cycles energy sleep lock power",
+      group: "Power",
+      icon: "power",
+      badge: batteryBadge,
+      action: { type: "navigate", section: "power" },
+    });
 
     const dynamicAwake = parseDynamicAwakeQuery(query);
     if (dynamicAwake) {

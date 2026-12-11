@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AppBootstrap,
+  BatteryTelemetry,
   ConfigUpdatedEvent,
   FpsSnapshot,
   ModuleHealthEvent,
@@ -9,11 +10,15 @@ import type {
   MonitorSnapshot,
   MonitorTelemetryEvent,
   MonitorTelemetryTick,
+  PowerSnapshot,
+  PowerStateEvent,
+  PowerTelemetry,
 } from "@/shared/ipc";
 
 const mockCommands = vi.hoisted(() => ({
   getAppBootstrap: vi.fn(),
   getMonitorSnapshot: vi.fn(),
+  getPowerTelemetry: vi.fn(),
   hideWindow: vi.fn(),
 }));
 
@@ -22,6 +27,7 @@ const mockEvents = vi.hoisted(() => ({
   moduleHealthEvent: { listen: vi.fn() },
   monitorTelemetryEvent: { listen: vi.fn() },
   monitorFpsEvent: { listen: vi.fn() },
+  powerStateEvent: { listen: vi.fn() },
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -78,6 +84,12 @@ function makeBootstrap(monitorEnabled: boolean): AppBootstrap {
         name: "Monitor",
         enabled: monitorEnabled,
         health: monitorEnabled ? { state: "running" } : { state: "disabled" },
+      },
+      {
+        id: "power",
+        name: "Power",
+        enabled: true,
+        health: { state: "running" },
       },
     ],
     hotkeyStatus: { state: "registered", shortcut: "Alt+Space" },
@@ -161,6 +173,81 @@ function makeSnapshot(
   };
 }
 
+function makeBattery(overrides?: Partial<BatteryTelemetry>): BatteryTelemetry {
+  return {
+    availability: "not_present",
+    powerSource: "ac",
+    chargeState: "unknown",
+    chargePercent: null,
+    powerMw: null,
+    estimatedRuntimeSeconds: null,
+    designedCapacityMwh: null,
+    fullChargedCapacityMwh: null,
+    currentCapacityMwh: null,
+    healthPercent: null,
+    wearPercent: null,
+    cycleCount: null,
+    voltageMv: null,
+    batteryCount: 0,
+    capacityRelative: false,
+    degradedReason: null,
+    ...overrides,
+  };
+}
+
+function makePowerTelemetry(
+  batteryOverrides?: Partial<BatteryTelemetry>,
+): PowerTelemetry {
+  return {
+    battery: makeBattery(batteryOverrides),
+    sleepLock: {
+      available: true,
+      systemLock: "clear",
+      displayLock: "clear",
+      awayModeExternal: false,
+      hasExternalLock: false,
+      unavailableReason: null,
+    },
+  };
+}
+
+function makePowerSnapshot(
+  batteryOverrides?: Partial<BatteryTelemetry>,
+): PowerSnapshot {
+  const telemetry = makePowerTelemetry(batteryOverrides);
+  return {
+    keepAwake: {
+      active: false,
+      mode: "off",
+      keepDisplayOn: true,
+      durationMinutes: null,
+      startedAt: null,
+      expiresAt: null,
+    },
+    plans: [],
+    activePlanGuid: null,
+    previousPlanGuid: null,
+    previousPlanName: null,
+    modernStandbyLimited: false,
+    plansError: null,
+    smartIdle: {
+      config: {
+        enabled: false,
+        idleMinutes: 15,
+        maxCpuPercent: 10,
+        maxNetKbps: 50,
+        action: "display_off",
+      },
+      phase: { state: "disabled" },
+      lastIdleSeconds: null,
+      lastCpuPercent: null,
+      lastNetKbps: null,
+    },
+    battery: telemetry.battery,
+    sleepLock: telemetry.sleepLock,
+  };
+}
+
 describe("MiniShell", () => {
   let emitConfig:
     | ((event: { payload: ConfigUpdatedEvent }) => void)
@@ -172,6 +259,9 @@ describe("MiniShell", () => {
     | ((event: { payload: MonitorTelemetryEvent }) => void)
     | undefined;
   let emitFps: ((event: { payload: MonitorFpsEvent }) => void) | undefined;
+  let emitPowerState:
+    | ((event: { payload: PowerStateEvent }) => void)
+    | undefined;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -179,6 +269,7 @@ describe("MiniShell", () => {
     emitHealth = undefined;
     emitTelemetry = undefined;
     emitFps = undefined;
+    emitPowerState = undefined;
 
     mockEvents.configUpdatedEvent.listen.mockImplementation((cb) => {
       emitConfig = cb;
@@ -196,6 +287,10 @@ describe("MiniShell", () => {
       emitFps = cb;
       return Promise.resolve(() => {});
     });
+    mockEvents.powerStateEvent.listen.mockImplementation((cb) => {
+      emitPowerState = cb;
+      return Promise.resolve(() => {});
+    });
 
     mockCommands.getAppBootstrap.mockResolvedValue({
       status: "ok",
@@ -204,6 +299,10 @@ describe("MiniShell", () => {
     mockCommands.getMonitorSnapshot.mockResolvedValue({
       status: "ok",
       data: makeSnapshot(),
+    });
+    mockCommands.getPowerTelemetry.mockResolvedValue({
+      status: "ok",
+      data: makePowerTelemetry(),
     });
     mockCommands.hideWindow.mockResolvedValue({ status: "ok", data: null });
   });
@@ -449,6 +548,182 @@ describe("MiniShell", () => {
       expect(meta).toHaveAttribute("content", "light");
     } finally {
       meta.remove();
+    }
+  });
+
+  it("shows compact BAT -11.4W slot on DC battery with tooltip and hides it when switching to AC", async () => {
+    mockCommands.getPowerTelemetry.mockResolvedValue({
+      status: "ok",
+      data: makePowerTelemetry({
+        availability: "ready",
+        powerSource: "battery",
+        chargeState: "discharging",
+        chargePercent: 78,
+        powerMw: -11_400,
+        estimatedRuntimeSeconds: 15_120,
+        batteryCount: 1,
+      }),
+    });
+
+    render(<MiniShell />);
+
+    const batSlot = await screen.findByTestId("mini-slot-battery");
+    expect(batSlot).toHaveTextContent("BAT");
+    expect(batSlot).toHaveTextContent("-11.4W");
+    expect(batSlot).toHaveAttribute("title", expect.stringContaining("78%"));
+    expect(batSlot).toHaveAttribute("title", expect.stringContaining("-11.4 W"));
+    expect(batSlot).toHaveAttribute("title", expect.stringContaining("4h 12m"));
+
+    // Plugging in AC via powerStateEvent immediately hides the DC-only BAT slot.
+    act(() => {
+      emitPowerState?.({
+        payload: {
+          snapshot: makePowerSnapshot({
+            availability: "ready",
+            powerSource: "ac",
+            chargeState: "charging",
+            chargePercent: 79,
+            powerMw: 42_000,
+            batteryCount: 1,
+          }),
+        },
+      });
+    });
+
+    expect(screen.queryByTestId("mini-slot-battery")).not.toBeInTheDocument();
+  });
+
+  it("falls back to battery percentage in MiniShell when DC powerMw is null", async () => {
+    mockCommands.getPowerTelemetry.mockResolvedValue({
+      status: "ok",
+      data: makePowerTelemetry({
+        availability: "degraded",
+        powerSource: "battery",
+        chargeState: "discharging",
+        chargePercent: 64,
+        powerMw: null,
+        batteryCount: 1,
+      }),
+    });
+
+    render(<MiniShell />);
+
+    const batSlot = await screen.findByTestId("mini-slot-battery");
+    expect(batSlot).toHaveTextContent("BAT");
+    expect(batSlot).toHaveTextContent("64%");
+  });
+
+  it("hides BAT slot and stops polling on desktops without a battery", async () => {
+    vi.useFakeTimers();
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "visibilityState",
+    );
+    let visibility: DocumentVisibilityState = "visible";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => visibility,
+    });
+
+    try {
+      mockCommands.getPowerTelemetry.mockResolvedValue({
+        status: "ok",
+        data: makePowerTelemetry({ availability: "not_present" }),
+      });
+
+      const { unmount } = render(<MiniShell />);
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(mockCommands.getPowerTelemetry).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("mini-slot-battery")).not.toBeInTheDocument();
+
+      // Advance 15 seconds on a desktop host -> must NOT keep polling.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(mockCommands.getPowerTelemetry).toHaveBeenCalledTimes(1);
+
+      // Hide and restore visibility -> re-checks once.
+      visibility = "hidden";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      visibility = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await Promise.resolve();
+      });
+      expect(mockCommands.getPowerTelemetry).toHaveBeenCalledTimes(2);
+
+      unmount();
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(document, "visibilityState", originalDescriptor);
+      } else {
+        delete (document as unknown as Record<string, unknown>).visibilityState;
+      }
+      vi.useRealTimers();
+    }
+  });
+
+  it("hides BAT slot and stops polling when power module is disabled via configUpdatedEvent", async () => {
+    vi.useFakeTimers();
+    try {
+      mockCommands.getPowerTelemetry.mockResolvedValue({
+        status: "ok",
+        data: makePowerTelemetry({
+          availability: "ready",
+          powerSource: "battery",
+          chargeState: "discharging",
+          chargePercent: 52,
+          powerMw: -9_800,
+          batteryCount: 1,
+        }),
+      });
+
+      const { unmount } = render(<MiniShell />);
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(screen.getByTestId("mini-slot-battery")).toHaveTextContent("-9.8W");
+      expect(screen.getByTestId("mini-slot-cpu")).toHaveTextContent("24%");
+      const callsBeforeDisable = mockCommands.getPowerTelemetry.mock.calls.length;
+
+      // Disable Power module only; Monitor remains enabled.
+      act(() => {
+        emitConfig?.({
+          payload: {
+            config: {
+              ...makeBootstrap(true).config,
+              modules: {
+                ...makeBootstrap(true).config.modules,
+                power: false,
+              },
+            },
+          },
+        });
+      });
+
+      expect(screen.queryByTestId("mini-slot-battery")).not.toBeInTheDocument();
+      expect(screen.getByTestId("mini-slot-cpu")).toHaveTextContent("24%");
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(mockCommands.getPowerTelemetry).toHaveBeenCalledTimes(
+        callsBeforeDisable,
+      );
+
+      unmount();
+    } finally {
+      vi.useRealTimers();
     }
   });
 });

@@ -3,11 +3,13 @@ import { X } from "lucide-react";
 import {
   commands,
   events,
+  type BatteryTelemetry,
   type FpsSnapshot,
   type ModuleHealth,
   type MonitorTelemetryTick,
   type ThemeMode,
 } from "@/shared/ipc";
+import { formatBatteryRuntime, formatPowerWatts } from "@/shared/format";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { cn } from "@/shared/ui/cn";
@@ -81,6 +83,47 @@ function resolveFpsDisplay(
   return { value: "—", muted: true };
 }
 
+function resolveMiniBatteryDisplay(battery: BatteryTelemetry): {
+  value: string;
+  toneClass: string;
+  tooltip: string;
+} {
+  const compactWatts = formatPowerWatts(battery.powerMw, { compact: true });
+  const value =
+    compactWatts ??
+    (battery.chargePercent !== null ? `${battery.chargePercent}%` : "—");
+
+  const toneClass =
+    battery.chargeState === "critical" ||
+    (battery.chargePercent !== null && battery.chargePercent <= 10)
+      ? "text-[var(--signal-danger)]"
+      : battery.chargePercent !== null && battery.chargePercent <= 20
+        ? "text-[var(--signal-warn)]"
+        : "text-[var(--ink-primary)]";
+
+  const tooltipParts: string[] = [];
+  if (battery.chargePercent !== null) {
+    tooltipParts.push(`${battery.chargePercent}%`);
+  }
+  const spacedWatts = formatPowerWatts(battery.powerMw);
+  if (spacedWatts !== null) {
+    tooltipParts.push(spacedWatts);
+  }
+  const runtime = formatBatteryRuntime(battery.estimatedRuntimeSeconds);
+  if (runtime !== null) {
+    tooltipParts.push(`${runtime} remaining`);
+  }
+
+  return {
+    value,
+    toneClass,
+    tooltip:
+      tooltipParts.length > 0
+        ? `Battery: ${tooltipParts.join(" · ")}`
+        : "Battery",
+  };
+}
+
 export function MiniShell() {
   const [theme, setTheme] = useState<ThemeMode | null>(null);
   const [monitorEnabled, setMonitorEnabled] = useState(false);
@@ -89,9 +132,12 @@ export function MiniShell() {
   });
   const [tick, setTick] = useState<MonitorTelemetryTick | null>(null);
   const [fps, setFps] = useState<FpsSnapshot | null>(null);
+  const [powerEnabled, setPowerEnabled] = useState(false);
+  const [battery, setBattery] = useState<BatteryTelemetry | null>(null);
 
   const mountedRef = useRef(true);
   const monitorEnabledRef = useRef(false);
+  const powerEnabledRef = useRef(false);
   const sessionSeqRef = useRef(0);
   const hydrationSeqRef = useRef(0);
   const liveTickSeqRef = useRef(0);
@@ -101,8 +147,82 @@ export function MiniShell() {
   const liveThemeArrivedRef = useRef(false);
   const liveLifecycleArrivedRef = useRef(false);
   const liveHealthArrivedRef = useRef(false);
+  const powerLifecycleArrivedRef = useRef(false);
+  const powerSessionSeqRef = useRef(0);
+  const powerPollInFlightRef = useRef(false);
+  const desktopNoBatteryRef = useRef(false);
+  const powerPollTimerRef = useRef<number | null>(null);
 
   useThemeSync(theme);
+
+  const stopPowerPolling = useCallback(() => {
+    if (powerPollTimerRef.current !== null) {
+      window.clearInterval(powerPollTimerRef.current);
+      powerPollTimerRef.current = null;
+    }
+  }, []);
+
+  const clearPowerTelemetry = useCallback(() => {
+    stopPowerPolling();
+    powerSessionSeqRef.current += 1;
+    powerPollInFlightRef.current = false;
+    desktopNoBatteryRef.current = false;
+    setBattery(null);
+  }, [stopPowerPolling]);
+
+  const pollPowerTelemetry = useCallback(async () => {
+    if (
+      !mountedRef.current ||
+      !powerEnabledRef.current ||
+      document.visibilityState !== "visible" ||
+      powerPollInFlightRef.current ||
+      desktopNoBatteryRef.current
+    ) {
+      return;
+    }
+
+    const session = powerSessionSeqRef.current;
+    powerPollInFlightRef.current = true;
+
+    try {
+      const result = await commands.getPowerTelemetry();
+      if (
+        !mountedRef.current ||
+        !powerEnabledRef.current ||
+        session !== powerSessionSeqRef.current
+      ) {
+        return;
+      }
+
+      if (result.status === "error") {
+        if (result.error.code === "module_disabled") {
+          powerEnabledRef.current = false;
+          setPowerEnabled(false);
+          clearPowerTelemetry();
+        }
+        return;
+      }
+
+      const nextBattery = result.data.battery;
+      setBattery(nextBattery);
+      if (nextBattery.availability === "not_present") {
+        desktopNoBatteryRef.current = true;
+        stopPowerPolling();
+      }
+    } finally {
+      powerPollInFlightRef.current = false;
+    }
+  }, [clearPowerTelemetry, stopPowerPolling]);
+
+  const startPowerPolling = useCallback(() => {
+    stopPowerPolling();
+    if (!powerEnabledRef.current || desktopNoBatteryRef.current) {
+      return;
+    }
+    powerPollTimerRef.current = window.setInterval(() => {
+      void pollPowerTelemetry();
+    }, 3000);
+  }, [pollPowerTelemetry, stopPowerPolling]);
 
   const clearTelemetry = useCallback(() => {
     sessionSeqRef.current += 1;
@@ -165,7 +285,34 @@ export function MiniShell() {
     setFps(payload.fps);
   });
 
+  useTauriEvent(events.powerStateEvent, (payload) => {
+    if (!powerEnabledRef.current) return;
+    const nextBattery = payload.snapshot.battery;
+    setBattery(nextBattery);
+    if (nextBattery.availability === "not_present") {
+      desktopNoBatteryRef.current = true;
+      stopPowerPolling();
+    } else if (desktopNoBatteryRef.current) {
+      desktopNoBatteryRef.current = false;
+      startPowerPolling();
+    }
+  });
+
   useTauriEvent(events.moduleHealthEvent, (payload) => {
+    if (payload.module === "power") {
+      powerLifecycleArrivedRef.current = true;
+      if (payload.health.state === "disabled") {
+        powerEnabledRef.current = false;
+        setPowerEnabled(false);
+        clearPowerTelemetry();
+      } else {
+        powerEnabledRef.current = true;
+        desktopNoBatteryRef.current = false;
+        setPowerEnabled(true);
+      }
+      return;
+    }
+
     if (payload.module !== "monitor") return;
     liveLifecycleArrivedRef.current = true;
     liveHealthArrivedRef.current = true;
@@ -189,7 +336,18 @@ export function MiniShell() {
   useTauriEvent(events.configUpdatedEvent, (payload) => {
     liveThemeArrivedRef.current = true;
     liveLifecycleArrivedRef.current = true;
+    powerLifecycleArrivedRef.current = true;
     setTheme(payload.config.theme);
+
+    if (!payload.config.modules.power) {
+      powerEnabledRef.current = false;
+      setPowerEnabled(false);
+      clearPowerTelemetry();
+    } else if (!powerEnabledRef.current) {
+      powerEnabledRef.current = true;
+      desktopNoBatteryRef.current = false;
+      setPowerEnabled(true);
+    }
 
     if (!payload.config.modules.monitor) {
       liveHealthArrivedRef.current = true;
@@ -212,6 +370,33 @@ export function MiniShell() {
   });
 
   useEffect(() => {
+    if (!powerEnabled) {
+      stopPowerPolling();
+      return;
+    }
+
+    desktopNoBatteryRef.current = false;
+    void pollPowerTelemetry();
+    startPowerPolling();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "hidden") {
+        stopPowerPolling();
+        return;
+      }
+      desktopNoBatteryRef.current = false;
+      void pollPowerTelemetry();
+      startPowerPolling();
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      stopPowerPolling();
+    };
+  }, [powerEnabled, pollPowerTelemetry, startPowerPolling, stopPowerPolling]);
+
+  useEffect(() => {
     mountedRef.current = true;
     document.title = "Caliber Mini";
     document.documentElement.classList.add("window-transparent");
@@ -226,6 +411,18 @@ export function MiniShell() {
 
       if (!liveThemeArrivedRef.current) {
         setTheme(boot.data.config.theme);
+      }
+
+      if (!powerLifecycleArrivedRef.current) {
+        const powerMod = boot.data.modules.find((m) => m.id === "power");
+        const nextPowerEnabled = powerMod
+          ? powerMod.enabled && powerMod.health.state !== "disabled"
+          : boot.data.config.modules.power;
+        powerEnabledRef.current = nextPowerEnabled;
+        setPowerEnabled(nextPowerEnabled);
+        if (!nextPowerEnabled) {
+          clearPowerTelemetry();
+        }
       }
 
       const monitorMod = boot.data.modules.find((m) => m.id === "monitor");
@@ -264,8 +461,10 @@ export function MiniShell() {
       mountedRef.current = false;
       sessionSeqRef.current += 1;
       hydrationSeqRef.current += 1;
+      powerSessionSeqRef.current += 1;
+      stopPowerPolling();
     };
-  }, [clearTelemetry, hydrateSnapshot]);
+  }, [clearPowerTelemetry, clearTelemetry, hydrateSnapshot, stopPowerPolling]);
 
   const handleHide = () => {
     void commands.hideWindow("mini");
@@ -283,6 +482,14 @@ export function MiniShell() {
   const gpuTemp = gpuAvailable ? formatTemperature(tick.gpu?.temperatureC) : null;
   const ramUsage = monitorEnabled && tick ? formatPercent(tick.ram.usagePercent) : "—";
   const fpsDisplay = resolveFpsDisplay(monitorEnabled, fps);
+  const showBatterySlot =
+    powerEnabled &&
+    battery !== null &&
+    battery.availability !== "not_present" &&
+    battery.powerSource === "battery";
+  const batteryDisplay = showBatterySlot
+    ? resolveMiniBatteryDisplay(battery)
+    : null;
 
   return (
     <div className="h-full w-full p-1">
@@ -385,6 +592,26 @@ export function MiniShell() {
                 {fpsDisplay.value}
               </span>
             </div>
+
+            {batteryDisplay ? (
+              <div
+                data-testid="mini-slot-battery"
+                title={batteryDisplay.tooltip}
+                className="flex min-w-0 items-baseline gap-1 whitespace-nowrap"
+              >
+                <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                  BAT
+                </span>
+                <span
+                  className={cn(
+                    "font-mono text-xs font-medium",
+                    batteryDisplay.toneClass,
+                  )}
+                >
+                  {batteryDisplay.value}
+                </span>
+              </div>
+            ) : null}
           </div>
         </div>
 

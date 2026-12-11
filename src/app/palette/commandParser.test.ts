@@ -861,4 +861,46 @@ describe("commandParser (fast-check properties)", () => {
       expect(top?.priorityMatch).toBe(true);
     }
   });
+
+  it("matches battery command with live wattage badge on laptops and omits badge on desktops", () => {
+    const laptopCtx = {
+      ...allEnabledCtx,
+      powerSnapshot: {
+        ...sampleSnapshot,
+        battery: {
+          ...sampleSnapshot.battery,
+          availability: "ready" as const,
+          powerSource: "battery" as const,
+          chargeState: "discharging" as const,
+          chargePercent: 78,
+          powerMw: -11_400,
+          healthPercent: 89,
+          wearPercent: 11,
+          batteryCount: 1,
+        },
+      },
+    };
+
+    const laptopCmd = buildPaletteCommands("battery", laptopCtx)[0];
+    expect(laptopCmd?.id).toBe("power-battery");
+    expect(laptopCmd?.label).toBe("battery");
+    expect(laptopCmd?.badge).toBe("-11.4W · 78%");
+    expect(laptopCmd?.description).toContain("78%");
+    expect(laptopCmd?.description).toContain("-11.4 W");
+    expect(laptopCmd?.action).toEqual({
+      type: "navigate",
+      section: "power",
+    });
+
+    // Desktop host (`not_present`) omits the battery badge.
+    const desktopCmd = buildPaletteCommands("battery", allEnabledCtx)[0];
+    expect(desktopCmd?.id).toBe("power-battery");
+    expect(desktopCmd?.badge).toBeUndefined();
+
+    // Disabled Power module routes `battery` query to Enable Power module.
+    const disabledPowerCtx = { ...allEnabledCtx, powerEnabled: false };
+    const enableCmd = buildPaletteCommands("battery", disabledPowerCtx)[0];
+    expect(enableCmd?.id).toBe("power-enable");
+    expect(enableCmd?.priorityMatch).toBe(true);
+  });
 });
