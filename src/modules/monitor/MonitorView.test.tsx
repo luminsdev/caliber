@@ -1636,6 +1636,11 @@ describe("MonitorView", () => {
       within(screen.getByTestId("scope-readout")).getByText(/Commit 50%/i),
     ).toBeInTheDocument();
 
+    // Pressing Space on a focused incident marker must not bubble to pause the scope.
+    marker.focus();
+    fireEvent.keyDown(marker, { key: " ", code: "Space" });
+    expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
+
     // Clicking the marker opens FlightRecorderPanel with incident #7 selected.
     fireEvent.click(marker);
     expect(screen.getByTestId("flight-recorder-panel")).toBeInTheDocument();
