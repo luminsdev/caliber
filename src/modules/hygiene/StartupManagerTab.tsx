@@ -22,6 +22,8 @@ function sourceLabel(source: StartupEntry["source"]): string {
       return "Machine Run Key (32-bit)";
     case "common_startup_folder":
       return "All-Users Startup Folder";
+    case "msix_startup_task":
+      return "Windows App";
   }
 }
 

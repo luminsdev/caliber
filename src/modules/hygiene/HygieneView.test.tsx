@@ -14,6 +14,7 @@ import type {
   DriveStorageOverview,
   HygieneConfig,
   ModuleStatus,
+  StartupBootTaxSnapshot,
   StartupSnapshot,
 } from "@/shared/ipc";
 
@@ -26,6 +27,8 @@ const mockCommands = vi.hoisted(() => ({
   updateHygieneConfig: vi.fn(),
   listStartupEntries: vi.fn(),
   setStartupEntryEnabled: vi.fn(),
+  getStartupBootTax: vi.fn(),
+  openWindowsStartupSettings: vi.fn(),
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -110,7 +113,9 @@ const sampleStartup: StartupSnapshot = {
       source: "hkcu_run",
       enabled: true,
       canModify: true,
+      readOnlyKind: null,
       readOnlyReason: null,
+      packageFamilyName: null,
     },
     {
       id: "hklm:securityhealth",
@@ -120,10 +125,21 @@ const sampleStartup: StartupSnapshot = {
       source: "hklm_run",
       enabled: true,
       canModify: false,
+      readOnlyKind: "admin_required",
       readOnlyReason: "Requires administrator privileges",
+      packageFamilyName: null,
     },
   ],
   readOnlyCount: 1,
+  migratedLegacyCount: 0,
+  warnings: [],
+  capturedAt: "2026-12-07T14:00:00Z",
+};
+
+const emptyBootTax: StartupBootTaxSnapshot = {
+  cpuReady: true,
+  footprints: [],
+  uniqueRoots: [],
   capturedAt: "2026-12-07T14:00:00Z",
 };
 
@@ -170,6 +186,14 @@ describe("HygieneView", () => {
     mockCommands.setStartupEntryEnabled.mockResolvedValue({
       status: "ok",
       data: { ...sampleStartup.entries[0], enabled: false },
+    });
+    mockCommands.getStartupBootTax.mockResolvedValue({
+      status: "ok",
+      data: emptyBootTax,
+    });
+    mockCommands.openWindowsStartupSettings.mockResolvedValue({
+      status: "ok",
+      data: null,
     });
   });
 
@@ -263,7 +287,9 @@ describe("HygieneView", () => {
     expect(screen.getByText("Disabled · Restorable")).toBeInTheDocument();
     expect(
       screen.getByRole("region", { name: "Notifications" }),
-    ).toHaveTextContent('Disabled startup entry "DevHelper"');
+    ).toHaveTextContent(
+      'Disabled "DevHelper" at sign-in (synced with Windows Task Manager).',
+    );
   });
 
   it("keeps cleaning busy until post-clean rescan completes, preserves includeProjects flag, keeps permanent state stable while busy, and clears cleaned selections", async () => {
@@ -1675,5 +1701,292 @@ describe("useHygieneState v2", () => {
     expect(onInspectLockedPaths).toHaveBeenLastCalledWith([
       "C:\\Temp\\locked_1.log",
     ]);
+  });
+
+  it("primes Boot-Tax with 2 samples (instant + 400ms CPU prime) and makes zero further polls", async () => {
+    vi.useFakeTimers();
+    try {
+      const sample1: StartupBootTaxSnapshot = {
+        cpuReady: false,
+        footprints: [
+          {
+            entryId: "hkcu:devhelper",
+            primaryPid: 900,
+            primaryProcessName: "DevHelper.exe",
+            matchedRootPids: [900],
+            processCount: 1,
+            memoryBytes: 128 * 1024 * 1024,
+            cpuUsagePercent: 0,
+            accessLimited: false,
+          },
+        ],
+        uniqueRoots: [
+          {
+            pid: 900,
+            memoryBytes: 128 * 1024 * 1024,
+            cpuUsagePercent: 0,
+            accessLimited: false,
+          },
+        ],
+        capturedAt: "2026-12-12T00:00:00Z",
+      };
+      const sample2: StartupBootTaxSnapshot = {
+        ...sample1,
+        cpuReady: true,
+        footprints: [{ ...sample1.footprints[0]!, cpuUsagePercent: 1.6 }],
+        uniqueRoots: [{ ...sample1.uniqueRoots[0]!, cpuUsagePercent: 1.6 }],
+      };
+
+      mockCommands.getStartupBootTax
+        .mockResolvedValueOnce({ status: "ok", data: sample1 })
+        .mockResolvedValueOnce({ status: "ok", data: sample2 });
+
+      const { result } = renderHook(() => useHygieneState(true, true));
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(mockCommands.listStartupEntries).toHaveBeenCalledTimes(1);
+      expect(mockCommands.getStartupBootTax).toHaveBeenCalledTimes(1);
+      expect(result.current.bootTax?.cpuReady).toBe(false);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+      });
+
+      expect(mockCommands.getStartupBootTax).toHaveBeenCalledTimes(2);
+      expect(result.current.bootTax?.cpuReady).toBe(true);
+      expect(result.current.bootTax?.footprints[0]?.cpuUsagePercent).toBe(1.6);
+
+      // Zero background polling: advancing 30s triggers no additional calls.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(mockCommands.getStartupBootTax).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels pending 400ms Boot-Tax timer and discards stale responses on tab switch, disable, unmount, or double refresh", async () => {
+    vi.useFakeTimers();
+    try {
+      const sample1: StartupBootTaxSnapshot = {
+        cpuReady: false,
+        footprints: [],
+        uniqueRoots: [],
+        capturedAt: "2026-12-12T00:00:00Z",
+      };
+      mockCommands.getStartupBootTax.mockResolvedValue({
+        status: "ok",
+        data: sample1,
+      });
+
+      // 1. Switching away from Startup tab cancels pending 400ms prime.
+      const { rerender, unmount } = renderHook(
+        ({ active, startupTab }: { active: boolean; startupTab: boolean }) =>
+          useHygieneState(active, startupTab),
+        { initialProps: { active: true, startupTab: true } },
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockCommands.getStartupBootTax).toHaveBeenCalledTimes(1);
+
+      rerender({ active: true, startupTab: false });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(mockCommands.getStartupBootTax).toHaveBeenCalledTimes(1);
+
+      // 2. Switching back and disabling module before 400ms cancels timer.
+      rerender({ active: true, startupTab: true });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockCommands.getStartupBootTax).toHaveBeenCalledTimes(2);
+
+      rerender({ active: false, startupTab: true });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(mockCommands.getStartupBootTax).toHaveBeenCalledTimes(2);
+
+      unmount();
+
+      // 3. Rapid double refreshStartup cancels earlier timer and ignores stale sequence response.
+      type TaxResult = { status: "ok"; data: StartupBootTaxSnapshot };
+      let resolveStaleTax!: (value: TaxResult) => void;
+      const staleTax: StartupBootTaxSnapshot = {
+        cpuReady: true,
+        footprints: [
+          {
+            entryId: "hkcu:stale",
+            primaryPid: 111,
+            primaryProcessName: "stale.exe",
+            matchedRootPids: [111],
+            processCount: 1,
+            memoryBytes: 1024,
+            cpuUsagePercent: 9,
+            accessLimited: false,
+          },
+        ],
+        uniqueRoots: [
+          { pid: 111, memoryBytes: 1024, cpuUsagePercent: 9, accessLimited: false },
+        ],
+        capturedAt: "2026-12-12T00:00:00Z",
+      };
+      const freshTax: StartupBootTaxSnapshot = {
+        cpuReady: true,
+        footprints: [],
+        uniqueRoots: [],
+        capturedAt: "2026-12-12T00:00:01Z",
+      };
+
+      mockCommands.getStartupBootTax.mockReset();
+      mockCommands.getStartupBootTax
+        .mockResolvedValueOnce({ status: "ok", data: freshTax })
+        .mockImplementationOnce(
+          () =>
+            new Promise<TaxResult>((resolve) => {
+              resolveStaleTax = resolve;
+            }),
+        )
+        .mockResolvedValueOnce({ status: "ok", data: freshTax });
+
+      const { result } = renderHook(() => useHygieneState(true, true));
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      let firstRefresh!: Promise<void>;
+      await act(async () => {
+        firstRefresh = result.current.refreshStartup();
+        await Promise.resolve();
+      });
+      let secondRefresh!: Promise<void>;
+      await act(async () => {
+        secondRefresh = result.current.refreshStartup();
+        await secondRefresh;
+      });
+      await act(async () => {
+        resolveStaleTax({ status: "ok", data: staleTax });
+        await firstRefresh;
+      });
+
+      expect(result.current.bootTax?.footprints).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("emits migration notice, running-vs-idle disable toasts, and delegates openWindowsStartupSettings", async () => {
+    mockCommands.listStartupEntries.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...sampleStartup,
+        migratedLegacyCount: 2,
+      },
+    });
+    mockCommands.getStartupBootTax.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        cpuReady: true,
+        footprints: [
+          {
+            entryId: "hkcu:devhelper",
+            primaryPid: 800,
+            primaryProcessName: "DevHelper.exe",
+            matchedRootPids: [800],
+            processCount: 1,
+            memoryBytes: 64 * 1024 * 1024,
+            cpuUsagePercent: 0.4,
+            accessLimited: false,
+          },
+        ],
+        uniqueRoots: [
+          {
+            pid: 800,
+            memoryBytes: 64 * 1024 * 1024,
+            cpuUsagePercent: 0.4,
+            accessLimited: false,
+          },
+        ],
+        capturedAt: "2026-12-12T00:00:00Z",
+      },
+    });
+
+    const { result } = renderHook(() => useHygieneState(true, true));
+    await waitFor(() => {
+      expect(result.current.startupSnapshot).not.toBeNull();
+      expect(result.current.bootTax).not.toBeNull();
+    });
+    expect(result.current.actionNotice).toBe(
+      "Migrated 2 disabled startup entries to Windows Task Manager sync.",
+    );
+
+    // Disabling a currently running entry explains it is still running now.
+    await act(async () => {
+      await result.current.toggleStartupEntry("hkcu:devhelper", false);
+    });
+    expect(result.current.actionNotice).toBe(
+      'Disabled "DevHelper" for next sign-in (still running now).',
+    );
+
+    // Re-enabling emits concise sign-in toast.
+    mockCommands.setStartupEntryEnabled.mockResolvedValueOnce({
+      status: "ok",
+      data: { ...sampleStartup.entries[0]!, enabled: true },
+    });
+    await act(async () => {
+      await result.current.toggleStartupEntry("hkcu:devhelper", true);
+    });
+    expect(result.current.actionNotice).toBe('Enabled "DevHelper" at sign-in.');
+
+    // Disabling a non-running entry mentions Windows Task Manager sync.
+    mockCommands.getStartupBootTax.mockResolvedValueOnce({
+      status: "ok",
+      data: emptyBootTax,
+    });
+    await act(async () => {
+      await result.current.refreshStartup();
+    });
+    mockCommands.setStartupEntryEnabled.mockResolvedValueOnce({
+      status: "ok",
+      data: { ...sampleStartup.entries[0]!, enabled: false },
+    });
+    await act(async () => {
+      await result.current.toggleStartupEntry("hkcu:devhelper", false);
+    });
+    expect(result.current.actionNotice).toBe(
+      'Disabled "DevHelper" at sign-in (synced with Windows Task Manager).',
+    );
+
+    // openWindowsStartupSettings delegates and surfaces errors via actionError.
+    await act(async () => {
+      await result.current.openWindowsStartupSettings();
+    });
+    expect(mockCommands.openWindowsStartupSettings).toHaveBeenCalledTimes(1);
+
+    mockCommands.openWindowsStartupSettings.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "unavailable",
+        message: "Settings app unavailable",
+        detail: null,
+        recoverable: true,
+      },
+    });
+    await act(async () => {
+      await result.current.openWindowsStartupSettings();
+    });
+    expect(result.current.actionError?.message).toBe("Settings app unavailable");
   });
 });
