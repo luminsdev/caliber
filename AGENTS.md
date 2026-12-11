@@ -51,7 +51,7 @@ Always use `pnpm` (never `npm`/`npx`). Run the narrowest relevant checks first, 
 | **Frontend (`src/`)** | `pnpm typecheck` → `pnpm lint` → `pnpm test` → `pnpm build` |
 | **Rust (`src-tauri/`)** | `cargo fmt --manifest-path src-tauri/Cargo.toml --check` → `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` → `cargo test --manifest-path src-tauri/Cargo.toml` → `cargo build --manifest-path src-tauri/Cargo.toml` |
 | **IPC signature change** | Regenerate bindings (PowerShell) → re-export in `src/shared/ipc/index.ts` → run Frontend + Rust checks |
-| **Pre-PR / security parity** | Above + `pnpm verify:safe-bundle` + `cargo audit --file src-tauri/Cargo.lock` + `cargo deny --manifest-path src-tauri/Cargo.toml check --config src-tauri/deny.toml` |
+| **Pre-PR / security parity** | Above + `pnpm verify:safe-bundle` + `cargo audit --file src-tauri/Cargo.lock` + `cargo deny --locked --manifest-path src-tauri/Cargo.toml --config src-tauri/deny.toml check` |
 
 - **Clean checkout note:** If `dist/` does not exist yet, run `pnpm build` before Rust commands so `tauri::generate_context!()` resolves `frontendDist`.
 - **Regenerate IPC bindings (PowerShell):**

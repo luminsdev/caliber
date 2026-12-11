@@ -5,23 +5,35 @@ on:
     branches: [main]
   pull_request:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUST_TOOLCHAIN: "1.100.1"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # Skip LLVM optimization passes on workspace crate in CI while keeping [profile.dev] fast locally.
+  CARGO_PROFILE_DEV_OPT_LEVEL: 0
+  CARGO_PROFILE_TEST_OPT_LEVEL: 0
 
 jobs:
   frontend:
     name: Frontend (Typecheck, Lint, Test, Build)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: pnpm
@@ -41,61 +53,164 @@ jobs:
       - name: Production build
         run: pnpm build
 
-  rust:
-    name: Rust & Tauri (Fmt, Clippy, Test, Build, Safe Bundle)
-    runs-on: windows-latest
+  rust-fmt:
+    name: Rust Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: pnpm/action-setup@v6
-
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          node-version: 24
-          cache: pnpm
+          persist-credentials: false
 
-      - name: Build frontend dist for Tauri context
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          components: rustfmt, clippy
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt
 
       - name: Check formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
 
-      - name: Clippy (deny warnings)
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
-
-      - name: Rust tests & IPC binding parity
-        run: cargo test --manifest-path src-tauri/Cargo.toml
-
-      - name: Build Tauri binary
-        run: cargo build --manifest-path src-tauri/Cargo.toml
+  safe-bundle:
+    name: Safe Bundle (Zero Kernel Drivers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Verify safe bundle (zero kernel drivers)
-        run: pnpm verify:safe-bundle
+        shell: pwsh
+        run: ./scripts/verify-safe-bundle.ps1
+
+  rust-clippy:
+    name: Rust Clippy
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Frontend job verifies the real Vite build; Tauri's generate_context!() only needs ../dist to exist.
+      - name: Create stub frontend dist for Tauri context
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Set-Content -Path dist/index.html -Value '<!doctype html>'
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: "true"
+
+      - name: Clippy (deny warnings)
+        run: cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+  rust-test:
+    name: Rust Tests & IPC Parity
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create stub frontend dist for Tauri context
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Set-Content -Path dist/index.html -Value '<!doctype html>'
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: "true"
+
+      - name: Rust tests & IPC binding parity
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
+
+  rust-build:
+    name: Rust Build (Tauri Binary)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Create stub frontend dist for Tauri context
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Set-Content -Path dist/index.html -Value '<!doctype html>'
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          cache-on-failure: "true"
+
+      - name: Build Tauri binary
+        run: cargo build --locked --manifest-path src-tauri/Cargo.toml
+
+  # Umbrella gate preserving the exact required status check name in the Protect main ruleset.
+  rust:
+    name: Rust & Tauri (Fmt, Clippy, Test, Build, Safe Bundle)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [rust-fmt, safe-bundle, rust-clippy, rust-test, rust-build]
+    if: always()
+    steps:
+      - name: Verify all Rust & Tauri checks succeeded
+        env:
+          NEEDS_RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "Rust & Tauri job results: $NEEDS_RESULTS"
+          if ! printf '%s\n' "$NEEDS_RESULTS" | jq -e 'length > 0 and all(. == "success")' >/dev/null; then
+            echo "One or more Rust & Tauri checks did not succeed." >&2
+            exit 1
+          fi
 
   security:
     name: Rust Security & Licenses (audit + deny)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: taiki-e/install-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          tool: cargo-audit
+          persist-credentials: false
+
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-audit, cargo-deny
 
       - name: Security audit (cargo-audit)
         run: cargo audit --file src-tauri/Cargo.lock
 
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          manifest-path: src-tauri/Cargo.toml
-          arguments: --config src-tauri/deny.toml
+      - name: License & advisory policy (cargo-deny)
+        run: cargo deny --locked --manifest-path src-tauri/Cargo.toml --config src-tauri/deny.toml check

@@ -1,0 +1,35 @@
+name: Scheduled Rust Security Audit
+
+on:
+  schedule:
+    # Weekly Monday 06:00 UTC to catch newly published RustSec advisories without new commits.
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  security:
+    name: Rust Security & Licenses (audit + deny)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-audit, cargo-deny
+
+      - name: Security audit (cargo-audit)
+        run: cargo audit --file src-tauri/Cargo.lock
+
+      - name: License & advisory policy (cargo-deny)
+        run: cargo deny --locked --manifest-path src-tauri/Cargo.toml --config src-tauri/deny.toml check
