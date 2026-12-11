@@ -13,7 +13,7 @@ use crate::core::event_bus::CoreEvent;
 use crate::core::platform::caliber_data_dir;
 use crate::ipc::events::{
     AuditLogUpdatedEvent, ConfigUpdatedEvent, HotkeyStatusUpdatedEvent, ModuleHealthEvent,
-    MonitorFpsEvent, MonitorTelemetryEvent, PowerStateEvent,
+    MonitorFpsEvent, MonitorIncidentsEvent, MonitorTelemetryEvent, PowerStateEvent,
 };
 use crate::runtime::hotkeys::register_initial_hotkey;
 use crate::runtime::logging::init_logging;
@@ -32,6 +32,15 @@ fn emit_to_visible_monitor_windows<E: Event + serde::Serialize + Clone>(
         if is_window_actively_visible(app, label) {
             let _ = event.emit_to(app, label.as_str());
         }
+    }
+}
+
+fn emit_to_main_if_visible<E: Event + serde::Serialize + Clone>(
+    app: &tauri::AppHandle,
+    event: &E,
+) {
+    if is_window_actively_visible(app, WindowLabel::Main) {
+        let _ = event.emit_to(app, WindowLabel::Main.as_str());
     }
 }
 
@@ -138,6 +147,13 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                                 emit_to_visible_monitor_windows(&bridge_handle, &evt);
                             }
                         }
+                        Ok(CoreEvent::MonitorIncidentsUpdated) => {
+                            if let Some(runtime) = bridge_handle.try_state::<AppRuntime>() {
+                                let incidents = runtime.cached_monitor_incidents();
+                                let evt = MonitorIncidentsEvent { incidents };
+                                emit_to_main_if_visible(&bridge_handle, &evt);
+                            }
+                        }
                         Ok(CoreEvent::HotkeyStatusChanged { status }) => {
                             let evt = HotkeyStatusUpdatedEvent { status };
                             let _ = evt.emit(&bridge_handle);
@@ -178,6 +194,9 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                                 let fps = runtime.cached_monitor_fps();
                                 let evt = MonitorFpsEvent { fps };
                                 emit_to_visible_monitor_windows(&bridge_handle, &evt);
+                                let incidents = runtime.cached_monitor_incidents();
+                                let incidents_evt = MonitorIncidentsEvent { incidents };
+                                emit_to_main_if_visible(&bridge_handle, &incidents_evt);
                             }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

@@ -16,6 +16,7 @@ static RENAME_JITTER_SEQ: AtomicU64 = AtomicU64::new(0);
 const MAX_TMP_CREATE_ATTEMPTS: usize = 64;
 const RENAME_RETRY_DELAYS_MS: [u64; 5] = [10, 25, 50, 100, 200];
 const RENAME_JITTER_MOD_MS: u64 = 8;
+const WIN32_FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
 
 struct TempFileGuard {
     path: PathBuf,
@@ -40,11 +41,64 @@ impl Drop for TempFileGuard {
     }
 }
 
-pub fn atomic_write_json<T: Serialize>(
+pub(crate) fn ensure_not_reparse_metadata(
+    is_symlink: bool,
+    windows_attributes: Option<u32>,
     path: &Path,
-    value: &T,
+) -> Result<(), AppError> {
+    let is_reparse = windows_attributes
+        .is_some_and(|attrs| (attrs & WIN32_FILE_ATTRIBUTE_REPARSE_POINT) != 0);
+    if is_symlink || is_reparse {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refusing to overwrite symbolic link or reparse point at {}",
+                path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_destination_not_reparse(path: &Path, reject_dir: bool) -> Result<(), AppError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            #[cfg(windows)]
+            let win_attrs = {
+                use std::os::windows::fs::MetadataExt;
+                Some(meta.file_attributes())
+            };
+            #[cfg(not(windows))]
+            let win_attrs = None;
+
+            ensure_not_reparse_metadata(meta.file_type().is_symlink(), win_attrs, path)?;
+            if reject_dir && meta.is_dir() {
+                return Err(AppError::user(
+                    ErrorCode::PathNotAllowed,
+                    format!(
+                        "Destination path is a directory, not a file: {}",
+                        path.display()
+                    ),
+                ));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(AppError::internal(
+            ErrorCode::Internal,
+            format!("Failed to inspect destination path {}", path.display()),
+        )
+        .with_detail(err.to_string())),
+    }
+}
+
+pub fn atomic_write_bytes(
+    path: &Path,
+    bytes: &[u8],
     err_code: ErrorCode,
 ) -> Result<(), AppError> {
+    ensure_destination_not_reparse(path, false)?;
+
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -57,14 +111,6 @@ pub fn atomic_write_json<T: Serialize>(
         })?;
     }
 
-    let payload = serde_json::to_string_pretty(value).map_err(|err| {
-        AppError::internal(
-            err_code,
-            format!("Failed to serialize JSON for {}", path.display()),
-        )
-        .with_detail(err.to_string())
-    })?;
-
     let (tmp_path, file) = create_unique_temp_file(path, err_code)?;
     let mut guard = TempFileGuard::new(tmp_path.clone());
 
@@ -73,7 +119,7 @@ pub fn atomic_write_json<T: Serialize>(
     // ERROR_SHARING_VIOLATION if the source file handle is still open.
     {
         let mut file = file;
-        file.write_all(payload.as_bytes()).map_err(|err| {
+        file.write_all(bytes).map_err(|err| {
             AppError::internal(
                 err_code,
                 format!("Failed to write temporary file for {}", path.display()),
@@ -94,6 +140,31 @@ pub fn atomic_write_json<T: Serialize>(
     guard.disarm();
 
     Ok(())
+}
+
+pub fn atomic_write_str(
+    path: &Path,
+    content: &str,
+    err_code: ErrorCode,
+) -> Result<(), AppError> {
+    ensure_destination_not_reparse(path, true)?;
+    atomic_write_bytes(path, content.as_bytes(), err_code)
+}
+
+pub fn atomic_write_json<T: Serialize>(
+    path: &Path,
+    value: &T,
+    err_code: ErrorCode,
+) -> Result<(), AppError> {
+    let payload = serde_json::to_string_pretty(value).map_err(|err| {
+        AppError::internal(
+            err_code,
+            format!("Failed to serialize JSON for {}", path.display()),
+        )
+        .with_detail(err.to_string())
+    })?;
+
+    atomic_write_bytes(path, payload.as_bytes(), err_code)
 }
 
 pub fn rename_with_retry(src: &Path, dst: &Path, err_code: ErrorCode) -> Result<(), AppError> {
@@ -298,5 +369,59 @@ mod tests {
         let err = atomic_write_json(&target_is_dir, &payload, ErrorCode::ConfigIo).unwrap_err();
         assert_eq!(err.code, ErrorCode::ConfigIo);
         assert_eq!(count_tmp_files(dir.path()), 0);
+    }
+
+    #[test]
+    fn atomic_write_str_writes_utf8_and_replaces_existing_file() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("reports").join("incident.md");
+
+        atomic_write_str(&target, "# First Report\n", ErrorCode::Internal).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "# First Report\n");
+        assert_eq!(count_tmp_files(target.parent().unwrap()), 0);
+
+        atomic_write_str(&target, "# Updated Report — UTF-8\n", ErrorCode::Internal).unwrap();
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "# Updated Report — UTF-8\n"
+        );
+        assert_eq!(count_tmp_files(target.parent().unwrap()), 0);
+    }
+
+    #[test]
+    fn atomic_write_str_refuses_existing_symlink_or_reparse_destination() {
+        let dir = TempDir::new().unwrap();
+        let occupied_dir = dir.path().join("existing_dir");
+        fs::create_dir(&occupied_dir).unwrap();
+        let dir_err = atomic_write_str(&occupied_dir, "blocked", ErrorCode::Internal).unwrap_err();
+        assert_eq!(dir_err.code, ErrorCode::PathNotAllowed);
+
+        // Exercise the pure reparse/symlink attribute guard unconditionally (even without
+        // Windows symlink creation privilege).
+        let symlink_err = ensure_not_reparse_metadata(true, None, Path::new("report.md"))
+            .expect_err("symlinks must be refused");
+        assert_eq!(symlink_err.code, ErrorCode::PathNotAllowed);
+
+        let reparse_err = ensure_not_reparse_metadata(false, Some(0x0400), Path::new("report.md"))
+            .expect_err("Windows FILE_ATTRIBUTE_REPARSE_POINT must be refused");
+        assert_eq!(reparse_err.code, ErrorCode::PathNotAllowed);
+
+        assert!(ensure_not_reparse_metadata(false, Some(0x0020), Path::new("report.md")).is_ok());
+
+        // When the OS grants symlink creation privilege, also verify end-to-end rejection.
+        let real_file = dir.path().join("real.md");
+        fs::write(&real_file, "original").unwrap();
+        let link_path = dir.path().join("link.md");
+        #[cfg(windows)]
+        let link_created = std::os::windows::fs::symlink_file(&real_file, &link_path).is_ok();
+        #[cfg(not(windows))]
+        let link_created = std::os::unix::fs::symlink(&real_file, &link_path).is_ok();
+
+        if link_created {
+            let err =
+                atomic_write_str(&link_path, "overwrite attempt", ErrorCode::Internal).unwrap_err();
+            assert_eq!(err.code, ErrorCode::PathNotAllowed);
+            assert_eq!(fs::read_to_string(&real_file).unwrap(), "original");
+        }
     }
 }

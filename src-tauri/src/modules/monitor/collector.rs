@@ -105,6 +105,7 @@ impl HardwareCollector {
     }
 
     /// Creates a hardware collector with an explicit frequency reader and optional NVML init.
+    #[cfg(test)]
     pub fn with_readers(
         freq_reader: Option<Box<dyn CpuFrequencyReader>>,
         enable_nvml: bool,

@@ -14,7 +14,7 @@ use crate::core::event_bus::{CoreEvent, EventBus, HotkeyStatus};
 use crate::core::module::{ModuleContext, ModuleId, ModuleRegistry, ModuleStatus};
 use crate::modules::hygiene::HygieneModule;
 use crate::modules::monitor::MonitorModule;
-use crate::modules::monitor::types::{FpsSnapshot, MonitorTelemetryTick};
+use crate::modules::monitor::types::{FlightIncident, FpsSnapshot, MonitorTelemetryTick};
 use crate::modules::power::PowerModule;
 use crate::modules::power::types::PowerSnapshot;
 use crate::modules::processes::ProcessesModule;
@@ -129,6 +129,10 @@ impl AppRuntime {
 
     pub fn cached_monitor_fps(&self) -> FpsSnapshot {
         self.0.monitor.cached_fps()
+    }
+
+    pub fn cached_monitor_incidents(&self) -> Vec<FlightIncident> {
+        self.0.monitor.cached_incidents()
     }
 
     pub fn hotkey_update_lock(&self) -> MutexGuard<'_, ()> {

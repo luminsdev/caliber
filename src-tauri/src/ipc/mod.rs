@@ -67,6 +67,9 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::update_monitor_config,
             commands::set_fps_tracking,
             commands::resume_fps_tracking,
+            commands::clear_monitor_incidents,
+            commands::render_monitor_incidents_report,
+            commands::save_monitor_incidents_report,
             commands::get_self_diagnostics,
         ])
         .events(collect_events![
@@ -79,6 +82,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             events::MainNavigateEvent,
             events::MonitorTelemetryEvent,
             events::MonitorFpsEvent,
+            events::MonitorIncidentsEvent,
         ])
 }
 
@@ -182,6 +186,30 @@ mod tests {
         assert!(
             generated.contains("TameResult"),
             "Generated bindings must include TameResult type"
+        );
+        assert!(
+            generated.contains("clearMonitorIncidents"),
+            "Generated bindings must include clearMonitorIncidents command"
+        );
+        assert!(
+            generated.contains("renderMonitorIncidentsReport"),
+            "Generated bindings must include renderMonitorIncidentsReport command"
+        );
+        assert!(
+            generated.contains("saveMonitorIncidentsReport"),
+            "Generated bindings must include saveMonitorIncidentsReport command"
+        );
+        assert!(
+            generated.contains("monitorIncidentsEvent"),
+            "Generated bindings must include monitorIncidentsEvent"
+        );
+        assert!(
+            generated.contains("CommitMemoryTelemetry"),
+            "Generated bindings must include CommitMemoryTelemetry type"
+        );
+        assert!(
+            generated.contains("FlightIncident"),
+            "Generated bindings must include FlightIncident type"
         );
     }
 

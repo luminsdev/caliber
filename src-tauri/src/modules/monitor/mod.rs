@@ -7,25 +7,32 @@ pub(crate) mod sensors;
 pub mod types;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::core::atomic_io::atomic_write_str;
+use crate::core::audit::{AuditEntry, AuditOutcome};
 use crate::core::config::MonitorConfig;
-use crate::core::error::AppError;
+use crate::core::error::{AppError, ErrorCode};
 use crate::core::event_bus::{CoreEvent, EventBus};
 use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
+use crate::core::platform::file_dialog::{default_report_filename, pick_save_path_dialog};
 use crate::core::platform::monitor::{ProcessUsageReader, Win32ProcessUsageReader};
 use crate::core::stoppable_thread::{StopSignal, StoppableThread};
 use crate::modules::monitor::collector::HardwareCollector;
 use crate::modules::monitor::culprits::rollup_top_consumers;
+use crate::modules::monitor::flight_recorder::{
+    EvaluationAction, FlightRecorder, render_incidents_json, render_incidents_markdown,
+};
 use crate::modules::monitor::fps::FpsEngine;
 use crate::modules::monitor::prometheus::{PrometheusCache, PrometheusServer};
 use crate::modules::monitor::sensors::{SensorChain, apply_sensor_bundle};
 use crate::modules::monitor::types::{
-    FpsSnapshot, FpsState, MonitorSnapshot, MonitorTelemetryTick, MonitorTopConsumers,
-    PrometheusStatus, SensorStatus, SystemHardwareInfo, TelemetryHistoryPoint,
+    FlightIncident, FpsSnapshot, FpsState, IncidentExportFormat, MonitorSnapshot,
+    MonitorTelemetryTick, MonitorTopConsumers, PrometheusStatus, SensorStatus, SystemHardwareInfo,
+    TelemetryHistoryPoint,
 };
 
 const SAMPLER_THREAD_NAME: &str = "caliber-monitor-sampler";
@@ -49,6 +56,46 @@ fn now_unix_ms() -> f64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs_f64() * 1000.0)
         .unwrap_or(0.0)
+}
+
+/// Evaluates one telemetry tick against the Flight Recorder state machine while
+/// executing all `ProcessUsageReader` I/O strictly outside the `FlightRecorder` mutex.
+pub(crate) fn process_flight_recorder_tick(
+    recorder: &Mutex<FlightRecorder>,
+    flight_usage_reader: &dyn ProcessUsageReader,
+    tick: &MonitorTelemetryTick,
+    fps: &FpsSnapshot,
+) -> bool {
+    let action = {
+        let mut guard = recorder.lock().unwrap_or_else(|p| p.into_inner());
+        guard.evaluate_tick(tick, fps)
+    };
+
+    match action {
+        EvaluationAction::None => false,
+        EvaluationAction::PrimeCulprits => {
+            let _ = flight_usage_reader.sample_usage();
+            false
+        }
+        EvaluationAction::ResetCulpritBaseline => {
+            flight_usage_reader.reset();
+            false
+        }
+        EvaluationAction::Record {
+            triggers,
+            reset_baseline_after,
+        } => {
+            let consumers = flight_usage_reader
+                .sample_usage()
+                .ok()
+                .map(|batch| rollup_top_consumers(&batch, tick.timestamp_ms));
+            if reset_baseline_after {
+                flight_usage_reader.reset();
+            }
+            let mut guard = recorder.lock().unwrap_or_else(|p| p.into_inner());
+            guard.record_confirmed(tick, fps, triggers, consumers.as_ref())
+        }
+    }
 }
 
 /// Computes `ModuleHealth` for Monitor following the Spec 5.4.8 priority order:
@@ -283,6 +330,8 @@ pub struct MonitorModule {
     prometheus_status: Arc<RwLock<PrometheusStatus>>,
     fps_engine: Arc<FpsEngine>,
     usage_reader: Arc<dyn ProcessUsageReader>,
+    flight_recorder: Arc<Mutex<FlightRecorder>>,
+    flight_usage_reader: Arc<dyn ProcessUsageReader>,
     last_health: Arc<Mutex<ModuleHealth>>,
 }
 
@@ -296,17 +345,33 @@ impl MonitorModule {
     }
 
     fn with_config_and_fps_engine(config: MonitorConfig, fps_engine: Arc<FpsEngine>) -> Self {
-        Self::with_config_fps_and_usage_reader(
+        Self::with_config_fps_and_usage_readers(
             config,
             fps_engine,
+            Arc::new(Win32ProcessUsageReader::new()),
             Arc::new(Win32ProcessUsageReader::new()),
         )
     }
 
+    #[cfg(test)]
     fn with_config_fps_and_usage_reader(
         config: MonitorConfig,
         fps_engine: Arc<FpsEngine>,
         usage_reader: Arc<dyn ProcessUsageReader>,
+    ) -> Self {
+        Self::with_config_fps_and_usage_readers(
+            config,
+            fps_engine,
+            usage_reader,
+            Arc::new(Win32ProcessUsageReader::new()),
+        )
+    }
+
+    fn with_config_fps_and_usage_readers(
+        config: MonitorConfig,
+        fps_engine: Arc<FpsEngine>,
+        usage_reader: Arc<dyn ProcessUsageReader>,
+        flight_usage_reader: Arc<dyn ProcessUsageReader>,
     ) -> Self {
         let sanitized = config.sanitized();
         Self {
@@ -329,6 +394,8 @@ impl MonitorModule {
             prometheus_status: Arc::new(RwLock::new(PrometheusStatus::Disabled)),
             fps_engine,
             usage_reader,
+            flight_recorder: Arc::new(Mutex::new(FlightRecorder::new())),
+            flight_usage_reader,
             last_health: Arc::new(Mutex::new(ModuleHealth::Disabled)),
         }
     }
@@ -390,6 +457,144 @@ impl MonitorModule {
         self.fps_engine.snapshot()
     }
 
+    pub fn cached_incidents(&self) -> Vec<FlightIncident> {
+        if !self.active_flag.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        self.flight_recorder
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .incidents()
+    }
+
+    pub fn clear_incidents(&self) -> Result<(), AppError> {
+        let (ctx, cleared) = {
+            let _op = self.read_op_gate();
+            let ctx = self.lifecycle.ensure_active("Monitor")?;
+            let cleared = self
+                .flight_recorder
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clear_incidents();
+            (ctx, cleared)
+        };
+        if cleared {
+            ctx.event_bus.publish(CoreEvent::MonitorIncidentsUpdated);
+        }
+        Ok(())
+    }
+
+    pub fn render_incidents_report(
+        &self,
+        incident_id: Option<u32>,
+        format: IncidentExportFormat,
+    ) -> Result<String, AppError> {
+        let (incidents, system_info) = {
+            let _op = self.read_op_gate();
+            let _ctx = self.lifecycle.ensure_active("Monitor")?;
+            let incidents = self
+                .flight_recorder
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .select_incidents(incident_id)?;
+            let system_info = self
+                .system_info
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            (incidents, system_info)
+        };
+
+        match format {
+            IncidentExportFormat::Markdown => {
+                Ok(render_incidents_markdown(&incidents, system_info.as_ref()))
+            }
+            IncidentExportFormat::Json => {
+                render_incidents_json(&incidents, system_info.as_ref())
+            }
+        }
+    }
+
+    pub fn save_incidents_report(
+        &self,
+        incident_id: Option<u32>,
+        format: IncidentExportFormat,
+        parent_hwnd: Option<isize>,
+    ) -> Result<Option<String>, AppError> {
+        self.save_incidents_report_with_picker(
+            incident_id,
+            format,
+            |default_name, filter_label, filter_pattern, default_ext| {
+                pick_save_path_dialog(
+                    default_name,
+                    filter_label,
+                    filter_pattern,
+                    default_ext,
+                    parent_hwnd,
+                )
+            },
+        )
+    }
+
+    pub(crate) fn save_incidents_report_with_picker<F>(
+        &self,
+        incident_id: Option<u32>,
+        format: IncidentExportFormat,
+        pick_path: F,
+    ) -> Result<Option<String>, AppError>
+    where
+        F: FnOnce(&str, &str, &str, &str) -> Result<Option<String>, AppError>,
+    {
+        let (ctx, incidents, system_info) = {
+            let _op = self.read_op_gate();
+            let ctx = self.lifecycle.ensure_active("Monitor")?;
+            let incidents = self
+                .flight_recorder
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .select_incidents(incident_id)?;
+            let system_info = self
+                .system_info
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            (ctx, incidents, system_info)
+        };
+
+        let (report_text, filter_label, filter_pattern, default_ext) = match format {
+            IncidentExportFormat::Markdown => (
+                render_incidents_markdown(&incidents, system_info.as_ref()),
+                "Markdown Report (*.md)",
+                "*.md",
+                "md",
+            ),
+            IncidentExportFormat::Json => (
+                render_incidents_json(&incidents, system_info.as_ref())?,
+                "JSON Report (*.json)",
+                "*.json",
+                "json",
+            ),
+        };
+
+        let default_name = default_report_filename(incident_id, default_ext);
+        let Some(dest_path) =
+            pick_path(&default_name, filter_label, filter_pattern, default_ext)?
+        else {
+            return Ok(None);
+        };
+
+        atomic_write_str(Path::new(&dest_path), &report_text, ErrorCode::Internal)?;
+        ctx.record_audit(AuditEntry::new(
+            "monitor",
+            "flight_recorder.export",
+            dest_path.clone(),
+            false,
+            AuditOutcome::Success,
+        ));
+
+        Ok(Some(dest_path))
+    }
+
     pub fn has_active_workers(&self) -> bool {
         let prometheus_running = self
             .prometheus_server
@@ -437,7 +642,7 @@ impl MonitorModule {
                     fps: self.fps_engine.snapshot(),
                     prometheus: self.current_prometheus_status(),
                     config: cfg,
-                    incidents: Vec::new(),
+                    incidents: self.cached_incidents(),
                 });
             }
             cfg
@@ -507,7 +712,7 @@ impl MonitorModule {
             fps: fps_snapshot,
             prometheus: self.current_prometheus_status(),
             config: latest_cfg,
-            incidents: Vec::new(),
+            incidents: self.cached_incidents(),
         })
     }
 
@@ -859,6 +1064,8 @@ impl MonitorModule {
         let system_info_slot = Arc::clone(&self.system_info);
         let prometheus_cache = Arc::clone(&self.prometheus_cache);
         let fps_engine = Arc::clone(&self.fps_engine);
+        let flight_recorder = Arc::clone(&self.flight_recorder);
+        let flight_usage_reader = Arc::clone(&self.flight_usage_reader);
         let sampler_active = Arc::clone(&self.sampler_active);
         let event_bus = ctx.event_bus.clone();
         let tracker = self.build_health_tracker();
@@ -938,9 +1145,18 @@ impl MonitorModule {
                     *cached_tick.write().unwrap_or_else(|p| p.into_inner()) = Some(tick.clone());
                     push_history_point(&history, history_point);
                     *system_info_slot.write().unwrap_or_else(|p| p.into_inner()) = Some(sys_info);
-                    prometheus_cache.update_telemetry(tick, cfg.sample_interval_ms);
+                    prometheus_cache.update_telemetry(tick.clone(), cfg.sample_interval_ms);
 
                     event_bus.publish(CoreEvent::MonitorTelemetryUpdated);
+
+                    if process_flight_recorder_tick(
+                        &flight_recorder,
+                        flight_usage_reader.as_ref(),
+                        &tick,
+                        &fps_snapshot,
+                    ) {
+                        event_bus.publish(CoreEvent::MonitorIncidentsUpdated);
+                    }
 
                     tracker.update_and_emit(&fps_snapshot.status, &event_bus);
 
@@ -1022,6 +1238,11 @@ impl Drop for MonitorModule {
         self.sampler_thread.stop();
         self.fps_engine.stop();
         self.usage_reader.reset();
+        self.flight_usage_reader.reset();
+        self.flight_recorder
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .reset_all();
         if let Some(server) = self
             .prometheus_server
             .lock()
@@ -1125,6 +1346,11 @@ impl Module for MonitorModule {
 
         self.fps_engine.stop();
         self.usage_reader.reset();
+        self.flight_usage_reader.reset();
+        self.flight_recorder
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .reset_all();
 
         if let Some(server) = self
             .prometheus_server
@@ -1692,5 +1918,194 @@ mod tests {
             module.top_consumers().unwrap_err().code,
             ErrorCode::ModuleDisabled
         );
+    }
+
+    #[test]
+    fn sampler_flight_recorder_primes_and_records_incident_with_culprits_and_clears_on_stop() {
+        use std::sync::atomic::AtomicUsize;
+
+        use crate::core::audit::AuditOutcome;
+        use crate::core::platform::monitor::{
+            ProcessUsageReader, RawProcessUsage, RawProcessUsageBatch,
+        };
+        use crate::modules::monitor::types::{
+            CommitMemoryTelemetry, CpuTelemetry, FpsProviderKind, IncidentExportFormat,
+            RamTelemetry, TemperatureSource,
+        };
+
+        struct CountingFlightUsageReader {
+            sample_calls: AtomicUsize,
+            reset_calls: AtomicUsize,
+        }
+
+        impl ProcessUsageReader for CountingFlightUsageReader {
+            fn sample_usage(&self) -> Result<RawProcessUsageBatch, AppError> {
+                let call = self.sample_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(RawProcessUsageBatch {
+                    cpu_ready: call >= 1,
+                    processes: vec![RawProcessUsage {
+                        pid: 4242,
+                        parent_pid: None,
+                        name: "rustc.exe".to_string(),
+                        cpu_tenths: 640,
+                        memory_kb: 2_097_152,
+                    }],
+                })
+            }
+
+            fn reset(&self) {
+                self.reset_calls.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let flight_reader = Arc::new(CountingFlightUsageReader {
+            sample_calls: AtomicUsize::new(0),
+            reset_calls: AtomicUsize::new(0),
+        });
+        let module = MonitorModule::with_config_fps_and_usage_readers(
+            MonitorConfig::default(),
+            Arc::new(FpsEngine::new()),
+            Arc::new(Win32ProcessUsageReader::new()),
+            flight_reader.clone(),
+        );
+
+        let dir = TempDir::new().unwrap();
+        let ctx = test_ctx(&dir);
+        module.start(&ctx).unwrap();
+
+        let make_spike_tick = |timestamp_ms: f64, commit_pct: f32| MonitorTelemetryTick {
+            cpu: CpuTelemetry {
+                name: "Test CPU".to_string(),
+                usage_percent: 30.0,
+                frequency_mhz: 4000,
+                physical_cores: 8,
+                logical_cores: 16,
+                per_core_usage: vec![30.0; 16],
+                temperature_c: Some(55.0),
+                temperature_source: TemperatureSource::Hwinfo,
+                core_temperatures_c: vec![55.0; 8],
+                power_watts: Some(40.0),
+            },
+            ram: RamTelemetry {
+                total_bytes: 34_359_738_368.0,
+                used_bytes: 17_179_869_184.0,
+                available_bytes: 17_179_869_184.0,
+                usage_percent: 50.0,
+                commit: Some(CommitMemoryTelemetry {
+                    used_bytes: 38_654_705_664.0,
+                    limit_bytes: 42_949_672_960.0,
+                    peak_bytes: 39_000_000_000.0,
+                    system_cache_bytes: 2_147_483_648.0,
+                    usage_percent: commit_pct,
+                }),
+            },
+            gpu: None,
+            sensor_status: SensorStatus::Running {
+                provider: SensorProviderKind::Hwinfo,
+                detail: "Connected".to_string(),
+            },
+            uptime_seconds: 1200.0,
+            timestamp_ms,
+        };
+        let fps = FpsSnapshot {
+            enabled: false,
+            status: FpsState::Disabled,
+            provider: FpsProviderKind::None,
+            presentmon_available: true,
+            sample: None,
+        };
+
+        // Calm tick incurs zero process sampling.
+        assert!(!process_flight_recorder_tick(
+            &module.flight_recorder,
+            flight_reader.as_ref(),
+            &make_spike_tick(1_765_200_000_000.0, 50.0),
+            &fps,
+        ));
+        assert_eq!(flight_reader.sample_calls.load(Ordering::SeqCst), 0);
+
+        // Tick 1 spike primes baseline once; no incident recorded yet.
+        assert!(!process_flight_recorder_tick(
+            &module.flight_recorder,
+            flight_reader.as_ref(),
+            &make_spike_tick(1_765_200_001_000.0, 95.5),
+            &fps,
+        ));
+        assert_eq!(flight_reader.sample_calls.load(Ordering::SeqCst), 1);
+        assert!(module.cached_incidents().is_empty());
+
+        // Tick 2 spike confirms, captures culprits, and resets baseline immediately.
+        assert!(process_flight_recorder_tick(
+            &module.flight_recorder,
+            flight_reader.as_ref(),
+            &make_spike_tick(1_765_200_002_000.0, 96.0),
+            &fps,
+        ));
+        assert_eq!(flight_reader.sample_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(flight_reader.reset_calls.load(Ordering::SeqCst), 1);
+
+        let incidents = module.cached_incidents();
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].top_cpu[0].name, "rustc.exe");
+        assert_eq!(incidents[0].top_memory[0].name, "rustc.exe");
+
+        // Render report in memory without disk writes.
+        let md = module
+            .render_incidents_report(Some(incidents[0].id), IncidentExportFormat::Markdown)
+            .unwrap();
+        assert!(md.contains("rustc.exe"));
+
+        // Save dialog cancel -> Ok(None), zero disk writes, zero audit entries.
+        let cancelled = module
+            .save_incidents_report_with_picker(
+                Some(incidents[0].id),
+                IncidentExportFormat::Markdown,
+                |_, _, _, _| Ok(None),
+            )
+            .unwrap();
+        assert!(cancelled.is_none());
+        assert!(ctx.audit_log.recent(10).unwrap().is_empty());
+
+        // Save dialog confirm -> writes file and logs AuditEntry.
+        let out_file = dir.path().join("exported-incident.json");
+        let out_str = out_file.to_string_lossy().into_owned();
+        let saved = module
+            .save_incidents_report_with_picker(
+                None,
+                IncidentExportFormat::Json,
+                move |default_name, _, _, ext| {
+                    assert_eq!(default_name, "caliber-incidents-session.json");
+                    assert_eq!(ext, "json");
+                    Ok(Some(out_str.clone()))
+                },
+            )
+            .unwrap();
+        assert_eq!(saved.as_deref(), Some(out_file.to_string_lossy().as_ref()));
+        let saved_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&out_file).unwrap()).unwrap();
+        assert_eq!(saved_json["schemaVersion"], serde_json::json!(1));
+
+        let audits = ctx.audit_log.recent(10).unwrap();
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].module, "monitor");
+        assert_eq!(audits[0].action, "flight_recorder.export");
+        assert_eq!(audits[0].outcome, AuditOutcome::Success);
+
+        // Clear empties incidents while keeping cooldown intact.
+        module.clear_incidents().unwrap();
+        assert!(module.cached_incidents().is_empty());
+        assert!(!process_flight_recorder_tick(
+            &module.flight_recorder,
+            flight_reader.as_ref(),
+            &make_spike_tick(1_765_200_005_000.0, 96.0),
+            &fps,
+        ));
+        assert_eq!(flight_reader.sample_calls.load(Ordering::SeqCst), 2);
+
+        // Stop wipes everything and resets flight_usage_reader.
+        let resets_before_stop = flight_reader.reset_calls.load(Ordering::SeqCst);
+        module.stop().unwrap();
+        assert!(module.cached_incidents().is_empty());
+        assert!(flight_reader.reset_calls.load(Ordering::SeqCst) > resets_before_stop);
     }
 }
