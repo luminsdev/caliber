@@ -1,5 +1,6 @@
 pub mod keep_awake;
 pub mod smart_idle;
+pub mod telemetry;
 pub mod types;
 
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
