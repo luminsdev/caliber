@@ -6,6 +6,7 @@ import type {
   AuditLogUpdatedEvent,
   MainNavigateEvent,
   MonitorSnapshot,
+  PowerSnapshot,
   ProcessesSnapshot,
 } from "@/shared/ipc";
 
@@ -33,6 +34,7 @@ const mockCommands = vi.hoisted(() => ({
   setFpsTracking: vi.fn(),
   resumeFpsTracking: vi.fn(),
   getPowerState: vi.fn(),
+  getPowerTelemetry: vi.fn(),
   getSelfDiagnostics: vi.fn(),
 }));
 
@@ -248,27 +250,64 @@ describe("AppShell", () => {
     mockEvents.monitorFpsEvent.listen.mockResolvedValue(() => {});
     mockEvents.monitorIncidentsEvent.listen.mockResolvedValue(() => {});
     mockEvents.powerStateEvent.listen.mockResolvedValue(() => {});
+    const samplePowerSnapshot: PowerSnapshot = {
+      keepAwake: {
+        active: false,
+        mode: "off",
+        keepDisplayOn: true,
+        durationMinutes: null,
+        startedAt: null,
+        expiresAt: null,
+      },
+      plans: [],
+      activePlanGuid: null,
+      previousPlanGuid: null,
+      previousPlanName: null,
+      modernStandbyLimited: false,
+      plansError: null,
+      smartIdle: {
+        config: baseBootstrap.config.power.smartIdle,
+        phase: { state: "disabled" },
+        lastIdleSeconds: null,
+        lastCpuPercent: null,
+        lastNetKbps: null,
+      },
+      battery: {
+        availability: "not_present",
+        powerSource: "ac",
+        chargeState: "unknown",
+        chargePercent: null,
+        powerMw: null,
+        estimatedRuntimeSeconds: null,
+        designedCapacityMwh: null,
+        fullChargedCapacityMwh: null,
+        currentCapacityMwh: null,
+        healthPercent: null,
+        wearPercent: null,
+        cycleCount: null,
+        voltageMv: null,
+        batteryCount: 0,
+        capacityRelative: false,
+        degradedReason: null,
+      },
+      sleepLock: {
+        available: true,
+        systemLock: "clear",
+        displayLock: "clear",
+        awayModeExternal: false,
+        hasExternalLock: false,
+        unavailableReason: null,
+      },
+    };
     mockCommands.getPowerState.mockResolvedValue({
       status: "ok",
+      data: samplePowerSnapshot,
+    });
+    mockCommands.getPowerTelemetry.mockResolvedValue({
+      status: "ok",
       data: {
-        keepAwake: {
-          active: false,
-          keepDisplayOn: true,
-          expiresAt: null,
-          remainingSeconds: null,
-        },
-        plans: [],
-        activePlanGuid: null,
-        smartIdle: {
-          config: baseBootstrap.config.power.smartIdle,
-          phase: "disabled",
-          idleSeconds: 0,
-          cpuPercent: 0,
-          netKbps: 0,
-          countdownSeconds: null,
-          lastTriggerAt: null,
-          lastActionMessage: null,
-        },
+        battery: samplePowerSnapshot.battery,
+        sleepLock: samplePowerSnapshot.sleepLock,
       },
     });
     mockCommands.getMonitorSnapshot.mockResolvedValue({

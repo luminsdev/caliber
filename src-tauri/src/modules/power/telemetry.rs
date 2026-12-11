@@ -162,9 +162,9 @@ pub fn build_battery_telemetry(raw: &RawBatterySnapshot) -> BatteryTelemetry {
             voltage_count = voltage_count.saturating_add(1);
         }
         if device.cycle_count > 0 {
-            max_cycle_count = Some(max_cycle_count.map_or(device.cycle_count, |prev| {
-                prev.max(device.cycle_count)
-            }));
+            max_cycle_count = Some(
+                max_cycle_count.map_or(device.cycle_count, |prev| prev.max(device.cycle_count)),
+            );
         }
 
         if (device.power_state & BATTERY_POWER_ON_LINE) != 0 {
@@ -200,15 +200,15 @@ pub fn build_battery_telemetry(raw: &RawBatterySnapshot) -> BatteryTelemetry {
         sps_pct
     };
 
-    let (health_percent, wear_percent) = if has_designed && has_full && sum_designed > 0 && sum_full > 0
-    {
-        match rounded_percent(sum_full, sum_designed) {
-            Some(health) => (Some(health), Some(100 - health)),
-            None => (None, None),
-        }
-    } else {
-        (None, None)
-    };
+    let (health_percent, wear_percent) =
+        if has_designed && has_full && sum_designed > 0 && sum_full > 0 {
+            match rounded_percent(sum_full, sum_designed) {
+                Some(health) => (Some(health), Some(100 - health)),
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
 
     let power_mw = if !capacity_relative && has_rate {
         let clamped = sum_rate.clamp(i64::from(i32::MIN + 1), i64::from(i32::MAX));
@@ -506,7 +506,10 @@ mod tests {
         let result = build_battery_telemetry(&raw);
         assert_eq!(result.availability, BatteryAvailability::Ready);
         assert_eq!(result.power_source, PowerSource::Ac);
-        assert_eq!(result.charge_state, BatteryChargeState::PluggedInNotCharging);
+        assert_eq!(
+            result.charge_state,
+            BatteryChargeState::PluggedInNotCharging
+        );
         assert_eq!(result.charge_percent, Some(80));
         assert_eq!(result.power_mw, Some(0));
         assert_eq!(result.estimated_runtime_seconds, None);
