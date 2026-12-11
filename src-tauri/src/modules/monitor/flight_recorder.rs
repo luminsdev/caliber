@@ -193,7 +193,13 @@ impl FlightRecorder {
 
         let metrics = build_incident_metrics(tick, fps);
         let top_cpu: Vec<TopConsumerEntry> = consumers
-            .map(|c| c.top_cpu.iter().take(MAX_CULPRITS_PER_LIST).cloned().collect())
+            .map(|c| {
+                c.top_cpu
+                    .iter()
+                    .take(MAX_CULPRITS_PER_LIST)
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default();
         let top_memory: Vec<TopConsumerEntry> = consumers
             .map(|c| {
@@ -208,8 +214,7 @@ impl FlightRecorder {
         for trigger in triggers {
             let id = self.next_id;
             self.next_id = self.next_id.saturating_add(1);
-            let (title, summary, trigger_value_label) =
-                describe_incident(&trigger, &metrics, tick);
+            let (title, summary, trigger_value_label) = describe_incident(&trigger, &metrics, tick);
 
             let capsule = FlightIncident {
                 id,
@@ -524,19 +529,15 @@ fn describe_incident(
         FlightIncidentKind::FpsCollapse => {
             let avg = metrics.fps.unwrap_or(0.0).round() as u32;
             let low = metrics.fps_1_percent_low.unwrap_or(0.0).round() as u32;
-            let process_label = metrics
-                .fps_process_name
-                .as_deref()
-                .unwrap_or("active game");
+            let process_label = metrics.fps_process_name.as_deref().unwrap_or("active game");
             let title = if trigger.severity == FlightIncidentSeverity::Critical {
                 "Severe frame-pacing collapse".to_string()
             } else {
                 "Frame-pacing drop".to_string()
             };
             let trigger_label = format!("1% Low {low} FPS");
-            let summary = format!(
-                "{process_label} dropped to {low} FPS 1% low against {avg} FPS average."
-            );
+            let summary =
+                format!("{process_label} dropped to {low} FPS 1% low against {avg} FPS average.");
             (title, summary, trigger_label)
         }
     }
@@ -611,7 +612,11 @@ pub fn render_incidents_markdown(
             "- **CPU:** {} ({} cores / {} threads)",
             info.cpu_name, info.cpu_cores, info.cpu_threads
         );
-        let _ = writeln!(out, "- **Physical RAM:** {}", format_gb(info.ram_total_bytes));
+        let _ = writeln!(
+            out,
+            "- **Physical RAM:** {}",
+            format_gb(info.ram_total_bytes)
+        );
         if let Some(gpu_name) = &info.gpu_name {
             match info.gpu_vram_total_bytes {
                 Some(vram) => {
@@ -1000,7 +1005,10 @@ mod tests {
             let mut r = FlightRecorder::new();
             let mut t1 = calm_tick(base_ts);
             t1.ram.commit.as_mut().unwrap().usage_percent = 95.0;
-            assert_eq!(r.evaluate_tick(&t1, &fps_off), EvaluationAction::PrimeCulprits);
+            assert_eq!(
+                r.evaluate_tick(&t1, &fps_off),
+                EvaluationAction::PrimeCulprits
+            );
             let mut t2 = calm_tick(base_ts + 1000.0);
             t2.ram.commit.as_mut().unwrap().usage_percent = 95.2;
             match r.evaluate_tick(&t2, &fps_off) {
@@ -1017,7 +1025,10 @@ mod tests {
             let mut r = FlightRecorder::new();
             let mut t1 = calm_tick(base_ts);
             t1.cpu.usage_percent = 92.0;
-            assert_eq!(r.evaluate_tick(&t1, &fps_off), EvaluationAction::PrimeCulprits);
+            assert_eq!(
+                r.evaluate_tick(&t1, &fps_off),
+                EvaluationAction::PrimeCulprits
+            );
             let mut t2 = calm_tick(base_ts + 1000.0);
             t2.cpu.usage_percent = 97.5;
             match r.evaluate_tick(&t2, &fps_off) {
@@ -1269,6 +1280,9 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         assert_eq!(parsed["schemaVersion"], serde_json::json!(1));
         assert_eq!(parsed["incidents"].as_array().unwrap().len(), 1);
-        assert_eq!(parsed["systemInfo"]["hostname"], serde_json::json!("WORKSTATION"));
+        assert_eq!(
+            parsed["systemInfo"]["hostname"],
+            serde_json::json!("WORKSTATION")
+        );
     }
 }

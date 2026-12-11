@@ -46,8 +46,8 @@ pub(crate) fn ensure_not_reparse_metadata(
     windows_attributes: Option<u32>,
     path: &Path,
 ) -> Result<(), AppError> {
-    let is_reparse = windows_attributes
-        .is_some_and(|attrs| (attrs & WIN32_FILE_ATTRIBUTE_REPARSE_POINT) != 0);
+    let is_reparse =
+        windows_attributes.is_some_and(|attrs| (attrs & WIN32_FILE_ATTRIBUTE_REPARSE_POINT) != 0);
     if is_symlink || is_reparse {
         return Err(AppError::user(
             ErrorCode::PathNotAllowed,
@@ -92,11 +92,7 @@ fn ensure_destination_not_reparse(path: &Path, reject_dir: bool) -> Result<(), A
     }
 }
 
-pub fn atomic_write_bytes(
-    path: &Path,
-    bytes: &[u8],
-    err_code: ErrorCode,
-) -> Result<(), AppError> {
+pub fn atomic_write_bytes(path: &Path, bytes: &[u8], err_code: ErrorCode) -> Result<(), AppError> {
     ensure_destination_not_reparse(path, false)?;
 
     if let Some(parent) = path.parent()
@@ -142,11 +138,7 @@ pub fn atomic_write_bytes(
     Ok(())
 }
 
-pub fn atomic_write_str(
-    path: &Path,
-    content: &str,
-    err_code: ErrorCode,
-) -> Result<(), AppError> {
+pub fn atomic_write_str(path: &Path, content: &str, err_code: ErrorCode) -> Result<(), AppError> {
     ensure_destination_not_reparse(path, true)?;
     atomic_write_bytes(path, content.as_bytes(), err_code)
 }

@@ -509,9 +509,7 @@ impl MonitorModule {
             IncidentExportFormat::Markdown => {
                 Ok(render_incidents_markdown(&incidents, system_info.as_ref()))
             }
-            IncidentExportFormat::Json => {
-                render_incidents_json(&incidents, system_info.as_ref())
-            }
+            IncidentExportFormat::Json => render_incidents_json(&incidents, system_info.as_ref()),
         }
     }
 
@@ -577,8 +575,7 @@ impl MonitorModule {
         };
 
         let default_name = default_report_filename(incident_id, default_ext);
-        let Some(dest_path) =
-            pick_path(&default_name, filter_label, filter_pattern, default_ext)?
+        let Some(dest_path) = pick_path(&default_name, filter_label, filter_pattern, default_ext)?
         else {
             return Ok(None);
         };

@@ -386,11 +386,8 @@ mod win32_impl {
                 )
             })
             .map_err(|err| {
-                AppError::internal(
-                    ErrorCode::Internal,
-                    "Failed to launch Windows save dialog.",
-                )
-                .with_detail(err.to_string())
+                AppError::internal(ErrorCode::Internal, "Failed to launch Windows save dialog.")
+                    .with_detail(err.to_string())
             })?;
 
         handle.join().map_err(|_| {
@@ -440,7 +437,10 @@ mod tests {
 
     #[test]
     fn default_report_filename_sanitizes_and_matches_format() {
-        assert_eq!(default_report_filename(Some(4), "md"), "caliber-incident-4.md");
+        assert_eq!(
+            default_report_filename(Some(4), "md"),
+            "caliber-incident-4.md"
+        );
         assert_eq!(
             default_report_filename(Some(12), ".JSON"),
             "caliber-incident-12.json"
