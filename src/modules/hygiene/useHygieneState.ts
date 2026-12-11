@@ -8,8 +8,11 @@ import {
   type CleanCachesResult,
   type DriveStorageOverview,
   type HygieneConfig,
+  type StartupBootTaxSnapshot,
   type StartupSnapshot,
 } from "@/shared/ipc";
+
+const BOOT_TAX_CPU_PRIME_MS = 400;
 
 export interface HygieneCacheState {
   storageOverview: DriveStorageOverview | null;
@@ -46,6 +49,9 @@ export interface UseHygieneStateResult {
   loadingStartup: boolean;
   refreshingStartup: boolean;
   startupLoadError: AppError | null;
+  bootTax: StartupBootTaxSnapshot | null;
+  loadingBootTax: boolean;
+  bootTaxError: AppError | null;
   busyEntryId: string | null;
   savingConfig: boolean;
   actionError: AppError | null;
@@ -60,6 +66,7 @@ export interface UseHygieneStateResult {
   ) => Promise<boolean>;
   revealPath: (path: string) => Promise<void>;
   openRecycleBin: () => Promise<void>;
+  openWindowsStartupSettings: () => Promise<void>;
   updateHygieneConfig: (config: HygieneConfig) => Promise<AppConfig | null>;
   refreshStartup: () => Promise<void>;
   toggleStartupEntry: (entryId: string, enabled: boolean) => Promise<void>;
@@ -89,6 +96,11 @@ export function useHygieneState(
   const [startupSettled, setStartupSettled] = useState(false);
   const [refreshingStartup, setRefreshingStartup] = useState(false);
   const [rawStartupError, setRawStartupError] = useState<AppError | null>(null);
+  const [rawBootTax, setRawBootTax] = useState<StartupBootTaxSnapshot | null>(
+    null,
+  );
+  const [bootTaxSettled, setBootTaxSettled] = useState(false);
+  const [rawBootTaxError, setRawBootTaxError] = useState<AppError | null>(null);
   const [busyEntryId, setBusyEntryId] = useState<string | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
 
@@ -110,6 +122,9 @@ export function useHygieneState(
       setStartupSettled(false);
       setRefreshingStartup(false);
       setRawStartupError(null);
+      setRawBootTax(null);
+      setBootTaxSettled(false);
+      setRawBootTaxError(null);
       setBusyEntryId(null);
       setSavingConfig(false);
       setActionError(null);
@@ -121,10 +136,12 @@ export function useHygieneState(
 
   const mountedRef = useRef(true);
   const activeRef = useRef(active);
+  const startupTabActiveRef = useRef(startupTabActive);
   const sessionSeqRef = useRef(0);
   const cacheStateRef = useRef(cacheState);
   const onCacheStateChangeRef = useRef(onCacheStateChange);
   const rawStartupRef = useRef(rawStartup);
+  const rawBootTaxRef = useRef(rawBootTax);
   const overviewSeqRef = useRef(0);
   const overviewFetchedRef = useRef(false);
   const overviewSettledRef = useRef(false);
@@ -132,17 +149,30 @@ export function useHygieneState(
   const startupSeqRef = useRef(0);
   const startupFetchedRef = useRef(false);
   const startupSettledRef = useRef(false);
+  const bootTaxSeqRef = useRef(0);
+  const bootTaxPrimeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
+    null,
+  );
+
+  const clearBootTaxTimer = useCallback(() => {
+    if (bootTaxPrimeTimerRef.current !== null) {
+      clearTimeout(bootTaxPrimeTimerRef.current);
+      bootTaxPrimeTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      clearBootTaxTimer();
     };
-  }, []);
+  }, [clearBootTaxTimer]);
 
   useEffect(() => {
     activeRef.current = active;
     if (!active) {
+      clearBootTaxTimer();
       sessionSeqRef.current += 1;
       overviewSeqRef.current += 1;
       overviewFetchedRef.current = false;
@@ -151,10 +181,12 @@ export function useHygieneState(
       startupSeqRef.current += 1;
       startupFetchedRef.current = false;
       startupSettledRef.current = false;
+      bootTaxSeqRef.current += 1;
       return;
     }
 
     return () => {
+      clearBootTaxTimer();
       sessionSeqRef.current += 1;
       overviewSeqRef.current += 1;
       overviewFetchedRef.current = false;
@@ -163,8 +195,17 @@ export function useHygieneState(
       startupSeqRef.current += 1;
       startupFetchedRef.current = false;
       startupSettledRef.current = false;
+      bootTaxSeqRef.current += 1;
     };
-  }, [active]);
+  }, [active, clearBootTaxTimer]);
+
+  useEffect(() => {
+    startupTabActiveRef.current = startupTabActive;
+    if (!startupTabActive) {
+      clearBootTaxTimer();
+      bootTaxSeqRef.current += 1;
+    }
+  }, [startupTabActive, clearBootTaxTimer]);
 
   useEffect(() => {
     cacheStateRef.current = cacheState;
@@ -178,10 +219,65 @@ export function useHygieneState(
     rawStartupRef.current = rawStartup;
   }, [rawStartup]);
 
+  useEffect(() => {
+    rawBootTaxRef.current = rawBootTax;
+  }, [rawBootTax]);
+
   const emitNotice = useCallback((message: string) => {
     setActionNotice(message);
     setNoticeKey((prev) => prev + 1);
   }, []);
+
+  const triggerBootTaxMeasurement = useCallback(() => {
+    if (!activeRef.current || !startupTabActiveRef.current) return;
+    clearBootTaxTimer();
+    const session = sessionSeqRef.current;
+    const seq = ++bootTaxSeqRef.current;
+    setRawBootTaxError(null);
+    if (rawBootTaxRef.current === null) {
+      setBootTaxSettled(false);
+    }
+
+    const runSample = (allowPrimeFollowup: boolean) => {
+      void commands.getStartupBootTax().then((res) => {
+        if (
+          !mountedRef.current ||
+          !activeRef.current ||
+          !startupTabActiveRef.current ||
+          session !== sessionSeqRef.current ||
+          seq !== bootTaxSeqRef.current
+        ) {
+          return;
+        }
+        if (res.status === "ok") {
+          setRawBootTax(res.data);
+          setRawBootTaxError(null);
+          setBootTaxSettled(true);
+          if (allowPrimeFollowup && !res.data.cpuReady) {
+            clearBootTaxTimer();
+            bootTaxPrimeTimerRef.current = setTimeout(() => {
+              bootTaxPrimeTimerRef.current = null;
+              if (
+                !mountedRef.current ||
+                !activeRef.current ||
+                !startupTabActiveRef.current ||
+                session !== sessionSeqRef.current ||
+                seq !== bootTaxSeqRef.current
+              ) {
+                return;
+              }
+              runSample(false);
+            }, BOOT_TAX_CPU_PRIME_MS);
+          }
+        } else {
+          setRawBootTaxError(res.error);
+          setBootTaxSettled(true);
+        }
+      });
+    };
+
+    runSample(true);
+  }, [clearBootTaxTimer]);
 
   const updateCacheState = useCallback((patch: Partial<HygieneCacheState>) => {
     const next: HygieneCacheState = {
@@ -234,10 +330,16 @@ export function useHygieneState(
     };
   }, [active, startupTabActive, updateCacheState]);
 
-  // Defer startup enumeration until the user actually opens the Startup tab.
+  // Defer startup enumeration until the user actually opens the Startup tab,
+  // then chain the on-demand 2-sample Boot-Tax measurement (zero background polling).
   useEffect(() => {
     if (!active || !startupTabActive) return;
-    if (startupFetchedRef.current) return;
+    if (startupFetchedRef.current) {
+      if (rawStartupRef.current !== null) {
+        triggerBootTaxMeasurement();
+      }
+      return;
+    }
 
     startupFetchedRef.current = true;
     let cancelled = false;
@@ -257,6 +359,13 @@ export function useHygieneState(
       if (res.status === "ok") {
         setRawStartup(res.data);
         setRawStartupError(null);
+        if (res.data.migratedLegacyCount > 0) {
+          const count = res.data.migratedLegacyCount;
+          emitNotice(
+            `Migrated ${count} disabled startup ${count === 1 ? "entry" : "entries"} to Windows Task Manager sync.`,
+          );
+        }
+        triggerBootTaxMeasurement();
       } else {
         setRawStartupError(res.error);
       }
@@ -270,7 +379,7 @@ export function useHygieneState(
         startupFetchedRef.current = false;
       }
     };
-  }, [active, startupTabActive]);
+  }, [active, startupTabActive, emitNotice, triggerBootTaxMeasurement]);
 
   const storageOverview = active ? cacheState.storageOverview : null;
   const overviewError = active ? rawOverviewError : null;
@@ -290,6 +399,14 @@ export function useHygieneState(
     !startupSettled &&
     startupSnapshot === null &&
     startupLoadError === null;
+  const bootTax = active ? rawBootTax : null;
+  const bootTaxError = active ? rawBootTaxError : null;
+  const loadingBootTax =
+    active &&
+    startupTabActive &&
+    !bootTaxSettled &&
+    bootTax === null &&
+    bootTaxError === null;
 
   const refreshStorageOverview = useCallback(async () => {
     if (!activeRef.current) return;
@@ -510,6 +627,23 @@ export function useHygieneState(
     }
   }, []);
 
+  const openWindowsStartupSettings = useCallback(async () => {
+    if (!activeRef.current) return;
+    const session = sessionSeqRef.current;
+    setActionError(null);
+    const res = await commands.openWindowsStartupSettings();
+    if (
+      !mountedRef.current ||
+      !activeRef.current ||
+      session !== sessionSeqRef.current
+    ) {
+      return;
+    }
+    if (res.status === "error") {
+      setActionError(res.error);
+    }
+  }, []);
+
   const updateHygieneConfig = useCallback(
     async (config: HygieneConfig): Promise<AppConfig | null> => {
       if (!activeRef.current) return null;
@@ -549,6 +683,8 @@ export function useHygieneState(
   const refreshStartup = useCallback(async () => {
     if (!activeRef.current) return;
     startupFetchedRef.current = true;
+    clearBootTaxTimer();
+    bootTaxSeqRef.current += 1;
     const session = sessionSeqRef.current;
     const seq = ++startupSeqRef.current;
     setActionError(null);
@@ -575,6 +711,13 @@ export function useHygieneState(
       if (res.status === "ok") {
         setRawStartup(res.data);
         setRawStartupError(null);
+        if (res.data.migratedLegacyCount > 0) {
+          const count = res.data.migratedLegacyCount;
+          emitNotice(
+            `Migrated ${count} disabled startup ${count === 1 ? "entry" : "entries"} to Windows Task Manager sync.`,
+          );
+        }
+        triggerBootTaxMeasurement();
       } else if (rawStartupRef.current === null) {
         setRawStartupError(res.error);
       } else {
@@ -592,7 +735,7 @@ export function useHygieneState(
         setRefreshingStartup(false);
       }
     }
-  }, []);
+  }, [clearBootTaxTimer, emitNotice, triggerBootTaxMeasurement]);
 
   const toggleStartupEntry = useCallback(
     async (entryId: string, enabled: boolean) => {
@@ -627,10 +770,16 @@ export function useHygieneState(
             ),
           };
         });
+        const isRunningNow =
+          rawBootTaxRef.current?.footprints.some(
+            (fp) => fp.entryId === entryId,
+          ) ?? false;
         emitNotice(
           enabled
-            ? `Restored startup entry "${res.data.name}".`
-            : `Disabled startup entry "${res.data.name}" (backup saved for instant restore).`,
+            ? `Enabled "${res.data.name}" at sign-in.`
+            : isRunningNow
+              ? `Disabled "${res.data.name}" for next sign-in (still running now).`
+              : `Disabled "${res.data.name}" at sign-in (synced with Windows Task Manager).`,
         );
       } finally {
         if (
@@ -662,6 +811,9 @@ export function useHygieneState(
     loadingStartup,
     refreshingStartup: active ? refreshingStartup : false,
     startupLoadError,
+    bootTax,
+    loadingBootTax,
+    bootTaxError,
     busyEntryId: active ? busyEntryId : null,
     savingConfig: active ? savingConfig : false,
     actionError: active ? actionError : null,
@@ -672,6 +824,7 @@ export function useHygieneState(
     cleanSelected,
     revealPath,
     openRecycleBin,
+    openWindowsStartupSettings,
     updateHygieneConfig,
     refreshStartup,
     toggleStartupEntry,
