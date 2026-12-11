@@ -464,6 +464,27 @@ export function useMonitorState(
     enabled,
   );
 
+  useEffect(() => {
+    if (!enabled || typeof document === "undefined") {
+      return;
+    }
+
+    const handleVisibilityChange = () => {
+      if (
+        document.visibilityState === "visible" &&
+        enabledRef.current &&
+        !pausedRef.current
+      ) {
+        void hydrateSnapshot(false);
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    return () => {
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    };
+  }, [enabled, hydrateSnapshot]);
+
   const announceStatus = useCallback((message: string) => {
     setStatusNotice(message);
     setStatusNoticeKey((prev) => prev + 1);

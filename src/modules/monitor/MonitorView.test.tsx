@@ -1854,4 +1854,115 @@ describe("MonitorView", () => {
       expect(mockCommands.clearMonitorIncidents).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("resyncs_incidents_and_history_on_visibility_restore_after_tray_hide", async () => {
+    const originalVisibility = Object.getOwnPropertyDescriptor(
+      Document.prototype,
+      "visibilityState",
+    );
+    let currentVisibility: DocumentVisibilityState = "visible";
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => currentVisibility,
+    });
+
+    const trayIncident: FlightIncident = {
+      id: 19,
+      kind: "commit_pressure",
+      severity: "critical",
+      timestampMs: 1_765_200_000_000,
+      title: "Committed memory saturated",
+      summary:
+        "Committed memory reached 96% while Caliber was minimized to the tray.",
+      triggerValueLabel: "Commit 96%",
+      metrics: {
+        cpuUsagePercent: 40.0,
+        cpuTemperatureC: 65.0,
+        ramUsagePercent: 58.0,
+        ramUsedBytes: 19_000_000_000,
+        commitUsagePercent: 96.0,
+        commitUsedBytes: 41_000_000_000,
+        commitLimitBytes: 42_949_672_960,
+        gpuUsagePercent: 20.0,
+        gpuTemperatureC: 50.0,
+        fps: null,
+        fps1PercentLow: null,
+        frameTimeMs: null,
+        fpsProcessName: null,
+      },
+      topCpu: [],
+      topMemory: [],
+    };
+
+    try {
+      mockCommands.getMonitorSnapshot
+        .mockResolvedValueOnce({
+          status: "ok",
+          data: makeSnapshot({ incidents: [] }),
+        })
+        .mockResolvedValueOnce({
+          status: "ok",
+          data: makeSnapshot({ incidents: [trayIncident] }),
+        });
+
+      render(
+        <MonitorView
+          status={runningStatus}
+          config={baseMonitorConfig}
+          onEnable={vi.fn()}
+          onOpenMini={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: /Flight Recorder/i }),
+        ).toBeInTheDocument();
+      });
+      expect(mockCommands.getMonitorSnapshot).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("incident-marker-19")).not.toBeInTheDocument();
+
+      // Hide to tray -> no hydration call.
+      currentVisibility = "hidden";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(mockCommands.getMonitorSnapshot).toHaveBeenCalledTimes(1);
+
+      // Restore from tray -> re-hydrates snapshot and surfaces missed incident.
+      currentVisibility = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(mockCommands.getMonitorSnapshot).toHaveBeenCalledTimes(2);
+        expect(screen.getByTestId("incident-marker-19")).toBeInTheDocument();
+      });
+
+      // When paused, visibility restore must not overwrite frozen telemetry.
+      fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+      currentVisibility = "hidden";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      currentVisibility = "visible";
+      await act(async () => {
+        document.dispatchEvent(new Event("visibilitychange"));
+        await Promise.resolve();
+      });
+      expect(mockCommands.getMonitorSnapshot).toHaveBeenCalledTimes(2);
+    } finally {
+      if (originalVisibility) {
+        Object.defineProperty(
+          Document.prototype,
+          "visibilityState",
+          originalVisibility,
+        );
+      }
+      delete (document as unknown as Record<string, unknown>).visibilityState;
+    }
+  });
 });

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
@@ -11,7 +11,7 @@ use tauri::{
 use tauri_specta::Event;
 
 use crate::core::error::{AppError, ErrorCode};
-use crate::ipc::events::{MainNavigateEvent, PaletteOpenedEvent};
+use crate::ipc::events::{MainNavigateEvent, MonitorIncidentsEvent, PaletteOpenedEvent};
 use crate::runtime::state::AppRuntime;
 
 const PALETTE_BLUR_DEBOUNCE_MS: u64 = 200;
@@ -95,6 +95,11 @@ static LAST_PALETTE_BLUR_MS: AtomicU64 = AtomicU64::new(0);
 /// Monotonic sequence counter for `PaletteOpenedEvent`.
 static PALETTE_OPEN_SEQ: AtomicU32 = AtomicU32::new(0);
 
+/// Tracks whether the `main` window was actively visible on the previous
+/// visibility sync so hidden/minimized -> restored transitions resync
+/// missed in-memory Flight Recorder incidents to the `main` webview.
+static MAIN_ACTIVELY_VISIBLE: AtomicBool = AtomicBool::new(false);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "kebab-case")]
 pub enum MainSection {
@@ -147,10 +152,15 @@ pub fn is_window_actively_visible(app: &AppHandle, label: WindowLabel) -> bool {
 }
 
 pub fn sync_monitor_visibility(app: &AppHandle) {
-    let any_visible = is_window_actively_visible(app, WindowLabel::Main)
-        || is_window_actively_visible(app, WindowLabel::Mini);
+    let main_visible = is_window_actively_visible(app, WindowLabel::Main);
+    let was_main_visible = MAIN_ACTIVELY_VISIBLE.swap(main_visible, Ordering::AcqRel);
+    let any_visible = main_visible || is_window_actively_visible(app, WindowLabel::Mini);
     if let Some(runtime) = app.try_state::<AppRuntime>() {
         runtime.monitor().set_ui_consumers_visible(any_visible);
+        if main_visible && !was_main_visible {
+            let incidents = runtime.cached_monitor_incidents();
+            let _ = MonitorIncidentsEvent { incidents }.emit_to(app, WindowLabel::Main.as_str());
+        }
     }
 }
 
