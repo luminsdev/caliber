@@ -43,6 +43,7 @@ export interface HygieneViewProps {
   initialQueryNonce?: number;
   onConsumeInitialQuery?: () => void;
   onInspectLockedPaths?: (paths: string[]) => void;
+  onInspectProcess?: (pid: number, processName: string) => void;
 }
 
 export function HygieneView({
@@ -57,6 +58,7 @@ export function HygieneView({
   initialQueryNonce,
   onConsumeInitialQuery,
   onInspectLockedPaths,
+  onInspectProcess,
 }: HygieneViewProps) {
   const isModuleActive = isModuleStatusActive(status);
 
@@ -178,7 +180,7 @@ export function HygieneView({
     tab === "startup" &&
     state.startupSnapshot &&
     state.startupSnapshot.readOnlyCount > 0
-      ? `${state.startupSnapshot.readOnlyCount} system-wide startup entries are read-only under Standard User privileges.`
+      ? `${state.startupSnapshot.readOnlyCount} startup ${state.startupSnapshot.readOnlyCount === 1 ? "entry is" : "entries are"} read-only (system-wide or policy-managed).`
       : undefined;
 
   const resolvedUi = resolveModuleUiState(status, {
@@ -349,11 +351,18 @@ export function HygieneView({
           ) : (
             <StartupManagerTab
               snapshot={state.startupSnapshot}
+              bootTax={state.bootTax}
+              loadingBootTax={state.loadingBootTax}
+              bootTaxError={state.bootTaxError}
               busyEntryId={state.busyEntryId}
               refreshing={state.refreshingStartup}
               onRefresh={() => void state.refreshStartup()}
               onToggleEntry={(id, enabled) =>
                 void state.toggleStartupEntry(id, enabled)
+              }
+              onInspectProcess={onInspectProcess}
+              onOpenWindowsSettings={() =>
+                void state.openWindowsStartupSettings()
               }
             />
           )}

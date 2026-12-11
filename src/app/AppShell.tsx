@@ -35,6 +35,7 @@ import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { useWindowControls } from "@/shared/hooks/useWindowControls";
 import {
+  encodeProcessesFocusLink,
   encodeProcessesLockLink,
   parseProcessesDeepLink,
 } from "@/shared/navigation";
@@ -1020,6 +1021,12 @@ export function AppShell() {
                 onConsumeInitialQuery={clearNavQuery}
                 onInspectLockedPaths={(paths) =>
                   navigateTo("processes", encodeProcessesLockLink(paths))
+                }
+                onInspectProcess={(pid, processName) =>
+                  navigateTo(
+                    "processes",
+                    encodeProcessesFocusLink("memory", pid, processName),
+                  )
                 }
               />
             ) : active === "audit" ? (

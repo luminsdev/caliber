@@ -697,8 +697,10 @@ export function buildPaletteCommands(
     items.push({
       id: "open-startup",
       label: "startup",
-      description: "Open reversible Windows Startup Manager in Hygiene",
-      keywords: "startup run keys boot apps hygiene",
+      description:
+        "Open Windows Startup Manager with live Boot-Tax and app controls",
+      keywords:
+        "startup run keys boot apps boot tax msix windows apps hygiene",
       group: "Hygiene",
       icon: "hygiene",
       action: { type: "navigate", section: "hygiene", query: "startup" },

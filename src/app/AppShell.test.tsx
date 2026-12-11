@@ -28,6 +28,8 @@ const mockCommands = vi.hoisted(() => ({
   revealHygienePath: vi.fn(),
   openRecycleBin: vi.fn(),
   listStartupEntries: vi.fn(),
+  getStartupBootTax: vi.fn(),
+  openWindowsStartupSettings: vi.fn(),
   getMonitorSnapshot: vi.fn(),
   getMonitorTopConsumers: vi.fn(),
   updateMonitorConfig: vi.fn(),
@@ -884,6 +886,17 @@ describe("AppShell", () => {
       data: {
         entries: [],
         readOnlyCount: 0,
+        migratedLegacyCount: 0,
+        warnings: [],
+        capturedAt: "2026-12-08T12:00:00Z",
+      },
+    });
+    mockCommands.getStartupBootTax.mockResolvedValue({
+      status: "ok",
+      data: {
+        cpuReady: true,
+        footprints: [],
+        uniqueRoots: [],
         capturedAt: "2026-12-08T12:00:00Z",
       },
     });
@@ -939,7 +952,7 @@ describe("AppShell", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
       await waitFor(() => {
-        expect(screen.getByText("No startup entries found")).toBeInTheDocument();
+        expect(screen.getByText("No startup apps found")).toBeInTheDocument();
       });
 
       // Navigate away to Monitor and back to Hygiene: sub-tab and scan report both survive.
@@ -1485,5 +1498,122 @@ describe("AppShell", () => {
       screen.getByRole("button", { name: "File Locks" }),
     ).toHaveAttribute("aria-pressed", "true");
     expect(mockCommands.getProcessesSnapshot).not.toHaveBeenCalled();
+  });
+
+  it("deep-links Inspect on a running startup app to Processes with focus:memory spotlight", async () => {
+    mockCommands.getAppBootstrap.mockResolvedValue({
+      status: "ok",
+      data: {
+        ...baseBootstrap,
+        modules: baseBootstrap.modules.map((m) =>
+          m.id === "hygiene" || m.id === "processes"
+            ? { ...m, enabled: true, health: { state: "running" as const } }
+            : m,
+        ),
+      },
+    });
+    mockCommands.listStartupEntries.mockResolvedValue({
+      status: "ok",
+      data: {
+        entries: [
+          {
+            id: "msix:spotify/spotify",
+            name: "Spotify",
+            command: "C:\\Program Files\\WindowsApps\\Spotify",
+            location: "Windows App Startup",
+            source: "msix_startup_task",
+            enabled: true,
+            canModify: true,
+            readOnlyKind: null,
+            readOnlyReason: null,
+            packageFamilyName: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0",
+          },
+        ],
+        readOnlyCount: 0,
+        migratedLegacyCount: 0,
+        warnings: [],
+        capturedAt: "2026-12-12T00:00:00Z",
+      },
+    });
+    mockCommands.getStartupBootTax.mockResolvedValue({
+      status: "ok",
+      data: {
+        cpuReady: true,
+        footprints: [
+          {
+            entryId: "msix:spotify/spotify",
+            primaryPid: 4321,
+            primaryProcessName: "Spotify.exe",
+            matchedRootPids: [4321],
+            processCount: 3,
+            memoryBytes: 310 * 1024 * 1024,
+            cpuUsagePercent: 1.2,
+            accessLimited: false,
+          },
+        ],
+        uniqueRoots: [
+          {
+            pid: 4321,
+            memoryBytes: 310 * 1024 * 1024,
+            cpuUsagePercent: 1.2,
+            accessLimited: false,
+          },
+        ],
+        capturedAt: "2026-12-12T00:00:00Z",
+      },
+    });
+    mockCommands.getProcessesSnapshot.mockResolvedValue({
+      status: "ok",
+      data: {
+        processes: [
+          {
+            pid: 4321,
+            parentPid: null,
+            name: "Spotify.exe",
+            exePath: "C:\\Program Files\\WindowsApps\\Spotify\\Spotify.exe",
+            commandLine: null,
+            creationTime: "1000",
+            cpuTenths: 12,
+            memoryKb: 310 * 1024,
+            ioBytesPerSec: 0,
+            priority: "normal",
+            protected: false,
+            protectedReason: null,
+            accessLimited: false,
+            tamed: false,
+            listeningPorts: [],
+          },
+        ],
+        ports: [],
+        accessLimitedCount: 0,
+        ioReady: true,
+        capturedAt: "2026-12-12T00:00:00Z",
+      },
+    });
+
+    render(<AppShell />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Hygiene/i }));
+    await screen.findByRole("heading", { name: "System Hygiene & Startup" });
+    fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+
+    const inspectBtn = await screen.findByRole("button", {
+      name: /Inspect Spotify/i,
+    });
+    fireEvent.click(inspectBtn);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Processes & Ports" }),
+      ).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(document.querySelector('tr[data-spotlight="true"]')).not.toBeNull();
+    });
   });
 });
