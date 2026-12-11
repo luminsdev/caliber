@@ -190,6 +190,24 @@ pub trait ProcessUsageReader: Send + Sync {
     fn reset(&self);
 }
 
+/// Raw page-based Windows system memory performance counters returned by `K32GetPerformanceInfo`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawSystemMemoryPerformance {
+    pub page_size_bytes: u64,
+    pub commit_total_pages: u64,
+    pub commit_limit_pages: u64,
+    pub commit_peak_pages: u64,
+    pub system_cache_pages: u64,
+}
+
+/// Read-only system virtual-memory commit and system-cache reader.
+pub trait MemoryPerformanceReader: Send + Sync {
+    fn read_memory_performance(&self) -> Option<RawSystemMemoryPerformance>;
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Win32MemoryPerformanceReader;
+
 #[cfg(windows)]
 mod win32_impl {
     use std::collections::HashSet;
@@ -215,6 +233,7 @@ mod win32_impl {
         PdhCloseQuery, PdhCollectQueryData, PdhExpandWildCardPathW, PdhGetFormattedCounterValue,
         PdhOpenQueryW, PdhRemoveCounter,
     };
+    use windows::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -858,6 +877,29 @@ mod win32_impl {
             tracker.clear();
         }
     }
+
+    impl MemoryPerformanceReader for Win32MemoryPerformanceReader {
+        fn read_memory_performance(&self) -> Option<RawSystemMemoryPerformance> {
+            let mut info = PERFORMANCE_INFORMATION {
+                cb: size_of::<PERFORMANCE_INFORMATION>() as u32,
+                ..Default::default()
+            };
+            // SAFETY: `info` is a stack-allocated `PERFORMANCE_INFORMATION` struct with `cb`
+            // initialized to its exact byte size; `K32GetPerformanceInfo` requires no special
+            // privileges and writes strictly within `info`.
+            let ok = unsafe { K32GetPerformanceInfo(&mut info, info.cb) };
+            if !ok.as_bool() || info.PageSize == 0 || info.CommitLimit == 0 {
+                return None;
+            }
+            Some(RawSystemMemoryPerformance {
+                page_size_bytes: info.PageSize as u64,
+                commit_total_pages: info.CommitTotal as u64,
+                commit_limit_pages: info.CommitLimit as u64,
+                commit_peak_pages: info.CommitPeak as u64,
+                system_cache_pages: info.SystemCache as u64,
+            })
+        }
+    }
 }
 
 #[cfg(not(windows))]
@@ -938,6 +980,12 @@ mod fallback_impl {
         }
 
         fn reset(&self) {}
+    }
+
+    impl MemoryPerformanceReader for Win32MemoryPerformanceReader {
+        fn read_memory_performance(&self) -> Option<RawSystemMemoryPerformance> {
+            None
+        }
     }
 }
 
@@ -1196,5 +1244,18 @@ mod tests {
             !after_reset.cpu_ready,
             "sample immediately after reset() must report cpu_ready == false"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn win32_memory_performance_reader_returns_valid_commit_pages() {
+        let reader = Win32MemoryPerformanceReader;
+        let perf = reader
+            .read_memory_performance()
+            .expect("K32GetPerformanceInfo should succeed on Windows");
+        assert!(perf.page_size_bytes >= 4096);
+        assert!(perf.commit_limit_pages > 0);
+        assert!(perf.commit_total_pages > 0);
+        assert!(perf.commit_peak_pages >= perf.commit_total_pages);
     }
 }

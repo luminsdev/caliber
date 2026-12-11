@@ -288,6 +288,32 @@ pub fn render_prometheus_metrics(tick: &MonitorTelemetryTick, fps: Option<&FpsSa
         "RAM utilization ratio.",
         Some(tick.ram.usage_percent / 100.0),
     );
+    if let Some(commit) = &tick.ram.commit {
+        float_gauge_f64(
+            &mut text,
+            "caliber_memory_commit_used_bytes",
+            "Committed virtual memory in bytes.",
+            Some(commit.used_bytes),
+        );
+        float_gauge_f64(
+            &mut text,
+            "caliber_memory_commit_limit_bytes",
+            "System virtual memory commit limit in bytes.",
+            Some(commit.limit_bytes),
+        );
+        float_gauge_f64(
+            &mut text,
+            "caliber_memory_commit_peak_bytes",
+            "Peak committed virtual memory in bytes since boot.",
+            Some(commit.peak_bytes),
+        );
+        float_gauge_f64(
+            &mut text,
+            "caliber_memory_system_cache_bytes",
+            "Windows system file cache size in bytes.",
+            Some(commit.system_cache_bytes),
+        );
+    }
 
     if let Some(gpu) = &tick.gpu {
         float_gauge_f32(
@@ -643,6 +669,7 @@ mod tests {
                 used_bytes: 17_179_869_184.0,
                 available_bytes: 17_179_869_184.0,
                 usage_percent: 50.0,
+                commit: None,
             },
             gpu: Some(GpuTelemetry {
                 name: "NVIDIA GeForce RTX 4080".to_string(),
@@ -879,5 +906,40 @@ mod tests {
                 .snapshot_if_fresh(now + Duration::from_secs(10))
                 .is_none()
         );
+    }
+
+    #[test]
+    fn renders_commit_and_system_cache_gauges_when_present_and_omits_when_none() {
+        use crate::modules::monitor::types::CommitMemoryTelemetry;
+
+        let mut tick_with_commit = sample_tick();
+        tick_with_commit.ram.commit = Some(CommitMemoryTelemetry {
+            used_bytes: 21_474_836_480.0,
+            limit_bytes: 42_949_672_960.0,
+            peak_bytes: 25_769_803_776.0,
+            system_cache_bytes: 4_294_967_296.0,
+            usage_percent: 50.0,
+        });
+
+        let body_with = render_prometheus_metrics(&tick_with_commit, None);
+        for expected in [
+            "caliber_memory_commit_used_bytes 21474836480",
+            "caliber_memory_commit_limit_bytes 42949672960",
+            "caliber_memory_commit_peak_bytes 25769803776",
+            "caliber_memory_system_cache_bytes 4294967296",
+        ] {
+            assert!(
+                body_with.contains(expected),
+                "missing {expected} in:\n{body_with}"
+            );
+        }
+
+        let mut tick_without_commit = sample_tick();
+        tick_without_commit.ram.commit = None;
+        let body_without = render_prometheus_metrics(&tick_without_commit, None);
+        assert!(!body_without.contains("caliber_memory_commit_used_bytes"));
+        assert!(!body_without.contains("caliber_memory_commit_limit_bytes"));
+        assert!(!body_without.contains("caliber_memory_commit_peak_bytes"));
+        assert!(!body_without.contains("caliber_memory_system_cache_bytes"));
     }
 }

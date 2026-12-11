@@ -1573,6 +1573,7 @@ mod tests {
                     cpu_power_watts: Some(42.0),
                     ram_usage_percent: 45.0,
                     ram_used_bytes: 16_000_000_000.0,
+                    commit_usage_percent: Some(52.0),
                     gpu_usage_percent: Some(30.0),
                     gpu_temperature_c: Some(50.0),
                     gpu_vram_used_bytes: Some(4_000_000_000.0),

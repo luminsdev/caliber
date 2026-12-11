@@ -29,11 +29,22 @@ pub struct CpuTelemetry {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct CommitMemoryTelemetry {
+    pub used_bytes: f64,
+    pub limit_bytes: f64,
+    pub peak_bytes: f64,
+    pub system_cache_bytes: f64,
+    pub usage_percent: f32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct RamTelemetry {
     pub total_bytes: f64,
     pub used_bytes: f64,
     pub available_bytes: f64,
     pub usage_percent: f32,
+    pub commit: Option<CommitMemoryTelemetry>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -188,6 +199,7 @@ pub struct TelemetryHistoryPoint {
     pub cpu_power_watts: Option<f32>,
     pub ram_usage_percent: f32,
     pub ram_used_bytes: f64,
+    pub commit_usage_percent: Option<f32>,
     pub gpu_usage_percent: Option<f32>,
     pub gpu_temperature_c: Option<f32>,
     pub gpu_vram_used_bytes: Option<f64>,
@@ -209,6 +221,12 @@ impl TelemetryHistoryPoint {
             cpu_power_watts: tick.cpu.power_watts,
             ram_usage_percent: tick.ram.usage_percent,
             ram_used_bytes: tick.ram.used_bytes,
+            commit_usage_percent: tick
+                .ram
+                .commit
+                .as_ref()
+                .map(|c| c.usage_percent)
+                .filter(|v| v.is_finite()),
             gpu_usage_percent: tick.gpu.as_ref().and_then(|g| g.usage_percent),
             gpu_temperature_c: tick.gpu.as_ref().and_then(|g| g.temperature_c),
             gpu_vram_used_bytes: tick.gpu.as_ref().and_then(|g| g.memory_used_bytes),
@@ -286,6 +304,13 @@ mod tests {
                     used_bytes: 15_032_385_536.0,
                     available_bytes: 19_327_352_832.0,
                     usage_percent: 43.75,
+                    commit: Some(CommitMemoryTelemetry {
+                        used_bytes: 21_474_836_480.0,
+                        limit_bytes: 42_949_672_960.0,
+                        peak_bytes: 25_769_803_776.0,
+                        system_cache_bytes: 4_294_967_296.0,
+                        usage_percent: 50.0,
+                    }),
                 },
                 gpu: Some(GpuTelemetry {
                     name: "NVIDIA GeForce RTX 4080".to_string(),
@@ -326,6 +351,7 @@ mod tests {
                 cpu_power_watts: Some(48.3),
                 ram_usage_percent: 43.75,
                 ram_used_bytes: 15_032_385_536.0,
+                commit_usage_percent: Some(50.0),
                 gpu_usage_percent: Some(32.0),
                 gpu_temperature_c: Some(54.0),
                 gpu_vram_used_bytes: Some(4_294_967_296.0),
@@ -363,6 +389,23 @@ mod tests {
         assert_eq!(value["tick"]["cpu"]["logicalCores"], json!(32));
         assert_eq!(value["tick"]["cpu"]["temperatureSource"], json!("hwinfo"));
         assert_eq!(value["tick"]["ram"]["totalBytes"], json!(34_359_738_368.0));
+        assert_eq!(
+            value["tick"]["ram"]["commit"]["usedBytes"],
+            json!(21_474_836_480.0)
+        );
+        assert_eq!(
+            value["tick"]["ram"]["commit"]["limitBytes"],
+            json!(42_949_672_960.0)
+        );
+        assert_eq!(
+            value["tick"]["ram"]["commit"]["peakBytes"],
+            json!(25_769_803_776.0)
+        );
+        assert_eq!(
+            value["tick"]["ram"]["commit"]["systemCacheBytes"],
+            json!(4_294_967_296.0)
+        );
+        assert_eq!(value["tick"]["ram"]["commit"]["usagePercent"], json!(50.0));
         assert_eq!(value["tick"]["gpu"]["source"], json!("nvml"));
         assert_eq!(value["tick"]["gpu"]["hotspotTemperatureC"], json!(65.5));
         assert_eq!(
@@ -377,6 +420,7 @@ mod tests {
         assert_eq!(value["tick"]["timestampMs"], json!(1_765_267_477_000.0));
         assert_eq!(value["history"][0]["cpuUsagePercent"], json!(24.5));
         assert_eq!(value["history"][0]["ramUsedBytes"], json!(15_032_385_536.0));
+        assert_eq!(value["history"][0]["commitUsagePercent"], json!(50.0));
         assert_eq!(value["history"][0]["fps1PercentLow"], json!(94.2_f32));
 
         assert_eq!(
@@ -492,6 +536,8 @@ mod tests {
         );
         assert!(exported.contains("export type MonitorSnapshot ="));
         assert!(exported.contains("export type MonitorTelemetryTick ="));
+        assert!(exported.contains("export type CommitMemoryTelemetry ="));
+        assert!(exported.contains("commitUsagePercent: number | null"));
         assert!(exported.contains("export type TelemetryHistoryPoint ="));
         assert!(exported.contains("export type TopConsumerEntry ="));
         assert!(exported.contains("export type MonitorTopConsumers ="));
