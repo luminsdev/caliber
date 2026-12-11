@@ -66,7 +66,7 @@ pub fn build_battery_telemetry(raw: &RawBatterySnapshot) -> BatteryTelemetry {
     });
 
     if raw.devices.is_empty() {
-        if raw.device_interfaces_found == 0 && !sps_has_battery {
+        if (raw.device_interfaces_found == 0 || raw.ioctl_error.is_none()) && !sps_has_battery {
             return BatteryTelemetry {
                 availability: BatteryAvailability::NotPresent,
                 power_source: sps_source,
@@ -435,6 +435,27 @@ mod tests {
         assert_eq!(result.battery_count, 0);
         assert_eq!(result.degraded_reason, None);
         assert_eq!(result.power_source, PowerSource::Ac);
+    }
+
+    #[test]
+    fn desktop_with_non_system_ups_interface_and_no_ioctl_error_returns_not_present() {
+        let raw = RawBatterySnapshot {
+            system_power: Some(RawSystemPowerStatus {
+                ac_line_status: 1,
+                battery_flag: 128,
+                battery_life_percent: 255,
+                battery_life_time_secs: u32::MAX,
+            }),
+            devices: Vec::new(),
+            // E.g. USB HID UPS or empty battery bay skipped cleanly with Ok(None) and zero IOCTL errors.
+            device_interfaces_found: 1,
+            ioctl_error: None,
+        };
+
+        let result = build_battery_telemetry(&raw);
+        assert_eq!(result.availability, BatteryAvailability::NotPresent);
+        assert_eq!(result.battery_count, 0);
+        assert_eq!(result.degraded_reason, None);
     }
 
     #[test]

@@ -149,7 +149,9 @@ export function MiniShell() {
   const liveHealthArrivedRef = useRef(false);
   const powerLifecycleArrivedRef = useRef(false);
   const powerSessionSeqRef = useRef(0);
+  const powerTelemetrySeqRef = useRef(0);
   const powerPollInFlightRef = useRef(false);
+  const powerPollTokenRef = useRef(0);
   const desktopNoBatteryRef = useRef(false);
   const powerPollTimerRef = useRef<number | null>(null);
 
@@ -165,6 +167,8 @@ export function MiniShell() {
   const clearPowerTelemetry = useCallback(() => {
     stopPowerPolling();
     powerSessionSeqRef.current += 1;
+    powerTelemetrySeqRef.current += 1;
+    powerPollTokenRef.current += 1;
     powerPollInFlightRef.current = false;
     desktopNoBatteryRef.current = false;
     setBattery(null);
@@ -182,6 +186,8 @@ export function MiniShell() {
     }
 
     const session = powerSessionSeqRef.current;
+    const seq = ++powerTelemetrySeqRef.current;
+    const token = ++powerPollTokenRef.current;
     powerPollInFlightRef.current = true;
 
     try {
@@ -189,7 +195,8 @@ export function MiniShell() {
       if (
         !mountedRef.current ||
         !powerEnabledRef.current ||
-        session !== powerSessionSeqRef.current
+        session !== powerSessionSeqRef.current ||
+        seq !== powerTelemetrySeqRef.current
       ) {
         return;
       }
@@ -210,13 +217,19 @@ export function MiniShell() {
         stopPowerPolling();
       }
     } finally {
-      powerPollInFlightRef.current = false;
+      if (powerPollTokenRef.current === token) {
+        powerPollInFlightRef.current = false;
+      }
     }
   }, [clearPowerTelemetry, stopPowerPolling]);
 
   const startPowerPolling = useCallback(() => {
     stopPowerPolling();
-    if (!powerEnabledRef.current || desktopNoBatteryRef.current) {
+    if (
+      !powerEnabledRef.current ||
+      desktopNoBatteryRef.current ||
+      document.visibilityState !== "visible"
+    ) {
       return;
     }
     powerPollTimerRef.current = window.setInterval(() => {
@@ -287,6 +300,7 @@ export function MiniShell() {
 
   useTauriEvent(events.powerStateEvent, (payload) => {
     if (!powerEnabledRef.current) return;
+    powerTelemetrySeqRef.current += 1;
     const nextBattery = payload.snapshot.battery;
     setBattery(nextBattery);
     if (nextBattery.availability === "not_present") {
