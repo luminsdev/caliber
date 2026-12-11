@@ -44,6 +44,7 @@ const mockEvents = vi.hoisted(() => ({
   mainNavigateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   monitorTelemetryEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   monitorFpsEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  monitorIncidentsEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   powerStateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
 }));
 
@@ -199,6 +200,7 @@ const sampleMonitorSnapshot: MonitorSnapshot = {
       usedBytes: 15_032_385_536,
       availableBytes: 19_327_352_832,
       usagePercent: 43.8,
+      commit: null,
     },
     gpu: null,
     sensorStatus: {
@@ -231,6 +233,7 @@ const sampleMonitorSnapshot: MonitorSnapshot = {
   },
   prometheus: { state: "disabled" },
   config: baseBootstrap.config.monitor,
+  incidents: [],
 };
 
 describe("AppShell", () => {
@@ -243,6 +246,7 @@ describe("AppShell", () => {
     mockEvents.mainNavigateEvent.listen.mockResolvedValue(() => {});
     mockEvents.monitorTelemetryEvent.listen.mockResolvedValue(() => {});
     mockEvents.monitorFpsEvent.listen.mockResolvedValue(() => {});
+    mockEvents.monitorIncidentsEvent.listen.mockResolvedValue(() => {});
     mockEvents.powerStateEvent.listen.mockResolvedValue(() => {});
     mockCommands.getPowerState.mockResolvedValue({
       status: "ok",

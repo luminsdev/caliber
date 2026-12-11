@@ -1,7 +1,10 @@
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
+import type { FpsSnapshot, MonitorSnapshot, MonitorTelemetryTick } from "@/shared/ipc";
 import {
+  buildTelemetrySnapshotText,
   computeFpsPacingVerdict,
+  computeOperatingPosture,
   computeSeriesStats,
   formatBytesGb,
   formatClockMhz,
@@ -160,5 +163,156 @@ describe("monitorFormatting", () => {
       }),
       { numRuns: 200 },
     );
+  });
+
+  it("commit_saturated_overrides_in_game_while_commit_pressure_yields_to_in_game", () => {
+    const baseTick = (commitUsagePercent: number | null): MonitorTelemetryTick => ({
+      cpu: {
+        name: "AMD Ryzen 7 7800X3D",
+        usagePercent: 32,
+        frequencyMhz: 4600,
+        physicalCores: 8,
+        logicalCores: 16,
+        perCoreUsage: [32],
+        temperatureC: 64,
+        temperatureSource: "hwinfo",
+        coreTemperaturesC: [64],
+        powerWatts: 50,
+      },
+      ram: {
+        totalBytes: 34_359_738_368,
+        usedBytes: 21_303_037_788,
+        availableBytes: 13_056_700_580,
+        usagePercent: 62,
+        commit:
+          commitUsagePercent === null
+            ? null
+            : {
+                usedBytes: 38_654_705_664,
+                limitBytes: 42_949_672_960,
+                peakBytes: 40_802_189_312,
+                systemCacheBytes: 3_221_225_472,
+                usagePercent: commitUsagePercent,
+              },
+      },
+      gpu: null,
+      sensorStatus: {
+        state: "running",
+        provider: "hwinfo",
+        detail: "Connected",
+      },
+      uptimeSeconds: 3600,
+      timestampMs: 1_765_200_000_000,
+    });
+
+    const gamingFps: FpsSnapshot = {
+      enabled: true,
+      status: { state: "running" },
+      provider: "presentmon",
+      presentmonAvailable: true,
+      sample: {
+        processName: "game.exe",
+        processId: 4242,
+        fps: 120,
+        frameTimeMs: 8.33,
+        fps1PercentLow: 98,
+        fps01PercentLow: 85,
+        timestampMs: 1_765_200_000_000,
+      },
+    };
+    const idleFps: FpsSnapshot = {
+      enabled: false,
+      status: { state: "disabled" },
+      provider: "none",
+      presentmonAvailable: true,
+      sample: null,
+    };
+
+    const saturatedInGame = computeOperatingPosture(baseTick(96), gamingFps);
+    expect(saturatedInGame.label).toBe("Commit Saturated");
+    expect(saturatedInGame.tone).toBe("danger");
+
+    const pressureInGame = computeOperatingPosture(baseTick(90), gamingFps);
+    expect(pressureInGame.label).toBe("In Game · 120 FPS");
+    expect(pressureInGame.tone).toBe("ok");
+
+    const pressureNotGaming = computeOperatingPosture(baseTick(90), idleFps);
+    expect(pressureNotGaming.label).toBe("Commit Pressure");
+    expect(pressureNotGaming.tone).toBe("warn");
+  });
+
+  it("snapshot_text_includes_commit_charge_when_present_and_handles_null", () => {
+    const makeSnap = (withCommit: boolean): MonitorSnapshot => ({
+      tick: {
+        cpu: {
+          name: "AMD Ryzen 7 7800X3D",
+          usagePercent: 30,
+          frequencyMhz: 4500,
+          physicalCores: 8,
+          logicalCores: 16,
+          perCoreUsage: [30],
+          temperatureC: 60,
+          temperatureSource: "hwinfo",
+          coreTemperaturesC: [60],
+          powerWatts: 48,
+        },
+        ram: {
+          totalBytes: 34_359_738_368,
+          usedBytes: 17_179_869_184,
+          availableBytes: 17_179_869_184,
+          usagePercent: 50,
+          commit: withCommit
+            ? {
+                usedBytes: 21_474_836_480,
+                limitBytes: 42_949_672_960,
+                peakBytes: 25_769_803_776,
+                systemCacheBytes: 3_221_225_472,
+                usagePercent: 50,
+              }
+            : null,
+        },
+        gpu: null,
+        sensorStatus: { state: "disabled" },
+        uptimeSeconds: 3600,
+        timestampMs: 1_765_200_000_000,
+      },
+      history: [],
+      systemInfo: {
+        cpuName: "AMD Ryzen 7 7800X3D",
+        cpuCores: 8,
+        cpuThreads: 16,
+        ramTotalBytes: 34_359_738_368,
+        gpuName: null,
+        gpuVramTotalBytes: null,
+        osName: "Windows 11",
+        osVersion: "24H2",
+        hostname: "WORKSTATION",
+        uptimeSeconds: 3600,
+      },
+      fps: {
+        enabled: false,
+        status: { state: "disabled" },
+        provider: "none",
+        presentmonAvailable: true,
+        sample: null,
+      },
+      prometheus: { state: "disabled" },
+      config: {
+        sampleIntervalMs: 1000,
+        sensorsEnabled: true,
+        acpiThermalFallback: true,
+        fpsEnabled: false,
+        prometheusEnabled: false,
+        prometheusPort: 9464,
+      },
+      incidents: [],
+    });
+
+    const withText = buildTelemetrySnapshotText(makeSnap(true), []);
+    expect(withText).toContain("Commit: 50% — 20.0 GB / 40.0 GB");
+    expect(withText).toContain("System Cache 3.0 GB");
+
+    const withoutText = buildTelemetrySnapshotText(makeSnap(false), []);
+    expect(withoutText).not.toContain("Commit:");
   });
 });
