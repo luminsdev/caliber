@@ -2,7 +2,7 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/luminsdev/caliber/ci.yml?branch=main&style=flat-square&label=ci)](https://github.com/luminsdev/caliber/actions/workflows/ci.yml)
 ![Platform Windows 10/11 x64](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-0078D4?style=flat-square)
-![Rust 1.90+](https://img.shields.io/badge/rust-1.90%2B-dea584?style=flat-square)
+![Rust 1.92+](https://img.shields.io/badge/rust-1.92%2B-dea584?style=flat-square)
 ![Tauri v2](https://img.shields.io/badge/tauri-v2-24C8D8?style=flat-square)
 [![License](https://img.shields.io/github/license/luminsdev/caliber?style=flat-square)](LICENSE)
 
@@ -10,7 +10,7 @@ Caliber is a local-first Windows desktop application for developers and power us
 
 ## Install
 
-Caliber builds from source on Windows 10/11 (x64) with the WebView2 Runtime, Node.js `>= 22.0.0`, `pnpm >= 10.0.0`, and Rust `>= 1.90` (MSVC toolchain).
+Caliber builds from source on Windows 10/11 (x64) with the WebView2 Runtime, Node.js `>= 22.0.0`, `pnpm >= 10.0.0`, and Rust `>= 1.92` (MSVC toolchain).
 
 ```powershell
 git clone https://github.com/luminsdev/caliber.git
