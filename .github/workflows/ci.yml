@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  RUST_TOOLCHAIN: "1.100.1"
+  RUST_TOOLCHAIN: "1.100.1" # Keep in sync with rust-toolchain.toml
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   # Skip LLVM optimization passes on workspace crate in CI while keeping [profile.dev] fast locally.
@@ -67,7 +67,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: rustfmt
+          components: rustfmt, clippy
 
       - name: Check formatting
         run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
@@ -108,7 +108,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
-          components: clippy
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -138,6 +138,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -167,6 +168,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -213,4 +215,7 @@ jobs:
         run: cargo audit --file src-tauri/Cargo.lock
 
       - name: License & advisory policy (cargo-deny)
+        env:
+          # cargo-deny only invokes `cargo metadata`; reuse pre-installed stable to avoid downloading rust-toolchain.toml on Ubuntu.
+          RUSTUP_TOOLCHAIN: stable
         run: cargo deny --locked --manifest-path src-tauri/Cargo.toml --config src-tauri/deny.toml check
