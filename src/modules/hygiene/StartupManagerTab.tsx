@@ -1,6 +1,8 @@
+import { useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
+  ChevronDown,
   ExternalLink,
   Lock,
   RefreshCw,
@@ -55,6 +57,19 @@ function formatFootprintMetrics(
     return `${memLabel} · ${formatCpuPercentNullSafe(footprint.cpuUsagePercent)} CPU`;
   }
   return memLabel;
+}
+
+function formatContributorMetric(footprint: StartupEntryFootprint): string {
+  const bytes =
+    footprint.memoryBytes !== null && Number.isFinite(footprint.memoryBytes)
+      ? Math.max(0, footprint.memoryBytes)
+      : 0;
+
+  if (footprint.accessLimited && bytes <= 0) {
+    return "Restricted";
+  }
+
+  return footprint.accessLimited ? `${formatBytes(bytes)}+` : formatBytes(bytes);
 }
 
 function renderStatusChips(
@@ -194,6 +209,9 @@ export function StartupManagerTab({
   onInspectProcess,
   onOpenWindowsSettings,
 }: StartupManagerTabProps) {
+  const [showBreakdown, setShowBreakdown] = useState(false);
+  const [runningOnly, setRunningOnly] = useState(false);
+
   const entries = snapshot?.entries ?? [];
   const warnings = snapshot?.warnings ?? [];
   const editable = entries.filter((e) => e.canModify);
@@ -212,114 +230,241 @@ export function StartupManagerTab({
     summary.activeEnabledCount > 0 &&
     summary.restrictedEnabledCount === summary.activeEnabledCount &&
     summary.totalMemoryBytes <= 0;
+  const breakdownOpen = showBreakdown && summary.activeEnabledCount > 0;
+  const activeEntryIds = new Set(summary.contributors.map((c) => c.entry.id));
+  const visibleEditable = runningOnly
+    ? editable.filter((e) => activeEntryIds.has(e.id))
+    : editable;
+  const visibleSystemOnly = runningOnly
+    ? systemOnly.filter((e) => activeEntryIds.has(e.id))
+    : systemOnly;
+  const totalVisibleCount = visibleEditable.length + visibleSystemOnly.length;
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-3">
-        <div className="min-w-0 flex-1 space-y-1">
-          {loadingBootTax ? (
-            <div
-              aria-busy="true"
-              aria-live="polite"
-              className="flex flex-wrap items-center gap-2.5"
-            >
-              <div className="caliber-skeleton h-4 w-52 rounded" />
-              <div className="caliber-skeleton h-4 w-24 rounded" />
-            </div>
-          ) : bootTaxError ? (
-            <p className="text-[0.875rem] font-medium text-[var(--ink-muted)]">
-              Live resource footprint unavailable
-            </p>
-          ) : summary.activeEnabledCount === 0 ? (
-            <p className="text-[0.875rem] font-medium text-[var(--ink-secondary)] tabular-nums">
-              0 enabled startup apps currently running
-            </p>
-          ) : (
-            <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.875rem] font-medium text-[var(--ink-primary)] tabular-nums">
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            {loadingBootTax ? (
+              <div
+                aria-busy="true"
+                aria-live="polite"
+                className="flex flex-wrap items-center gap-2.5"
+              >
+                <div className="caliber-skeleton h-4 w-52 rounded" />
+                <div className="caliber-skeleton h-4 w-24 rounded" />
+              </div>
+            ) : bootTaxError ? (
+              <p className="text-[0.875rem] font-medium text-[var(--ink-muted)]">
+                Live resource footprint unavailable
+              </p>
+            ) : summary.activeEnabledCount === 0 ? (
+              <p className="text-[0.875rem] font-medium text-[var(--ink-secondary)] tabular-nums">
+                0 enabled startup apps currently running
+              </p>
+            ) : (
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.875rem] font-medium text-[var(--ink-primary)] tabular-nums">
+                <span>
+                  {summary.activeEnabledCount} enabled startup{" "}
+                  {summary.activeEnabledCount === 1 ? "app" : "apps"} running
+                </span>
+                {allRestrictedWithoutMetrics ? (
+                  <>
+                    <span aria-hidden="true" className="text-[var(--ink-muted)]">
+                      ·
+                    </span>
+                    <span
+                      className="text-[0.8125rem] font-normal text-[var(--ink-muted)]"
+                      title="Elevated or protected apps cannot report RAM and CPU in Standard User mode"
+                    >
+                      Metrics restricted
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span aria-hidden="true" className="text-[var(--ink-muted)]">
+                      ·
+                    </span>
+                    <span>{formatBytes(summary.totalMemoryBytes)} RAM</span>
+                    <span aria-hidden="true" className="text-[var(--ink-muted)]">
+                      ·
+                    </span>
+                    <span
+                      className={
+                        summary.cpuReady ? undefined : "text-[var(--ink-muted)]"
+                      }
+                    >
+                      {summary.cpuReady
+                        ? `${formatCpuPercentNullSafe(summary.totalCpuPercent)} CPU`
+                        : "Measuring CPU..."}
+                    </span>
+                    {summary.restrictedEnabledCount > 0 ? (
+                      <>
+                        <span
+                          aria-hidden="true"
+                          className="text-[var(--ink-muted)]"
+                        >
+                          ·
+                        </span>
+                        <span
+                          className="text-[0.8125rem] font-normal text-[var(--ink-muted)]"
+                          title="Elevated or protected apps cannot report RAM and CPU in Standard User mode"
+                        >
+                          {summary.restrictedEnabledCount} restricted
+                        </span>
+                      </>
+                    ) : null}
+                  </>
+                )}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs text-[var(--ink-muted)] tabular-nums">
               <span>
-                {summary.activeEnabledCount} enabled startup{" "}
-                {summary.activeEnabledCount === 1 ? "app" : "apps"} running
+                {editable.length} user-editable · {systemOnly.length} system or
+                managed
               </span>
-              {allRestrictedWithoutMetrics ? (
-                <>
-                  <span aria-hidden="true" className="text-[var(--ink-muted)]">
-                    ·
-                  </span>
-                  <span
-                    className="text-[0.8125rem] font-normal text-[var(--ink-muted)]"
-                    title="Elevated or protected apps cannot report RAM and CPU in Standard User mode"
-                  >
-                    Metrics restricted
-                  </span>
-                </>
-              ) : (
-                <>
-                  <span aria-hidden="true" className="text-[var(--ink-muted)]">
-                    ·
-                  </span>
-                  <span>{formatBytes(summary.totalMemoryBytes)} RAM</span>
-                  <span aria-hidden="true" className="text-[var(--ink-muted)]">
-                    ·
-                  </span>
-                  <span
+              {!loadingBootTax &&
+              !bootTaxError &&
+              (summary.activeEnabledCount > 0 || runningOnly) ? (
+                <div className="inline-flex flex-wrap items-center gap-1.5">
+                  {summary.activeEnabledCount > 0 ? (
+                    <button
+                      type="button"
+                      aria-expanded={breakdownOpen}
+                      aria-controls="boot-tax-breakdown"
+                      onClick={() => setShowBreakdown((prev) => !prev)}
+                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      Breakdown
+                      <ChevronDown
+                        aria-hidden="true"
+                        className={`h-3 w-3 transition-transform duration-150 ${breakdownOpen ? "rotate-180" : ""}`}
+                      />
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-pressed={runningOnly}
+                    onClick={() => setRunningOnly((prev) => !prev)}
                     className={
-                      summary.cpuReady ? undefined : "text-[var(--ink-muted)]"
+                      runningOnly
+                        ? "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[color-mix(in_oklab,var(--signal-ok)_36%,transparent)] bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)] transition-colors"
+                        : "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                     }
                   >
-                    {summary.cpuReady
-                      ? `${formatCpuPercentNullSafe(summary.totalCpuPercent)} CPU`
-                      : "Measuring CPU..."}
-                  </span>
-                  {summary.restrictedEnabledCount > 0 ? (
-                    <>
+                    <span
+                      aria-hidden="true"
+                      className={
+                        runningOnly
+                          ? "h-1.5 w-1.5 rounded-full bg-[var(--signal-ok)]"
+                          : "h-1.5 w-1.5 rounded-full bg-[var(--ink-muted)]/60"
+                      }
+                    />
+                    Running only
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={onOpenWindowsSettings}
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+            >
+              Windows Settings
+              <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={onRefresh}
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+            >
+              <RefreshCw
+                aria-hidden="true"
+                className={
+                  refreshing ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"
+                }
+              />
+              Refresh
+            </button>
+          </div>
+        </div>
+
+        {breakdownOpen ? (
+          <div
+            id="boot-tax-breakdown"
+            className="mt-3 space-y-2 border-t border-[var(--border-subtle)] pt-3"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              {summary.contributors.map(({ entry, footprint }) => {
+                const metricLabel = formatContributorMetric(footprint);
+                const fullMetrics = formatFootprintMetrics(footprint, cpuReady);
+                if (onInspectProcess) {
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() =>
+                        onInspectProcess(
+                          footprint.primaryPid,
+                          footprint.primaryProcessName,
+                        )
+                      }
+                      aria-label={`Inspect ${entry.name} in Processes (${metricLabel})`}
+                      title={`${entry.name} · ${fullMetrics} — open in Processes`}
+                      className="caliber-pressable inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-1 text-xs text-[var(--ink-primary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] tabular-nums"
+                    >
+                      <span className="max-w-[14rem] truncate font-medium">
+                        {entry.name}
+                      </span>
                       <span
                         aria-hidden="true"
-                        className="text-[var(--ink-muted)]"
+                        className="shrink-0 text-[var(--ink-muted)]"
                       >
                         ·
                       </span>
-                      <span
-                        className="text-[0.8125rem] font-normal text-[var(--ink-muted)]"
-                        title="Elevated or protected apps cannot report RAM and CPU in Standard User mode"
-                      >
-                        {summary.restrictedEnabledCount} restricted
+                      <span className="shrink-0 text-[var(--ink-secondary)]">
+                        {metricLabel}
                       </span>
-                    </>
-                  ) : null}
-                </>
-              )}
-            </p>
-          )}
-          <p className="text-xs text-[var(--ink-muted)] tabular-nums">
-            {editable.length} user-editable · {systemOnly.length} system or
-            managed
-          </p>
-        </div>
-
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={onOpenWindowsSettings}
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
-          >
-            Windows Settings
-            <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            disabled={refreshing}
-            onClick={onRefresh}
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
-          >
-            <RefreshCw
-              aria-hidden="true"
-              className={
-                refreshing ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"
-              }
-            />
-            Refresh
-          </button>
-        </div>
+                      <ArrowUpRight
+                        aria-hidden="true"
+                        className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
+                      />
+                    </button>
+                  );
+                }
+                return (
+                  <span
+                    key={entry.id}
+                    title={`${entry.name} · ${fullMetrics}`}
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-1 text-xs text-[var(--ink-primary)] tabular-nums"
+                  >
+                    <span className="max-w-[14rem] truncate font-medium">
+                      {entry.name}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="shrink-0 text-[var(--ink-muted)]"
+                    >
+                      ·
+                    </span>
+                    <span className="shrink-0 text-[var(--ink-secondary)]">
+                      {metricLabel}
+                    </span>
+                  </span>
+                );
+              })}
+            </div>
+            {summary.hasSharedRoots ? (
+              <p className="text-xs text-[var(--ink-muted)]">
+                Shared processes are counted once in the total.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       {warnings.length > 0 ? (
@@ -349,15 +494,31 @@ export function StartupManagerTab({
             sign-in.
           </p>
         </div>
+      ) : runningOnly && totalVisibleCount === 0 ? (
+        <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-8 text-center">
+          <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+            No enabled startup apps are currently running
+          </p>
+          <p className="mt-1 text-[0.8125rem] text-[var(--ink-muted)]">
+            All running startup apps have been disabled or stopped.
+          </p>
+          <button
+            type="button"
+            onClick={() => setRunningOnly(false)}
+            className="caliber-pressable mt-3 inline-flex cursor-pointer items-center rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+          >
+            Show all startup apps
+          </button>
+        </div>
       ) : (
         <div className="space-y-5">
-          {editable.length > 0 ? (
+          {visibleEditable.length > 0 ? (
             <section className="space-y-2">
               <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                 Current User Startup Apps
               </h2>
               <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
-                {editable.map((entry) => {
+                {visibleEditable.map((entry) => {
                   const footprint = footprintByEntryId.get(entry.id);
                   return (
                     <div
@@ -405,7 +566,7 @@ export function StartupManagerTab({
             </section>
           ) : null}
 
-          {systemOnly.length > 0 ? (
+          {visibleSystemOnly.length > 0 ? (
             <section className="space-y-2">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
@@ -416,7 +577,7 @@ export function StartupManagerTab({
                 </span>
               </div>
               <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
-                {systemOnly.map((entry) => {
+                {visibleSystemOnly.map((entry) => {
                   const footprint = footprintByEntryId.get(entry.id);
                   return (
                     <div
