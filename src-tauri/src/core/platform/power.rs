@@ -428,7 +428,9 @@ mod win32_impl {
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_NO_MORE_ITEMS,
         ERROR_SUCCESS, FILETIME, HANDLE, HLOCAL, LPARAM, LocalFree, WPARAM,
     };
-    use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+    use windows::Win32::NetworkManagement::IpHelper::{
+        FreeMibTable, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
+    };
     use windows::Win32::Storage::FileSystem::{
         CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE,
         OPEN_EXISTING,
@@ -1197,12 +1199,22 @@ mod win32_impl {
 
         let _guard = MibTableGuard(table_ptr);
         let octets_by_luid = {
-            // SAFETY: `table_ptr` is non-null and initialized by `GetIfTable2`.
-            let table = unsafe { &*table_ptr };
-            let count = usize::try_from(table.NumEntries).unwrap_or(0);
-            // SAFETY: `table.Table` is a flexible array member with `count` (`NumEntries`)
-            // valid `MIB_IF_ROW2` elements allocated by `GetIfTable2` and guarded by `_guard`.
-            let rows = unsafe { std::slice::from_raw_parts(table.Table.as_ptr(), count) };
+            // SAFETY: `table_ptr` is non-null and initialized by `GetIfTable2`. Reading
+            // `NumEntries` and taking `addr_of!((*table_ptr).Table)` directly through the
+            // raw pointer avoids creating `&MIB_IF_TABLE2`, preserving full allocation
+            // provenance across the flexible array member.
+            let (count, first_row) = unsafe {
+                let count = usize::try_from((*table_ptr).NumEntries).unwrap_or(0);
+                let first_row = std::ptr::addr_of!((*table_ptr).Table).cast::<MIB_IF_ROW2>();
+                (count, first_row)
+            };
+            // SAFETY: `first_row` points to `count` (`NumEntries`) valid contiguous
+            // `MIB_IF_ROW2` elements allocated by `GetIfTable2` and guarded by `_guard`.
+            let rows = if count == 0 {
+                &[]
+            } else {
+                unsafe { std::slice::from_raw_parts(first_row, count) }
+            };
 
             select_interface_octets(rows.iter().map(|row| {
                 // SAFETY: `NET_LUID_LH` is a C union of `Value: u64` and its 64-bit bitfield

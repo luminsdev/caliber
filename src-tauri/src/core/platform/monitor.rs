@@ -774,45 +774,49 @@ mod win32_impl {
     #[derive(Debug, Default)]
     pub struct Win32ProcessUsageReader {
         cpu_tracker: Mutex<CpuDeltaTracker>,
+        reset_gen: std::sync::atomic::AtomicU64,
     }
 
     impl Win32ProcessUsageReader {
         pub fn new() -> Self {
             Self {
                 cpu_tracker: Mutex::new(CpuDeltaTracker::default()),
+                reset_gen: std::sync::atomic::AtomicU64::new(0),
             }
         }
     }
 
+    struct RawSampledUsageEntry {
+        pid: u32,
+        parent_pid: Option<u32>,
+        name: String,
+        memory_kb: u32,
+        cpu_sample: Option<(ProcessCacheKey, u64)>,
+    }
+
     impl ProcessUsageReader for Win32ProcessUsageReader {
         fn sample_usage(&self) -> Result<RawProcessUsageBatch, AppError> {
+            use std::sync::atomic::Ordering;
+
+            let start_gen = self.reset_gen.load(Ordering::Acquire);
             let entries = enumerate_toolhelp_processes()?;
             let sys_time = query_system_time_100ns();
 
-            let mut tracker = self
-                .cpu_tracker
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let tick = match sys_time {
-                Some(sys_100ns) => tracker.begin_tick(sys_100ns),
-                None => CpuTickContext::ZeroDelta,
-            };
-
-            let mut live_keys = HashSet::with_capacity(entries.len());
-            let mut processes = Vec::with_capacity(entries.len());
-
+            // Perform all Win32 per-PID syscalls outside `cpu_tracker` lock so UI-thread
+            // `reset()` on window hide never blocks behind process enumeration.
+            let mut raw_entries = Vec::with_capacity(entries.len());
             for entry in entries {
                 let pid = entry.pid;
                 if pid == 0 {
                     continue;
                 }
                 if pid == 4 {
-                    processes.push(RawProcessUsage {
+                    raw_entries.push(RawSampledUsageEntry {
                         pid,
                         parent_pid: entry.parent_pid,
                         name: entry.name,
-                        cpu_tenths: 0,
                         memory_kb: 0,
+                        cpu_sample: None,
                     });
                     continue;
                 }
@@ -828,37 +832,81 @@ mod win32_impl {
                     }
                     Err(_) => {
                         // Protected/elevated process under Standard User: preserve tree link with zero metrics.
-                        processes.push(RawProcessUsage {
+                        raw_entries.push(RawSampledUsageEntry {
                             pid,
                             parent_pid: entry.parent_pid,
                             name: entry.name,
-                            cpu_tenths: 0,
                             memory_kb: 0,
+                            cpu_sample: None,
                         });
                     }
                     Ok(handle) => {
                         let guard = ProcessHandleGuard(handle);
                         let times = query_process_times(guard.0);
                         let memory_kb = query_process_memory_kb(guard.0);
-                        let cpu_tenths = match times {
-                            Some((Some(creation_time), proc_100ns)) => {
-                                let key = ProcessCacheKey { pid, creation_time };
-                                live_keys.insert(key);
-                                tracker.sample_process(&tick, key, proc_100ns)
-                            }
-                            _ => 0,
-                        };
                         drop(guard);
 
-                        processes.push(RawProcessUsage {
+                        let cpu_sample = match times {
+                            Some((Some(creation_time), proc_100ns)) => {
+                                Some((ProcessCacheKey { pid, creation_time }, proc_100ns))
+                            }
+                            _ => None,
+                        };
+                        raw_entries.push(RawSampledUsageEntry {
                             pid,
                             parent_pid: entry.parent_pid,
                             name: entry.name,
-                            cpu_tenths,
                             memory_kb,
+                            cpu_sample,
                         });
                     }
                 }
+            }
+
+            let mut tracker = self
+                .cpu_tracker
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.reset_gen.load(Ordering::Acquire) != start_gen {
+                // `reset()` ran while this sweep was in flight; do not repopulate cleared state.
+                let processes = raw_entries
+                    .into_iter()
+                    .map(|item| RawProcessUsage {
+                        pid: item.pid,
+                        parent_pid: item.parent_pid,
+                        name: item.name,
+                        cpu_tenths: 0,
+                        memory_kb: item.memory_kb,
+                    })
+                    .collect();
+                return Ok(RawProcessUsageBatch {
+                    cpu_ready: false,
+                    processes,
+                });
+            }
+
+            let tick = match sys_time {
+                Some(sys_100ns) => tracker.begin_tick(sys_100ns),
+                None => CpuTickContext::ZeroDelta,
+            };
+
+            let mut live_keys = HashSet::with_capacity(raw_entries.len());
+            let mut processes = Vec::with_capacity(raw_entries.len());
+            for item in raw_entries {
+                let cpu_tenths = match item.cpu_sample {
+                    Some((key, proc_100ns)) => {
+                        live_keys.insert(key);
+                        tracker.sample_process(&tick, key, proc_100ns)
+                    }
+                    None => 0,
+                };
+                processes.push(RawProcessUsage {
+                    pid: item.pid,
+                    parent_pid: item.parent_pid,
+                    name: item.name,
+                    cpu_tenths,
+                    memory_kb: item.memory_kb,
+                });
             }
 
             tracker.prune(&live_keys);
@@ -870,11 +918,14 @@ mod win32_impl {
         }
 
         fn reset(&self) {
+            use std::sync::atomic::Ordering;
+
             let mut tracker = self
                 .cpu_tracker
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             tracker.clear();
+            self.reset_gen.fetch_add(1, Ordering::Release);
         }
     }
 
