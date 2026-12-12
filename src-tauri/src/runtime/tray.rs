@@ -32,43 +32,54 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
         .tooltip("Caliber — Windows System Workbench")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app_handle, event| match event.id().as_ref() {
-            TRAY_SHOW_ID => show_and_focus_main(app_handle),
-            TRAY_MINI_ID => {
-                let handle = app_handle.clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    if let Err(err) = toggle_window(&handle, WindowLabel::Mini) {
-                        tracing::warn!(error = %err, "Failed to toggle Mini Mode from tray");
-                    }
-                });
+        .on_menu_event(|app_handle, event| {
+            if QUIT_IN_PROGRESS.load(Ordering::Acquire) {
+                return;
             }
-            TRAY_PALETTE_ID => {
-                if let Err(err) = toggle_window(app_handle, WindowLabel::Palette) {
-                    tracing::warn!(error = %err, "Failed to toggle Command Palette from tray");
+            match event.id().as_ref() {
+                TRAY_SHOW_ID => show_and_focus_main(app_handle),
+                TRAY_MINI_ID => {
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if QUIT_IN_PROGRESS.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if let Err(err) = toggle_window(&handle, WindowLabel::Mini) {
+                            tracing::warn!(error = %err, "Failed to toggle Mini Mode from tray");
+                        }
+                    });
                 }
-            }
-            TRAY_QUIT_ID => {
-                if QUIT_IN_PROGRESS.swap(true, Ordering::AcqRel) {
-                    return;
-                }
-                for label in [WindowLabel::Main, WindowLabel::Mini, WindowLabel::Palette] {
-                    if let Some(window) = app_handle.get_webview_window(label.as_str()) {
-                        let _ = window.hide();
+                TRAY_PALETTE_ID => {
+                    if let Err(err) = toggle_window(app_handle, WindowLabel::Palette) {
+                        tracing::warn!(error = %err, "Failed to toggle Command Palette from tray");
                     }
                 }
-                // Offload blocking module teardown off the Windows main UI thread so
-                // tray quit never freezes the message pump behind in-flight I/O or joins.
-                let handle = app_handle.clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    if let Some(runtime) = handle.try_state::<AppRuntime>() {
-                        runtime.shutdown();
+                TRAY_QUIT_ID => {
+                    if QUIT_IN_PROGRESS.swap(true, Ordering::AcqRel) {
+                        return;
                     }
-                    handle.exit(0);
-                });
+                    for label in [WindowLabel::Main, WindowLabel::Mini, WindowLabel::Palette] {
+                        if let Some(window) = app_handle.get_webview_window(label.as_str()) {
+                            let _ = window.hide();
+                        }
+                    }
+                    // Offload blocking module teardown off the Windows main UI thread so
+                    // tray quit never freezes the message pump behind in-flight I/O or joins.
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if let Some(runtime) = handle.try_state::<AppRuntime>() {
+                            runtime.shutdown();
+                        }
+                        handle.exit(0);
+                    });
+                }
+                _ => {}
             }
-            _ => {}
         })
         .on_tray_icon_event(|tray, event| {
+            if QUIT_IN_PROGRESS.load(Ordering::Acquire) {
+                return;
+            }
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,

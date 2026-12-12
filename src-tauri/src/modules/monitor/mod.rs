@@ -989,15 +989,20 @@ impl MonitorModule {
             Some(on_error),
         ) {
             Ok(server) => {
-                let status = server.status();
+                // Acquire `prometheus_status` write lock before reading `server.status()`
+                // so a concurrent fatal `on_error` callback cannot be overwritten by a stale
+                // initial `Listening` status.
+                {
+                    let mut status_guard = self
+                        .prometheus_status
+                        .write()
+                        .unwrap_or_else(|p| p.into_inner());
+                    *status_guard = server.status();
+                }
                 *self
                     .prometheus_server
                     .lock()
                     .unwrap_or_else(|p| p.into_inner()) = Some(server);
-                *self
-                    .prometheus_status
-                    .write()
-                    .unwrap_or_else(|p| p.into_inner()) = status;
             }
             Err(err) => {
                 *self

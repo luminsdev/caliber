@@ -156,6 +156,18 @@ pub fn is_window_actively_visible(app: &AppHandle, label: WindowLabel) -> bool {
 }
 
 pub fn sync_monitor_visibility(app: &AppHandle) {
+    // Dispatch onto the single Windows main UI thread so `is_visible()`/`is_minimized()`,
+    // transition swaps, `WindowVisibilityEvent` emissions, and `set_ui_consumers_visible`
+    // are strictly serialized across UI callbacks and `spawn_blocking` window toggles.
+    let app_handle = app.clone();
+    if let Err(err) = app.run_on_main_thread(move || {
+        sync_monitor_visibility_on_main(&app_handle);
+    }) {
+        tracing::debug!(error = %err, "Failed to dispatch monitor visibility sync onto main thread");
+    }
+}
+
+fn sync_monitor_visibility_on_main(app: &AppHandle) {
     let main_visible = is_window_actively_visible(app, WindowLabel::Main);
     let was_main_visible = MAIN_ACTIVELY_VISIBLE.swap(main_visible, Ordering::AcqRel);
     let mini_visible = is_window_actively_visible(app, WindowLabel::Mini);

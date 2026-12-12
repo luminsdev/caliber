@@ -723,6 +723,8 @@ mod win32_impl {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             scratch.clear();
             scratch.shrink_to_fit();
+            self.reset_gen.fetch_add(1, Ordering::Release);
+            drop(scratch);
 
             let mut icons = self
                 .icon_cache
@@ -734,13 +736,15 @@ mod win32_impl {
         fn list_port_bindings(&self) -> Result<Vec<RawPortBinding>, AppError> {
             use std::sync::atomic::Ordering;
 
-            let start_gen = self.reset_gen.load(Ordering::Acquire);
-            let mut scratch = {
+            let (start_gen, mut scratch) = {
                 let mut guard = self
                     .ip_table_scratch
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                std::mem::take(&mut *guard)
+                (
+                    self.reset_gen.load(Ordering::Acquire),
+                    std::mem::take(&mut *guard),
+                )
             };
             let mut bindings = Vec::new();
 
@@ -867,12 +871,14 @@ mod win32_impl {
             )?;
 
             // Return scratch buffer only if `reset_cache()` did not run while sampling.
-            if self.reset_gen.load(Ordering::Acquire) == start_gen {
+            {
                 let mut guard = self
                     .ip_table_scratch
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if guard.capacity() < scratch.capacity() {
+                if self.reset_gen.load(Ordering::Acquire) == start_gen
+                    && guard.capacity() < scratch.capacity()
+                {
                     *guard = scratch;
                 }
             }

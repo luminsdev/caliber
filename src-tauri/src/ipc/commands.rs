@@ -103,6 +103,12 @@ pub fn hide_window(label: WindowLabel, app: tauri::AppHandle) -> Result<(), AppE
 
 #[tauri::command]
 #[specta::specta]
+pub fn get_window_visibility(window: tauri::WebviewWindow) -> Result<bool, AppError> {
+    Ok(window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false))
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn navigate_main_view(
     section: MainSection,
     query: Option<String>,

@@ -35,6 +35,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::list_audit_entries,
             commands::toggle_window,
             commands::hide_window,
+            commands::get_window_visibility,
             commands::navigate_main_view,
             commands::update_palette_shortcut,
             commands::get_power_state,
