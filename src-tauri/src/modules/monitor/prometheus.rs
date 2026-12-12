@@ -143,10 +143,19 @@ impl PrometheusServer {
         on_error: Option<PrometheusErrorCallback>,
     ) -> Result<Self, AppError> {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        Self::start_addr(addr, cache, on_error)
+        Self::start_on_with_error(&addr.to_string(), cache, on_error)
     }
 
+    #[cfg(test)]
     pub fn start_on(addr: &str, cache: Arc<PrometheusCache>) -> Result<Self, AppError> {
+        Self::start_on_with_error(addr, cache, None)
+    }
+
+    fn start_on_with_error(
+        addr: &str,
+        cache: Arc<PrometheusCache>,
+        on_error: Option<PrometheusErrorCallback>,
+    ) -> Result<Self, AppError> {
         let parsed: SocketAddr = addr.parse().map_err(|err| {
             AppError::user(ErrorCode::InvalidInput, "Invalid Prometheus bind address")
                 .with_detail(format!("address={addr}, error={err}"))
@@ -158,7 +167,7 @@ impl PrometheusServer {
             )
             .with_detail(format!("address={parsed}")));
         }
-        Self::start_addr(parsed, cache, None)
+        Self::start_addr(parsed, cache, on_error)
     }
 
     fn start_addr(
