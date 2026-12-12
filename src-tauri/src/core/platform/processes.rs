@@ -341,6 +341,7 @@ mod win32_impl {
         collector_cache: Mutex<CollectorCache>,
         ip_table_scratch: Mutex<Vec<u32>>,
         icon_cache: Mutex<BoundedIconCache>,
+        reset_gen: std::sync::atomic::AtomicU64,
     }
 
     impl Win32ProcessesPlatform {
@@ -349,8 +350,23 @@ mod win32_impl {
                 collector_cache: Mutex::new(CollectorCache::default()),
                 ip_table_scratch: Mutex::new(Vec::new()),
                 icon_cache: Mutex::new(BoundedIconCache::default()),
+                reset_gen: std::sync::atomic::AtomicU64::new(0),
             }
         }
+    }
+
+    struct RawSampledProcessRow {
+        pid: u32,
+        parent_pid: Option<u32>,
+        name: String,
+        exe_path: Option<String>,
+        command_line: Option<String>,
+        creation_u64: Option<u64>,
+        proc_100ns: Option<u64>,
+        memory_kb: u32,
+        io_total_bytes: Option<u64>,
+        priority: Option<ProcessPriority>,
+        access_limited: bool,
     }
 
     impl Default for Win32ProcessesPlatform {
@@ -361,35 +377,37 @@ mod win32_impl {
 
     impl ProcessesPlatform for Win32ProcessesPlatform {
         fn list_processes(&self) -> Result<RawProcessBatch, AppError> {
+            use std::sync::atomic::Ordering;
+
             let entries = enumerate_toolhelp_processes()?;
             let sys_time = query_system_time_100ns();
 
-            let mut cache = self
-                .collector_cache
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let tick = match sys_time {
-                Some(sys_100ns) => cache.cpu.begin_tick(sys_100ns),
-                None => CpuTickContext::ZeroDelta,
+            // Snapshot immutable metadata cache under a brief lock, then release before
+            // running Win32 per-PID syscalls so `reset_cache()` never blocks behind enumeration.
+            let (start_gen, metadata_snapshot) = {
+                let cache = self
+                    .collector_cache
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                (self.reset_gen.load(Ordering::Acquire), cache.metadata.clone())
             };
-            let io_tick = cache.io.begin_tick();
 
-            let mut live_keys = HashSet::with_capacity(entries.len());
-            let mut results = Vec::with_capacity(entries.len());
+            let mut new_metadata: Vec<(ProcessCacheKey, CachedProcessMeta)> = Vec::new();
+            let mut raw_rows = Vec::with_capacity(entries.len());
 
             for entry in entries {
                 let pid = entry.pid;
                 if pid == 0 || pid == 4 {
-                    results.push(RawProcessInfo {
+                    raw_rows.push(RawSampledProcessRow {
                         pid,
                         parent_pid: entry.parent_pid,
                         name: entry.name,
                         exe_path: None,
                         command_line: None,
-                        creation_time: None,
-                        cpu_tenths: 0,
+                        creation_u64: None,
+                        proc_100ns: None,
                         memory_kb: 0,
-                        io_bytes_per_sec: 0.0,
+                        io_total_bytes: None,
                         priority: None,
                         access_limited: true,
                     });
@@ -406,16 +424,16 @@ mod win32_impl {
                     InspectionOpenResult::AccessDenied => {
                         // Elevated or PPL process (or transient open failure): degrade cleanly
                         // without failing or omitting the entry.
-                        results.push(RawProcessInfo {
+                        raw_rows.push(RawSampledProcessRow {
                             pid,
                             parent_pid: entry.parent_pid,
                             name: entry.name,
                             exe_path: None,
                             command_line: None,
-                            creation_time: None,
-                            cpu_tenths: 0,
+                            creation_u64: None,
+                            proc_100ns: None,
                             memory_kb: 0,
-                            io_bytes_per_sec: 0.0,
+                            io_total_bytes: None,
                             priority: None,
                             access_limited: true,
                         });
@@ -425,50 +443,29 @@ mod win32_impl {
 
                 let times = query_process_times(handle.0);
                 let creation_u64 = times.and_then(|(ct, _)| ct);
+                let proc_100ns = times.map(|(_, total)| total);
                 let memory_kb = query_process_memory_kb(handle.0);
                 let io_total_bytes = query_process_io_bytes(handle.0);
                 // SAFETY: `handle.0` is a valid process handle with `PROCESS_QUERY_LIMITED_INFORMATION`.
                 let priority = from_win32_priority(unsafe { GetPriorityClass(handle.0) });
 
-                let (cpu_tenths, io_bytes_per_sec, exe_path, command_line) = if let Some(ct) =
-                    creation_u64
-                {
+                let (exe_path, command_line) = if let Some(ct) = creation_u64 {
                     let key = ProcessCacheKey {
                         pid,
                         creation_time: ct,
                     };
-                    live_keys.insert(key);
-
-                    let cpu_tenths = match times {
-                        Some((_, proc_100ns)) => cache.cpu.sample_process(&tick, key, proc_100ns),
-                        None => 0,
-                    };
-                    let io_bytes_per_sec = match io_total_bytes {
-                        Some(total) => cache.io.sample_process(&io_tick, key, total),
-                        None => 0.0,
-                    };
-
-                    let meta = if let Some(cached) = cache.metadata.get(&key) {
-                        cached.clone()
+                    if let Some(cached) = metadata_snapshot.get(&key) {
+                        (cached.exe_path.clone(), cached.command_line.clone())
                     } else {
                         let fetched = CachedProcessMeta {
                             exe_path: query_process_image_path(handle.0),
                             command_line: query_process_command_line(handle.0),
                         };
-                        cache.metadata.insert(key, fetched.clone());
-                        fetched
-                    };
-
-                    (
-                        cpu_tenths,
-                        io_bytes_per_sec,
-                        meta.exe_path,
-                        meta.command_line,
-                    )
+                        new_metadata.push((key, fetched.clone()));
+                        (fetched.exe_path, fetched.command_line)
+                    }
                 } else {
                     (
-                        0,
-                        0.0,
                         query_process_image_path(handle.0),
                         query_process_command_line(handle.0),
                     )
@@ -478,18 +475,93 @@ mod win32_impl {
                 drop(handle);
 
                 let access_limited = !can_modify || exe_path.is_none();
-                results.push(RawProcessInfo {
+                raw_rows.push(RawSampledProcessRow {
                     pid,
                     parent_pid: entry.parent_pid,
                     name: entry.name,
                     exe_path,
                     command_line,
-                    creation_time: creation_u64.map(|v| v.to_string()),
-                    cpu_tenths,
+                    creation_u64,
+                    proc_100ns,
                     memory_kb,
-                    io_bytes_per_sec,
+                    io_total_bytes,
                     priority,
                     access_limited,
+                });
+            }
+
+            let mut cache = self
+                .collector_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if self.reset_gen.load(Ordering::Acquire) != start_gen {
+                // `reset_cache()` ran while this sweep was in flight; do not repopulate cleared cache.
+                let processes = raw_rows
+                    .into_iter()
+                    .map(|row| RawProcessInfo {
+                        pid: row.pid,
+                        parent_pid: row.parent_pid,
+                        name: row.name,
+                        exe_path: row.exe_path,
+                        command_line: row.command_line,
+                        creation_time: row.creation_u64.map(|v| v.to_string()),
+                        cpu_tenths: 0,
+                        memory_kb: row.memory_kb,
+                        io_bytes_per_sec: 0.0,
+                        priority: row.priority,
+                        access_limited: row.access_limited,
+                    })
+                    .collect();
+                return Ok(RawProcessBatch {
+                    processes,
+                    io_ready: false,
+                });
+            }
+
+            let tick = match sys_time {
+                Some(sys_100ns) => cache.cpu.begin_tick(sys_100ns),
+                None => CpuTickContext::ZeroDelta,
+            };
+            let io_tick = cache.io.begin_tick();
+
+            for (key, meta) in new_metadata {
+                cache.metadata.entry(key).or_insert(meta);
+            }
+
+            let mut live_keys = HashSet::with_capacity(raw_rows.len());
+            let mut results = Vec::with_capacity(raw_rows.len());
+            for row in raw_rows {
+                let (cpu_tenths, io_bytes_per_sec) = if let Some(ct) = row.creation_u64 {
+                    let key = ProcessCacheKey {
+                        pid: row.pid,
+                        creation_time: ct,
+                    };
+                    live_keys.insert(key);
+                    let cpu_tenths = match row.proc_100ns {
+                        Some(total) => cache.cpu.sample_process(&tick, key, total),
+                        None => 0,
+                    };
+                    let io_bytes_per_sec = match row.io_total_bytes {
+                        Some(total) => cache.io.sample_process(&io_tick, key, total),
+                        None => 0.0,
+                    };
+                    (cpu_tenths, io_bytes_per_sec)
+                } else {
+                    (0, 0.0)
+                };
+
+                results.push(RawProcessInfo {
+                    pid: row.pid,
+                    parent_pid: row.parent_pid,
+                    name: row.name,
+                    exe_path: row.exe_path,
+                    command_line: row.command_line,
+                    creation_time: row.creation_u64.map(|v| v.to_string()),
+                    cpu_tenths,
+                    memory_kb: row.memory_kb,
+                    io_bytes_per_sec,
+                    priority: row.priority,
+                    access_limited: row.access_limited,
                 });
             }
 
@@ -633,11 +705,14 @@ mod win32_impl {
         }
 
         fn reset_cache(&self) {
+            use std::sync::atomic::Ordering;
+
             let mut cache = self
                 .collector_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             cache.clear();
+            self.reset_gen.fetch_add(1, Ordering::Release);
 
             let mut scratch = self
                 .ip_table_scratch
@@ -654,10 +729,16 @@ mod win32_impl {
         }
 
         fn list_port_bindings(&self) -> Result<Vec<RawPortBinding>, AppError> {
-            let mut scratch = self
-                .ip_table_scratch
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            use std::sync::atomic::Ordering;
+
+            let start_gen = self.reset_gen.load(Ordering::Acquire);
+            let mut scratch = {
+                let mut guard = self
+                    .ip_table_scratch
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                std::mem::take(&mut *guard)
+            };
             let mut bindings = Vec::new();
 
             collect_mib_table::<MIB_TCPROW_OWNER_PID, _, _>(
@@ -781,6 +862,17 @@ mod win32_impl {
                 },
                 &mut bindings,
             )?;
+
+            // Return scratch buffer only if `reset_cache()` did not run while sampling.
+            if self.reset_gen.load(Ordering::Acquire) == start_gen {
+                let mut guard = self
+                    .ip_table_scratch
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if guard.capacity() < scratch.capacity() {
+                    *guard = scratch;
+                }
+            }
 
             Ok(bindings)
         }

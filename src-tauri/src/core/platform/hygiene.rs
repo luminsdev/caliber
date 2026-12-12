@@ -2177,14 +2177,26 @@ mod win32_impl {
 
     pub struct Win32StartupProcessReader {
         cpu_tracker: Mutex<CpuDeltaTracker>,
+        reset_gen: std::sync::atomic::AtomicU64,
     }
 
     impl Win32StartupProcessReader {
         pub fn new() -> Self {
             Self {
                 cpu_tracker: Mutex::new(CpuDeltaTracker::default()),
+                reset_gen: std::sync::atomic::AtomicU64::new(0),
             }
         }
+    }
+
+    struct RawSampledStartupEntry {
+        pid: u32,
+        parent_pid: Option<u32>,
+        name: String,
+        exe_path: Option<String>,
+        memory_kb: u32,
+        access_limited: bool,
+        cpu_sample: Option<(ProcessCacheKey, u64)>,
     }
 
     impl Default for Win32StartupProcessReader {
@@ -2195,6 +2207,9 @@ mod win32_impl {
 
     impl StartupProcessReader for Win32StartupProcessReader {
         fn sample_processes(&self) -> Result<RawStartupProcessBatch, AppError> {
+            use std::sync::atomic::Ordering;
+
+            let start_gen = self.reset_gen.load(Ordering::Acquire);
             // SAFETY: `CreateToolhelp32Snapshot` with `TH32CS_SNAPPROCESS` takes no pointers
             // and returns an owned snapshot HANDLE wrapped immediately in `HandleGuard`.
             let snap =
@@ -2255,32 +2270,24 @@ mod win32_impl {
             }
             drop(snap_guard);
 
-            let mut tracker = self.cpu_tracker.lock().unwrap_or_else(|poisoned| {
-                tracing::warn!("Hygiene startup CPU tracker lock poisoned; recovering");
-                poisoned.into_inner()
-            });
-            let tick = match query_system_time_100ns() {
-                Some(sys_100ns) => tracker.begin_tick(sys_100ns),
-                None => CpuTickContext::ZeroDelta,
-            };
-
-            let mut live_keys: HashSet<ProcessCacheKey> =
-                HashSet::with_capacity(toolhelp_entries.len());
-            let mut processes = Vec::with_capacity(toolhelp_entries.len());
+            // Execute all Win32 per-PID syscalls outside `cpu_tracker` lock so `reset()`
+            // on Hygiene disable never blocks behind process enumeration.
+            let sys_time = query_system_time_100ns();
+            let mut raw_entries = Vec::with_capacity(toolhelp_entries.len());
 
             for (pid, parent_pid, name) in toolhelp_entries {
                 if pid == 0 {
                     continue;
                 }
                 if pid == 4 {
-                    processes.push(RawStartupProcess {
+                    raw_entries.push(RawSampledStartupEntry {
                         pid,
                         parent_pid,
                         name,
                         exe_path: None,
-                        cpu_tenths: 0,
                         memory_kb: 0,
                         access_limited: true,
+                        cpu_sample: None,
                     });
                     continue;
                 }
@@ -2293,14 +2300,14 @@ mod win32_impl {
                             continue;
                         }
                         Err(_) => {
-                            processes.push(RawStartupProcess {
+                            raw_entries.push(RawSampledStartupEntry {
                                 pid,
                                 parent_pid,
                                 name,
                                 exe_path: None,
-                                cpu_tenths: 0,
                                 memory_kb: 0,
                                 access_limited: true,
+                                cpu_sample: None,
                             });
                             continue;
                         }
@@ -2311,27 +2318,76 @@ mod win32_impl {
                 let memory_opt = query_process_memory_kb(handle.0);
                 drop(handle);
 
-                let cpu_tenths = match times {
-                    Some((Some(ct), proc_100ns)) => {
-                        let key = ProcessCacheKey {
+                let cpu_sample = match times {
+                    Some((Some(ct), proc_100ns)) => Some((
+                        ProcessCacheKey {
                             pid,
                             creation_time: ct,
-                        };
-                        live_keys.insert(key);
-                        tracker.sample_process(&tick, key, proc_100ns)
-                    }
-                    _ => 0,
+                        },
+                        proc_100ns,
+                    )),
+                    _ => None,
                 };
                 let access_limited = exe_path.is_none() || memory_opt.is_none();
 
-                processes.push(RawStartupProcess {
+                raw_entries.push(RawSampledStartupEntry {
                     pid,
                     parent_pid,
                     name,
                     exe_path,
-                    cpu_tenths,
                     memory_kb: memory_opt.unwrap_or(0),
                     access_limited,
+                    cpu_sample,
+                });
+            }
+
+            let mut tracker = self.cpu_tracker.lock().unwrap_or_else(|poisoned| {
+                tracing::warn!("Hygiene startup CPU tracker lock poisoned; recovering");
+                poisoned.into_inner()
+            });
+            if self.reset_gen.load(Ordering::Acquire) != start_gen {
+                let processes = raw_entries
+                    .into_iter()
+                    .map(|item| RawStartupProcess {
+                        pid: item.pid,
+                        parent_pid: item.parent_pid,
+                        name: item.name,
+                        exe_path: item.exe_path,
+                        cpu_tenths: 0,
+                        memory_kb: item.memory_kb,
+                        access_limited: item.access_limited,
+                    })
+                    .collect();
+                return Ok(RawStartupProcessBatch {
+                    cpu_ready: false,
+                    processes,
+                });
+            }
+
+            let tick = match sys_time {
+                Some(sys_100ns) => tracker.begin_tick(sys_100ns),
+                None => CpuTickContext::ZeroDelta,
+            };
+
+            let mut live_keys: HashSet<ProcessCacheKey> =
+                HashSet::with_capacity(raw_entries.len());
+            let mut processes = Vec::with_capacity(raw_entries.len());
+            for item in raw_entries {
+                let cpu_tenths = match item.cpu_sample {
+                    Some((key, proc_100ns)) => {
+                        live_keys.insert(key);
+                        tracker.sample_process(&tick, key, proc_100ns)
+                    }
+                    None => 0,
+                };
+                processes.push(RawStartupProcess {
+                    pid: item.pid,
+                    parent_pid: item.parent_pid,
+                    name: item.name,
+                    exe_path: item.exe_path,
+                    cpu_tenths,
+                    memory_kb: item.memory_kb,
+                    access_limited: item.access_limited,
                 });
             }
 
@@ -2345,11 +2401,14 @@ mod win32_impl {
         }
 
         fn reset(&self) {
+            use std::sync::atomic::Ordering;
+
             let mut tracker = self
                 .cpu_tracker
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             tracker.clear();
+            self.reset_gen.fetch_add(1, Ordering::Release);
         }
     }
 
