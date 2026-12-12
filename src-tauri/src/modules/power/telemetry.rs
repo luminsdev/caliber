@@ -115,20 +115,27 @@ pub fn build_battery_telemetry(raw: &RawBatterySnapshot) -> BatteryTelemetry {
         };
     }
 
-    let battery_count = u8::try_from(raw.devices.len()).unwrap_or(u8::MAX);
+    let device_count = raw.devices.len();
+    let battery_count = u8::try_from(device_count).unwrap_or(u8::MAX);
     let capacity_relative = raw
         .devices
         .iter()
         .any(|d| (d.capabilities & BATTERY_CAPACITY_RELATIVE) != 0);
 
     let mut sum_designed: u64 = 0;
-    let mut has_designed = false;
+    let mut designed_count: usize = 0;
     let mut sum_full: u64 = 0;
-    let mut has_full = false;
+    let mut full_count: usize = 0;
     let mut sum_current: u64 = 0;
-    let mut has_current = false;
+    let mut current_count: usize = 0;
+    let mut paired_charge_current: u64 = 0;
+    let mut paired_charge_full: u64 = 0;
+    let mut paired_charge_count: usize = 0;
+    let mut paired_health_full: u64 = 0;
+    let mut paired_health_designed: u64 = 0;
+    let mut paired_health_count: usize = 0;
     let mut sum_rate: i64 = 0;
-    let mut has_rate = false;
+    let mut rate_count: usize = 0;
     let mut sum_voltage: u64 = 0;
     let mut voltage_count: u64 = 0;
     let mut max_cycle_count: Option<u32> = None;
@@ -139,23 +146,40 @@ pub fn build_battery_telemetry(raw: &RawBatterySnapshot) -> BatteryTelemetry {
     let mut any_discharging = false;
 
     for device in &raw.devices {
-        if device.designed_capacity != BATTERY_UNKNOWN_CAPACITY && device.designed_capacity > 0 {
-            sum_designed = sum_designed.saturating_add(u64::from(device.designed_capacity));
-            has_designed = true;
+        let designed = (device.designed_capacity != BATTERY_UNKNOWN_CAPACITY
+            && device.designed_capacity > 0)
+            .then_some(u64::from(device.designed_capacity));
+        let full = (device.full_charged_capacity != BATTERY_UNKNOWN_CAPACITY
+            && device.full_charged_capacity > 0)
+            .then_some(u64::from(device.full_charged_capacity));
+        let current = (device.current_capacity != BATTERY_UNKNOWN_CAPACITY)
+            .then_some(u64::from(device.current_capacity));
+
+        if let Some(design_cap) = designed {
+            sum_designed = sum_designed.saturating_add(design_cap);
+            designed_count = designed_count.saturating_add(1);
         }
-        if device.full_charged_capacity != BATTERY_UNKNOWN_CAPACITY
-            && device.full_charged_capacity > 0
-        {
-            sum_full = sum_full.saturating_add(u64::from(device.full_charged_capacity));
-            has_full = true;
+        if let Some(full_cap) = full {
+            sum_full = sum_full.saturating_add(full_cap);
+            full_count = full_count.saturating_add(1);
         }
-        if device.current_capacity != BATTERY_UNKNOWN_CAPACITY {
-            sum_current = sum_current.saturating_add(u64::from(device.current_capacity));
-            has_current = true;
+        if let Some(curr_cap) = current {
+            sum_current = sum_current.saturating_add(curr_cap);
+            current_count = current_count.saturating_add(1);
+        }
+        if let (Some(curr_cap), Some(full_cap)) = (current, full) {
+            paired_charge_current = paired_charge_current.saturating_add(curr_cap);
+            paired_charge_full = paired_charge_full.saturating_add(full_cap);
+            paired_charge_count = paired_charge_count.saturating_add(1);
+        }
+        if let (Some(full_cap), Some(design_cap)) = (full, designed) {
+            paired_health_full = paired_health_full.saturating_add(full_cap);
+            paired_health_designed = paired_health_designed.saturating_add(design_cap);
+            paired_health_count = paired_health_count.saturating_add(1);
         }
         if device.rate_mw != BATTERY_UNKNOWN_RATE {
             sum_rate = sum_rate.saturating_add(i64::from(device.rate_mw));
-            has_rate = true;
+            rate_count = rate_count.saturating_add(1);
         }
         if device.voltage_mv != BATTERY_UNKNOWN_VOLTAGE && device.voltage_mv > 0 {
             sum_voltage = sum_voltage.saturating_add(u64::from(device.voltage_mv));
@@ -194,40 +218,48 @@ pub fn build_battery_telemetry(raw: &RawBatterySnapshot) -> BatteryTelemetry {
         }
     };
 
-    let charge_percent = if has_current && has_full && sum_full > 0 {
-        rounded_percent(sum_current, sum_full)
+    let all_designed_known = designed_count == device_count;
+    let all_full_known = full_count == device_count;
+    let all_current_known = current_count == device_count;
+    let all_rates_known = rate_count == device_count;
+
+    let charge_percent = if paired_charge_count == device_count && paired_charge_full > 0 {
+        rounded_percent(paired_charge_current, paired_charge_full)
     } else {
-        sps_pct
+        sps_pct.or_else(|| {
+            (paired_charge_count > 0 && paired_charge_full > 0)
+                .then(|| rounded_percent(paired_charge_current, paired_charge_full))
+                .flatten()
+        })
     };
 
-    let (health_percent, wear_percent) =
-        if has_designed && has_full && sum_designed > 0 && sum_full > 0 {
-            match rounded_percent(sum_full, sum_designed) {
-                Some(health) => (Some(health), Some(100 - health)),
-                None => (None, None),
-            }
-        } else {
-            (None, None)
-        };
+    let (health_percent, wear_percent) = if paired_health_count > 0 && paired_health_designed > 0 {
+        match rounded_percent(paired_health_full, paired_health_designed) {
+            Some(health) => (Some(health), Some(100 - health)),
+            None => (None, None),
+        }
+    } else {
+        (None, None)
+    };
 
-    let power_mw = if !capacity_relative && has_rate {
+    let power_mw = if !capacity_relative && rate_count > 0 {
         let clamped = sum_rate.clamp(i64::from(i32::MIN + 1), i64::from(i32::MAX));
         i32::try_from(clamped).ok()
     } else {
         None
     };
 
-    let designed_capacity_mwh = if !capacity_relative && has_designed {
+    let designed_capacity_mwh = if !capacity_relative && all_designed_known {
         Some(u32::try_from(sum_designed).unwrap_or(u32::MAX))
     } else {
         None
     };
-    let full_charged_capacity_mwh = if !capacity_relative && has_full {
+    let full_charged_capacity_mwh = if !capacity_relative && all_full_known {
         Some(u32::try_from(sum_full).unwrap_or(u32::MAX))
     } else {
         None
     };
-    let current_capacity_mwh = if !capacity_relative && has_current {
+    let current_capacity_mwh = if !capacity_relative && all_current_known {
         Some(u32::try_from(sum_current).unwrap_or(u32::MAX))
     } else {
         None
@@ -283,23 +315,24 @@ pub fn build_battery_telemetry(raw: &RawBatterySnapshot) -> BatteryTelemetry {
             }
         };
 
-        let computed_fallback = if !capacity_relative && has_current && sum_current > 0 {
-            power_mw.and_then(|rate| {
-                if rate < 0 {
-                    let secs =
-                        sum_current.saturating_mul(3600) / u64::from(rate.unsigned_abs()).max(1);
-                    if secs > 0 {
-                        Some(u32::try_from(secs).unwrap_or(u32::MAX))
+        let computed_fallback =
+            if !capacity_relative && all_current_known && all_rates_known && sum_current > 0 {
+                power_mw.and_then(|rate| {
+                    if rate < 0 {
+                        let secs = sum_current.saturating_mul(3600)
+                            / u64::from(rate.unsigned_abs()).max(1);
+                        if secs > 0 {
+                            Some(u32::try_from(secs).unwrap_or(u32::MAX))
+                        } else {
+                            None
+                        }
                     } else {
                         None
                     }
-                } else {
-                    None
-                }
-            })
-        } else {
-            None
-        };
+                })
+            } else {
+                None
+            };
 
         device_est_time.or(sps_runtime).or(computed_fallback)
     } else {
@@ -695,6 +728,243 @@ mod tests {
     }
 
     #[test]
+    fn multi_battery_unknown_current_prefers_sps_or_paired_pack_and_skips_mismatched_fallback() {
+        let devices = vec![
+            RawBatteryDeviceSample {
+                capabilities: SYSTEM_BATTERY,
+                designed_capacity: 24_000,
+                full_charged_capacity: 20_000,
+                cycle_count: 80,
+                power_state: DISCHARGING,
+                current_capacity: u32::MAX,
+                voltage_mv: 11_400,
+                rate_mw: -5_000,
+                estimated_time_secs: None,
+            },
+            RawBatteryDeviceSample {
+                capabilities: SYSTEM_BATTERY,
+                designed_capacity: 48_000,
+                full_charged_capacity: 40_000,
+                cycle_count: 150,
+                power_state: DISCHARGING,
+                current_capacity: 30_000,
+                voltage_mv: 11_600,
+                rate_mw: -7_000,
+                estimated_time_secs: None,
+            },
+        ];
+
+        // When Windows GetSystemPowerStatus has an aggregate percentage, prefer it over a single
+        // pack's partial ratio, and never divide Pack 2's current by Pack 1+2's full (50%).
+        let with_sps = build_battery_telemetry(&RawBatterySnapshot {
+            system_power: Some(RawSystemPowerStatus {
+                ac_line_status: 0,
+                battery_flag: 1,
+                battery_life_percent: 60,
+                battery_life_time_secs: u32::MAX,
+            }),
+            devices: devices.clone(),
+            device_interfaces_found: 2,
+            ioctl_error: None,
+        });
+        assert_eq!(with_sps.charge_percent, Some(60));
+        assert_eq!(with_sps.health_percent, Some(83));
+        assert_eq!(with_sps.wear_percent, Some(17));
+        assert_eq!(with_sps.designed_capacity_mwh, Some(72_000));
+        assert_eq!(with_sps.full_charged_capacity_mwh, Some(60_000));
+        assert_eq!(with_sps.current_capacity_mwh, None);
+        assert_eq!(with_sps.estimated_runtime_seconds, None);
+
+        // When GetSystemPowerStatus percentage is unknown, fall back to the paired pack (30k/40k = 75%).
+        let without_sps = build_battery_telemetry(&RawBatterySnapshot {
+            system_power: Some(RawSystemPowerStatus {
+                ac_line_status: 0,
+                battery_flag: 1,
+                battery_life_percent: 255,
+                battery_life_time_secs: u32::MAX,
+            }),
+            devices,
+            device_interfaces_found: 2,
+            ioctl_error: None,
+        });
+        assert_eq!(without_sps.charge_percent, Some(75));
+        assert_eq!(without_sps.estimated_runtime_seconds, None);
+    }
+
+    #[test]
+    fn multi_battery_unknown_full_or_designed_pairs_health_per_pack_and_hides_partial_totals() {
+        // Pack 1 lacks full_charged_capacity; Pack 2 has 40k/48k (83% health) and 30k/40k (75% charge).
+        let missing_full = build_battery_telemetry(&RawBatterySnapshot {
+            system_power: Some(RawSystemPowerStatus {
+                ac_line_status: 0,
+                battery_flag: 1,
+                battery_life_percent: 255,
+                battery_life_time_secs: u32::MAX,
+            }),
+            devices: vec![
+                RawBatteryDeviceSample {
+                    capabilities: SYSTEM_BATTERY,
+                    designed_capacity: 24_000,
+                    full_charged_capacity: u32::MAX,
+                    cycle_count: 50,
+                    power_state: DISCHARGING,
+                    current_capacity: 12_000,
+                    voltage_mv: 11_400,
+                    rate_mw: -4_000,
+                    estimated_time_secs: None,
+                },
+                RawBatteryDeviceSample {
+                    capabilities: SYSTEM_BATTERY,
+                    designed_capacity: 48_000,
+                    full_charged_capacity: 40_000,
+                    cycle_count: 90,
+                    power_state: DISCHARGING,
+                    current_capacity: 30_000,
+                    voltage_mv: 11_600,
+                    rate_mw: -6_000,
+                    estimated_time_secs: None,
+                },
+            ],
+            device_interfaces_found: 2,
+            ioctl_error: None,
+        });
+        assert_eq!(missing_full.health_percent, Some(83));
+        assert_eq!(missing_full.wear_percent, Some(17));
+        assert_eq!(missing_full.charge_percent, Some(75));
+        assert_eq!(missing_full.designed_capacity_mwh, Some(72_000));
+        assert_eq!(missing_full.full_charged_capacity_mwh, None);
+        assert_eq!(missing_full.current_capacity_mwh, Some(42_000));
+
+        // Pack 1 lacks designed_capacity; Pack 2 has 36k/48k (75% health), while both packs have charge pairs.
+        let missing_designed = build_battery_telemetry(&RawBatterySnapshot {
+            system_power: Some(RawSystemPowerStatus {
+                ac_line_status: 0,
+                battery_flag: 1,
+                battery_life_percent: 255,
+                battery_life_time_secs: u32::MAX,
+            }),
+            devices: vec![
+                RawBatteryDeviceSample {
+                    capabilities: SYSTEM_BATTERY,
+                    designed_capacity: u32::MAX,
+                    full_charged_capacity: 20_000,
+                    cycle_count: 50,
+                    power_state: DISCHARGING,
+                    current_capacity: 10_000,
+                    voltage_mv: 11_400,
+                    rate_mw: -4_000,
+                    estimated_time_secs: None,
+                },
+                RawBatteryDeviceSample {
+                    capabilities: SYSTEM_BATTERY,
+                    designed_capacity: 48_000,
+                    full_charged_capacity: 36_000,
+                    cycle_count: 90,
+                    power_state: DISCHARGING,
+                    current_capacity: 27_000,
+                    voltage_mv: 11_600,
+                    rate_mw: -6_000,
+                    estimated_time_secs: None,
+                },
+            ],
+            device_interfaces_found: 2,
+            ioctl_error: None,
+        });
+        assert_eq!(missing_designed.health_percent, Some(75));
+        assert_eq!(missing_designed.wear_percent, Some(25));
+        assert_eq!(missing_designed.charge_percent, Some(66));
+        assert_eq!(missing_designed.designed_capacity_mwh, None);
+        assert_eq!(missing_designed.full_charged_capacity_mwh, Some(56_000));
+        assert_eq!(missing_designed.current_capacity_mwh, Some(37_000));
+    }
+
+    #[test]
+    fn multi_battery_disjoint_unknown_capacities_never_cross_pair_packs() {
+        let result = build_battery_telemetry(&RawBatterySnapshot {
+            system_power: Some(RawSystemPowerStatus {
+                ac_line_status: 0,
+                battery_flag: 1,
+                battery_life_percent: 255,
+                battery_life_time_secs: u32::MAX,
+            }),
+            devices: vec![
+                RawBatteryDeviceSample {
+                    capabilities: SYSTEM_BATTERY,
+                    designed_capacity: 24_000,
+                    full_charged_capacity: u32::MAX,
+                    cycle_count: 10,
+                    power_state: DISCHARGING,
+                    current_capacity: 10_000,
+                    voltage_mv: 11_400,
+                    rate_mw: -4_000,
+                    estimated_time_secs: None,
+                },
+                RawBatteryDeviceSample {
+                    capabilities: SYSTEM_BATTERY,
+                    designed_capacity: u32::MAX,
+                    full_charged_capacity: 40_000,
+                    cycle_count: 20,
+                    power_state: DISCHARGING,
+                    current_capacity: u32::MAX,
+                    voltage_mv: 11_600,
+                    rate_mw: -6_000,
+                    estimated_time_secs: None,
+                },
+            ],
+            device_interfaces_found: 2,
+            ioctl_error: None,
+        });
+
+        assert_eq!(result.charge_percent, None);
+        assert_eq!(result.health_percent, None);
+        assert_eq!(result.wear_percent, None);
+        assert_eq!(result.designed_capacity_mwh, None);
+        assert_eq!(result.full_charged_capacity_mwh, None);
+        assert_eq!(result.current_capacity_mwh, None);
+    }
+
+    #[test]
+    fn multi_battery_unknown_rate_on_one_pack_skips_mismatched_runtime_fallback() {
+        let result = build_battery_telemetry(&RawBatterySnapshot {
+            system_power: Some(RawSystemPowerStatus {
+                ac_line_status: 0,
+                battery_flag: 1,
+                battery_life_percent: 67,
+                battery_life_time_secs: u32::MAX,
+            }),
+            devices: vec![
+                RawBatteryDeviceSample {
+                    capabilities: SYSTEM_BATTERY,
+                    designed_capacity: 24_000,
+                    full_charged_capacity: 20_000,
+                    cycle_count: 80,
+                    power_state: DISCHARGING,
+                    current_capacity: 10_000,
+                    voltage_mv: 11_400,
+                    rate_mw: i32::MIN,
+                    estimated_time_secs: None,
+                },
+                RawBatteryDeviceSample {
+                    capabilities: SYSTEM_BATTERY,
+                    designed_capacity: 48_000,
+                    full_charged_capacity: 40_000,
+                    cycle_count: 150,
+                    power_state: DISCHARGING,
+                    current_capacity: 30_000,
+                    voltage_mv: 11_600,
+                    rate_mw: -6_000,
+                    estimated_time_secs: None,
+                },
+            ],
+            device_interfaces_found: 2,
+            ioctl_error: None,
+        });
+
+        assert_eq!(result.power_mw, Some(-6_000));
+        assert_eq!(result.estimated_runtime_seconds, None);
+    }
+
+    #[test]
     fn ioctl_failure_with_system_power_status_falls_back_to_degraded() {
         let raw = RawBatterySnapshot {
             system_power: Some(RawSystemPowerStatus {
@@ -883,6 +1153,34 @@ mod tests {
                 prop_assert_eq!(result.designed_capacity_mwh, None);
                 prop_assert_eq!(result.full_charged_capacity_mwh, None);
                 prop_assert_eq!(result.current_capacity_mwh, None);
+            }
+            let has_paired_health = raw.devices.iter().any(|d| {
+                d.designed_capacity != BATTERY_UNKNOWN_CAPACITY
+                    && d.designed_capacity > 0
+                    && d.full_charged_capacity != BATTERY_UNKNOWN_CAPACITY
+                    && d.full_charged_capacity > 0
+            });
+            if !has_paired_health {
+                prop_assert_eq!(result.health_percent, None);
+                prop_assert_eq!(result.wear_percent, None);
+            }
+            if let (Some(full), Some(designed)) =
+                (result.full_charged_capacity_mwh, result.designed_capacity_mwh)
+            {
+                prop_assert_eq!(
+                    result.health_percent,
+                    rounded_percent(u64::from(full), u64::from(designed))
+                );
+            }
+            if !raw.devices.is_empty() {
+                let has_paired_charge = raw.devices.iter().any(|d| {
+                    d.current_capacity != BATTERY_UNKNOWN_CAPACITY
+                        && d.full_charged_capacity != BATTERY_UNKNOWN_CAPACITY
+                        && d.full_charged_capacity > 0
+                });
+                if !has_paired_charge {
+                    prop_assert_eq!(result.charge_percent, sps_charge_percent(raw.system_power));
+                }
             }
             if result.charge_state != BatteryChargeState::Discharging
                 && result.charge_state != BatteryChargeState::Critical
