@@ -208,6 +208,10 @@ export function StartupManagerTab({
 
   const summary = computeEnabledBootTaxSummary(entries, bootTax);
   const cpuReady = bootTax?.cpuReady ?? false;
+  const allRestrictedWithoutMetrics =
+    summary.activeEnabledCount > 0 &&
+    summary.restrictedEnabledCount === summary.activeEnabledCount &&
+    summary.totalMemoryBytes <= 0;
 
   return (
     <div className="space-y-5">
@@ -236,23 +240,7 @@ export function StartupManagerTab({
                 {summary.activeEnabledCount} enabled startup{" "}
                 {summary.activeEnabledCount === 1 ? "app" : "apps"} running
               </span>
-              <span aria-hidden="true" className="text-[var(--ink-muted)]">
-                ·
-              </span>
-              <span>{formatBytes(summary.totalMemoryBytes)} RAM</span>
-              <span aria-hidden="true" className="text-[var(--ink-muted)]">
-                ·
-              </span>
-              <span
-                className={
-                  summary.cpuReady ? undefined : "text-[var(--ink-muted)]"
-                }
-              >
-                {summary.cpuReady
-                  ? `${formatCpuPercentNullSafe(summary.totalCpuPercent)} CPU`
-                  : "Measuring CPU..."}
-              </span>
-              {summary.restrictedEnabledCount > 0 ? (
+              {allRestrictedWithoutMetrics ? (
                 <>
                   <span aria-hidden="true" className="text-[var(--ink-muted)]">
                     ·
@@ -261,10 +249,45 @@ export function StartupManagerTab({
                     className="text-[0.8125rem] font-normal text-[var(--ink-muted)]"
                     title="Elevated or protected apps cannot report RAM and CPU in Standard User mode"
                   >
-                    {summary.restrictedEnabledCount} restricted
+                    Metrics restricted
                   </span>
                 </>
-              ) : null}
+              ) : (
+                <>
+                  <span aria-hidden="true" className="text-[var(--ink-muted)]">
+                    ·
+                  </span>
+                  <span>{formatBytes(summary.totalMemoryBytes)} RAM</span>
+                  <span aria-hidden="true" className="text-[var(--ink-muted)]">
+                    ·
+                  </span>
+                  <span
+                    className={
+                      summary.cpuReady ? undefined : "text-[var(--ink-muted)]"
+                    }
+                  >
+                    {summary.cpuReady
+                      ? `${formatCpuPercentNullSafe(summary.totalCpuPercent)} CPU`
+                      : "Measuring CPU..."}
+                  </span>
+                  {summary.restrictedEnabledCount > 0 ? (
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className="text-[var(--ink-muted)]"
+                      >
+                        ·
+                      </span>
+                      <span
+                        className="text-[0.8125rem] font-normal text-[var(--ink-muted)]"
+                        title="Elevated or protected apps cannot report RAM and CPU in Standard User mode"
+                      >
+                        {summary.restrictedEnabledCount} restricted
+                      </span>
+                    </>
+                  ) : null}
+                </>
+              )}
             </p>
           )}
           <p className="text-xs text-[var(--ink-muted)] tabular-nums">
@@ -309,8 +332,8 @@ export function StartupManagerTab({
             className="mt-0.5 h-4 w-4 shrink-0 text-[var(--signal-warn)]"
           />
           <ul className="min-w-0 flex-1 space-y-1">
-            {warnings.map((warning) => (
-              <li key={warning}>{warning}</li>
+            {warnings.map((warning, index) => (
+              <li key={`${index}-${warning}`}>{warning}</li>
             ))}
           </ul>
         </div>
@@ -401,8 +424,8 @@ export function StartupManagerTab({
                       className="flex flex-wrap items-center justify-between gap-3 px-4 py-3"
                     >
                       <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <span className="truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
                             {entry.name}
                           </span>
                           <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">

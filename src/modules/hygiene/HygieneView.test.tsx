@@ -2205,6 +2205,7 @@ describe("useHygieneState v2", () => {
     await waitFor(() => {
       expect(screen.getByText(/1 enabled startup app running/i)).toBeInTheDocument();
     });
+    expect(screen.queryByText(/0 B RAM/i)).not.toBeInTheDocument();
     expect(screen.getByText("Disabled for next sign-in")).toBeInTheDocument();
     expect(screen.getByText(/Running now · 256\.0 MB/i)).toBeInTheDocument();
 
