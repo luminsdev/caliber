@@ -75,6 +75,11 @@ describe("bootTax helpers", () => {
     expect(initial.totalMemoryBytes).toBe(500 * 1024 * 1024);
     expect(initial.totalCpuPercent).toBeCloseTo(3.7, 2);
     expect(initial.cpuReady).toBe(true);
+    expect(initial.hasSharedRoots).toBe(false);
+    expect(initial.contributors.map((c) => c.entry.id)).toEqual([
+      "hkcu:app2",
+      "hkcu:app1",
+    ]);
 
     // Toggle App 2 off -> drops immediately without re-fetching.
     const afterToggle = computeEnabledBootTaxSummary(
@@ -84,6 +89,9 @@ describe("bootTax helpers", () => {
     expect(afterToggle.activeEnabledCount).toBe(1);
     expect(afterToggle.totalMemoryBytes).toBe(200 * 1024 * 1024);
     expect(afterToggle.totalCpuPercent).toBeCloseTo(1.5, 2);
+    expect(afterToggle.contributors.map((c) => c.entry.id)).toEqual([
+      "hkcu:app1",
+    ]);
   });
 
   it("deduplicates shared root PIDs across multiple enabled startup entries", () => {
@@ -140,6 +148,11 @@ describe("bootTax helpers", () => {
     expect(summary.activeEnabledCount).toBe(2);
     expect(summary.totalMemoryBytes).toBe(350 * 1024 * 1024);
     expect(summary.totalCpuPercent).toBeCloseTo(1.4, 2);
+    expect(summary.hasSharedRoots).toBe(true);
+    expect(summary.contributors.map((c) => c.entry.name)).toEqual([
+      "Spotify",
+      "Spotify (Launcher)",
+    ]);
   });
 
   it("tracks restrictedEnabledCount and handles null/NaN/overflow floats safely", () => {

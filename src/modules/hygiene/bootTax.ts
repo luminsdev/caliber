@@ -6,12 +6,19 @@ import type {
   StartupSource,
 } from "@/shared/ipc";
 
+export interface BootTaxContributor {
+  entry: StartupEntry;
+  footprint: StartupEntryFootprint;
+}
+
 export interface EnabledBootTaxSummary {
   activeEnabledCount: number;
   restrictedEnabledCount: number;
   totalMemoryBytes: number;
   totalCpuPercent: number;
   cpuReady: boolean;
+  contributors: BootTaxContributor[];
+  hasSharedRoots: boolean;
 }
 
 function safeNonNegativeFloat(value: number | null | undefined): number {
@@ -24,6 +31,14 @@ function safeNonNegativeFloat(value: number | null | undefined): number {
     return 0;
   }
   return value;
+}
+
+function isRestrictedWithoutReadableMemory(
+  footprint: StartupEntryFootprint,
+): boolean {
+  return (
+    footprint.accessLimited && safeNonNegativeFloat(footprint.memoryBytes) <= 0
+  );
 }
 
 /**
@@ -42,6 +57,8 @@ export function computeEnabledBootTaxSummary(
       totalMemoryBytes: 0,
       totalCpuPercent: 0,
       cpuReady: false,
+      contributors: [],
+      hasSharedRoots: false,
     };
   }
 
@@ -57,20 +74,51 @@ export function computeEnabledBootTaxSummary(
 
   let activeEnabledCount = 0;
   let restrictedEnabledCount = 0;
+  let hasSharedRoots = false;
   const matchedRootPids = new Set<number>();
+  const contributors: BootTaxContributor[] = [];
 
   for (const entry of entries) {
     if (!entry.enabled) continue;
     const fp = footprintByEntryId.get(entry.id);
     if (!fp) continue;
     activeEnabledCount += 1;
+    contributors.push({ entry, footprint: fp });
     if (fp.accessLimited) {
       restrictedEnabledCount += 1;
     }
     for (const rootPid of fp.matchedRootPids) {
-      matchedRootPids.add(rootPid);
+      if (matchedRootPids.has(rootPid)) {
+        hasSharedRoots = true;
+      } else {
+        matchedRootPids.add(rootPid);
+      }
     }
   }
+
+  contributors.sort((a, b) => {
+    const aRestrictedZero = isRestrictedWithoutReadableMemory(a.footprint);
+    const bRestrictedZero = isRestrictedWithoutReadableMemory(b.footprint);
+    if (aRestrictedZero !== bRestrictedZero) {
+      return aRestrictedZero ? 1 : -1;
+    }
+
+    const memDiff =
+      safeNonNegativeFloat(b.footprint.memoryBytes) -
+      safeNonNegativeFloat(a.footprint.memoryBytes);
+    if (memDiff !== 0) {
+      return memDiff;
+    }
+
+    const cpuDiff =
+      safeNonNegativeFloat(b.footprint.cpuUsagePercent) -
+      safeNonNegativeFloat(a.footprint.cpuUsagePercent);
+    if (cpuDiff !== 0) {
+      return cpuDiff;
+    }
+
+    return a.entry.name.localeCompare(b.entry.name);
+  });
 
   let totalMemoryBytes = 0;
   let rawCpuPercent = 0;
@@ -87,6 +135,8 @@ export function computeEnabledBootTaxSummary(
     totalMemoryBytes,
     totalCpuPercent: Math.min(100, rawCpuPercent),
     cpuReady: bootTax.cpuReady,
+    contributors,
+    hasSharedRoots,
   };
 }
 

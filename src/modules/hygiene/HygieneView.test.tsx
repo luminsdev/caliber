@@ -2261,4 +2261,166 @@ describe("useHygieneState v2", () => {
       ).toBeInTheDocument();
     });
   });
+
+  it("supports collapsible Boot-Tax breakdown and Running-only filter without duplicating rows by default", async () => {
+    const startup: StartupSnapshot = {
+      entries: [
+        {
+          id: "hkcu:unikey",
+          name: "UniKey",
+          command: "C:\\Tools\\UniKeyNT.exe",
+          location: "Current User",
+          source: "hkcu_run",
+          enabled: true,
+          canModify: true,
+          readOnlyKind: null,
+          readOnlyReason: null,
+          packageFamilyName: null,
+        },
+        {
+          id: "msix:spotify/launcher",
+          name: "SpotifyLauncher",
+          command: "C:\\Program Files\\WindowsApps\\Spotify",
+          location: "Windows App Startup",
+          source: "msix_startup_task",
+          enabled: true,
+          canModify: true,
+          readOnlyKind: null,
+          readOnlyReason: null,
+          packageFamilyName: "SpotifyAB.SpotifyMusic_zpdnekdrzrea0",
+        },
+        {
+          id: "hkcu:idleapp",
+          name: "IdleTool",
+          command: "C:\\Tools\\IdleTool.exe",
+          location: "Current User",
+          source: "hkcu_run",
+          enabled: true,
+          canModify: true,
+          readOnlyKind: null,
+          readOnlyReason: null,
+          packageFamilyName: null,
+        },
+        {
+          id: "hklm:securityhealth",
+          name: "SecurityHealth",
+          command: "C:\\Windows\\System32\\SecurityHealthSystray.exe",
+          location: "All Users",
+          source: "hklm_run",
+          enabled: true,
+          canModify: false,
+          readOnlyKind: "admin_required",
+          readOnlyReason: "System-wide startup entry requires administrator privileges",
+          packageFamilyName: null,
+        },
+      ],
+      readOnlyCount: 1,
+      migratedLegacyCount: 0,
+      warnings: [],
+      capturedAt: "2026-12-12T00:00:00Z",
+    };
+
+    const tax: StartupBootTaxSnapshot = {
+      cpuReady: true,
+      footprints: [
+        {
+          entryId: "hkcu:unikey",
+          primaryPid: 101,
+          primaryProcessName: "UniKeyNT.exe",
+          matchedRootPids: [101],
+          processCount: 1,
+          memoryBytes: 20 * 1024 * 1024,
+          cpuUsagePercent: 0.1,
+          accessLimited: false,
+        },
+        {
+          entryId: "msix:spotify/launcher",
+          primaryPid: 202,
+          primaryProcessName: "SpotifyXboxGamebarWebView.exe",
+          matchedRootPids: [202],
+          processCount: 9,
+          memoryBytes: 420 * 1024 * 1024,
+          cpuUsagePercent: 0.4,
+          accessLimited: false,
+        },
+        {
+          entryId: "hklm:securityhealth",
+          primaryPid: 303,
+          primaryProcessName: "SecurityHealthSystray.exe",
+          matchedRootPids: [303],
+          processCount: 1,
+          memoryBytes: 0,
+          cpuUsagePercent: 0,
+          accessLimited: true,
+        },
+      ],
+      uniqueRoots: [
+        { pid: 101, memoryBytes: 20 * 1024 * 1024, cpuUsagePercent: 0.1, accessLimited: false },
+        { pid: 202, memoryBytes: 420 * 1024 * 1024, cpuUsagePercent: 0.4, accessLimited: false },
+        { pid: 303, memoryBytes: 0, cpuUsagePercent: 0, accessLimited: true },
+      ],
+      capturedAt: "2026-12-12T00:00:00Z",
+    };
+
+    mockCommands.listStartupEntries.mockResolvedValue({ status: "ok", data: startup });
+    mockCommands.getStartupBootTax.mockResolvedValue({ status: "ok", data: tax });
+
+    const onInspectProcess = vi.fn();
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+        activeTab="startup"
+        onTabChange={vi.fn()}
+        onInspectProcess={onInspectProcess}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/3 enabled startup apps running/i)).toBeInTheDocument();
+    });
+
+    // Collapsed by default: breakdown region is not rendered, and idle app is visible.
+    expect(document.getElementById("boot-tax-breakdown")).toBeNull();
+    expect(screen.getByText("IdleTool")).toBeInTheDocument();
+
+    // Expanding Breakdown shows contributors sorted by RAM descending (Spotify -> UniKey -> SecurityHealth restricted).
+    const breakdownToggle = screen.getByRole("button", { name: /Breakdown/i });
+    expect(breakdownToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(breakdownToggle);
+    expect(breakdownToggle).toHaveAttribute("aria-expanded", "true");
+
+    const breakdownRegion = document.getElementById("boot-tax-breakdown");
+    expect(breakdownRegion).not.toBeNull();
+    const breakdownButtons = Array.from(
+      breakdownRegion!.querySelectorAll("button"),
+    ).map((btn) => btn.textContent ?? "");
+    expect(breakdownButtons[0]).toContain("SpotifyLauncher");
+    expect(breakdownButtons[0]).toContain("420.0 MB");
+    expect(breakdownButtons[1]).toContain("UniKey");
+    expect(breakdownButtons[1]).toContain("20.0 MB");
+    expect(breakdownButtons[2]).toContain("SecurityHealth");
+    expect(breakdownButtons[2]).toContain("Restricted");
+
+    // Clicking a contributor pill inspects that process directly.
+    fireEvent.click(breakdownRegion!.querySelectorAll("button")[0]!);
+    expect(onInspectProcess).toHaveBeenCalledWith(
+      202,
+      "SpotifyXboxGamebarWebView.exe",
+    );
+
+    // Toggling Running only hides idle apps (IdleTool) while keeping all 3 active rows across both sections.
+    const runningFilter = screen.getByRole("button", { name: /Running only/i });
+    expect(runningFilter).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(runningFilter);
+    expect(runningFilter).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("IdleTool")).not.toBeInTheDocument();
+    expect(screen.getAllByText("SpotifyLauncher").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("SecurityHealth").length).toBeGreaterThanOrEqual(1);
+
+    // Turning Running only back off restores IdleTool.
+    fireEvent.click(runningFilter);
+    expect(screen.getByText("IdleTool")).toBeInTheDocument();
+  });
 });
