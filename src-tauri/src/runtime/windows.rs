@@ -11,7 +11,9 @@ use tauri::{
 use tauri_specta::Event;
 
 use crate::core::error::{AppError, ErrorCode};
-use crate::ipc::events::{MainNavigateEvent, MonitorIncidentsEvent, PaletteOpenedEvent};
+use crate::ipc::events::{
+    MainNavigateEvent, MonitorIncidentsEvent, PaletteOpenedEvent, WindowVisibilityEvent,
+};
 use crate::runtime::state::AppRuntime;
 
 const PALETTE_BLUR_DEBOUNCE_MS: u64 = 200;
@@ -95,10 +97,12 @@ static LAST_PALETTE_BLUR_MS: AtomicU64 = AtomicU64::new(0);
 /// Monotonic sequence counter for `PaletteOpenedEvent`.
 static PALETTE_OPEN_SEQ: AtomicU32 = AtomicU32::new(0);
 
-/// Tracks whether the `main` window was actively visible on the previous
-/// visibility sync so hidden/minimized -> restored transitions resync
-/// missed in-memory Flight Recorder incidents to the `main` webview.
+/// Tracks whether the `main` and `mini` windows were actively visible on the previous
+/// visibility sync so hidden/minimized <-> restored transitions emit `WindowVisibilityEvent`
+/// (pausing background polling reliably on WebView2 where `ShowWindow(SW_HIDE)` may not
+/// flip `document.visibilityState`) and resync missed Flight Recorder incidents to `main`.
 static MAIN_ACTIVELY_VISIBLE: AtomicBool = AtomicBool::new(false);
+static MINI_ACTIVELY_VISIBLE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "kebab-case")]
@@ -154,7 +158,23 @@ pub fn is_window_actively_visible(app: &AppHandle, label: WindowLabel) -> bool {
 pub fn sync_monitor_visibility(app: &AppHandle) {
     let main_visible = is_window_actively_visible(app, WindowLabel::Main);
     let was_main_visible = MAIN_ACTIVELY_VISIBLE.swap(main_visible, Ordering::AcqRel);
-    let any_visible = main_visible || is_window_actively_visible(app, WindowLabel::Mini);
+    let mini_visible = is_window_actively_visible(app, WindowLabel::Mini);
+    let was_mini_visible = MINI_ACTIVELY_VISIBLE.swap(mini_visible, Ordering::AcqRel);
+
+    if main_visible != was_main_visible {
+        let _ = WindowVisibilityEvent {
+            visible: main_visible,
+        }
+        .emit_to(app, WindowLabel::Main.as_str());
+    }
+    if mini_visible != was_mini_visible {
+        let _ = WindowVisibilityEvent {
+            visible: mini_visible,
+        }
+        .emit_to(app, WindowLabel::Mini.as_str());
+    }
+
+    let any_visible = main_visible || mini_visible;
     if let Some(runtime) = app.try_state::<AppRuntime>() {
         runtime.monitor().set_ui_consumers_visible(any_visible);
         if main_visible && !was_main_visible {

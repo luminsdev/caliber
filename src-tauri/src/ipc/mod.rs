@@ -78,6 +78,8 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
         .events(collect_events![
             events::ModuleHealthEvent,
             events::AuditLogUpdatedEvent,
+            events::AuditLogSnapshotEvent,
+            events::WindowVisibilityEvent,
             events::ConfigUpdatedEvent,
             events::PowerStateEvent,
             events::HotkeyStatusUpdatedEvent,

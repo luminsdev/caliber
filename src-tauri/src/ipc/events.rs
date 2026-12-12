@@ -25,6 +25,18 @@ pub struct AuditLogUpdatedEvent {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
+pub struct AuditLogSnapshotEvent {
+    pub entries: Vec<AuditEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowVisibilityEvent {
+    pub visible: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
 pub struct ConfigUpdatedEvent {
     pub config: AppConfig,
 }

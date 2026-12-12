@@ -8,6 +8,7 @@ import {
   type SmartIdleDryRunResult,
 } from "@/shared/ipc";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
+import { useWindowVisibility } from "@/shared/hooks/useWindowVisibility";
 
 export function formatRemainingClock(
   expiresAt: string | null | undefined,
@@ -215,11 +216,19 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
     enabled,
   );
 
+  const windowVisible = useWindowVisibility();
+  const windowVisibleRef = useRef(windowVisible);
+
+  useEffect(() => {
+    windowVisibleRef.current = windowVisible;
+  }, [windowVisible]);
+
   const pollTelemetry = useCallback(async () => {
     if (
       !mountedRef.current ||
       !enabledRef.current ||
       document.visibilityState !== "visible" ||
+      !windowVisibleRef.current ||
       telemetryInFlightRef.current ||
       snapshotRef.current === null
     ) {
@@ -260,26 +269,19 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
   }, []);
 
   useEffect(() => {
-    if (!enabled) {
+    if (!enabled || !windowVisible) {
       return;
     }
 
+    void pollTelemetry();
     const timer = window.setInterval(() => {
       void pollTelemetry();
     }, 2000);
 
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "visible") {
-        void pollTelemetry();
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
       window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
-  }, [enabled, pollTelemetry]);
+  }, [enabled, windowVisible, pollTelemetry]);
 
   const effectiveSnapshot = enabled ? snapshot : null;
   const expiresAt =

@@ -55,6 +55,7 @@ export const commands = {
 
 /** Events */
 export const events = {
+	auditLogSnapshotEvent: makeEvent<AuditLogSnapshotEvent, AuditLogSnapshotEvent>("audit-log-snapshot-event"),
 	auditLogUpdatedEvent: makeEvent<AuditLogUpdatedEvent, AuditLogUpdatedEvent>("audit-log-updated-event"),
 	configUpdatedEvent: makeEvent<ConfigUpdatedEvent, ConfigUpdatedEvent>("config-updated-event"),
 	hotkeyStatusUpdatedEvent: makeEvent<HotkeyStatusUpdatedEvent, HotkeyStatusUpdatedEvent>("hotkey-status-updated-event"),
@@ -65,6 +66,7 @@ export const events = {
 	monitorTelemetryEvent: makeEvent<MonitorTelemetryEvent, MonitorTelemetryEvent>("monitor-telemetry-event"),
 	paletteOpenedEvent: makeEvent<PaletteOpenedEvent, PaletteOpenedEvent>("palette-opened-event"),
 	powerStateEvent: makeEvent<PowerStateEvent, PowerStateEvent>("power-state-event"),
+	windowVisibilityEvent: makeEvent<WindowVisibilityEvent, WindowVisibilityEvent>("window-visibility-event"),
 };
 
 /* Types */
@@ -105,6 +107,10 @@ export type AuditEntry = {
 	outcome: AuditOutcome,
 	undoHint: string | null,
 	errorCode: ErrorCode | null,
+};
+
+export type AuditLogSnapshotEvent = {
+	entries: AuditEntry[],
 };
 
 export type AuditLogUpdatedEvent = {
@@ -751,6 +757,10 @@ export type TopConsumerEntry = {
 export type TransportProtocol = "tcp" | "udp";
 
 export type WindowLabel = "main" | "mini" | "palette";
+
+export type WindowVisibilityEvent = {
+	visible: boolean,
+};
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

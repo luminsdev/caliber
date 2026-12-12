@@ -4,6 +4,7 @@ export type {
   AppConfig,
   AppError,
   AuditEntry,
+  AuditLogSnapshotEvent,
   AuditLogUpdatedEvent,
   AuditOutcome,
   BatteryAvailability,
@@ -103,4 +104,5 @@ export type {
   TopConsumerEntry,
   TransportProtocol,
   WindowLabel,
+  WindowVisibilityEvent,
 } from "./bindings";
