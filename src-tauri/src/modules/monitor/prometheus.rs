@@ -1,6 +1,7 @@
 use std::fmt::{Display, Write as _};
 use std::io::{self, Read, Write as _};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -114,17 +115,35 @@ impl PrometheusCache {
     }
 }
 
+/// Callback invoked when the Prometheus listener exits due to a fatal OS accept error.
+pub type PrometheusErrorCallback = Arc<dyn Fn(PrometheusStatus) + Send + Sync>;
+
+struct RunningFlagGuard {
+    flag: Arc<AtomicBool>,
+}
+
+impl Drop for RunningFlagGuard {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::SeqCst);
+    }
+}
+
 /// Hardened HTTP/1.1 loopback-only Prometheus `/metrics` server.
 pub struct PrometheusServer {
     local_addr: SocketAddr,
     status: Arc<RwLock<PrometheusStatus>>,
+    running: Arc<AtomicBool>,
     worker: StoppableThread,
 }
 
 impl PrometheusServer {
-    pub fn start(port: u16, cache: Arc<PrometheusCache>) -> Result<Self, AppError> {
+    pub fn start_with_on_error(
+        port: u16,
+        cache: Arc<PrometheusCache>,
+        on_error: Option<PrometheusErrorCallback>,
+    ) -> Result<Self, AppError> {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        Self::start_on(&addr.to_string(), cache)
+        Self::start_addr(addr, cache, on_error)
     }
 
     pub fn start_on(addr: &str, cache: Arc<PrometheusCache>) -> Result<Self, AppError> {
@@ -139,10 +158,14 @@ impl PrometheusServer {
             )
             .with_detail(format!("address={parsed}")));
         }
-        Self::start_addr(parsed, cache)
+        Self::start_addr(parsed, cache, None)
     }
 
-    fn start_addr(addr: SocketAddr, cache: Arc<PrometheusCache>) -> Result<Self, AppError> {
+    fn start_addr(
+        addr: SocketAddr,
+        cache: Arc<PrometheusCache>,
+        on_error: Option<PrometheusErrorCallback>,
+    ) -> Result<Self, AppError> {
         let listener = TcpListener::bind(addr).map_err(|err| {
             AppError::unavailable(format!(
                 "Failed to bind Prometheus exporter on {addr}: {err}"
@@ -167,9 +190,14 @@ impl PrometheusServer {
             port: local_addr.port(),
         }));
         let worker_status = Arc::clone(&status);
+        let running = Arc::new(AtomicBool::new(true));
+        let worker_running = Arc::clone(&running);
         let worker = StoppableThread::new();
 
-        worker.replace(PROMETHEUS_THREAD_NAME, move |stop_signal| {
+        if let Err(err) = worker.replace(PROMETHEUS_THREAD_NAME, move |stop_signal| {
+            let _running_guard = RunningFlagGuard {
+                flag: worker_running,
+            };
             while !stop_signal.is_stopped() {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
@@ -185,21 +213,29 @@ impl PrometheusServer {
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                     Err(err) => {
                         tracing::warn!(error = %err, "Prometheus listener failed");
+                        let next_status = PrometheusStatus::Error {
+                            message: format!("Prometheus listener failed: {err}"),
+                            port: local_addr.port(),
+                        };
                         if let Ok(mut guard) = worker_status.write() {
-                            *guard = PrometheusStatus::Error {
-                                message: format!("Prometheus listener failed: {err}"),
-                                port: local_addr.port(),
-                            };
+                            *guard = next_status.clone();
+                        }
+                        if let Some(callback) = &on_error {
+                            callback(next_status);
                         }
                         break;
                     }
                 }
             }
-        })?;
+        }) {
+            running.store(false, Ordering::SeqCst);
+            return Err(err);
+        }
 
         Ok(Self {
             local_addr,
             status,
+            running,
             worker,
         })
     }
@@ -213,8 +249,13 @@ impl PrometheusServer {
         self.local_addr.port()
     }
 
+    pub fn is_running(&self) -> bool {
+        self.running.load(Ordering::SeqCst)
+    }
+
     pub fn stop(&self) {
         self.worker.stop();
+        self.running.store(false, Ordering::SeqCst);
         if let Ok(mut guard) = self.status.write() {
             *guard = PrometheusStatus::Disabled;
         }

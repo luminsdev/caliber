@@ -316,6 +316,8 @@ impl FpsEngine {
 
                 let needs_restart = available
                     && guard.snapshot.enabled
+                    && !(prev_snap.presentmon_available
+                        && guard.snapshot.status == FpsState::WaitingForGame)
                     && !matches!(
                         guard.snapshot.status,
                         FpsState::Running
@@ -1483,5 +1485,82 @@ mod tests {
         assert!(fallback.presentmon_available);
         assert_eq!(spawn_count_b.load(Ordering::SeqCst), 1);
         engine_b.stop();
+    }
+
+    #[test]
+    fn set_resource_dir_does_not_respawn_when_waiting_for_game_and_already_available() {
+        let shm_absent = Arc::new(SwitchableRtssReader::new(Err(SharedMemoryError::NotFound)));
+        let etw = Arc::new(RecordingEtwController::new(None));
+        let exit_flag = Arc::new(AtomicBool::new(false));
+        let spawn_count = Arc::new(AtomicUsize::new(0));
+        let launcher = Arc::new(AlwaysAvailableWaitingLauncher {
+            exit_flag,
+            spawn_count: Arc::clone(&spawn_count),
+        });
+
+        let engine = FpsEngine::with_dependencies(
+            shm_absent,
+            etw,
+            launcher,
+            Arc::new(|| 1_000),
+            fast_timing(Duration::from_secs(30)),
+        );
+        assert!(engine.snapshot().presentmon_available);
+
+        let (tx, _rx) = mpsc::channel();
+        engine
+            .start(Arc::new(move |snap| {
+                let _ = tx.send(snap);
+            }))
+            .expect("start fps engine");
+
+        // Wait until the initial PresentMon child has spawned while still WaitingForGame.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while spawn_count.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+        assert_eq!(engine.snapshot().status, FpsState::WaitingForGame);
+
+        // Calling set_resource_dir during Tauri .setup() must NOT kill and respawn PresentMon.
+        engine.set_resource_dir(Some(PathBuf::from(r"C:\Program Files\Caliber\resources")));
+        std::thread::sleep(Duration::from_millis(40));
+        assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
+        assert_eq!(engine.snapshot().status, FpsState::WaitingForGame);
+        engine.stop();
+    }
+
+    struct AlwaysAvailableWaitingLauncher {
+        exit_flag: Arc<AtomicBool>,
+        spawn_count: Arc<AtomicUsize>,
+    }
+
+    impl PresentMonLauncher for AlwaysAvailableWaitingLauncher {
+        fn find_executable(&self, _resource_dir: Option<&Path>) -> Option<PathBuf> {
+            Some(PathBuf::from("PresentMon-2.4.1-x64.exe"))
+        }
+
+        fn spawn(&self, _exe_path: &Path) -> Result<Box<dyn ManagedPresentMonChild>, AppError> {
+            self.spawn_count.fetch_add(1, Ordering::SeqCst);
+            let (out_tx, out_rx) = mpsc::channel();
+            let (err_tx, err_rx) = mpsc::channel();
+            let _ = out_tx.send(b"Application,ProcessID,MsBetweenPresents\n".to_vec());
+            self.exit_flag.store(false, Ordering::SeqCst);
+            Ok(Box::new(MockPresentMonChild {
+                stdout: Some(Box::new(ChannelPipeReader {
+                    rx: out_rx,
+                    buf: Vec::new(),
+                    pos: 0,
+                })),
+                stderr: Some(Box::new(ChannelPipeReader {
+                    rx: err_rx,
+                    buf: Vec::new(),
+                    pos: 0,
+                })),
+                stdout_tx: Mutex::new(Some(out_tx)),
+                stderr_tx: Mutex::new(Some(err_tx)),
+                exited: Arc::clone(&self.exit_flag),
+            }))
+        }
     }
 }
