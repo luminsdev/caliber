@@ -159,6 +159,7 @@ fn validate_lazy_wsl_local_state(
 
 pub struct HygieneModule {
     lifecycle: ModuleLifecycle,
+    op_gate: RwLock<()>,
     platform: Arc<dyn HygienePlatform>,
     process_reader: Arc<dyn StartupProcessReader>,
     config: RwLock<HygieneConfig>,
@@ -192,6 +193,7 @@ impl HygieneModule {
     ) -> Self {
         Self {
             lifecycle: ModuleLifecycle::new(),
+            op_gate: RwLock::new(()),
             platform,
             process_reader,
             config: RwLock::new(config.sanitized()),
@@ -216,11 +218,13 @@ impl HygieneModule {
     }
 
     pub fn storage_overview(&self) -> Result<DriveStorageOverview, AppError> {
+        let _op = self.read_op_gate();
         self.lifecycle.ensure_active("Hygiene")?;
         self.platform.storage_overview()
     }
 
     pub fn scan_caches(&self, options: CacheScanOptions) -> Result<CacheScanReport, AppError> {
+        let _op = self.read_op_gate();
         self.lifecycle.ensure_active("Hygiene")?;
         let cfg = self.current_config()?;
 
@@ -246,6 +250,7 @@ impl HygieneModule {
     }
 
     pub fn reveal_path(&self, raw_path: &str) -> Result<(), AppError> {
+        let _op = self.read_op_gate();
         self.lifecycle.ensure_active("Hygiene")?;
         if raw_path.trim().is_empty() {
             return Err(AppError::user(
@@ -359,6 +364,7 @@ impl HygieneModule {
     }
 
     pub fn open_recycle_bin(&self) -> Result<(), AppError> {
+        let _op = self.read_op_gate();
         self.lifecycle.ensure_active("Hygiene")?;
         self.platform.open_recycle_bin()
     }
@@ -369,22 +375,27 @@ impl HygieneModule {
         artifact_paths: Vec<String>,
         permanent: bool,
     ) -> Result<CleanCachesResult, AppError> {
-        let ctx = self.lifecycle.ensure_active("Hygiene")?;
-        let cfg = self.current_config()?;
-
         let target_summary = format!(
             "{} cache(s), {} project folder(s)",
             target_ids.len(),
             artifact_paths.len()
         );
 
-        match cache::clean_caches(
-            self.platform.as_ref(),
-            &cfg,
-            &target_ids,
-            &artifact_paths,
-            permanent,
-        ) {
+        let (ctx, outcome) = {
+            let _op = self.read_op_gate();
+            let ctx = self.lifecycle.ensure_active("Hygiene")?;
+            let cfg = self.current_config()?;
+            let outcome = cache::clean_caches(
+                self.platform.as_ref(),
+                &cfg,
+                &target_ids,
+                &artifact_paths,
+                permanent,
+            );
+            (ctx, outcome)
+        };
+
+        match outcome {
             Ok(result) => {
                 let outcome = if result.failed_count > 0 && result.deleted_count == 0 {
                     AuditOutcome::Failed
@@ -432,6 +443,7 @@ impl HygieneModule {
 
     pub fn list_startup_entries(&self) -> Result<StartupSnapshot, AppError> {
         let (ctx, snapshot) = {
+            let _op = self.read_op_gate();
             let _guard = self.lock_startup();
             let ctx = self.lifecycle.ensure_active("Hygiene")?;
             let snapshot = startup::list_startup_entries(self.platform.as_ref(), &self.data_dir)?;
@@ -452,12 +464,15 @@ impl HygieneModule {
     }
 
     pub fn get_startup_boot_tax(&self) -> Result<StartupBootTaxSnapshot, AppError> {
+        let _op = self.read_op_gate();
         let hints = {
             let _guard = self.lock_startup();
             self.lifecycle.ensure_active("Hygiene")?;
             startup::collect_startup_match_hints(self.platform.as_ref())?
         };
 
+        // Keep `op_gate` read guard across `sample_processes()` so `stop()` cannot reset
+        // `process_reader` before this call completes and leave stale cache entries behind.
         let batch = self.process_reader.sample_processes()?;
         Ok(boot_tax::compute_startup_boot_tax(
             &hints,
@@ -467,6 +482,7 @@ impl HygieneModule {
     }
 
     pub fn open_windows_startup_settings(&self) -> Result<(), AppError> {
+        let _op = self.read_op_gate();
         self.lifecycle.ensure_active("Hygiene")?;
         self.platform.open_startup_settings()
     }
@@ -483,6 +499,7 @@ impl HygieneModule {
         };
 
         let (ctx, outcome) = {
+            let _op = self.read_op_gate();
             let _guard = self.lock_startup();
             let ctx = self.lifecycle.ensure_active("Hygiene")?;
             let outcome = startup::set_startup_entry_enabled_with_migration(
@@ -532,6 +549,20 @@ impl HygieneModule {
         }
     }
 
+    fn read_op_gate(&self) -> std::sync::RwLockReadGuard<'_, ()> {
+        self.op_gate.read().unwrap_or_else(|poisoned| {
+            tracing::error!("Hygiene op_gate poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    fn write_op_gate(&self) -> std::sync::RwLockWriteGuard<'_, ()> {
+        self.op_gate.write().unwrap_or_else(|poisoned| {
+            tracing::error!("Hygiene op_gate poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
     fn lock_startup(&self) -> MutexGuard<'_, ()> {
         self.startup_lock.lock().unwrap_or_else(|poisoned| {
             tracing::error!("Hygiene startup lock poisoned; recovering");
@@ -546,12 +577,14 @@ impl Module for HygieneModule {
     }
 
     fn start(&self, ctx: &ModuleContext) -> Result<(), AppError> {
+        let _op = self.write_op_gate();
         let _guard = self.lock_startup();
         self.lifecycle.start(ctx);
         Ok(())
     }
 
     fn stop(&self) -> Result<(), AppError> {
+        let _op = self.write_op_gate();
         let _guard = self.lock_startup();
         self.lifecycle.stop();
         self.process_reader.reset();
@@ -1710,5 +1743,85 @@ mod tests {
             platform.open_startup_settings_calls.load(Ordering::SeqCst),
             1
         );
+    }
+
+    #[test]
+    fn stop_waits_for_in_flight_boot_tax_before_resetting_process_reader() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::mpsc;
+
+        struct BlockingProcessReader {
+            entered_tx: Mutex<Option<mpsc::Sender<()>>>,
+            release_rx: Mutex<Option<mpsc::Receiver<()>>>,
+            reset_while_sampling: AtomicBool,
+            in_sample: AtomicBool,
+            reset_calls: AtomicUsize,
+        }
+
+        impl StartupProcessReader for BlockingProcessReader {
+            fn sample_processes(&self) -> Result<RawStartupProcessBatch, AppError> {
+                self.in_sample.store(true, Ordering::SeqCst);
+                if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                if let Some(rx) = self.release_rx.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(std::time::Duration::from_secs(3));
+                }
+                self.in_sample.store(false, Ordering::SeqCst);
+                Ok(RawStartupProcessBatch {
+                    cpu_ready: false,
+                    processes: Vec::new(),
+                })
+            }
+
+            fn reset(&self) {
+                if self.in_sample.load(Ordering::SeqCst) {
+                    self.reset_while_sampling.store(true, Ordering::SeqCst);
+                }
+                self.reset_calls.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let reader = Arc::new(BlockingProcessReader {
+            entered_tx: Mutex::new(Some(entered_tx)),
+            release_rx: Mutex::new(Some(release_rx)),
+            reset_while_sampling: AtomicBool::new(false),
+            in_sample: AtomicBool::new(false),
+            reset_calls: AtomicUsize::new(0),
+        });
+        let module = Arc::new(HygieneModule::with_platform_and_process_reader(
+            Arc::new(MockHygienePlatform::empty()),
+            Arc::clone(&reader) as Arc<dyn StartupProcessReader>,
+            HygieneConfig::default(),
+            data_dir,
+        ));
+        let ctx = ModuleContext {
+            event_bus: EventBus::new(16),
+            audit_log: Arc::new(AuditLog::new(dir.path().join("audit.jsonl"))),
+        };
+        module.start(&ctx).unwrap();
+
+        let mod_for_tax = Arc::clone(&module);
+        let tax_thread = std::thread::spawn(move || mod_for_tax.get_startup_boot_tax());
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("boot_tax entered sample_processes");
+
+        let mod_for_stop = Arc::clone(&module);
+        let stop_thread = std::thread::spawn(move || mod_for_stop.stop());
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        // `stop()` must still be waiting on `op_gate` while `sample_processes()` is in flight.
+        assert_eq!(reader.reset_calls.load(Ordering::SeqCst), 0);
+
+        release_tx.send(()).unwrap();
+        tax_thread.join().unwrap().unwrap();
+        stop_thread.join().unwrap().unwrap();
+
+        assert!(!reader.reset_while_sampling.load(Ordering::SeqCst));
+        assert_eq!(reader.reset_calls.load(Ordering::SeqCst), 1);
     }
 }

@@ -159,44 +159,54 @@ impl ProcessesModule {
         expected_name: &str,
         expected_creation_time: Option<&str>,
     ) -> Result<TerminateResult, AppError> {
-        let ctx = self.lifecycle.ensure_active("Processes")?;
-
         let trimmed_expected = expected_name.trim();
-        if let Err(err) = check_static_mutation_guards(pid, trimmed_expected, self.self_pid) {
-            let target = if trimmed_expected.is_empty() {
-                format!("PID {pid}")
-            } else {
-                format!("{trimmed_expected} (PID {pid})")
-            };
-            ctx.record_audit(
-                AuditEntry::new(
-                    "processes",
-                    "process.terminate",
-                    target,
-                    false,
-                    AuditOutcome::Failed,
-                )
-                .with_error_code(err.code),
-            );
-            return Err(err);
-        }
+        let (ctx, observed_name, outcome) = {
+            let _gate = self
+                .snapshot_gate
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let ctx = self.lifecycle.ensure_active("Processes")?;
 
-        let mut observed_name: Option<String> = None;
-        let outcome = self
-            .platform
-            .terminate_process_verified(pid, &mut |identity| {
-                observed_name = Some(identity.name.clone());
-                validate_mutation_target(
-                    identity,
-                    trimmed_expected,
-                    expected_creation_time,
-                    self.self_pid,
-                )
-            });
+            if let Err(err) = check_static_mutation_guards(pid, trimmed_expected, self.self_pid) {
+                drop(_gate);
+                let target = if trimmed_expected.is_empty() {
+                    format!("PID {pid}")
+                } else {
+                    format!("{trimmed_expected} (PID {pid})")
+                };
+                ctx.record_audit(
+                    AuditEntry::new(
+                        "processes",
+                        "process.terminate",
+                        target,
+                        false,
+                        AuditOutcome::Failed,
+                    )
+                    .with_error_code(err.code),
+                );
+                return Err(err);
+            }
+
+            let mut observed_name: Option<String> = None;
+            let outcome = self
+                .platform
+                .terminate_process_verified(pid, &mut |identity| {
+                    observed_name = Some(identity.name.clone());
+                    validate_mutation_target(
+                        identity,
+                        trimmed_expected,
+                        expected_creation_time,
+                        self.self_pid,
+                    )
+                });
+            if outcome.is_ok() {
+                self.tame_ledger.remove_pid(pid);
+            }
+            (ctx, observed_name, outcome)
+        };
 
         match outcome {
             Ok(actual_name) => {
-                self.tame_ledger.remove_pid(pid);
                 ctx.record_audit(AuditEntry::new(
                     "processes",
                     "process.terminate",
@@ -233,43 +243,51 @@ impl ProcessesModule {
         expected_creation_time: Option<&str>,
         priority: ProcessPriority,
     ) -> Result<(), AppError> {
-        let ctx = self.lifecycle.ensure_active("Processes")?;
-
         let trimmed_expected = expected_name.trim();
-        if let Err(err) = check_static_mutation_guards(pid, trimmed_expected, self.self_pid) {
-            let target = if trimmed_expected.is_empty() {
-                format!("PID {pid} -> {}", priority.display_label())
-            } else {
-                format!(
-                    "{trimmed_expected} (PID {pid}) -> {}",
-                    priority.display_label()
-                )
-            };
-            ctx.record_audit(
-                AuditEntry::new(
-                    "processes",
-                    "process.priority",
-                    target,
-                    false,
-                    AuditOutcome::Failed,
-                )
-                .with_error_code(err.code),
-            );
-            return Err(err);
-        }
+        let (ctx, observed_name, outcome) = {
+            let _gate = self
+                .snapshot_gate
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let ctx = self.lifecycle.ensure_active("Processes")?;
 
-        let mut observed_name: Option<String> = None;
-        let outcome = self
-            .platform
-            .set_process_priority_verified(pid, priority, &mut |identity| {
-                observed_name = Some(identity.name.clone());
-                validate_mutation_target(
-                    identity,
-                    trimmed_expected,
-                    expected_creation_time,
-                    self.self_pid,
-                )
-            });
+            if let Err(err) = check_static_mutation_guards(pid, trimmed_expected, self.self_pid) {
+                drop(_gate);
+                let target = if trimmed_expected.is_empty() {
+                    format!("PID {pid} -> {}", priority.display_label())
+                } else {
+                    format!(
+                        "{trimmed_expected} (PID {pid}) -> {}",
+                        priority.display_label()
+                    )
+                };
+                ctx.record_audit(
+                    AuditEntry::new(
+                        "processes",
+                        "process.priority",
+                        target,
+                        false,
+                        AuditOutcome::Failed,
+                    )
+                    .with_error_code(err.code),
+                );
+                return Err(err);
+            }
+
+            let mut observed_name: Option<String> = None;
+            let outcome = self
+                .platform
+                .set_process_priority_verified(pid, priority, &mut |identity| {
+                    observed_name = Some(identity.name.clone());
+                    validate_mutation_target(
+                        identity,
+                        trimmed_expected,
+                        expected_creation_time,
+                        self.self_pid,
+                    )
+                });
+            (ctx, observed_name, outcome)
+        };
 
         match outcome {
             Ok((actual_name, previous_priority)) => {
@@ -306,6 +324,10 @@ impl ProcessesModule {
     }
 
     pub fn reveal_process_folder(&self, pid: u32) -> Result<String, AppError> {
+        let _gate = self
+            .snapshot_gate
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         self.lifecycle.ensure_active("Processes")?;
 
         let target_proc = self.platform.inspect_process(pid)?.ok_or_else(|| {

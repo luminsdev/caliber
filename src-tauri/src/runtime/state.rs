@@ -303,6 +303,47 @@ impl AppRuntime {
         Ok(updated_config)
     }
 
+    pub fn start_keep_awake(
+        &self,
+        duration_minutes: Option<u32>,
+        keep_display_on: bool,
+    ) -> Result<PowerSnapshot, AppError> {
+        let (snapshot, persisted_config) = {
+            // Serialize Keep Awake activation + preference persistence under `config_write_lock`
+            // so concurrent calls or Power disable cannot interleave with rollback.
+            let config_guard = self.lock_config_write();
+            let snapshot = self
+                .0
+                .power
+                .start_keep_awake(duration_minutes, keep_display_on)?;
+            match self.mutate_config_if_changed_locked(&config_guard, |cfg| {
+                if cfg.power.keep_display_on == keep_display_on {
+                    return false;
+                }
+                cfg.power.keep_display_on = keep_display_on;
+                true
+            }) {
+                Ok(updated) => (snapshot, updated),
+                Err(err) => {
+                    if let Err(stop_err) = self.0.power.stop_keep_awake() {
+                        tracing::error!(
+                            error = %stop_err,
+                            "Failed to roll back Keep Awake after display preference persistence error"
+                        );
+                    }
+                    return Err(err);
+                }
+            }
+        };
+
+        if let Some(updated_config) = persisted_config {
+            self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
+                config: updated_config,
+            });
+        }
+        Ok(snapshot)
+    }
+
     pub fn persist_keep_display_preference(&self, keep_display_on: bool) -> Result<(), AppError> {
         let Some(updated_config) = self.mutate_config_if_changed(|cfg| {
             if cfg.power.keep_display_on == keep_display_on {
@@ -573,7 +614,15 @@ impl AppRuntime {
         &self,
         apply: impl FnOnce(&mut AppConfig) -> bool,
     ) -> Result<Option<AppConfig>, AppError> {
-        let _guard = self.lock_config_write();
+        let guard = self.lock_config_write();
+        self.mutate_config_if_changed_locked(&guard, apply)
+    }
+
+    fn mutate_config_if_changed_locked(
+        &self,
+        _guard: &MutexGuard<'_, ()>,
+        apply: impl FnOnce(&mut AppConfig) -> bool,
+    ) -> Result<Option<AppConfig>, AppError> {
         let updated = {
             let mut next = self
                 .0
