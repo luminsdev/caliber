@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { commands, type MonitorTopConsumers } from "@/shared/ipc";
+import { useWindowVisibility } from "@/shared/hooks/useWindowVisibility";
 import type { MonitorChannel } from "./components/ChannelStrip";
 
 export interface TopConsumersState {
@@ -11,12 +12,6 @@ export interface TopConsumersState {
 const COLD_PRIME_DELAY_MS = 400;
 const STEADY_POLL_DELAY_MS = 2000;
 const MAX_FAST_PRIMES_PER_COLD_STRETCH = 1;
-
-function readDocumentHidden(): boolean {
-  return (
-    typeof document !== "undefined" && document.visibilityState === "hidden"
-  );
-}
 
 /**
  * On-demand top-consumer attribution poller for `MonitorView`.
@@ -31,7 +26,7 @@ export function useTopConsumers(
   paused: boolean,
   channel: MonitorChannel,
 ): TopConsumersState {
-  const [docHidden, setDocHidden] = useState<boolean>(readDocumentHidden);
+  const windowVisible = useWindowVisibility();
   const [prevEnabled, setPrevEnabled] = useState(enabled);
   const [data, setData] = useState<MonitorTopConsumers | null>(null);
   const [settled, setSettled] = useState(false);
@@ -65,19 +60,8 @@ export function useTopConsumers(
     }
   }, [enabled]);
 
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const onVisibility = () => {
-      setDocHidden(document.visibilityState === "hidden");
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, []);
-
   const isAttributionChannel = channel === "cpu" || channel === "memory";
-  const shouldPoll = enabled && !paused && !docHidden && isAttributionChannel;
+  const shouldPoll = enabled && !paused && windowVisible && isAttributionChannel;
 
   useEffect(() => {
     if (!shouldPoll) {

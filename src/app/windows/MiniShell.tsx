@@ -12,6 +12,7 @@ import {
 import { formatBatteryRuntime, formatPowerWatts } from "@/shared/format";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
+import { useWindowVisibility } from "@/shared/hooks/useWindowVisibility";
 import { cn } from "@/shared/ui/cn";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
 
@@ -174,11 +175,19 @@ export function MiniShell() {
     setBattery(null);
   }, [stopPowerPolling]);
 
+  const windowVisible = useWindowVisibility();
+  const windowVisibleRef = useRef(windowVisible);
+
+  useEffect(() => {
+    windowVisibleRef.current = windowVisible;
+  }, [windowVisible]);
+
   const pollPowerTelemetry = useCallback(async () => {
     if (
       !mountedRef.current ||
       !powerEnabledRef.current ||
       document.visibilityState !== "visible" ||
+      !windowVisibleRef.current ||
       powerPollInFlightRef.current ||
       desktopNoBatteryRef.current
     ) {
@@ -228,7 +237,8 @@ export function MiniShell() {
     if (
       !powerEnabledRef.current ||
       desktopNoBatteryRef.current ||
-      document.visibilityState !== "visible"
+      document.visibilityState !== "visible" ||
+      !windowVisibleRef.current
     ) {
       return;
     }
@@ -384,7 +394,7 @@ export function MiniShell() {
   });
 
   useEffect(() => {
-    if (!powerEnabled) {
+    if (!powerEnabled || !windowVisible) {
       stopPowerPolling();
       return;
     }
@@ -393,22 +403,16 @@ export function MiniShell() {
     void pollPowerTelemetry();
     startPowerPolling();
 
-    const handleVisibilityChange = () => {
-      if (document.visibilityState === "hidden") {
-        stopPowerPolling();
-        return;
-      }
-      desktopNoBatteryRef.current = false;
-      void pollPowerTelemetry();
-      startPowerPolling();
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
       stopPowerPolling();
     };
-  }, [powerEnabled, pollPowerTelemetry, startPowerPolling, stopPowerPolling]);
+  }, [
+    powerEnabled,
+    windowVisible,
+    pollPowerTelemetry,
+    startPowerPolling,
+    stopPowerPolling,
+  ]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -481,6 +485,7 @@ export function MiniShell() {
   }, [clearPowerTelemetry, clearTelemetry, hydrateSnapshot, stopPowerPolling]);
 
   const handleHide = () => {
+    stopPowerPolling();
     void commands.hideWindow("mini");
   };
 

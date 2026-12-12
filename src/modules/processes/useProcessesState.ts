@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatTameSummary } from "@/shared/format";
+import { useWindowVisibility } from "@/shared/hooks/useWindowVisibility";
 import {
   commands,
   type AppError,
@@ -98,9 +99,7 @@ export function useProcessesState(
     );
   }, []);
   const [ctrlHeld, setCtrlHeld] = useState(false);
-  const [docHidden, setDocHidden] = useState(
-    typeof document !== "undefined" && document.visibilityState === "hidden",
-  );
+  const windowVisible = useWindowVisibility();
 
   const activeRef = useRef(active);
   const sessionSeqRef = useRef(0);
@@ -205,16 +204,6 @@ export function useProcessesState(
     [],
   );
 
-  // Track window/tab visibility so polling stops completely when minimized to tray.
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const onVisibility = () => {
-      setDocHidden(document.visibilityState === "hidden");
-    };
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => document.removeEventListener("visibilitychange", onVisibility);
-  }, []);
-
   // Task Manager convention: holding Ctrl freezes the live list for safe inspection.
   useEffect(() => {
     if (!active || typeof window === "undefined") return;
@@ -288,7 +277,7 @@ export function useProcessesState(
 
   const livePaused =
     refreshSpeedMs === 0 ||
-    docHidden ||
+    !windowVisible ||
     ctrlHeld ||
     interactionPaused ||
     externalPaused ||

@@ -579,6 +579,17 @@ export function AppShell() {
     setAuditEntries((prev) => mergeAuditEntries([payload.entry], prev));
   });
 
+  useTauriEvent(events.auditLogSnapshotEvent, (payload) => {
+    if (auditInFlightRef.current) {
+      pendingAuditEventsRef.current = mergeAuditEntries(
+        payload.entries,
+        pendingAuditEventsRef.current,
+      );
+    }
+    setAuditEntries((prev) => mergeAuditEntries(payload.entries, prev));
+    setAuditError(null);
+  });
+
   useTauriEvent(events.configUpdatedEvent, (payload) => {
     if (!payload.config.modules.hygiene) {
       setHygieneCacheState(EMPTY_HYGIENE_CACHE_STATE);

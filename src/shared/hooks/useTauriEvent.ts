@@ -5,7 +5,7 @@ export interface TauriEventSource<T> {
 }
 
 export function useTauriEvent<T>(
-  eventSource: TauriEventSource<T>,
+  eventSource: TauriEventSource<T> | undefined,
   handler: (payload: T) => void,
   enabled = true,
 ): void {
@@ -16,7 +16,7 @@ export function useTauriEvent<T>(
   }, [handler]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !eventSource) return;
 
     let active = true;
     let unlisten: (() => void) | undefined;

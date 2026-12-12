@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
@@ -9,6 +11,8 @@ const TRAY_SHOW_ID: &str = "tray-show-main";
 const TRAY_MINI_ID: &str = "tray-toggle-mini";
 const TRAY_PALETTE_ID: &str = "tray-toggle-palette";
 const TRAY_QUIT_ID: &str = "tray-quit";
+
+static QUIT_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
 pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     let show_item = MenuItem::with_id(app, TRAY_SHOW_ID, "Show Caliber", true, None::<&str>)?;
@@ -44,10 +48,23 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             TRAY_QUIT_ID => {
-                if let Some(runtime) = app_handle.try_state::<AppRuntime>() {
-                    runtime.shutdown();
+                if QUIT_IN_PROGRESS.swap(true, Ordering::AcqRel) {
+                    return;
                 }
-                app_handle.exit(0);
+                for label in [WindowLabel::Main, WindowLabel::Mini, WindowLabel::Palette] {
+                    if let Some(window) = app_handle.get_webview_window(label.as_str()) {
+                        let _ = window.hide();
+                    }
+                }
+                // Offload blocking module teardown off the Windows main UI thread so
+                // tray quit never freezes the message pump behind in-flight I/O or joins.
+                let handle = app_handle.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Some(runtime) = handle.try_state::<AppRuntime>() {
+                        runtime.shutdown();
+                    }
+                    handle.exit(0);
+                });
             }
             _ => {}
         })

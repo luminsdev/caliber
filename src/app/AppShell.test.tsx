@@ -43,6 +43,8 @@ const mockCommands = vi.hoisted(() => ({
 const mockEvents = vi.hoisted(() => ({
   moduleHealthEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   auditLogUpdatedEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  auditLogSnapshotEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  windowVisibilityEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   configUpdatedEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   hotkeyStatusUpdatedEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   mainNavigateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
@@ -1614,6 +1616,68 @@ describe("AppShell", () => {
     });
     await waitFor(() => {
       expect(document.querySelector('tr[data-spotlight="true"]')).not.toBeNull();
+    });
+  });
+
+  it("reconciles missed audit entries when auditLogSnapshotEvent arrives after EventBus lag", async () => {
+    let snapshotCb:
+      | ((event: {
+          payload: {
+            entries: Array<{
+              id: string;
+              timestamp: string;
+              module: string;
+              action: string;
+              target: string;
+              dryRun: boolean;
+              outcome: "success" | "failed" | "dry_run";
+              undoHint: string | null;
+              errorCode: null;
+            }>;
+          };
+        }) => void)
+      | null = null;
+    mockEvents.auditLogSnapshotEvent.listen.mockImplementationOnce(
+      async (cb: typeof snapshotCb) => {
+        snapshotCb = cb;
+        return () => {
+          snapshotCb = null;
+        };
+      },
+    );
+
+    render(<AppShell />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Audit Log/i }));
+    await screen.findByRole("heading", { name: "Audit Log" });
+
+    await act(async () => {
+      snapshotCb?.({
+        payload: {
+          entries: [
+            {
+              id: "lag-recovered-1",
+              timestamp: "2026-12-12T12:00:00Z",
+              module: "power",
+              action: "power_plan.switch",
+              target: "Balanced (lag resync)",
+              dryRun: false,
+              outcome: "success",
+              undoHint: "Switch back",
+              errorCode: null,
+            },
+          ],
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Balanced (lag resync)")).toBeInTheDocument();
     });
   });
 });

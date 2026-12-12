@@ -12,8 +12,9 @@ pub mod runtime;
 use crate::core::event_bus::CoreEvent;
 use crate::core::platform::caliber_data_dir;
 use crate::ipc::events::{
-    AuditLogUpdatedEvent, ConfigUpdatedEvent, HotkeyStatusUpdatedEvent, ModuleHealthEvent,
-    MonitorFpsEvent, MonitorIncidentsEvent, MonitorTelemetryEvent, PowerStateEvent,
+    AuditLogSnapshotEvent, AuditLogUpdatedEvent, ConfigUpdatedEvent, HotkeyStatusUpdatedEvent,
+    ModuleHealthEvent, MonitorFpsEvent, MonitorIncidentsEvent, MonitorTelemetryEvent,
+    PowerStateEvent,
 };
 use crate::runtime::hotkeys::register_initial_hotkey;
 use crate::runtime::logging::init_logging;
@@ -194,6 +195,10 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                                 let incidents = runtime.cached_monitor_incidents();
                                 let incidents_evt = MonitorIncidentsEvent { incidents };
                                 emit_to_main_if_visible(&bridge_handle, &incidents_evt);
+                                if let Ok(entries) = runtime.list_audit_entries(100) {
+                                    let _ = AuditLogSnapshotEvent { entries }
+                                        .emit_to(&bridge_handle, WindowLabel::Main.as_str());
+                                }
                             }
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,

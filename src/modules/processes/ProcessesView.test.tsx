@@ -1,6 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { ModuleStatus, ProcessesSnapshot } from "@/shared/ipc";
+import type {
+  ModuleStatus,
+  ProcessesSnapshot,
+  WindowVisibilityEvent,
+} from "@/shared/ipc";
 
 const mockCommands = vi.hoisted(() => ({
   getProcessesSnapshot: vi.fn(),
@@ -14,8 +18,31 @@ const mockCommands = vi.hoisted(() => ({
   revealProcessFolder: vi.fn(),
 }));
 
+const { mockEvents, emitWindowVisibility } = vi.hoisted(() => {
+  let visibilityCb: ((event: { payload: WindowVisibilityEvent }) => void) | null =
+    null;
+  return {
+    mockEvents: {
+      windowVisibilityEvent: {
+        listen: vi.fn(
+          async (cb: (event: { payload: WindowVisibilityEvent }) => void) => {
+            visibilityCb = cb;
+            return () => {
+              visibilityCb = null;
+            };
+          },
+        ),
+      },
+    },
+    emitWindowVisibility: (visible: boolean) => {
+      visibilityCb?.({ payload: { visible } });
+    },
+  };
+});
+
 vi.mock("@/shared/ipc", () => ({
   commands: mockCommands,
+  events: mockEvents,
 }));
 
 import { ProcessesView } from "./ProcessesView";
@@ -2213,5 +2240,54 @@ describe("ProcessesView", () => {
     expect(
       screen.queryByText(/new-locker\.exe \(PID 7788\) has already exited/i),
     ).not.toBeInTheDocument();
+  });
+
+  it("stops live polling on host windowVisibilityEvent(false) and resumes on (true)", async () => {
+    vi.useFakeTimers();
+    try {
+      mockCommands.getProcessesSnapshot.mockResolvedValue({
+        status: "ok",
+        data: sampleSnapshot,
+      });
+
+      const { unmount } = render(
+        <ProcessesView status={runningStatus} onEnable={vi.fn()} />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(1);
+
+      // Visible: polls after 2s interval.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
+
+      // Host window hidden via tray (document.visibilityState remains "visible" on WebView2).
+      await act(async () => {
+        emitWindowVisibility(false);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
+
+      // Restored visible: resumes polling cleanly.
+      await act(async () => {
+        emitWindowVisibility(true);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(3);
+
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
