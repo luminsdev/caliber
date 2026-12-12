@@ -275,17 +275,17 @@ impl ProcessesModule {
             }
 
             let mut observed_name: Option<String> = None;
-            let outcome = self
-                .platform
-                .set_process_priority_verified(pid, priority, &mut |identity| {
-                    observed_name = Some(identity.name.clone());
-                    validate_mutation_target(
-                        identity,
-                        trimmed_expected,
-                        expected_creation_time,
-                        self.self_pid,
-                    )
-                });
+            let outcome =
+                self.platform
+                    .set_process_priority_verified(pid, priority, &mut |identity| {
+                        observed_name = Some(identity.name.clone());
+                        validate_mutation_target(
+                            identity,
+                            trimmed_expected,
+                            expected_creation_time,
+                            self.self_pid,
+                        )
+                    });
             (ctx, observed_name, outcome)
         };
 

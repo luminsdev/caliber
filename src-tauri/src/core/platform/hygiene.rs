@@ -2369,8 +2369,7 @@ mod win32_impl {
                 None => CpuTickContext::ZeroDelta,
             };
 
-            let mut live_keys: HashSet<ProcessCacheKey> =
-                HashSet::with_capacity(raw_entries.len());
+            let mut live_keys: HashSet<ProcessCacheKey> = HashSet::with_capacity(raw_entries.len());
             let mut processes = Vec::with_capacity(raw_entries.len());
             for item in raw_entries {
                 let cpu_tenths = match item.cpu_sample {

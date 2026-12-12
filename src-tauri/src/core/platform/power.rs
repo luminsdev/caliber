@@ -1208,11 +1208,11 @@ mod win32_impl {
                 let first_row = std::ptr::addr_of!((*table_ptr).Table).cast::<MIB_IF_ROW2>();
                 (count, first_row)
             };
-            // SAFETY: `first_row` points to `count` (`NumEntries`) valid contiguous
-            // `MIB_IF_ROW2` elements allocated by `GetIfTable2` and guarded by `_guard`.
             let rows = if count == 0 {
                 &[]
             } else {
+                // SAFETY: `first_row` points to `count` (`NumEntries`) valid contiguous
+                // `MIB_IF_ROW2` elements allocated by `GetIfTable2` and guarded by `_guard`.
                 unsafe { std::slice::from_raw_parts(first_row, count) }
             };
 

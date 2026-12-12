@@ -389,7 +389,10 @@ mod win32_impl {
                     .collector_cache
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                (self.reset_gen.load(Ordering::Acquire), cache.metadata.clone())
+                (
+                    self.reset_gen.load(Ordering::Acquire),
+                    cache.metadata.clone(),
+                )
             };
 
             let mut new_metadata: Vec<(ProcessCacheKey, CachedProcessMeta)> = Vec::new();
