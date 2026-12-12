@@ -12,6 +12,7 @@ export const commands = {
 	listAuditEntries: (limit: number, options?: InvokeOptions) => typedError<AuditEntry[], AppError>(__TAURI_INVOKE("list_audit_entries", { limit }, options)),
 	toggleWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("toggle_window", { label }, options)),
 	hideWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("hide_window", { label }, options)),
+	getWindowVisibility: (options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("get_window_visibility", undefined, options)),
 	navigateMainView: (section: MainSection, query: string | null, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("navigate_main_view", { section, query }, options)),
 	updatePaletteShortcut: (shortcut: string, options?: InvokeOptions) => typedError<HotkeyStatus, AppError>(__TAURI_INVOKE("update_palette_shortcut", { shortcut }, options)),
 	getPowerState: (options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("get_power_state", undefined, options)),

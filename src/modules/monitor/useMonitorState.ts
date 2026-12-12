@@ -12,6 +12,7 @@ import {
   type TelemetryHistoryPoint,
 } from "@/shared/ipc";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
+import { useWindowVisibility } from "@/shared/hooks/useWindowVisibility";
 
 const HISTORY_LIMIT = 120;
 
@@ -464,26 +465,16 @@ export function useMonitorState(
     enabled,
   );
 
+  const windowVisible = useWindowVisibility();
+  const prevVisibleRef = useRef(windowVisible);
+
   useEffect(() => {
-    if (!enabled || typeof document === "undefined") {
-      return;
+    const wasVisible = prevVisibleRef.current;
+    prevVisibleRef.current = windowVisible;
+    if (enabled && windowVisible && !wasVisible && !pausedRef.current) {
+      void hydrateSnapshot(false);
     }
-
-    const handleVisibilityChange = () => {
-      if (
-        document.visibilityState === "visible" &&
-        enabledRef.current &&
-        !pausedRef.current
-      ) {
-        void hydrateSnapshot(false);
-      }
-    };
-
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    return () => {
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-    };
-  }, [enabled, hydrateSnapshot]);
+  }, [enabled, windowVisible, hydrateSnapshot]);
 
   const announceStatus = useCallback((message: string) => {
     setStatusNotice(message);
