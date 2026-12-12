@@ -41,25 +41,6 @@ where
         })?
 }
 
-fn start_keep_awake_blocking(
-    runtime: &AppRuntime,
-    duration_minutes: Option<u32>,
-    keep_display_on: bool,
-) -> Result<PowerSnapshot, AppError> {
-    let power = runtime.power();
-    let snapshot = power.start_keep_awake(duration_minutes, keep_display_on)?;
-    if let Err(err) = runtime.persist_keep_display_preference(keep_display_on) {
-        if let Err(stop_err) = power.stop_keep_awake() {
-            tracing::error!(
-                error = %stop_err,
-                "Failed to roll back Keep Awake after display preference persistence error"
-            );
-        }
-        return Err(err);
-    }
-    Ok(snapshot)
-}
-
 #[tauri::command]
 #[specta::specta]
 pub fn get_app_bootstrap(state: State<'_, AppRuntime>) -> Result<AppBootstrap, AppError> {
@@ -189,7 +170,7 @@ pub async fn start_keep_awake(
 ) -> Result<PowerSnapshot, AppError> {
     let runtime = state.inner().clone();
     run_blocking("Keep Awake start", move || {
-        start_keep_awake_blocking(&runtime, duration_minutes, keep_display_on)
+        runtime.start_keep_awake(duration_minutes, keep_display_on)
     })
     .await
 }
@@ -629,24 +610,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn start_keep_awake_blocking_does_not_mutate_config_when_disabled_or_invalid() {
+    fn start_keep_awake_does_not_mutate_config_when_disabled_or_invalid() {
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::initialize(dir.path()).unwrap();
 
         // Invalid duration must not persist keep_display_on = false.
-        let invalid_err = start_keep_awake_blocking(&runtime, Some(0), false).unwrap_err();
+        let invalid_err = runtime.start_keep_awake(Some(0), false).unwrap_err();
         assert_eq!(invalid_err.code, ErrorCode::InvalidInput);
         assert!(runtime.bootstrap().unwrap().config.power.keep_display_on);
 
         // Disabled Power module must not persist keep_display_on = false.
         runtime.set_module_enabled(ModuleId::Power, false).unwrap();
-        let disabled_err = start_keep_awake_blocking(&runtime, Some(30), false).unwrap_err();
+        let disabled_err = runtime.start_keep_awake(Some(30), false).unwrap_err();
         assert_eq!(disabled_err.code, ErrorCode::ModuleDisabled);
         assert!(runtime.bootstrap().unwrap().config.power.keep_display_on);
+        runtime.shutdown();
     }
 
     #[test]
-    fn start_keep_awake_blocking_stops_session_when_disk_persistence_fails() {
+    fn start_keep_awake_stops_session_when_disk_persistence_fails() {
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::initialize(dir.path()).unwrap();
 
@@ -655,13 +637,14 @@ mod tests {
         fs::remove_file(&config_path).unwrap();
         fs::create_dir(&config_path).unwrap();
 
-        let err = start_keep_awake_blocking(&runtime, Some(30), false).unwrap_err();
+        let err = runtime.start_keep_awake(Some(30), false).unwrap_err();
         assert_eq!(err.code, ErrorCode::ConfigIo);
         assert!(
             !runtime.power().snapshot().unwrap().keep_awake.active,
             "Keep Awake must be rolled back and stopped when disk persistence fails"
         );
         assert!(runtime.bootstrap().unwrap().config.power.keep_display_on);
+        runtime.shutdown();
     }
 
     #[test]
