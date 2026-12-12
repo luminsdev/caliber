@@ -597,7 +597,8 @@ impl MonitorModule {
             .prometheus_server
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .is_some();
+            .as_ref()
+            .is_some_and(PrometheusServer::is_running);
         self.sampler_active.load(Ordering::SeqCst)
             || self.fps_engine.is_running()
             || prometheus_running
@@ -756,7 +757,7 @@ impl MonitorModule {
                         fps_changed = true;
                     }
 
-                    self.sync_prometheus_server(&sanitized);
+                    self.sync_prometheus_server(&sanitized, &ctx);
                     self.wake_sampler();
                     let changed_health = self.sync_health_transition();
                     Some((ctx, fps_changed, changed_health))
@@ -926,38 +927,22 @@ impl MonitorModule {
     }
 
     fn current_prometheus_status(&self) -> PrometheusStatus {
-        let server_status = self
-            .prometheus_server
-            .lock()
+        // Read strictly from `prometheus_status` RwLock without acquiring `prometheus_server`
+        // so UI-thread `get_app_bootstrap` / `health()` never blocks behind server stop/start.
+        self.prometheus_status
+            .read()
             .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(PrometheusServer::status);
-
-        if let Some(status) = server_status {
-            let mut stored = self
-                .prometheus_status
-                .write()
-                .unwrap_or_else(|p| p.into_inner());
-            if *stored != status {
-                *stored = status.clone();
-            }
-            status
-        } else {
-            self.prometheus_status
-                .read()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone()
-        }
+            .clone()
     }
 
-    fn sync_prometheus_server(&self, cfg: &MonitorConfig) {
-        let mut slot = self
-            .prometheus_server
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-
+    fn sync_prometheus_server(&self, cfg: &MonitorConfig, ctx: &ModuleContext) {
         if !cfg.prometheus_enabled {
-            if let Some(server) = slot.take() {
+            let previous = self
+                .prometheus_server
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .take();
+            if let Some(server) = previous {
                 server.stop();
             }
             *self
@@ -967,22 +952,48 @@ impl MonitorModule {
             return;
         }
 
-        let already_listening = slot.as_ref().is_some_and(|server| {
-            server.port() == cfg.prometheus_port
-                && matches!(server.status(), PrometheusStatus::Listening { .. })
+        let previous = {
+            let mut slot = self
+                .prometheus_server
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            let already_listening = slot.as_ref().is_some_and(|server| {
+                server.is_running()
+                    && server.port() == cfg.prometheus_port
+                    && matches!(server.status(), PrometheusStatus::Listening { .. })
+            });
+            if already_listening {
+                return;
+            }
+            slot.take()
+        };
+
+        // Stop previous server and start replacement strictly outside `prometheus_server` lock.
+        if let Some(server) = previous {
+            server.stop();
+        }
+
+        let status_slot = Arc::clone(&self.prometheus_status);
+        let tracker = self.build_health_tracker();
+        let fps_engine = Arc::clone(&self.fps_engine);
+        let event_bus = ctx.event_bus.clone();
+        let on_error = Arc::new(move |err_status: PrometheusStatus| {
+            *status_slot.write().unwrap_or_else(|p| p.into_inner()) = err_status;
+            let fps_state = fps_engine.snapshot().status;
+            tracker.update_and_emit(&fps_state, &event_bus);
         });
-        if already_listening {
-            return;
-        }
 
-        if let Some(previous) = slot.take() {
-            previous.stop();
-        }
-
-        match PrometheusServer::start(cfg.prometheus_port, Arc::clone(&self.prometheus_cache)) {
+        match PrometheusServer::start_with_on_error(
+            cfg.prometheus_port,
+            Arc::clone(&self.prometheus_cache),
+            Some(on_error),
+        ) {
             Ok(server) => {
                 let status = server.status();
-                *slot = Some(server);
+                *self
+                    .prometheus_server
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()) = Some(server);
                 *self
                     .prometheus_status
                     .write()
@@ -1268,7 +1279,7 @@ impl Module for MonitorModule {
         self.active_flag.store(true, Ordering::SeqCst);
 
         // Start Prometheus server (bind failures surface as PrometheusStatus::Error without failing start).
-        self.sync_prometheus_server(&cfg);
+        self.sync_prometheus_server(&cfg, ctx);
 
         // Start FPS worker if configured.
         if cfg.fps_enabled
@@ -1292,7 +1303,14 @@ impl Module for MonitorModule {
         }
 
         let wake = Arc::new(SamplerWake::new());
-        *self.sampler_wake.write().unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&wake));
+        if let Some(prev_wake) = self
+            .sampler_wake
+            .write()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace(Arc::clone(&wake))
+        {
+            prev_wake.stop();
+        }
 
         if let Err(err) = self.spawn_sampler(ctx, wake) {
             self.active_flag.store(false, Ordering::SeqCst);
@@ -2104,5 +2122,59 @@ mod tests {
         module.stop().unwrap();
         assert!(module.cached_incidents().is_empty());
         assert!(flight_reader.reset_calls.load(Ordering::SeqCst) > resets_before_stop);
+    }
+
+    #[test]
+    fn health_does_not_block_while_stopping_prometheus_with_slow_client() {
+        use std::io::Write as _;
+        use std::net::TcpStream;
+        use std::time::{Duration, Instant};
+
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind free port");
+        let port = listener.local_addr().expect("local_addr").port();
+        drop(listener);
+
+        let dir = TempDir::new().unwrap();
+        let ctx = ModuleContext {
+            event_bus: EventBus::new(16),
+            audit_log: Arc::new(AuditLog::new(dir.path().join("audit.jsonl"))),
+        };
+        let cfg = MonitorConfig {
+            prometheus_enabled: true,
+            prometheus_port: port,
+            fps_enabled: false,
+            sensors_enabled: false,
+            acpi_thermal_fallback: false,
+            ..MonitorConfig::default()
+        };
+        let module = Arc::new(MonitorModule::with_config(cfg.clone()));
+        module.start(&ctx).unwrap();
+        assert!(module.has_active_workers());
+
+        // Hold a partial HTTP request open so PrometheusServer::stop() waits on IO_TIMEOUT_SLICE.
+        let mut slow_client = TcpStream::connect(("127.0.0.1", port)).expect("connect slow client");
+        slow_client.write_all(b"GET /met").expect("write partial");
+        std::thread::sleep(Duration::from_millis(60));
+
+        let module_for_disable = Arc::clone(&module);
+        let mut next_cfg = cfg;
+        next_cfg.prometheus_enabled = false;
+        let disable_handle = std::thread::spawn(move || module_for_disable.update_config(next_cfg));
+
+        std::thread::sleep(Duration::from_millis(30));
+        let health_t0 = Instant::now();
+        let _health = module.health();
+        let health_elapsed = health_t0.elapsed();
+
+        disable_handle.join().unwrap().unwrap();
+        drop(slow_client);
+
+        assert!(
+            health_elapsed < Duration::from_millis(25),
+            "MonitorModule::health() blocked for {:?} while stopping Prometheus",
+            health_elapsed
+        );
+        module.stop().unwrap();
+        assert!(!module.has_active_workers());
     }
 }
