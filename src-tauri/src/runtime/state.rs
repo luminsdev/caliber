@@ -584,10 +584,6 @@ impl AppRuntime {
                 config: updated_config,
             });
         }
-        self.mark_session_knob_overridden(
-            SessionKnobKind::KeepAwake,
-            "Keep Awake updated manually.".to_string(),
-        );
         Ok(snapshot)
     }
 

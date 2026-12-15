@@ -214,7 +214,7 @@ export function SessionModePopover({
         ref={triggerRef}
         type="button"
         aria-expanded={open}
-        aria-controls={panelId}
+        aria-controls={open ? panelId : undefined}
         aria-label={triggerAriaLabel}
         title="Session Modes (Focus, Game, Battery, Presentation)"
         onClick={() => setOpen((prev) => !prev)}

@@ -280,24 +280,6 @@ export function AppShell() {
   } = useShellBootstrap({ onActionError: setActionError });
 
   const {
-    session,
-    busySession,
-    savingSessionProfiles,
-    sessionNotice,
-    startSessionMode,
-    endSessionMode,
-    dismissRecoveredSession,
-    updateSessionProfiles,
-    dismissSessionNotice,
-  } = useShellSession({
-    bootstrapSession: bootstrap?.session ?? null,
-    onActionError: setActionError,
-    onConfigUpdated: applyConfigUpdate,
-  });
-  const [dismissedSessionResetNotice, setDismissedSessionResetNotice] =
-    useState<string | null>(null);
-
-  const {
     auditEntries,
     loadingAudit,
     auditError,
@@ -313,6 +295,25 @@ export function AppShell() {
     activeSection: active,
     onActionError: setActionError,
   });
+
+  const {
+    session,
+    busySession,
+    savingSessionProfiles,
+    sessionNotice,
+    startSessionMode,
+    endSessionMode,
+    dismissRecoveredSession,
+    updateSessionProfiles,
+    dismissSessionNotice,
+  } = useShellSession({
+    bootstrapSession: bootstrap?.session ?? null,
+    onActionError: setActionError,
+    onConfigUpdated: applyConfigUpdate,
+    onNoticePushed: dismissShellNotice,
+  });
+  const [dismissedSessionResetNotice, setDismissedSessionResetNotice] =
+    useState<string | null>(null);
 
   const hygieneModule = bootstrap?.modules.find((m) => m.id === "hygiene");
   const hygieneDisabled =
