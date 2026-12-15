@@ -1509,7 +1509,10 @@ mod tests {
         assert!(loaded.config.start_minimized);
         assert_eq!(loaded.config.palette_shortcut, "Ctrl+Alt+Space");
         assert!(!loaded.config.modules.power);
-        assert_eq!(loaded.config.hygiene.project_scan_roots, vec!["D:\\Projects"]);
+        assert_eq!(
+            loaded.config.hygiene.project_scan_roots,
+            vec!["D:\\Projects"]
+        );
         assert_eq!(loaded.config.monitor.sample_interval_ms, 2000);
         assert_eq!(loaded.config.sessions.focus.tame_apps, vec!["Discord"]);
 
