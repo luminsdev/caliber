@@ -10,6 +10,7 @@ export const commands = {
 	setModuleEnabled: (module: ModuleId, enabled: boolean, options?: InvokeOptions) => typedError<ModuleStatus, AppError>(__TAURI_INVOKE("set_module_enabled", { module, enabled }, options)),
 	updateShellSettings: (theme: ThemeMode, startMinimized: boolean, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_shell_settings", { theme, startMinimized }, options)),
 	listAuditEntries: (limit: number, options?: InvokeOptions) => typedError<AuditEntry[], AppError>(__TAURI_INVOKE("list_audit_entries", { limit }, options)),
+	undoAuditEntry: (entryId: string, options?: InvokeOptions) => typedError<UndoAuditResult, AppError>(__TAURI_INVOKE("undo_audit_entry", { entryId }, options)),
 	toggleWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("toggle_window", { label }, options)),
 	hideWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("hide_window", { label }, options)),
 	getWindowVisibility: (options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("get_window_visibility", undefined, options)),
@@ -107,6 +108,8 @@ export type AuditEntry = {
 	dryRun: boolean,
 	outcome: AuditOutcome,
 	undoHint: string | null,
+	undoAction: UndoAction | null,
+	undoesEntryId: string | null,
 	errorCode: ErrorCode | null,
 };
 
@@ -474,6 +477,12 @@ export type PaletteOpenedEvent = {
 	seq: number,
 };
 
+export type PinnedProcessTarget = {
+	pid: number,
+	processName: string,
+	creationTime: string,
+};
+
 export type PortBinding = {
 	protocol: TransportProtocol,
 	localAddr: string,
@@ -756,6 +765,14 @@ export type TopConsumerEntry = {
 };
 
 export type TransportProtocol = "tcp" | "udp";
+
+export type UndoAction = { kind: "switch_power_plan"; planGuid: string; planName: string } | { kind: "stop_keep_awake" } | { kind: "set_startup_enabled"; entryId: string; entryName: string; enabled: boolean } | { kind: "set_process_priority"; pid: number; processName: string; creationTime: string; priority: ProcessPriority } | { kind: "untame_processes"; targetName: string; targets: PinnedProcessTarget[] } | { kind: "set_module_enabled"; module: ModuleId; enabled: boolean } | { kind: "set_fps_tracking"; enabled: boolean };
+
+export type UndoAuditResult = {
+	originalEntryId: string,
+	undoEntry: AuditEntry,
+	summary: string,
+};
 
 export type WindowLabel = "main" | "mini" | "palette";
 

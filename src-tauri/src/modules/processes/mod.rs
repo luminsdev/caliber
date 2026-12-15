@@ -6,7 +6,7 @@ use std::sync::{Arc, RwLock};
 
 use jiff::Timestamp;
 
-use crate::core::audit::{AuditEntry, AuditOutcome};
+use crate::core::audit::{AuditEntry, AuditOutcome, PinnedProcessTarget, UndoAction};
 use crate::core::error::{AppError, ErrorCategory, ErrorCode};
 use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
 use crate::core::platform::cpu_tracker::ProcessCacheKey;
@@ -25,6 +25,7 @@ use crate::modules::processes::locks::{
 };
 use crate::modules::processes::tame::{
     TameLedger, set_process_tamed_impl, tame_processes_by_name_impl,
+    untame_pinned_targets_for_undo_impl,
 };
 use crate::modules::processes::types::{
     FileLockHolder, FileLockReport, PortBinding, ProcessInfo, ProcessPriority, ProcessesSnapshot,
@@ -244,7 +245,7 @@ impl ProcessesModule {
         priority: ProcessPriority,
     ) -> Result<(), AppError> {
         let trimmed_expected = expected_name.trim();
-        let (ctx, observed_name, outcome) = {
+        let (ctx, observed_name, observed_creation_time, outcome) = {
             let _gate = self
                 .snapshot_gate
                 .read()
@@ -275,10 +276,12 @@ impl ProcessesModule {
             }
 
             let mut observed_name: Option<String> = None;
+            let mut observed_creation_time: Option<String> = None;
             let outcome =
                 self.platform
                     .set_process_priority_verified(pid, priority, &mut |identity| {
                         observed_name = Some(identity.name.clone());
+                        observed_creation_time = identity.creation_time.clone();
                         validate_mutation_target(
                             identity,
                             trimmed_expected,
@@ -286,7 +289,7 @@ impl ProcessesModule {
                             self.self_pid,
                         )
                     });
-            (ctx, observed_name, outcome)
+            (ctx, observed_name, observed_creation_time, outcome)
         };
 
         match outcome {
@@ -294,16 +297,32 @@ impl ProcessesModule {
                 let prev_label = previous_priority
                     .unwrap_or(ProcessPriority::Normal)
                     .display_label();
-                ctx.record_audit(
-                    AuditEntry::new(
-                        "processes",
-                        "process.priority",
-                        format!("{actual_name} (PID {pid}) -> {}", priority.display_label()),
-                        false,
-                        AuditOutcome::Success,
-                    )
-                    .with_undo_hint(format!("Set PID {pid} priority back to {prev_label}")),
-                );
+                let mut entry = AuditEntry::new(
+                    "processes",
+                    "process.priority",
+                    format!("{actual_name} (PID {pid}) -> {}", priority.display_label()),
+                    false,
+                    AuditOutcome::Success,
+                )
+                .with_undo_hint(format!("Set PID {pid} priority back to {prev_label}"));
+
+                let pinned_ct = observed_creation_time
+                    .as_deref()
+                    .or(expected_creation_time)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
+                if let (Some(prev), Some(creation_time)) = (previous_priority, pinned_ct)
+                    && prev != priority
+                {
+                    entry = entry.with_undo_action(UndoAction::SetProcessPriority {
+                        pid,
+                        process_name: actual_name,
+                        creation_time,
+                        priority: prev,
+                    });
+                }
+                ctx.record_audit(entry);
                 Ok(())
             }
             Err(err) => {
@@ -321,6 +340,42 @@ impl ProcessesModule {
                 Err(err)
             }
         }
+    }
+
+    pub fn restore_process_priority_for_undo(
+        &self,
+        pid: u32,
+        expected_name: &str,
+        expected_creation_time: &str,
+        priority: ProcessPriority,
+    ) -> Result<String, AppError> {
+        let trimmed_expected = expected_name.trim();
+        let trimmed_ct = expected_creation_time.trim();
+        if trimmed_ct.is_empty() {
+            return Err(AppError::user(
+                ErrorCode::InvalidInput,
+                "Process start timestamp is required to safely verify identity before undo.",
+            ));
+        }
+
+        let _gate = self
+            .snapshot_gate
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ctx = self.lifecycle.ensure_active("Processes")?;
+        check_static_mutation_guards(pid, trimmed_expected, self.self_pid)?;
+
+        let (actual_name, _) =
+            self.platform
+                .set_process_priority_verified(pid, priority, &mut |identity| {
+                    validate_mutation_target(
+                        identity,
+                        trimmed_expected,
+                        Some(trimmed_ct),
+                        self.self_pid,
+                    )
+                })?;
+        Ok(actual_name)
     }
 
     pub fn reveal_process_folder(&self, pid: u32) -> Result<String, AppError> {
@@ -389,6 +444,26 @@ impl ProcessesModule {
             self.self_pid,
             query,
             tamed,
+        )
+    }
+
+    pub fn untame_pinned_targets_for_undo(
+        &self,
+        target_name: &str,
+        targets: &[PinnedProcessTarget],
+    ) -> Result<TameResult, AppError> {
+        let _gate = self
+            .snapshot_gate
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ctx = self.lifecycle.ensure_active("Processes")?;
+
+        untame_pinned_targets_for_undo_impl(
+            self.platform.as_ref(),
+            &self.tame_ledger,
+            self.self_pid,
+            target_name,
+            targets,
         )
     }
 

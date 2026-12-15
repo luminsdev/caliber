@@ -71,12 +71,18 @@ impl std::fmt::Debug for ModuleContext {
 
 impl ModuleContext {
     pub fn record_audit(&self, entry: AuditEntry) {
+        let _ = self.record_audit_returning(entry);
+    }
+
+    pub fn record_audit_returning(&self, entry: AuditEntry) -> AuditEntry {
         let module = entry.module.clone();
         let action = entry.action.clone();
-        match self.audit_log.record(entry) {
+        match self.audit_log.record(entry.clone()) {
             Ok(saved) => {
-                self.event_bus
-                    .publish(CoreEvent::AuditEntryRecorded { entry: saved });
+                self.event_bus.publish(CoreEvent::AuditEntryRecorded {
+                    entry: saved.clone(),
+                });
+                saved
             }
             Err(err) => {
                 tracing::warn!(
@@ -85,6 +91,7 @@ impl ModuleContext {
                     error = %err,
                     "Failed to persist audit log entry"
                 );
+                entry
             }
         }
     }

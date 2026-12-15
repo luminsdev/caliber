@@ -11,6 +11,8 @@ use specta::Type;
 
 use crate::core::atomic_io::{ensure_path_not_reparse, rename_with_retry};
 use crate::core::error::{AppError, ErrorCode};
+use crate::core::module::ModuleId;
+use crate::core::platform::processes::ProcessPriority;
 
 pub const DEFAULT_AUDIT_MAX_BYTES: u64 = 5 * 1024 * 1024;
 pub const AUDIT_RING_CAPACITY: usize = 500;
@@ -39,6 +41,118 @@ pub enum AuditOutcome {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct PinnedProcessTarget {
+    pub pid: u32,
+    pub process_name: String,
+    pub creation_time: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UndoAction {
+    #[serde(rename_all = "camelCase")]
+    SwitchPowerPlan {
+        plan_guid: String,
+        plan_name: String,
+    },
+    StopKeepAwake,
+    #[serde(rename_all = "camelCase")]
+    SetStartupEnabled {
+        entry_id: String,
+        entry_name: String,
+        enabled: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetProcessPriority {
+        pid: u32,
+        process_name: String,
+        creation_time: String,
+        priority: ProcessPriority,
+    },
+    #[serde(rename_all = "camelCase")]
+    UntameProcesses {
+        target_name: String,
+        targets: Vec<PinnedProcessTarget>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetModuleEnabled {
+        module: ModuleId,
+        enabled: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetFpsTracking {
+        enabled: bool,
+    },
+}
+
+impl UndoAction {
+    pub fn describe(&self) -> String {
+        match self {
+            Self::SwitchPowerPlan { plan_name, .. } => format!("Switch back to {plan_name}"),
+            Self::StopKeepAwake => "Stop Keep Awake".to_string(),
+            Self::SetStartupEnabled {
+                entry_name,
+                enabled,
+                ..
+            } => {
+                if *enabled {
+                    format!("Re-enable \"{entry_name}\" at sign-in")
+                } else {
+                    format!("Disable \"{entry_name}\" at sign-in")
+                }
+            }
+            Self::SetProcessPriority {
+                pid,
+                process_name,
+                priority,
+                ..
+            } => format!(
+                "Restore {process_name} (PID {pid}) priority to {}",
+                priority.display_label()
+            ),
+            Self::UntameProcesses {
+                target_name,
+                targets,
+            } => {
+                if targets.len() == 1 {
+                    format!(
+                        "Remove Efficiency mode from {} (PID {})",
+                        targets[0].process_name, targets[0].pid
+                    )
+                } else {
+                    format!(
+                        "Remove Efficiency mode from {target_name} ({} processes)",
+                        targets.len()
+                    )
+                }
+            }
+            Self::SetModuleEnabled { module, enabled } => {
+                if *enabled {
+                    format!("Re-enable {} module", module.display_name())
+                } else {
+                    format!("Disable {} module", module.display_name())
+                }
+            }
+            Self::SetFpsTracking { enabled } => {
+                if *enabled {
+                    "Re-enable FPS tracking".to_string()
+                } else {
+                    "Disable FPS tracking".to_string()
+                }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuditUndoLookup {
+    NotFound,
+    AlreadyReverted { reverted_by_id: String },
+    Entry(Box<AuditEntry>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct AuditEntry {
     pub id: String,
     pub timestamp: String,
@@ -48,6 +162,8 @@ pub struct AuditEntry {
     pub dry_run: bool,
     pub outcome: AuditOutcome,
     pub undo_hint: Option<String>,
+    pub undo_action: Option<UndoAction>,
+    pub undoes_entry_id: Option<String>,
     pub error_code: Option<ErrorCode>,
 }
 
@@ -70,12 +186,24 @@ impl AuditEntry {
             dry_run,
             outcome,
             undo_hint: None,
+            undo_action: None,
+            undoes_entry_id: None,
             error_code: None,
         }
     }
 
     pub fn with_undo_hint(mut self, hint: impl Into<String>) -> Self {
         self.undo_hint = Some(hint.into());
+        self
+    }
+
+    pub fn with_undo_action(mut self, action: UndoAction) -> Self {
+        self.undo_action = Some(action);
+        self
+    }
+
+    pub fn with_undoes_entry_id(mut self, entry_id: impl Into<String>) -> Self {
+        self.undoes_entry_id = Some(entry_id.into());
         self
     }
 
@@ -237,6 +365,47 @@ impl AuditLog {
         };
 
         Ok(ring.iter().take(take_count).cloned().collect())
+    }
+
+    pub fn lookup_for_undo(&self, entry_id: &str) -> Result<AuditUndoLookup, AppError> {
+        let trimmed = entry_id.trim();
+        if trimmed.is_empty() {
+            return Ok(AuditUndoLookup::NotFound);
+        }
+
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| AppError::internal(ErrorCode::AuditIo, "Audit log lock poisoned"))?;
+
+        if inner.ring.is_none() {
+            let (entries, active_count) = self.hydrate_ring()?;
+            inner.ring = Some(entries);
+            inner.active_file_entries = active_count;
+        }
+
+        let Some(ring) = inner.ring.as_ref() else {
+            return Ok(AuditUndoLookup::NotFound);
+        };
+
+        let mut matched: Option<AuditEntry> = None;
+        for entry in ring {
+            if entry.outcome == AuditOutcome::Success
+                && entry.undoes_entry_id.as_deref() == Some(trimmed)
+            {
+                return Ok(AuditUndoLookup::AlreadyReverted {
+                    reverted_by_id: entry.id.clone(),
+                });
+            }
+            if matched.is_none() && entry.id == trimmed {
+                matched = Some(entry.clone());
+            }
+        }
+
+        Ok(match matched {
+            Some(entry) => AuditUndoLookup::Entry(Box::new(entry)),
+            None => AuditUndoLookup::NotFound,
+        })
     }
 
     fn hydrate_ring(&self) -> Result<(VecDeque<AuditEntry>, usize), AppError> {
@@ -1250,5 +1419,177 @@ mod tests {
             .expect_err("reading reparse audit.1.jsonl must fail");
         assert_eq!(read_rot_err.code, ErrorCode::PathNotAllowed);
         let _ = fs::remove_dir(&rotated_junc);
+    }
+
+    #[test]
+    fn legacy_audit_jsonl_without_undo_fields_deserializes_cleanly() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let legacy_line = r#"{"id":"legacy-1","timestamp":"2026-12-10T10:00:00Z","module":"power","action":"plan.switch","target":"High Performance","dryRun":false,"outcome":"success","undoHint":"Switch back to Balanced","errorCode":null}"#;
+        fs::write(&path, format!("{legacy_line}\n")).unwrap();
+
+        let log = AuditLog::new(path);
+        let entries = log.recent(10).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].id, "legacy-1");
+        assert_eq!(
+            entries[0].undo_hint.as_deref(),
+            Some("Switch back to Balanced")
+        );
+        assert!(entries[0].undo_action.is_none());
+        assert!(entries[0].undoes_entry_id.is_none());
+    }
+
+    #[test]
+    fn undo_action_variants_round_trip_through_audit_log() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let log = AuditLog::new(path.clone());
+
+        let actions = vec![
+            UndoAction::SwitchPowerPlan {
+                plan_guid: "381b4222-f694-41f0-9685-ff5bb260df2e".to_string(),
+                plan_name: "Balanced".to_string(),
+            },
+            UndoAction::StopKeepAwake,
+            UndoAction::SetStartupEnabled {
+                entry_id: "hkcu-run:Discord".to_string(),
+                entry_name: "Discord".to_string(),
+                enabled: true,
+            },
+            UndoAction::SetProcessPriority {
+                pid: 4242,
+                process_name: "node.exe".to_string(),
+                creation_time: "133500000000000000".to_string(),
+                priority: ProcessPriority::Normal,
+            },
+            UndoAction::UntameProcesses {
+                target_name: "chrome.exe".to_string(),
+                targets: vec![
+                    PinnedProcessTarget {
+                        pid: 1001,
+                        process_name: "chrome.exe".to_string(),
+                        creation_time: "100".to_string(),
+                    },
+                    PinnedProcessTarget {
+                        pid: 1002,
+                        process_name: "chrome.exe".to_string(),
+                        creation_time: "101".to_string(),
+                    },
+                ],
+            },
+            UndoAction::SetModuleEnabled {
+                module: ModuleId::Power,
+                enabled: true,
+            },
+            UndoAction::SetFpsTracking { enabled: false },
+        ];
+
+        for (idx, action) in actions.iter().enumerate() {
+            assert!(!action.describe().is_empty());
+            log.record(
+                AuditEntry::new(
+                    "test",
+                    format!("op.{idx}"),
+                    "target",
+                    false,
+                    AuditOutcome::Success,
+                )
+                .with_undo_action(action.clone()),
+            )
+            .unwrap();
+        }
+
+        let reloaded = AuditLog::new(path).recent(20).unwrap();
+        assert_eq!(reloaded.len(), actions.len());
+        let loaded_actions: Vec<UndoAction> = reloaded
+            .into_iter()
+            .rev()
+            .filter_map(|entry| entry.undo_action)
+            .collect();
+        assert_eq!(loaded_actions, actions);
+    }
+
+    #[test]
+    fn lookup_for_undo_tracks_failed_attempts_and_reverted_entries_across_reloads() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        let log = AuditLog::new(path.clone());
+
+        assert_eq!(
+            log.lookup_for_undo("missing").unwrap(),
+            AuditUndoLookup::NotFound
+        );
+        assert_eq!(
+            log.lookup_for_undo("   ").unwrap(),
+            AuditUndoLookup::NotFound
+        );
+
+        let original = log
+            .record(
+                AuditEntry::new(
+                    "power",
+                    "keep_awake.start",
+                    "30m",
+                    false,
+                    AuditOutcome::Success,
+                )
+                .with_undo_action(UndoAction::StopKeepAwake),
+            )
+            .unwrap();
+
+        assert_eq!(
+            log.lookup_for_undo(&original.id).unwrap(),
+            AuditUndoLookup::Entry(Box::new(original.clone()))
+        );
+
+        // A failed undo attempt must NOT mark the original entry as reverted.
+        log.record(
+            AuditEntry::new(
+                "power",
+                "keep_awake.start.undo",
+                "Stop Keep Awake",
+                false,
+                AuditOutcome::Failed,
+            )
+            .with_undoes_entry_id(&original.id)
+            .with_error_code(ErrorCode::ModuleDisabled),
+        )
+        .unwrap();
+
+        assert_eq!(
+            log.lookup_for_undo(&original.id).unwrap(),
+            AuditUndoLookup::Entry(Box::new(original.clone()))
+        );
+
+        // A successful undo entry marks the original entry as already reverted.
+        let reverted_by = log
+            .record(
+                AuditEntry::new(
+                    "power",
+                    "keep_awake.start.undo",
+                    "Stop Keep Awake",
+                    false,
+                    AuditOutcome::Success,
+                )
+                .with_undoes_entry_id(&original.id),
+            )
+            .unwrap();
+
+        assert_eq!(
+            log.lookup_for_undo(&original.id).unwrap(),
+            AuditUndoLookup::AlreadyReverted {
+                reverted_by_id: reverted_by.id.clone()
+            }
+        );
+
+        // Rehydrating from disk preserves reverted detection.
+        let fresh = AuditLog::new(path);
+        assert_eq!(
+            fresh.lookup_for_undo(&original.id).unwrap(),
+            AuditUndoLookup::AlreadyReverted {
+                reverted_by_id: reverted_by.id
+            }
+        );
     }
 }

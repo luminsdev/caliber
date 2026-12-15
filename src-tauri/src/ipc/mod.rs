@@ -33,6 +33,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::set_module_enabled,
             commands::update_shell_settings,
             commands::list_audit_entries,
+            commands::undo_audit_entry,
             commands::toggle_window,
             commands::hide_window,
             commands::get_window_visibility,
@@ -256,6 +257,22 @@ mod tests {
         assert!(
             generated.contains("StartupReadOnlyKind"),
             "Generated bindings must include StartupReadOnlyKind type"
+        );
+        assert!(
+            generated.contains("undoAuditEntry"),
+            "Generated bindings must include undoAuditEntry command"
+        );
+        assert!(
+            generated.contains("UndoAction"),
+            "Generated bindings must include UndoAction type"
+        );
+        assert!(
+            generated.contains("UndoAuditResult"),
+            "Generated bindings must include UndoAuditResult type"
+        );
+        assert!(
+            generated.contains("PinnedProcessTarget"),
+            "Generated bindings must include PinnedProcessTarget type"
         );
     }
 

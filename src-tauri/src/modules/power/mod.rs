@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
-use crate::core::audit::{AuditEntry, AuditOutcome};
+use crate::core::audit::{AuditEntry, AuditOutcome, UndoAction};
 use crate::core::config::{PowerConfig, SmartIdleAction, SmartIdleConfig};
 use crate::core::error::AppError;
 use crate::core::event_bus::CoreEvent;
@@ -357,7 +357,8 @@ impl PowerModule {
                         false,
                         AuditOutcome::Success,
                     )
-                    .with_undo_hint("Stop Keep Awake in Power or run 'awake off'"),
+                    .with_undo_hint("Stop Keep Awake in Power or run 'awake off'")
+                    .with_undo_action(UndoAction::StopKeepAwake),
                 );
                 ctx.event_bus.publish(CoreEvent::PowerStateChanged);
                 Ok(snapshot)
@@ -379,6 +380,16 @@ impl PowerModule {
     }
 
     pub fn stop_keep_awake(&self) -> Result<PowerSnapshot, AppError> {
+        let (_, snapshot) = self.stop_keep_awake_inner(true)?;
+        Ok(snapshot)
+    }
+
+    pub fn stop_keep_awake_for_undo(&self) -> Result<bool, AppError> {
+        let (was_active, _) = self.stop_keep_awake_inner(false)?;
+        Ok(was_active)
+    }
+
+    fn stop_keep_awake_inner(&self, record_audit: bool) -> Result<(bool, PowerSnapshot), AppError> {
         let (ctx, was_active, snapshot) = {
             let _op = self.read_op_gate();
             let ctx = self.lifecycle.ensure_active("Power")?;
@@ -388,7 +399,7 @@ impl PowerModule {
             (ctx, was_active, snapshot)
         };
 
-        if was_active {
+        if record_audit && was_active {
             ctx.record_audit(AuditEntry::new(
                 "power",
                 "keep_awake.stop",
@@ -398,10 +409,22 @@ impl PowerModule {
             ));
         }
         ctx.event_bus.publish(CoreEvent::PowerStateChanged);
-        Ok(snapshot)
+        Ok((was_active, snapshot))
     }
 
     pub fn switch_power_plan(&self, plan_guid: &str) -> Result<PowerSnapshot, AppError> {
+        self.switch_power_plan_inner(plan_guid, true)
+    }
+
+    pub fn switch_power_plan_for_undo(&self, plan_guid: &str) -> Result<PowerSnapshot, AppError> {
+        self.switch_power_plan_inner(plan_guid, false)
+    }
+
+    fn switch_power_plan_inner(
+        &self,
+        plan_guid: &str,
+        record_audit: bool,
+    ) -> Result<PowerSnapshot, AppError> {
         let normalized_target = normalize_guid(plan_guid).ok();
         let effective_guid = normalized_target.as_deref().unwrap_or(plan_guid);
 
@@ -452,45 +475,50 @@ impl PowerModule {
                     {
                         *slot = Some((prev_guid.clone(), prev_name.clone()));
                     }
-                    let undo_name = if changed_plan {
-                        prev_active.map(|(_, prev_name)| prev_name)
-                    } else {
-                        None
-                    };
+                    let undo_prev = if changed_plan { prev_active } else { None };
                     let snapshot = self.refresh_snapshot();
-                    (ctx, target_name, Ok((snapshot, undo_name)))
+                    (ctx, target_name, Ok((snapshot, undo_prev)))
                 }
                 Err(err) => (ctx, target_name, Err(err)),
             }
         };
 
         match outcome {
-            Ok((snapshot, undo_name)) => {
-                let mut entry = AuditEntry::new(
-                    "power",
-                    "plan.switch",
-                    format!("{target_name} ({effective_guid})"),
-                    false,
-                    AuditOutcome::Success,
-                );
-                if let Some(prev_name) = undo_name {
-                    entry = entry.with_undo_hint(format!("Switch back to {prev_name}"));
-                }
-                ctx.record_audit(entry);
-                ctx.event_bus.publish(CoreEvent::PowerStateChanged);
-                Ok(snapshot)
-            }
-            Err(err) => {
-                ctx.record_audit(
-                    AuditEntry::new(
+            Ok((snapshot, undo_prev)) => {
+                if record_audit {
+                    let mut entry = AuditEntry::new(
                         "power",
                         "plan.switch",
                         format!("{target_name} ({effective_guid})"),
                         false,
-                        AuditOutcome::Failed,
-                    )
-                    .with_error_code(err.code),
-                );
+                        AuditOutcome::Success,
+                    );
+                    if let Some((prev_guid, prev_name)) = undo_prev {
+                        entry = entry
+                            .with_undo_hint(format!("Switch back to {prev_name}"))
+                            .with_undo_action(UndoAction::SwitchPowerPlan {
+                                plan_guid: prev_guid,
+                                plan_name: prev_name,
+                            });
+                    }
+                    ctx.record_audit(entry);
+                }
+                ctx.event_bus.publish(CoreEvent::PowerStateChanged);
+                Ok(snapshot)
+            }
+            Err(err) => {
+                if record_audit {
+                    ctx.record_audit(
+                        AuditEntry::new(
+                            "power",
+                            "plan.switch",
+                            format!("{target_name} ({effective_guid})"),
+                            false,
+                            AuditOutcome::Failed,
+                        )
+                        .with_error_code(err.code),
+                    );
+                }
                 Err(err)
             }
         }
