@@ -861,6 +861,8 @@ mod tests {
         exec_state: Mutex<Result<RawExecutionState, String>>,
         battery_read_calls: AtomicUsize,
         exec_state_calls: AtomicUsize,
+        mirror_exec_state: AtomicBool,
+        release_gate: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     }
 
     impl MockPowerPlatform {
@@ -897,6 +899,8 @@ mod tests {
                 exec_state: Mutex::new(Ok(RawExecutionState::default())),
                 battery_read_calls: AtomicUsize::new(0),
                 exec_state_calls: AtomicUsize::new(0),
+                mirror_exec_state: AtomicBool::new(false),
+                release_gate: Mutex::new(None),
             }
         }
 
@@ -916,12 +920,28 @@ mod tests {
                 exec_state: Mutex::new(Ok(RawExecutionState::default())),
                 battery_read_calls: AtomicUsize::new(0),
                 exec_state_calls: AtomicUsize::new(0),
+                mirror_exec_state: AtomicBool::new(false),
+                release_gate: Mutex::new(None),
             }
         }
     }
 
     impl PowerPlatform for MockPowerPlatform {
-        fn set_thread_execution_state(&self, _: bool, _: bool) -> Result<(), AppError> {
+        fn set_thread_execution_state(
+            &self,
+            keep_system: bool,
+            keep_display: bool,
+        ) -> Result<(), AppError> {
+            if !keep_system && let Some(rx) = self.release_gate.lock().unwrap().take() {
+                let _ = rx.recv_timeout(Duration::from_secs(5));
+            }
+            if self.mirror_exec_state.load(Ordering::SeqCst) {
+                *self.exec_state.lock().unwrap() = Ok(RawExecutionState {
+                    system_required: keep_system,
+                    display_required: keep_display,
+                    away_mode_required: false,
+                });
+            }
             Ok(())
         }
 
@@ -1587,12 +1607,18 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let ctx = make_ctx(&dir);
         let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        // Mirror Windows execution state directly from Keep Awake's SetThreadExecutionState
+        // acquire/release calls so the mock transitions atomically with the worker thread.
+        platform.mirror_exec_state.store(true, Ordering::SeqCst);
 
-        // Simulate realistic Windows execution state: OS reports system_required=true ONLY while
-        // Caliber's Keep Awake thread holds ES_SYSTEM_REQUIRED (no external app holds a lock).
         let module =
             PowerModule::with_platform_and_config(platform.clone(), PowerConfig::default());
         module.start(&ctx).unwrap();
+
+        // Declared after `module` so any panic unwind drops `release_tx` before `module.drop()`
+        // joins the Keep Awake worker, avoiding a drop-order wait.
+        let (release_tx, release_rx) = mpsc::channel();
+        *platform.release_gate.lock().unwrap() = Some(release_rx);
 
         let (evt_tx, evt_rx) = mpsc::channel();
         let mut sub = ctx.event_bus.subscribe();
@@ -1604,39 +1630,46 @@ mod tests {
             }
         });
 
-        // Simulate Caliber holding ES_SYSTEM_REQUIRED during timed Keep Awake.
-        *platform.exec_state.lock().unwrap() = Ok(RawExecutionState {
-            system_required: true,
-            display_required: false,
-            away_mode_required: false,
-        });
         let started = module
-            .start_keep_awake_with_duration(Some(Duration::from_millis(35)), Some(1), false)
+            .start_keep_awake_with_duration(Some(Duration::from_millis(20)), Some(1), false)
             .unwrap();
         assert_eq!(
             started.sleep_lock.system_lock,
             SleepLockState::MaskedByCaliber
         );
 
-        // Drain the start event.
+        // Drain the start event. Even if the timer fires before this thread resumes, the worker
+        // holds `release_gate` inside `ExecutionStateGuard::drop` so Keep Awake remains active
+        // until we finish populating `telemetry_cache`.
         evt_rx.recv_timeout(Duration::from_secs(2)).unwrap();
 
-        // Populate telemetry_cache while Keep Awake is still active (caches system_required=true).
+        // Populate telemetry_cache while Keep Awake is deterministically active (caches system_required=true).
         let active_telemetry = module.telemetry().unwrap();
         assert_eq!(
             active_telemetry.sleep_lock.system_lock,
             SleepLockState::MaskedByCaliber
         );
+        assert!(
+            module.telemetry_cache.get_fresh().is_some(),
+            "telemetry() must populate telemetry_cache before expiry"
+        );
+        let gen_before_expiry = module.telemetry_cache.generation();
+        let exec_calls_before_expiry = platform.exec_state_calls.load(Ordering::SeqCst);
 
-        // Once Keep Awake expires, Windows clears ES_SYSTEM_REQUIRED (simulated immediately).
-        *platform.exec_state.lock().unwrap() = Ok(RawExecutionState {
-            system_required: false,
-            display_required: false,
-            away_mode_required: false,
-        });
+        // Allow the expiring worker to release ES_SYSTEM_REQUIRED and run `on_expired()`.
+        release_tx.send(()).unwrap();
 
         // Wait for the expiry PowerStateChanged event.
         evt_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        assert!(
+            module.telemetry_cache.generation() > gen_before_expiry,
+            "expiry callback must invalidate telemetry_cache"
+        );
+        assert!(
+            platform.exec_state_calls.load(Ordering::SeqCst) > exec_calls_before_expiry,
+            "expiry callback must refresh execution state from platform"
+        );
 
         // cached_snapshot() used by EventBus bridge MUST report Clear, never false ExternalActive!
         let expired_cached = module.cached_snapshot().unwrap();
