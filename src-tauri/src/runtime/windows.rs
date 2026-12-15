@@ -113,6 +113,7 @@ pub enum MainSection {
     Hygiene,
     Audit,
     Settings,
+    Calibration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]

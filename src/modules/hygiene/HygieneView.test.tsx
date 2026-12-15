@@ -463,7 +463,7 @@ describe("HygieneView", () => {
     mockCommands.updateHygieneConfig.mockResolvedValueOnce({
       status: "ok",
       data: {
-        schemaVersion: 6,
+        schemaVersion: 7,
         theme: "dark",
         startMinimized: false,
         paletteShortcut: "Alt+Space",
@@ -504,6 +504,9 @@ describe("HygieneView", () => {
           battery: { tameApps: [] },
           present: { tameApps: [] },
         },
+        calibration: {
+          dismissed: true,
+        },
       },
     });
     fireEvent.click(screen.getByRole("button", { name: "Add Folder" }));
@@ -525,7 +528,7 @@ describe("HygieneView", () => {
     mockCommands.updateHygieneConfig.mockResolvedValueOnce({
       status: "ok",
       data: {
-        schemaVersion: 6,
+        schemaVersion: 7,
         theme: "dark",
         startMinimized: false,
         paletteShortcut: "Alt+Space",
@@ -565,6 +568,9 @@ describe("HygieneView", () => {
           game: { tameApps: [] },
           battery: { tameApps: [] },
           present: { tameApps: [] },
+        },
+        calibration: {
+          dismissed: true,
         },
       },
     });
