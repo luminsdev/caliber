@@ -25,7 +25,7 @@ function OutcomePill({ outcome }: { outcome: AuditOutcome }) {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-[var(--signal-danger-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-danger)]">
         <XCircle aria-hidden="true" className="h-3 w-3" />
-        failed
+        Failed
       </span>
     );
   }
@@ -33,14 +33,14 @@ function OutcomePill({ outcome }: { outcome: AuditOutcome }) {
     return (
       <span className="inline-flex items-center gap-1 rounded-full bg-[var(--signal-info-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-info)]">
         <Eye aria-hidden="true" className="h-3 w-3" />
-        dry_run
+        Dry Run
       </span>
     );
   }
   return (
     <span className="inline-flex items-center gap-1 rounded-full bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)]">
       <CheckCircle2 aria-hidden="true" className="h-3 w-3" />
-      success
+      Applied
     </span>
   );
 }
