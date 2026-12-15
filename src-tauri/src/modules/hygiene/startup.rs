@@ -674,9 +674,15 @@ fn migrate_legacy_backup_store(
                     }
                     Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                     Err(err) => {
+                        tracing::warn!(
+                            entry = %entry.name,
+                            path = %validated_orig.display(),
+                            error = %err,
+                            "Failed to inspect destination startup shortcut during legacy migration"
+                        );
                         warnings.push(format!(
-                            "Could not migrate disabled startup shortcut '{}': {}",
-                            entry.name, err
+                            "Could not migrate disabled startup shortcut '{}': unable to inspect the destination shortcut.",
+                            entry.name
                         ));
                         remaining.push(entry);
                         continue;

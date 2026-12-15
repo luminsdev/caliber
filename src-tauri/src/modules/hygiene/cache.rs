@@ -582,10 +582,15 @@ pub fn clean_caches(
                     continue;
                 }
                 Err(err) => {
+                    tracing::warn!(
+                        root = %root.display(),
+                        error = %err,
+                        "Failed to inspect cache root before cleanup"
+                    );
                     acc.record(
                         root,
                         0,
-                        DeleteStatus::Failed(format!("Unable to inspect cache root: {err}")),
+                        DeleteStatus::Failed(format_cache_root_inspect_error(&err)),
                     );
                     continue;
                 }
@@ -743,6 +748,14 @@ pub fn clean_caches(
     })
 }
 
+fn format_cache_root_inspect_error(err: &std::io::Error) -> String {
+    if err.kind() == std::io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(5) {
+        "Permission denied while inspecting cache folder.".to_string()
+    } else {
+        "Unable to inspect cache folder.".to_string()
+    }
+}
+
 #[derive(Default)]
 struct CleanAccumulator {
     deleted_count: u32,
@@ -788,6 +801,23 @@ mod tests {
     use std::sync::Mutex;
 
     use tempfile::TempDir;
+
+    #[test]
+    fn cache_root_inspect_error_hides_raw_os_codes() {
+        for raw_code in [5, 32, 123] {
+            let msg = format_cache_root_inspect_error(&std::io::Error::from_raw_os_error(raw_code));
+            assert!(!msg.is_empty());
+            assert!(
+                !msg.contains("os error") && !msg.contains(&raw_code.to_string()),
+                "raw OS error leaked into cache root message: {msg}"
+            );
+        }
+        assert!(
+            format_cache_root_inspect_error(&std::io::Error::from_raw_os_error(5))
+                .to_ascii_lowercase()
+                .contains("permission denied")
+        );
+    }
 
     use crate::core::platform::hygiene::{RawRegistryStartupEntry, StartupFolders};
     use crate::modules::hygiene::types::CacheCategory;

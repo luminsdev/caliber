@@ -39,6 +39,30 @@ mod win32_impl {
     // kernel-side access to the job object safely across concurrent callers sharing `&self`.
     unsafe impl Sync for Win32JobObject {}
 
+    pub(super) fn job_object_create_error(detail: impl Into<String>) -> AppError {
+        AppError::internal(
+            ErrorCode::Internal,
+            "Failed to initialize background process containment.",
+        )
+        .with_detail(detail)
+    }
+
+    pub(super) fn job_object_limit_error(detail: impl Into<String>) -> AppError {
+        AppError::internal(
+            ErrorCode::Internal,
+            "Failed to configure background process cleanup policy.",
+        )
+        .with_detail(detail)
+    }
+
+    pub(super) fn job_object_assign_error(detail: impl Into<String>) -> AppError {
+        AppError::internal(
+            ErrorCode::Internal,
+            "Failed to attach background helper process for automatic cleanup.",
+        )
+        .with_detail(detail)
+    }
+
     impl Win32JobObject {
         /// Creates a new anonymous Job Object that terminates all assigned
         /// processes when the last handle to the job is closed.
@@ -46,14 +70,11 @@ mod win32_impl {
             // SAFETY: Passing `None` security attributes and a null name creates an
             // anonymous Job Object with default security; on success Windows returns an
             // owned handle that is immediately wrapped in `Self` for RAII cleanup.
-            let handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }.map_err(|err| {
-                AppError::internal(ErrorCode::Internal, "Failed to create Win32 Job Object")
-                    .with_detail(err.to_string())
-            })?;
+            let handle = unsafe { CreateJobObjectW(None, PCWSTR::null()) }
+                .map_err(|err| job_object_create_error(format!("CreateJobObjectW: {err}")))?;
 
             if handle.is_invalid() {
-                return Err(AppError::internal(
-                    ErrorCode::Internal,
+                return Err(job_object_create_error(
                     "CreateJobObjectW returned an invalid handle",
                 ));
             }
@@ -75,11 +96,9 @@ mod win32_impl {
                 )
             }
             .map_err(|err| {
-                AppError::internal(
-                    ErrorCode::Internal,
-                    "Failed to configure JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE on Win32 Job Object",
-                )
-                .with_detail(err.to_string())
+                job_object_limit_error(format!(
+                    "SetInformationJobObject(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE): {err}"
+                ))
             })?;
 
             Ok(job)
@@ -89,21 +108,17 @@ mod win32_impl {
         pub fn assign_child(&self, child: &Child) -> Result<(), AppError> {
             let process_handle = HANDLE(child.as_raw_handle());
             if process_handle.is_invalid() {
-                return Err(AppError::internal(
-                    ErrorCode::Internal,
-                    "Child process handle is invalid and cannot be assigned to Job Object",
-                ));
+                return Err(job_object_assign_error("child process handle is invalid"));
             }
 
             // SAFETY: `self.handle` is a valid Job Object handle owned by `self`, and
             // `process_handle` is a borrowed valid process handle owned by `child` for
             // the duration of this call.
             unsafe { AssignProcessToJobObject(self.handle, process_handle) }.map_err(|err| {
-                AppError::internal(
-                    ErrorCode::Internal,
-                    "Failed to assign child process to Win32 Job Object",
-                )
-                .with_detail(format!("pid={}, error={err}", child.id()))
+                job_object_assign_error(format!(
+                    "AssignProcessToJobObject: pid={}, error={err}",
+                    child.id()
+                ))
             })
         }
     }
@@ -136,13 +151,13 @@ mod fallback_impl {
     impl Win32JobObject {
         pub fn new_kill_on_close() -> Result<Self, AppError> {
             Err(AppError::unavailable(
-                "Win32 Job Objects are only supported on Windows",
+                "Background process containment is only supported on Windows.",
             ))
         }
 
         pub fn assign_child(&self, _child: &Child) -> Result<(), AppError> {
             Err(AppError::unavailable(
-                "Win32 Job Objects are only supported on Windows",
+                "Background process containment is only supported on Windows.",
             ))
         }
     }
@@ -162,6 +177,35 @@ mod tests {
     fn win32_job_object_is_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<Win32JobObject>();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn job_object_errors_hide_win32_identifiers_and_preserve_detail() {
+        let errs = [
+            win32_impl::job_object_create_error("CreateJobObjectW returned an invalid handle"),
+            win32_impl::job_object_limit_error(
+                "SetInformationJobObject(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE): os error 5",
+            ),
+            win32_impl::job_object_assign_error(
+                "AssignProcessToJobObject: pid=42, error=os error 5",
+            ),
+        ];
+
+        for err in errs {
+            assert!(
+                !err.message.contains("CreateJobObjectW")
+                    && !err.message.contains("JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE")
+                    && !err.message.contains("Win32")
+                    && !err.message.contains("os error"),
+                "Win32 detail leaked into user message: {}",
+                err.message
+            );
+            assert!(
+                err.detail.as_deref().is_some_and(|d| !d.is_empty()),
+                "expected technical detail to be preserved"
+            );
+        }
     }
 
     #[cfg(windows)]

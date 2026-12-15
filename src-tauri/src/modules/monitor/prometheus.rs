@@ -128,6 +128,20 @@ impl Drop for RunningFlagGuard {
     }
 }
 
+fn format_prometheus_bind_error(port: u16, err: &io::Error) -> String {
+    if err.kind() == io::ErrorKind::AddrInUse || err.raw_os_error() == Some(10048) {
+        format!("Port {port} is already in use by another local process.")
+    } else if err.kind() == io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(10013) {
+        format!("Permission denied for localhost port {port}. Choose a different port.")
+    } else {
+        format!("Unable to start local metrics endpoint on port {port}.")
+    }
+}
+
+fn format_prometheus_listener_error(port: u16) -> String {
+    format!("Local metrics endpoint on port {port} stopped unexpectedly.")
+}
+
 /// Hardened HTTP/1.1 loopback-only Prometheus `/metrics` server.
 pub struct PrometheusServer {
     local_addr: SocketAddr,
@@ -176,22 +190,19 @@ impl PrometheusServer {
         on_error: Option<PrometheusErrorCallback>,
     ) -> Result<Self, AppError> {
         let listener = TcpListener::bind(addr).map_err(|err| {
-            AppError::unavailable(format!(
-                "Failed to bind Prometheus exporter on {addr}: {err}"
-            ))
-            .with_detail(err.to_string())
+            AppError::unavailable(format_prometheus_bind_error(addr.port(), &err))
+                .with_detail(format!("address={addr}, error={err}"))
         })?;
         listener.set_nonblocking(true).map_err(|err| {
             AppError::unavailable(format!(
-                "Failed to configure Prometheus listener on {addr}: {err}"
+                "Unable to configure local metrics endpoint on port {}.",
+                addr.port()
             ))
-            .with_detail(err.to_string())
+            .with_detail(format!("address={addr}, error={err}"))
         })?;
         let local_addr = listener.local_addr().map_err(|err| {
-            AppError::unavailable(format!(
-                "Failed to query Prometheus listener address: {err}"
-            ))
-            .with_detail(err.to_string())
+            AppError::unavailable("Unable to determine local metrics endpoint port.")
+                .with_detail(err.to_string())
         })?;
 
         let status = Arc::new(RwLock::new(PrometheusStatus::Listening {
@@ -221,9 +232,13 @@ impl PrometheusServer {
                     }
                     Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
                     Err(err) => {
-                        tracing::warn!(error = %err, "Prometheus listener failed");
+                        tracing::warn!(
+                            port = local_addr.port(),
+                            error = %err,
+                            "Prometheus listener failed"
+                        );
                         let next_status = PrometheusStatus::Error {
-                            message: format!("Prometheus listener failed: {err}"),
+                            message: format_prometheus_listener_error(local_addr.port()),
                             port: local_addr.port(),
                         };
                         if let Ok(mut guard) = worker_status.write() {
@@ -786,6 +801,51 @@ mod tests {
                 .expect("expected bind validation failure");
             assert_eq!(err.code, ErrorCode::InvalidInput, "address={bad}");
         }
+    }
+
+    #[test]
+    fn bind_conflict_returns_sanitized_message_and_keeps_os_error_in_detail() {
+        let occupied = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral listener");
+        let addr = occupied.local_addr().expect("query local addr");
+        let cache = Arc::new(PrometheusCache::new());
+
+        let err = PrometheusServer::start_on(&addr.to_string(), cache)
+            .err()
+            .expect("binding an already-occupied port must fail");
+
+        assert_eq!(err.code, ErrorCode::Unavailable);
+        assert!(
+            err.message.contains(&addr.port().to_string()),
+            "expected port in message, got: {}",
+            err.message
+        );
+        assert!(
+            err.message.to_ascii_lowercase().contains("already in use"),
+            "expected friendly port-in-use copy, got: {}",
+            err.message
+        );
+        assert!(
+            !err.message.contains("os error") && !err.message.contains("10048"),
+            "raw OS error leaked into user message: {}",
+            err.message
+        );
+        assert!(
+            err.detail.as_deref().is_some_and(|d| !d.is_empty()),
+            "expected raw OS diagnostic in detail"
+        );
+
+        let perm_msg = format_prometheus_bind_error(
+            9464,
+            &std::io::Error::new(std::io::ErrorKind::PermissionDenied, "os error 10013"),
+        );
+        assert!(
+            perm_msg.contains("9464")
+                && !perm_msg.contains("os error")
+                && !perm_msg.contains("10013")
+        );
+
+        let listener_msg = format_prometheus_listener_error(9464);
+        assert!(listener_msg.contains("9464") && !listener_msg.contains("os error"));
     }
 
     #[test]
