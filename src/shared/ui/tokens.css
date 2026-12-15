@@ -191,27 +191,27 @@ a {
   box-shadow: inset 0 1px 0 var(--specular-top);
 }
 
-.caliber-sheet[data-session-mode="focus"] {
+:is(.caliber-sheet, .caliber-mini-pill)[data-session-mode="focus"] {
   --session-mode-tone: var(--mode-focus);
 }
 
-.caliber-sheet[data-session-mode="game"] {
+:is(.caliber-sheet, .caliber-mini-pill)[data-session-mode="game"] {
   --session-mode-tone: var(--mode-game);
 }
 
-.caliber-sheet[data-session-mode="battery"] {
+:is(.caliber-sheet, .caliber-mini-pill)[data-session-mode="battery"] {
   --session-mode-tone: var(--mode-battery);
 }
 
-.caliber-sheet[data-session-mode="present"] {
+:is(.caliber-sheet, .caliber-mini-pill)[data-session-mode="present"] {
   --session-mode-tone: var(--mode-present);
 }
 
-.caliber-sheet[data-session-mode="recovered"] {
+:is(.caliber-sheet, .caliber-mini-pill)[data-session-mode="recovered"] {
   --session-mode-tone: var(--signal-warn);
 }
 
-.caliber-sheet[data-session-mode] {
+:is(.caliber-sheet, .caliber-mini-pill)[data-session-mode] {
   background-image: linear-gradient(
     90deg,
     transparent 0%,
@@ -224,6 +224,16 @@ a {
   background-position: top center;
   background-repeat: no-repeat;
   background-attachment: scroll;
+}
+
+.caliber-mini-pill {
+  container: mini / inline-size;
+}
+
+@container mini (max-width: 500px) {
+  .mini-temp-readout {
+    display: none;
+  }
 }
 
 @supports (corner-shape: squircle) {
@@ -580,7 +590,7 @@ dialog.caliber-dialog[open]::backdrop {
     border-color: ButtonBorder;
   }
 
-  .caliber-sheet[data-session-mode] {
+  :is(.caliber-sheet, .caliber-mini-pill)[data-session-mode] {
     background-image: none;
   }
 
