@@ -156,6 +156,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                             let evt = HotkeyStatusUpdatedEvent { status };
                             let _ = evt.emit(&bridge_handle);
                         }
+                        Ok(CoreEvent::SessionStateChanged) => {}
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                             tracing::warn!(
                                 skipped,

@@ -207,6 +207,7 @@ impl AppRuntime {
                     )
                     .with_undoes_entry_id(entry.id.clone()),
                 );
+                self.mark_session_override_for_undo_action(&undo_action);
                 Ok(UndoAuditResult {
                     original_entry_id: entry.id,
                     undo_entry,

@@ -35,6 +35,7 @@ pub enum CoreEvent {
     HotkeyStatusChanged {
         status: HotkeyStatus,
     },
+    SessionStateChanged,
 }
 
 #[derive(Clone)]
