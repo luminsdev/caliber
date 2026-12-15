@@ -378,13 +378,11 @@ impl AppRuntime {
         Ok(result)
     }
 
-    pub fn tame_processes_by_name(
-        &self,
-        query: &str,
-        tamed: bool,
-    ) -> Result<TameResult, AppError> {
-        let (result, affected_targets) =
-            self.0.processes.tame_processes_by_name_with_targets(query, tamed)?;
+    pub fn tame_processes_by_name(&self, query: &str, tamed: bool) -> Result<TameResult, AppError> {
+        let (result, affected_targets) = self
+            .0
+            .processes
+            .tame_processes_by_name_with_targets(query, tamed)?;
         if !tamed && !affected_targets.is_empty() {
             self.mark_session_processes_overridden(&affected_targets);
         }

@@ -628,16 +628,16 @@ fn migrate_value(mut value: Value, from_version: u32) -> Result<Value, AppError>
             5 => {
                 if let Some(obj) = value.as_object_mut() {
                     if obj.get("sessions").is_none_or(Value::is_null) {
-                        let default_sessions =
-                            serde_json::to_value(SessionProfilesConfig::default()).map_err(
-                                |err| {
-                                    AppError::internal(
-                                        ErrorCode::ConfigIo,
-                                        "Failed to serialize default session profiles during migration",
-                                    )
-                                    .with_detail(err.to_string())
-                                },
-                            )?;
+                        let default_sessions = serde_json::to_value(
+                            SessionProfilesConfig::default(),
+                        )
+                        .map_err(|err| {
+                            AppError::internal(
+                                ErrorCode::ConfigIo,
+                                "Failed to serialize default session profiles during migration",
+                            )
+                            .with_detail(err.to_string())
+                        })?;
                         obj.insert("sessions".to_string(), default_sessions);
                     }
                     obj.insert("schemaVersion".to_string(), Value::from(6_u32));
@@ -1887,7 +1887,10 @@ mod tests {
                 prop_assert_eq!(app.trim(), app.as_str());
                 let key = normalize_tame_app_key(app);
                 prop_assert!(key.is_some());
-                prop_assert!(seen.insert(key.unwrap()), "duplicate tame app survived sanitization");
+                prop_assert!(
+                    seen.insert(key.unwrap()),
+                    "duplicate tame app survived sanitization"
+                );
             }
             Ok(())
         }

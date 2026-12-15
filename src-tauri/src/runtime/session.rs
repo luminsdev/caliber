@@ -180,7 +180,7 @@ fn preset_for(mode: SessionModeId) -> ModePreset {
     }
 }
 
-fn tame_apps_for<'a>(config: &'a AppConfig, mode: SessionModeId) -> &'a [String] {
+fn tame_apps_for(config: &AppConfig, mode: SessionModeId) -> &[String] {
     match mode {
         SessionModeId::Focus => &config.sessions.focus.tame_apps,
         SessionModeId::Game => &config.sessions.game.tame_apps,
@@ -190,8 +190,8 @@ fn tame_apps_for<'a>(config: &'a AppConfig, mode: SessionModeId) -> &'a [String]
 }
 
 fn tame_knob_id(app_name: &str) -> String {
-    let key = normalize_tame_app_key(app_name)
-        .unwrap_or_else(|| app_name.trim().to_ascii_lowercase());
+    let key =
+        normalize_tame_app_key(app_name).unwrap_or_else(|| app_name.trim().to_ascii_lowercase());
     format!("tame:{key}")
 }
 
@@ -248,7 +248,10 @@ fn remove_active_session_file(path: &Path) -> Result<(), AppError> {
     }
 }
 
-fn write_corrupt_session_backup(session_path: &Path, raw_bytes: &[u8]) -> Result<PathBuf, AppError> {
+fn write_corrupt_session_backup(
+    session_path: &Path,
+    raw_bytes: &[u8],
+) -> Result<PathBuf, AppError> {
     let dt = jiff::tz::TimeZone::UTC.to_datetime(Timestamp::now());
     let stamp = format!(
         "{:04}{:02}{:02}T{:02}{:02}{:02}{:03}Z",
@@ -369,10 +372,7 @@ pub(crate) fn load_and_reconcile_recovered_session(
     }
 
     let live_power_guid = if config.modules.power {
-        power
-            .snapshot()
-            .ok()
-            .and_then(|snap| snap.active_plan_guid)
+        power.snapshot().ok().and_then(|snap| snap.active_plan_guid)
     } else {
         None
     };
@@ -423,12 +423,10 @@ pub(crate) fn load_and_reconcile_recovered_session(
                     knob.detail = Some("Power plan is already back to baseline.".to_string());
                 }
             }
-            UndoAction::SetFpsTracking { enabled } => {
-                if config.monitor.fps_enabled == enabled {
-                    knob.undo_action = None;
-                    knob.status = SessionKnobStatus::AlreadyInTarget;
-                    knob.detail = Some("FPS tracking is already back to baseline.".to_string());
-                }
+            UndoAction::SetFpsTracking { enabled } if config.monitor.fps_enabled == enabled => {
+                knob.undo_action = None;
+                knob.status = SessionKnobStatus::AlreadyInTarget;
+                knob.detail = Some("FPS tracking is already back to baseline.".to_string());
             }
             _ => {}
         }
@@ -546,10 +544,8 @@ impl AppRuntime {
                             if err.code == ErrorCode::ProcessNotFound
                                 && matches!(undo, UndoAction::UntameProcesses { .. }) => {}
                         Err(err) => {
-                            warnings.push(format!(
-                                "Could not restore {}: {}",
-                                knob.label, err.message
-                            ));
+                            warnings
+                                .push(format!("Could not restore {}: {}", knob.label, err.message));
                         }
                     }
                 }
@@ -622,14 +618,13 @@ impl AppRuntime {
                                 });
                             }
                             Some(target_plan) if target_plan.is_active => {
-                                let effective_undo = match carried {
-                                    Some(UndoAction::SwitchPowerPlan { ref plan_guid, .. })
-                                        if guids_match(plan_guid, &target_plan.guid) =>
-                                    {
-                                        None
-                                    }
-                                    other => other,
-                                };
+                                let effective_undo =
+                                    match carried {
+                                        Some(UndoAction::SwitchPowerPlan {
+                                            ref plan_guid, ..
+                                        }) if guids_match(plan_guid, &target_plan.guid) => None,
+                                        other => other,
+                                    };
                                 knobs.push(SessionKnobRecord {
                                     id: "power_plan".to_string(),
                                     kind: SessionKnobKind::PowerPlan,
@@ -692,10 +687,8 @@ impl AppRuntime {
                                         }
                                     }
                                     Err(err) => {
-                                        warnings.push(format!(
-                                            "Power plan skipped: {}",
-                                            err.message
-                                        ));
+                                        warnings
+                                            .push(format!("Power plan skipped: {}", err.message));
                                         first_error.get_or_insert_with(|| err.clone());
                                         knobs.push(SessionKnobRecord {
                                             id: "power_plan".to_string(),
@@ -844,19 +837,22 @@ impl AppRuntime {
                         } else {
                             match self.power().stop_keep_awake_for_undo() {
                                 Ok(_) => {
-                                    let immediate_undo = active_baseline.map(|(mins, keep_disp)| {
-                                        UndoAction::StartKeepAwake {
-                                            duration_minutes: mins,
-                                            keep_display_on: keep_disp,
-                                        }
-                                    });
+                                    let immediate_undo =
+                                        active_baseline.map(|(mins, keep_disp)| {
+                                            UndoAction::StartKeepAwake {
+                                                duration_minutes: mins,
+                                                keep_display_on: keep_disp,
+                                            }
+                                        });
                                     if let Some(ref undo) = immediate_undo {
                                         newly_applied_undos.push(undo.clone());
                                     }
                                     let (final_undo, detail) = match carried {
                                         Some(UndoAction::StopKeepAwake) => (
                                             None,
-                                            Some("Returned to original baseline (Off).".to_string()),
+                                            Some(
+                                                "Returned to original baseline (Off).".to_string(),
+                                            ),
                                         ),
                                         Some(orig) => (Some(orig), None),
                                         None => (immediate_undo, None),
@@ -1022,7 +1018,10 @@ impl AppRuntime {
                 _ => Vec::new(),
             };
 
-            match self.processes().tame_processes_by_name_for_session(app_name) {
+            match self
+                .processes()
+                .tame_processes_by_name_for_session(app_name)
+            {
                 Ok((res, new_targets)) => {
                     if !new_targets.is_empty() {
                         newly_applied_undos.push(UndoAction::UntameProcesses {
@@ -1031,12 +1030,11 @@ impl AppRuntime {
                         });
                     }
                     let merged_targets = merge_pinned_targets(carried_targets, new_targets);
-                    let undo_action = (!merged_targets.is_empty()).then(|| {
-                        UndoAction::UntameProcesses {
+                    let undo_action =
+                        (!merged_targets.is_empty()).then(|| UndoAction::UntameProcesses {
                             target_name: res.target_name.clone(),
                             targets: merged_targets.clone(),
-                        }
-                    });
+                        });
                     if res.applied_count > 0 {
                         let count = merged_targets.len().max(res.applied_count as usize);
                         let target_summary = if count == 1 {
@@ -1182,10 +1180,7 @@ impl AppRuntime {
         } else {
             (
                 "session.start",
-                format!(
-                    "Started {} mode ({applied_summary}).",
-                    mode.display_name()
-                ),
+                format!("Started {} mode ({applied_summary}).", mode.display_name()),
             )
         };
 
@@ -2193,7 +2188,10 @@ mod tests {
                 duration_minutes: Some(mins),
                 keep_display_on: false,
             }) => {
-                assert!((29..=30).contains(mins), "expected ~30m remaining, got {mins}");
+                assert!(
+                    (29..=30).contains(mins),
+                    "expected ~30m remaining, got {mins}"
+                );
             }
             other => panic!("expected StartKeepAwake undo action, got {other:?}"),
         }
@@ -2408,7 +2406,7 @@ mod tests {
 
     #[test]
     fn active_session_write_failure_rolls_back_applied_knobs_and_individual_os_error_warns_best_effort()
-    {
+     {
         let power_platform = Arc::new(MockPowerPlatform::standard());
         // 1. Single OS knob error (Group Policy rejects High Performance) -> best-effort skip + warning.
         *power_platform.fail_switch_guid.lock().unwrap() = Some(GUID_HIGH_PERFORMANCE.to_string());
@@ -2453,7 +2451,7 @@ mod tests {
 
     #[test]
     fn startup_crash_recovery_reconciles_ephemeral_and_reused_pids_and_supports_restore_dismiss_and_manual_auto_resolve()
-    {
+     {
         // Review Focus #4:
         // Case A: Ephemeral KeepAwake + reused PID + already-restored PowerPlan => 0 restorable knobs => silent Idle + file deleted.
         let power_platform = Arc::new(MockPowerPlatform::standard());
