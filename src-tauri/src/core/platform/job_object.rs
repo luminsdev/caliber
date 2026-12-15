@@ -237,13 +237,26 @@ mod tests {
         job.assign_child(&child)
             .expect("assign child process to job object");
 
+        // Prove the child process is still running before closing the job handle.
+        assert!(
+            child
+                .try_wait()
+                .expect("poll child status before job drop")
+                .is_none(),
+            "expected assigned child process to still be alive before dropping job object"
+        );
+
         let started = Instant::now();
         drop(job);
 
-        let _status = child
+        let status = child
             .wait()
             .expect("wait for child terminated by job close");
         let elapsed = started.elapsed();
+        assert!(
+            status.code().is_some(),
+            "expected deterministic Windows termination exit code"
+        );
         assert!(
             elapsed < Duration::from_secs(2),
             "expected child to terminate within 2s after job drop, took {elapsed:?}"

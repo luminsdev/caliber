@@ -877,6 +877,7 @@ mod tests {
         priorities: Mutex<Vec<(u32, ProcessPriority)>>,
         tamed_pids: Mutex<Vec<u32>>,
         untamed_calls: Mutex<Vec<(u32, UntameRestoreSpec)>>,
+        fail_untame_error: Mutex<Option<AppError>>,
         missing_on_tame_pids: Mutex<HashSet<u32>>,
         lock_holders_result: Mutex<Result<Vec<RawLockHolder>, AppError>>,
         pick_result: Mutex<Result<Option<String>, AppError>>,
@@ -954,6 +955,7 @@ mod tests {
                 priorities: Mutex::new(Vec::new()),
                 tamed_pids: Mutex::new(Vec::new()),
                 untamed_calls: Mutex::new(Vec::new()),
+                fail_untame_error: Mutex::new(None),
                 missing_on_tame_pids: Mutex::new(HashSet::new()),
                 lock_holders_result: Mutex::new(Ok(Vec::new())),
                 pick_result: Mutex::new(Ok(None)),
@@ -1086,6 +1088,9 @@ mod tests {
                 ));
             };
             let restore = resolve_restore(&identity)?;
+            if let Some(err) = self.fail_untame_error.lock().unwrap().clone() {
+                return Err(err);
+            }
             self.untamed_calls.lock().unwrap().push((pid, restore));
             Ok(UntameOutcome {
                 process_name: identity.name,
@@ -1939,5 +1944,78 @@ mod tests {
             gate_was_writable.load(Ordering::SeqCst),
             "pick_lock_target_path must NOT hold snapshot_gate across the modal dialog"
         );
+    }
+
+    #[test]
+    fn untame_failure_preserves_tame_ledger_and_records_failed_audit_then_recovers_on_retry() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        let (module, _dir, audit_log) = setup_module(Arc::clone(&platform));
+
+        // 1. Tame PID 1200 (node.exe, baseline Normal + mem priority 5).
+        let tamed = module
+            .set_process_tamed(1200, "node.exe", Some("100200"), true, false)
+            .unwrap();
+        assert_eq!(tamed.applied_count, 1);
+        assert!(
+            module
+                .snapshot()
+                .unwrap()
+                .processes
+                .iter()
+                .find(|p| p.pid == 1200)
+                .unwrap()
+                .tamed
+        );
+
+        // 2. Simulate OS failure inside untame_process_verified.
+        *platform.fail_untame_error.lock().unwrap() = Some(AppError::permission(
+            "Access denied while restoring priority",
+        ));
+        let err = module
+            .set_process_tamed(1200, "node.exe", Some("100200"), false, false)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::PermissionDenied);
+
+        // TameLedger entry MUST remain intact so the UI still shows tamed=true and a retry can restore metadata.
+        assert!(
+            module
+                .snapshot()
+                .unwrap()
+                .processes
+                .iter()
+                .find(|p| p.pid == 1200)
+                .unwrap()
+                .tamed,
+            "failed untame must preserve TameLedger baseline entry"
+        );
+        let latest = audit_log.recent(1).unwrap().pop().unwrap();
+        assert_eq!(latest.action, "process.untame");
+        assert_eq!(latest.outcome, AuditOutcome::Failed);
+        assert_eq!(latest.error_code, Some(ErrorCode::PermissionDenied));
+
+        // 3. Clearing the failure and retrying untame restores the preserved baseline cleanly.
+        *platform.fail_untame_error.lock().unwrap() = None;
+        let untamed = module
+            .set_process_tamed(1200, "node.exe", Some("100200"), false, false)
+            .unwrap();
+        assert_eq!(untamed.applied_count, 1);
+        assert!(
+            !module
+                .snapshot()
+                .unwrap()
+                .processes
+                .iter()
+                .find(|p| p.pid == 1200)
+                .unwrap()
+                .tamed
+        );
+        let untame_calls = platform.untamed_calls.lock().unwrap();
+        assert_eq!(untame_calls.len(), 1);
+        assert_eq!(
+            untame_calls[0].1.previous_priority,
+            Some(ProcessPriority::Normal)
+        );
+        assert_eq!(untame_calls[0].1.previous_memory_priority, Some(5));
+        assert!(untame_calls[0].1.restore_memory_priority);
     }
 }

@@ -727,5 +727,6 @@ mod tests {
             25
         );
         assert_eq!(runtime.list_audit_entries(10).unwrap().len(), before_count);
+        runtime.shutdown();
     }
 }

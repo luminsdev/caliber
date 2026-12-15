@@ -878,30 +878,46 @@ mod tests {
             get_headers.contains(&format!("Content-Length: {}", get_body.len())),
             "{get_headers}"
         );
-        for expected in [
-            "caliber_cpu_usage_ratio 0.25",
-            "caliber_cpu_frequency_hertz 4200000000",
-            "caliber_cpu_temperature_celsius 64.5",
-            "caliber_cpu_power_watts 52.25",
-            "caliber_ram_used_bytes 17179869184",
-            "caliber_ram_available_bytes 17179869184",
-            "caliber_ram_total_bytes 34359738368",
-            "caliber_ram_usage_ratio 0.5",
-            "caliber_gpu_usage_ratio 0.4",
-            "caliber_gpu_memory_used_bytes 4294967296",
-            "caliber_gpu_memory_total_bytes 17179869184",
-            "caliber_gpu_temperature_celsius 55",
-            "caliber_gpu_hotspot_temperature_celsius 67.5",
-            "caliber_gpu_power_watts 120.5",
-            "caliber_fps_current 120",
-            "caliber_fps_frame_time_ms 8.33",
-            "caliber_fps_1_percent_low 96.5",
-            "caliber_fps_01_percent_low 82",
-            "caliber_snapshot_timestamp_seconds 1765267477.5",
+        assert!(
+            get_body.ends_with('\n'),
+            "Prometheus exposition format must end with trailing newline"
+        );
+        let body_lines: Vec<&str> = get_body.lines().collect();
+        for (metric_name, expected_value) in [
+            ("caliber_cpu_usage_ratio", "0.25"),
+            ("caliber_cpu_frequency_hertz", "4200000000"),
+            ("caliber_cpu_temperature_celsius", "64.5"),
+            ("caliber_cpu_power_watts", "52.25"),
+            ("caliber_ram_used_bytes", "17179869184"),
+            ("caliber_ram_available_bytes", "17179869184"),
+            ("caliber_ram_total_bytes", "34359738368"),
+            ("caliber_ram_usage_ratio", "0.5"),
+            ("caliber_gpu_usage_ratio", "0.4"),
+            ("caliber_gpu_memory_used_bytes", "4294967296"),
+            ("caliber_gpu_memory_total_bytes", "17179869184"),
+            ("caliber_gpu_temperature_celsius", "55"),
+            ("caliber_gpu_hotspot_temperature_celsius", "67.5"),
+            ("caliber_gpu_power_watts", "120.5"),
+            ("caliber_fps_current", "120"),
+            ("caliber_fps_frame_time_ms", "8.33"),
+            ("caliber_fps_1_percent_low", "96.5"),
+            ("caliber_fps_01_percent_low", "82"),
+            ("caliber_snapshot_timestamp_seconds", "1765267477.5"),
         ] {
+            let expected_type = format!("# TYPE {metric_name} gauge");
+            let expected_sample = format!("{metric_name} {expected_value}");
+            let help_prefix = format!("# HELP {metric_name} ");
             assert!(
-                get_body.contains(expected),
-                "missing {expected} in:\n{get_body}"
+                body_lines.iter().any(|line| line.starts_with(&help_prefix)),
+                "missing HELP line for {metric_name} in:\n{get_body}"
+            );
+            assert!(
+                body_lines.contains(&expected_type.as_str()),
+                "missing TYPE line `{expected_type}` in:\n{get_body}"
+            );
+            assert!(
+                body_lines.contains(&expected_sample.as_str()),
+                "missing exact metric line `{expected_sample}` in:\n{get_body}"
             );
         }
 
@@ -1051,5 +1067,57 @@ mod tests {
         assert!(!body_without.contains("caliber_memory_commit_limit_bytes"));
         assert!(!body_without.contains("caliber_memory_commit_peak_bytes"));
         assert!(!body_without.contains("caliber_memory_system_cache_bytes"));
+    }
+
+    #[test]
+    fn rejects_oversized_or_malformed_http_headers_and_times_out_slowloris() {
+        let cache = Arc::new(PrometheusCache::new());
+        cache.update_telemetry(sample_tick(), 1_000);
+        let server = PrometheusServer::start_on("127.0.0.1:0", Arc::clone(&cache)).unwrap();
+        let addr = server.local_addr();
+
+        // Missing Host on HTTP/1.1 -> 400
+        let missing_host = exchange(addr, b"GET /metrics HTTP/1.1\r\n\r\n");
+        assert!(missing_host.starts_with("HTTP/1.1 400 "), "{missing_host}");
+
+        // Empty Host -> 400
+        let empty_host = exchange(addr, b"GET /metrics HTTP/1.1\r\nHost:\r\n\r\n");
+        assert!(empty_host.starts_with("HTTP/1.1 400 "), "{empty_host}");
+
+        // Duplicate Host -> 400
+        let dup_host = exchange(
+            addr,
+            b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nHost: localhost\r\n\r\n",
+        );
+        assert!(dup_host.starts_with("HTTP/1.1 400 "), "{dup_host}");
+
+        // Conflicting duplicate Content-Length -> 400
+        let dup_cl = exchange(
+            addr,
+            b"GET /metrics HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nContent-Length: 5\r\n\r\n",
+        );
+        assert!(dup_cl.starts_with("HTTP/1.1 400 "), "{dup_cl}");
+
+        // > 32 headers -> 431 Request Header Fields Too Large
+        let mut too_many_headers = String::from("GET /metrics HTTP/1.1\r\nHost: localhost\r\n");
+        for idx in 0..35 {
+            let _ = write!(too_many_headers, "X-Caliber-{idx}: ok\r\n");
+        }
+        too_many_headers.push_str("\r\n");
+        let resp_many = exchange(addr, too_many_headers.as_bytes());
+        assert!(resp_many.starts_with("HTTP/1.1 431 "), "{resp_many}");
+
+        // > 8 KiB header block -> 431 Request Header Fields Too Large
+        let big_value = "a".repeat(MAX_REQUEST_HEADER_BYTES + 128);
+        let oversized =
+            format!("GET /metrics HTTP/1.1\r\nHost: localhost\r\nX-Pad: {big_value}\r\n\r\n");
+        let resp_big = exchange(addr, oversized.as_bytes());
+        assert!(resp_big.starts_with("HTTP/1.1 431 "), "{resp_big}");
+
+        // Slowloris (incomplete headers never terminated) -> 408 Request Timeout
+        let slowloris = exchange(addr, b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n");
+        assert!(slowloris.starts_with("HTTP/1.1 408 "), "{slowloris}");
+
+        server.stop();
     }
 }
