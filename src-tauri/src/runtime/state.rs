@@ -18,7 +18,7 @@ use crate::modules::hygiene::HygieneModule;
 use crate::modules::monitor::MonitorModule;
 use crate::modules::monitor::types::{FlightIncident, FpsSnapshot, MonitorTelemetryTick};
 use crate::modules::power::PowerModule;
-use crate::modules::power::types::PowerSnapshot;
+use crate::modules::power::types::{KeepAwakeState, PowerSnapshot};
 use crate::modules::processes::ProcessesModule;
 use crate::modules::processes::types::TameResult;
 use crate::modules::register_default_modules;
@@ -181,6 +181,18 @@ impl AppRuntime {
 
     pub fn cached_power_snapshot(&self) -> Option<PowerSnapshot> {
         self.0.power.cached_snapshot()
+    }
+
+    pub fn cached_keep_awake_state(&self) -> Option<KeepAwakeState> {
+        self.0.power.keep_awake_state()
+    }
+
+    pub fn is_power_enabled(&self) -> bool {
+        self.0
+            .config
+            .read()
+            .map(|cfg| cfg.modules.power)
+            .unwrap_or(false)
     }
 
     pub fn cached_monitor_tick(&self) -> Option<MonitorTelemetryTick> {
@@ -1249,6 +1261,26 @@ mod tests {
             !runtime.power().has_active_workers(),
             "zero PowerModule worker threads may remain active after shutdown()"
         );
+    }
+
+    #[test]
+    fn runtime_power_tray_accessors_track_module_enabled_and_keep_awake() {
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+
+        assert!(runtime.is_power_enabled());
+        let initial = runtime.cached_keep_awake_state().unwrap();
+        assert!(!initial.active);
+
+        runtime.start_keep_awake(Some(30), true).unwrap();
+        let active = runtime.cached_keep_awake_state().unwrap();
+        assert!(active.active);
+
+        runtime.set_module_enabled(ModuleId::Power, false).unwrap();
+        assert!(!runtime.is_power_enabled());
+        assert!(runtime.cached_keep_awake_state().is_none());
+
+        runtime.shutdown();
     }
 
     mod prop_tests {
