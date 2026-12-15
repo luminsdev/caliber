@@ -33,6 +33,10 @@ interface ModeCardMeta {
   shortLabel: string;
   summary: string;
   icon: typeof Target;
+  dotClass: string;
+  triggerAccentClass: string;
+  iconBoxClass: string;
+  switchIconClass: string;
 }
 
 const SESSION_MODES: readonly ModeCardMeta[] = [
@@ -42,6 +46,12 @@ const SESSION_MODES: readonly ModeCardMeta[] = [
     shortLabel: "Focus",
     summary: "High Performance, Keep Awake, FPS Off",
     icon: Target,
+    dotClass: "bg-[var(--accent)] shadow-[0_0_0_2px_var(--accent-soft)]",
+    triggerAccentClass:
+      "border-[color-mix(in_oklab,var(--accent)_42%,var(--border-subtle))]",
+    iconBoxClass:
+      "border-[color-mix(in_oklab,var(--accent)_28%,var(--border-subtle))] bg-[var(--accent-soft)] text-[var(--accent)]",
+    switchIconClass: "text-[var(--accent)]",
   },
   {
     id: "game",
@@ -49,6 +59,13 @@ const SESSION_MODES: readonly ModeCardMeta[] = [
     shortLabel: "Game",
     summary: "High Performance, Keep Awake, FPS On",
     icon: Gamepad2,
+    dotClass:
+      "bg-[var(--signal-danger)] shadow-[0_0_0_2px_var(--signal-danger-soft)]",
+    triggerAccentClass:
+      "border-[color-mix(in_oklab,var(--signal-danger)_42%,var(--border-subtle))]",
+    iconBoxClass:
+      "border-[color-mix(in_oklab,var(--signal-danger)_28%,var(--border-subtle))] bg-[var(--signal-danger-soft)] text-[var(--signal-danger)]",
+    switchIconClass: "text-[var(--signal-danger)]",
   },
   {
     id: "battery",
@@ -56,6 +73,12 @@ const SESSION_MODES: readonly ModeCardMeta[] = [
     shortLabel: "Battery",
     summary: "Power Saver, Keep Awake Off, FPS Off",
     icon: BatteryCharging,
+    dotClass: "bg-[var(--signal-ok)] shadow-[0_0_0_2px_var(--signal-ok-soft)]",
+    triggerAccentClass:
+      "border-[color-mix(in_oklab,var(--signal-ok)_42%,var(--border-subtle))]",
+    iconBoxClass:
+      "border-[color-mix(in_oklab,var(--signal-ok)_28%,var(--border-subtle))] bg-[var(--signal-ok-soft)] text-[var(--signal-ok)]",
+    switchIconClass: "text-[var(--signal-ok)]",
   },
   {
     id: "present",
@@ -63,8 +86,34 @@ const SESSION_MODES: readonly ModeCardMeta[] = [
     shortLabel: "Present",
     summary: "Keep Awake, FPS Off (Power plan untouched)",
     icon: Presentation,
+    dotClass:
+      "bg-[var(--signal-info)] shadow-[0_0_0_2px_var(--signal-info-soft)]",
+    triggerAccentClass:
+      "border-[color-mix(in_oklab,var(--signal-info)_42%,var(--border-subtle))]",
+    iconBoxClass:
+      "border-[color-mix(in_oklab,var(--signal-info)_28%,var(--border-subtle))] bg-[var(--signal-info-soft)] text-[var(--signal-info)]",
+    switchIconClass: "text-[var(--signal-info)]",
   },
 ];
+
+function ModeLedDot({
+  dotClass,
+  size = "sm",
+}: {
+  dotClass: string;
+  size?: "sm" | "md";
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "inline-block shrink-0 rounded-full",
+        size === "md" ? "h-2.5 w-2.5" : "h-2 w-2",
+        dotClass,
+      )}
+    />
+  );
+}
 
 function modeMeta(mode: SessionModeId | null): ModeCardMeta | null {
   if (!mode) return null;
@@ -216,19 +265,26 @@ export function SessionModePopover({
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-label={triggerAriaLabel}
+        data-session-status={session.status}
+        data-session-mode={session.mode ?? undefined}
         title="Session Modes (Focus, Game, Battery, Presentation)"
         onClick={() => setOpen((prev) => !prev)}
         className={cn(
           "caliber-pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[0.8125rem] font-medium",
           session.status === "idle"
             ? "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            : "border border-[var(--border-subtle)] bg-[var(--surface-raised)] text-[var(--ink-primary)] shadow-[var(--shadow-control)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)]",
+            : cn(
+                "border bg-[var(--surface-raised)] text-[var(--ink-primary)] shadow-[var(--shadow-control)] hover:bg-[var(--surface-hover)]",
+                session.status === "active" && activeMeta
+                  ? activeMeta.triggerAccentClass
+                  : "border-[color-mix(in_oklab,var(--signal-warn)_42%,var(--border-subtle))]",
+              ),
         )}
       >
         {busy ? (
           <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
-        ) : session.status === "active" ? (
-          <StatusDot tone="running" />
+        ) : session.status === "active" && activeMeta ? (
+          <ModeLedDot dotClass={activeMeta.dotClass} />
         ) : session.status === "recovered" ? (
           <StatusDot tone="degraded" />
         ) : (
@@ -255,7 +311,7 @@ export function SessionModePopover({
               <div className="flex items-center justify-between gap-3 px-3.5 py-3">
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex items-center gap-2">
-                    <StatusDot tone="running" />
+                    <ModeLedDot dotClass={activeMeta.dotClass} />
                     <p className="truncate text-[0.875rem] font-semibold text-[var(--ink-primary)]">
                       {activeMeta.label} Mode
                     </p>
@@ -302,7 +358,13 @@ export function SessionModePopover({
                           }}
                           className="caliber-pressable flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-2 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                         >
-                          <Icon aria-hidden="true" className="h-3 w-3 shrink-0" />
+                          <Icon
+                            aria-hidden="true"
+                            className={cn(
+                              "h-3 w-3 shrink-0",
+                              mode.switchIconClass,
+                            )}
+                          />
                           <span className="truncate">{mode.shortLabel}</span>
                         </button>
                       );
@@ -384,7 +446,12 @@ export function SessionModePopover({
                         }}
                         className="flex w-full cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors duration-100 hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                       >
-                        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                        <span
+                          className={cn(
+                            "mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border",
+                            mode.iconBoxClass,
+                          )}
+                        >
                           <Icon aria-hidden="true" className="h-3.5 w-3.5" />
                         </span>
                         <span className="min-w-0 flex-1 space-y-0.5">
