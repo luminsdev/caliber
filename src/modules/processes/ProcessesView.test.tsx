@@ -382,7 +382,16 @@ describe("ProcessesView", () => {
     render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
 
     await waitFor(() => {
-      expect(screen.getByText("IP Helper table unavailable")).toBeInTheDocument();
+      const alert = screen.getByRole("alert");
+      expect(alert).toHaveTextContent("IP Helper table unavailable");
+    });
+
+    const retryButton = screen.getByRole("button", { name: "Retry" });
+    fireEvent.click(retryButton);
+
+    await waitFor(() => {
+      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
+      expect(screen.getByText(":3000")).toBeInTheDocument();
     });
   });
 
@@ -2289,5 +2298,53 @@ describe("ProcessesView", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("surfaces mutation error alert and preserves process priority when setProcessPriority fails", async () => {
+    mockCommands.setProcessPriority.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "permission_denied",
+        category: "permission",
+        message: "Access denied while changing process priority",
+        detail: null,
+        recoverable: true,
+      },
+    });
+
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "Expand Code.exe (1 child process)",
+      }),
+    );
+
+    const prioritySelect = (await screen.findByLabelText(
+      "CPU priority for node.exe PID 3120",
+    )) as HTMLSelectElement;
+    expect(prioritySelect.value).toBe("normal");
+
+    fireEvent.change(prioritySelect, { target: { value: "below_normal" } });
+
+    await waitFor(() => {
+      expect(mockCommands.setProcessPriority).toHaveBeenCalledWith(
+        3120,
+        "node.exe",
+        "133800000000000002",
+        "below_normal",
+      );
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Access denied while changing process priority",
+      );
+    });
+
+    // Priority dropdown remains at the authoritative snapshot value ("normal"), not corrupted.
+    expect(prioritySelect.value).toBe("normal");
   });
 });

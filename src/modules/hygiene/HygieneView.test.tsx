@@ -2423,4 +2423,109 @@ describe("useHygieneState v2", () => {
     fireEvent.click(runningFilter);
     expect(screen.getByText("IdleTool")).toBeInTheDocument();
   });
+
+  it("surfaces structured startup load error with Retry recovery and cache scan failure banner", async () => {
+    mockCommands.listStartupEntries
+      .mockResolvedValueOnce({
+        status: "error",
+        error: {
+          code: "unavailable",
+          category: "unavailable",
+          message: "Unable to read Windows startup registry entries",
+          detail: null,
+          recoverable: true,
+        },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          entries: [
+            {
+              id: "hkcu:RecoveredApp",
+              name: "RecoveredApp",
+              command: "C:\\Apps\\RecoveredApp.exe",
+              location: "HKCU\\Run",
+              source: "hkcu_run",
+              enabled: true,
+              canModify: true,
+              readOnlyKind: null,
+              readOnlyReason: null,
+              packageFamilyName: null,
+            },
+          ],
+          readOnlyCount: 0,
+          migratedLegacyCount: 0,
+          warnings: [],
+          capturedAt: "2026-12-12T00:00:00Z",
+        },
+      });
+    mockCommands.getStartupBootTax.mockResolvedValue({
+      status: "ok",
+      data: {
+        cpuReady: true,
+        footprints: [],
+        uniqueRoots: [],
+        capturedAt: "2026-12-12T00:00:00Z",
+      },
+    });
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+        activeTab="startup"
+        onTabChange={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Unable to read Windows startup registry entries",
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+
+    await waitFor(() => {
+      expect(mockCommands.listStartupEntries).toHaveBeenCalledTimes(2);
+      expect(screen.getByText("RecoveredApp")).toBeInTheDocument();
+    });
+
+    // Also verify Cache Cleaner surfaces scan errors in ErrorBanner and recovers on re-scan.
+    mockCommands.scanHygieneCaches.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "unavailable",
+        message: "Disk scan interrupted while reading temporary cache",
+        detail: null,
+        recoverable: true,
+      },
+    });
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+        activeTab="caches"
+        onTabChange={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Disk scan interrupted while reading temporary cache",
+      );
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss hygiene error" }));
+    expect(
+      screen.queryByText("Disk scan interrupted while reading temporary cache"),
+    ).not.toBeInTheDocument();
+  });
 });
