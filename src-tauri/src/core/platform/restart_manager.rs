@@ -10,6 +10,31 @@ use crate::core::error::{AppError, ErrorCode};
 use crate::modules::processes::types::LockAppType;
 
 const WIN32_ERROR_MAX_SESSIONS_REACHED: u32 = 353;
+pub(crate) const MAX_RM_PROCESS_RESULTS: usize = 256;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RmMoreDataAction {
+    Empty,
+    Resize(usize),
+    ExceededCap(u32),
+}
+
+pub(crate) fn evaluate_rm_get_list_more_data(needed: u32) -> RmMoreDataAction {
+    if needed == 0 {
+        RmMoreDataAction::Empty
+    } else if (needed as usize) > MAX_RM_PROCESS_RESULTS {
+        RmMoreDataAction::ExceededCap(needed)
+    } else {
+        RmMoreDataAction::Resize(needed as usize)
+    }
+}
+
+pub(crate) fn map_rm_process_cap_exceeded_error(needed: u32) -> AppError {
+    AppError::unavailable(format!(
+        "More than {MAX_RM_PROCESS_RESULTS} processes are locking these files; inspect a more specific file or subfolder."
+    ))
+    .with_detail(format!("needed={needed}, max={MAX_RM_PROCESS_RESULTS}"))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawLockHolder {
@@ -72,7 +97,6 @@ mod win32_impl {
     use super::*;
 
     const MAX_RM_GET_LIST_RETRIES: usize = 4;
-    const MAX_RM_PROCESS_RESULTS: usize = 256;
 
     struct RmSessionGuard {
         handle: u32,
@@ -171,16 +195,16 @@ mod win32_impl {
             }
 
             if list_status == ERROR_MORE_DATA {
-                if needed == 0 {
-                    return Ok(Vec::new());
+                match evaluate_rm_get_list_more_data(needed) {
+                    RmMoreDataAction::Empty => return Ok(Vec::new()),
+                    RmMoreDataAction::ExceededCap(total) => {
+                        return Err(map_rm_process_cap_exceeded_error(total));
+                    }
+                    RmMoreDataAction::Resize(next_len) => {
+                        buffer.resize(next_len, RM_PROCESS_INFO::default());
+                        continue;
+                    }
                 }
-                if buffer.len() >= MAX_RM_PROCESS_RESULTS && count > 0 {
-                    let valid_len = (count as usize).min(buffer.len());
-                    return Ok(decode_rm_process_infos(&buffer[..valid_len]));
-                }
-                let next_len = (needed as usize).min(MAX_RM_PROCESS_RESULTS);
-                buffer.resize(next_len, RM_PROCESS_INFO::default());
-                continue;
             }
 
             return Err(AppError::internal(
@@ -251,5 +275,40 @@ mod tests {
     fn filetime_to_u64_ignores_zero_timestamp() {
         assert_eq!(filetime_parts_to_u64(0, 0), None);
         assert_eq!(filetime_parts_to_u64(1, 2), Some((1_u64 << 32) | 2));
+    }
+
+    #[test]
+    fn rm_get_list_more_data_above_cap_returns_clear_cap_error_immediately() {
+        assert_eq!(evaluate_rm_get_list_more_data(0), RmMoreDataAction::Empty);
+        assert_eq!(
+            evaluate_rm_get_list_more_data(1),
+            RmMoreDataAction::Resize(1)
+        );
+        assert_eq!(
+            evaluate_rm_get_list_more_data(256),
+            RmMoreDataAction::Resize(256)
+        );
+        assert_eq!(
+            evaluate_rm_get_list_more_data(257),
+            RmMoreDataAction::ExceededCap(257)
+        );
+        assert_eq!(
+            evaluate_rm_get_list_more_data(400),
+            RmMoreDataAction::ExceededCap(400)
+        );
+
+        let err = map_rm_process_cap_exceeded_error(300);
+        assert_eq!(err.code, ErrorCode::Unavailable);
+        assert!(
+            err.message.contains("256"),
+            "expected cap count in message, got: {}",
+            err.message
+        );
+        assert!(
+            !err.message.to_ascii_lowercase().contains("changed rapidly"),
+            "cap error must not misreport rapid change: {}",
+            err.message
+        );
+        assert_eq!(err.detail.as_deref(), Some("needed=300, max=256"));
     }
 }
