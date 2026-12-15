@@ -37,7 +37,7 @@ export interface SettingsViewProps {
   modules: ModuleStatus[];
   hotkeyStatus: HotkeyStatus;
   systemScheme: "dark" | "light";
-  busyModule: ModuleId | null;
+  busyModules: ReadonlySet<ModuleId>;
   savingSettings: boolean;
   savingMonitorSettings: boolean;
   savingHotkey: boolean;
@@ -140,7 +140,7 @@ export function SettingsView({
   modules,
   hotkeyStatus,
   systemScheme,
-  busyModule,
+  busyModules,
   savingSettings,
   savingMonitorSettings,
   savingHotkey,
@@ -294,7 +294,7 @@ export function SettingsView({
 
         <ul className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
           {modules.map((mod) => {
-            const isBusy = busyModule === mod.id;
+            const isBusy = busyModules.has(mod.id);
             const meta = MODULE_META[mod.id];
             const Icon = meta.icon;
             const health = resolveHealth(mod);

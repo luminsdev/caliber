@@ -304,7 +304,9 @@ export function AppShell() {
   const [bootError, setBootError] = useState<AppError | null>(null);
   const [loadingBoot, setLoadingBoot] = useState(true);
   const [actionError, setActionError] = useState<AppError | null>(null);
-  const [busyModule, setBusyModule] = useState<ModuleId | null>(null);
+  const [busyModules, setBusyModules] = useState<ReadonlySet<ModuleId>>(
+    () => new Set(),
+  );
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingMonitorSettings, setSavingMonitorSettings] = useState(false);
   const [savingHotkey, setSavingHotkey] = useState(false);
@@ -323,6 +325,14 @@ export function AppShell() {
   const mainRef = useRef<HTMLElement | null>(null);
   const scrollPositionsRef = useRef<Partial<Record<NavSection, number>>>({});
   const mountedRef = useRef(true);
+  const busyModulesRef = useRef<Set<ModuleId>>(new Set());
+  const bootLoadSeqRef = useRef(0);
+  const bootInFlightRef = useRef(false);
+  const pendingBootOverlayRef = useRef<{
+    config?: AppBootstrap["config"];
+    hotkeyStatus?: AppBootstrap["hotkeyStatus"];
+    moduleHealth?: Partial<Record<ModuleId, ModuleStatus["health"]>>;
+  }>({});
   const auditLoadSeqRef = useRef(0);
   const auditInFlightRef = useRef(false);
   const pendingAuditEventsRef = useRef<AuditEntry[]>([]);
@@ -427,16 +437,49 @@ export function AppShell() {
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
+  const mergePendingBootOverlay = (data: AppBootstrap): AppBootstrap => {
+    const overlay = pendingBootOverlayRef.current;
+    const nextConfig = overlay.config ?? data.config;
+    const nextHotkey = overlay.hotkeyStatus ?? data.hotkeyStatus;
+    const healthOverrides = overlay.moduleHealth;
+    const nextModules = healthOverrides
+      ? data.modules.map((mod) => {
+          const override = healthOverrides[mod.id];
+          return override ? { ...mod, health: override } : mod;
+        })
+      : data.modules;
+    return {
+      ...data,
+      config: nextConfig,
+      hotkeyStatus: nextHotkey,
+      modules: nextModules,
+    };
+  };
+
   const loadBootstrap = async () => {
+    const seq = ++bootLoadSeqRef.current;
+    if (!bootInFlightRef.current) {
+      pendingBootOverlayRef.current = {};
+    }
+    bootInFlightRef.current = true;
     setLoadingBoot(true);
     setBootError(null);
-    const result = await commands.getAppBootstrap();
-    if (result.status === "ok") {
-      setBootstrap(result.data);
-    } else {
-      setBootError(result.error);
+    try {
+      const result = await commands.getAppBootstrap();
+      if (!mountedRef.current || seq !== bootLoadSeqRef.current) return;
+      if (result.status === "ok") {
+        setBootstrap(mergePendingBootOverlay(result.data));
+        setBootError(null);
+      } else {
+        setBootError(result.error);
+      }
+    } finally {
+      if (mountedRef.current && seq === bootLoadSeqRef.current) {
+        pendingBootOverlayRef.current = {};
+        bootInFlightRef.current = false;
+        setLoadingBoot(false);
+      }
     }
-    setLoadingBoot(false);
   };
 
   const loadAuditEntries = async () => {
@@ -469,6 +512,11 @@ export function AppShell() {
   useEffect(() => {
     mountedRef.current = true;
     let cancelled = false;
+    const bootSeq = ++bootLoadSeqRef.current;
+    if (!bootInFlightRef.current) {
+      pendingBootOverlayRef.current = {};
+    }
+    bootInFlightRef.current = true;
     const auditSeq = ++auditLoadSeqRef.current;
     if (!auditInFlightRef.current) {
       pendingAuditEventsRef.current = [];
@@ -483,13 +531,15 @@ export function AppShell() {
         ]);
         if (cancelled) return;
 
-        if (bootResult.status === "ok") {
-          setBootstrap(bootResult.data);
-          setBootError(null);
-        } else {
-          setBootError(bootResult.error);
+        if (bootSeq === bootLoadSeqRef.current) {
+          if (bootResult.status === "ok") {
+            setBootstrap(mergePendingBootOverlay(bootResult.data));
+            setBootError(null);
+          } else {
+            setBootError(bootResult.error);
+          }
+          setLoadingBoot(false);
         }
-        setLoadingBoot(false);
 
         if (auditSeq !== auditLoadSeqRef.current) return;
 
@@ -501,6 +551,10 @@ export function AppShell() {
           setAuditError(auditResult.error);
         }
       } finally {
+        if (!cancelled && bootSeq === bootLoadSeqRef.current) {
+          pendingBootOverlayRef.current = {};
+          bootInFlightRef.current = false;
+        }
         if (!cancelled && auditSeq === auditLoadSeqRef.current) {
           pendingAuditEventsRef.current = [];
           auditInFlightRef.current = false;
@@ -512,6 +566,11 @@ export function AppShell() {
     return () => {
       cancelled = true;
       mountedRef.current = false;
+      if (bootSeq === bootLoadSeqRef.current) {
+        bootLoadSeqRef.current += 1;
+        pendingBootOverlayRef.current = {};
+        bootInFlightRef.current = false;
+      }
       if (auditSeq === auditLoadSeqRef.current) {
         auditLoadSeqRef.current += 1;
         pendingAuditEventsRef.current = [];
@@ -558,6 +617,15 @@ export function AppShell() {
     ) {
       setHygieneCacheState(EMPTY_HYGIENE_CACHE_STATE);
     }
+    if (bootInFlightRef.current) {
+      pendingBootOverlayRef.current = {
+        ...pendingBootOverlayRef.current,
+        moduleHealth: {
+          ...pendingBootOverlayRef.current.moduleHealth,
+          [payload.module]: payload.health,
+        },
+      };
+    }
     setBootstrap((prev) => {
       if (!prev) return prev;
       return {
@@ -594,12 +662,24 @@ export function AppShell() {
     if (!payload.config.modules.hygiene) {
       setHygieneCacheState(EMPTY_HYGIENE_CACHE_STATE);
     }
+    if (bootInFlightRef.current) {
+      pendingBootOverlayRef.current = {
+        ...pendingBootOverlayRef.current,
+        config: payload.config,
+      };
+    }
     setBootstrap((prev) =>
       prev ? { ...prev, config: payload.config } : prev,
     );
   });
 
   useTauriEvent(events.hotkeyStatusUpdatedEvent, (payload) => {
+    if (bootInFlightRef.current) {
+      pendingBootOverlayRef.current = {
+        ...pendingBootOverlayRef.current,
+        hotkeyStatus: payload.status,
+      };
+    }
     setBootstrap((prev) =>
       prev ? { ...prev, hotkeyStatus: payload.status } : prev,
     );
@@ -612,30 +692,39 @@ export function AppShell() {
   });
 
   const handleToggleModule = async (module: ModuleId, enabled: boolean) => {
-    setBusyModule(module);
+    if (busyModulesRef.current.has(module)) return;
+    busyModulesRef.current.add(module);
+    setBusyModules(new Set(busyModulesRef.current));
     setActionError(null);
-    const result = await commands.setModuleEnabled(module, enabled);
-    if (result.status === "ok") {
-      if (module === "hygiene" && !result.data.enabled) {
-        setHygieneCacheState(EMPTY_HYGIENE_CACHE_STATE);
+    try {
+      const result = await commands.setModuleEnabled(module, enabled);
+      if (!mountedRef.current) return;
+      if (result.status === "ok") {
+        if (module === "hygiene" && !result.data.enabled) {
+          setHygieneCacheState(EMPTY_HYGIENE_CACHE_STATE);
+        }
+        setBootstrap((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            config: {
+              ...prev.config,
+              modules: { ...prev.config.modules, [module]: enabled },
+            },
+            modules: prev.modules.map((m) =>
+              m.id === module ? result.data : m,
+            ),
+          };
+        });
+      } else {
+        setActionError(result.error);
       }
-      setBootstrap((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          config: {
-            ...prev.config,
-            modules: { ...prev.config.modules, [module]: enabled },
-          },
-          modules: prev.modules.map((m) =>
-            m.id === module ? result.data : m,
-          ),
-        };
-      });
-    } else {
-      setActionError(result.error);
+    } finally {
+      busyModulesRef.current.delete(module);
+      if (mountedRef.current) {
+        setBusyModules(new Set(busyModulesRef.current));
+      }
     }
-    setBusyModule(null);
   };
 
   const handleUpdateShellSettings = async (
@@ -644,15 +733,21 @@ export function AppShell() {
   ) => {
     setSavingSettings(true);
     setActionError(null);
-    const result = await commands.updateShellSettings(theme, startMinimized);
-    if (result.status === "ok") {
-      setBootstrap((prev) =>
-        prev ? { ...prev, config: result.data } : prev,
-      );
-    } else {
-      setActionError(result.error);
+    try {
+      const result = await commands.updateShellSettings(theme, startMinimized);
+      if (!mountedRef.current) return;
+      if (result.status === "ok") {
+        setBootstrap((prev) =>
+          prev ? { ...prev, config: result.data } : prev,
+        );
+      } else {
+        setActionError(result.error);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSavingSettings(false);
+      }
     }
-    setSavingSettings(false);
   };
 
   const handleUpdateMonitorConfig = async (next: MonitorConfig) => {
@@ -1053,7 +1148,7 @@ export function AppShell() {
                 modules={bootstrap.modules}
                 hotkeyStatus={bootstrap.hotkeyStatus}
                 systemScheme={systemScheme}
-                busyModule={busyModule}
+                busyModules={busyModules}
                 savingSettings={savingSettings}
                 savingMonitorSettings={savingMonitorSettings}
                 savingHotkey={savingHotkey}

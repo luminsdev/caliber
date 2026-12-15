@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::thread;
 
 use jiff::Timestamp;
@@ -130,36 +131,54 @@ pub fn build_self_diagnostics(
     }
 }
 
+static SELF_DIAGNOSTICS_LOCK: Mutex<()> = Mutex::new(());
+
+fn run_single_flight<T, F>(lock: &Mutex<()>, work: F) -> T
+where
+    F: FnOnce() -> T,
+{
+    let _guard = lock.lock().unwrap_or_else(|poisoned| {
+        tracing::error!("Self-diagnostics lock poisoned; recovering");
+        poisoned.into_inner()
+    });
+    work()
+}
+
 /// Collects an on-demand self-footprint snapshot of Caliber's process tree with zero
 /// persistent background threads or retained `sysinfo::System` state.
+///
+/// Serialized single-flight so concurrent callers cannot pile up full-table refreshes
+/// and `MINIMUM_CPU_UPDATE_INTERVAL` sleeps.
 pub fn collect_self_diagnostics() -> SelfDiagnosticsSnapshot {
-    let mut system =
-        System::new_with_specifics(RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing()));
-    let logical_cpus = system.cpus().len().max(1);
-    let process_refresh = ProcessRefreshKind::nothing().with_memory().with_cpu();
+    run_single_flight(&SELF_DIAGNOSTICS_LOCK, || {
+        let mut system =
+            System::new_with_specifics(RefreshKind::nothing().with_cpu(CpuRefreshKind::nothing()));
+        let logical_cpus = system.cpus().len().max(1);
+        let process_refresh = ProcessRefreshKind::nothing().with_memory().with_cpu();
 
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh);
-    thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh);
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh);
+        thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
+        system.refresh_processes_specifics(ProcessesToUpdate::All, true, process_refresh);
 
-    let samples: Vec<ProcessSample> = system
-        .processes()
-        .iter()
-        .map(|(pid, process)| ProcessSample {
-            pid: pid.as_u32(),
-            parent_pid: process.parent().map(Pid::as_u32),
-            name: process.name().to_string_lossy().into_owned(),
-            memory_bytes: process.memory(),
-            raw_cpu_usage: process.cpu_usage(),
-        })
-        .collect();
+        let samples: Vec<ProcessSample> = system
+            .processes()
+            .iter()
+            .map(|(pid, process)| ProcessSample {
+                pid: pid.as_u32(),
+                parent_pid: process.parent().map(Pid::as_u32),
+                name: process.name().to_string_lossy().into_owned(),
+                memory_bytes: process.memory(),
+                raw_cpu_usage: process.cpu_usage(),
+            })
+            .collect();
 
-    build_self_diagnostics(
-        samples,
-        std::process::id(),
-        logical_cpus,
-        Timestamp::now().to_string(),
-    )
+        build_self_diagnostics(
+            samples,
+            std::process::id(),
+            logical_cpus,
+            Timestamp::now().to_string(),
+        )
+    })
 }
 
 fn is_in_process_tree(pid: u32, root_pid: u32, parents: &HashMap<u32, Option<u32>>) -> bool {
@@ -407,5 +426,41 @@ mod tests {
         assert!(snapshot.total_memory_bytes >= snapshot.host_memory_bytes);
         assert_eq!(snapshot.rust_budget_bytes, RUST_WORKING_SET_BUDGET_BYTES);
         assert!(snapshot.captured_at.parse::<Timestamp>().is_ok());
+    }
+
+    #[test]
+    fn single_flight_serializes_concurrent_diagnostic_collectors() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Barrier};
+        use std::time::Duration;
+
+        let lock = Arc::new(Mutex::new(()));
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(4));
+
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let lock = Arc::clone(&lock);
+                let active = Arc::clone(&active);
+                let peak = Arc::clone(&peak);
+                let barrier = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    barrier.wait();
+                    run_single_flight(&lock, || {
+                        let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                        peak.fetch_max(current, Ordering::SeqCst);
+                        thread::sleep(Duration::from_millis(20));
+                        active.fetch_sub(1, Ordering::SeqCst);
+                    });
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
     }
 }

@@ -1680,4 +1680,151 @@ describe("AppShell", () => {
       expect(screen.getByText("Balanced (lag resync)")).toBeInTheDocument();
     });
   });
+
+  it("tracks concurrent module toggles independently without clobbering busy state", async () => {
+    let resolveMonitor:
+      | ((value: { status: "ok"; data: (typeof baseBootstrap.modules)[0] }) => void)
+      | null = null;
+    let resolvePower:
+      | ((value: { status: "ok"; data: (typeof baseBootstrap.modules)[0] }) => void)
+      | null = null;
+
+    mockCommands.setModuleEnabled
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveMonitor = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePower = resolve;
+          }),
+      );
+
+    render(<AppShell />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Settings/i }));
+    await screen.findByRole("heading", { name: "Settings" });
+
+    const monitorSwitch = screen.getByRole("switch", {
+      name: "Toggle Monitor module",
+    });
+    const powerSwitch = screen.getByRole("switch", {
+      name: "Toggle Power module",
+    });
+
+    // Trigger both toggles back-to-back while both are in flight.
+    fireEvent.click(monitorSwitch);
+    fireEvent.click(powerSwitch);
+
+    expect(monitorSwitch).toBeDisabled();
+    expect(powerSwitch).toBeDisabled();
+
+    // Resolving Monitor must NOT clear Power's busy state!
+    await act(async () => {
+      resolveMonitor?.({
+        status: "ok",
+        data: {
+          id: "monitor",
+          name: "Hardware Monitor",
+          enabled: false,
+          health: { state: "disabled" },
+        },
+      });
+      await Promise.resolve();
+    });
+
+    expect(monitorSwitch).not.toBeDisabled();
+    expect(powerSwitch).toBeDisabled();
+
+    await act(async () => {
+      resolvePower?.({
+        status: "ok",
+        data: {
+          id: "power",
+          name: "Power & Keep Awake",
+          enabled: false,
+          health: { state: "disabled" },
+        },
+      });
+      await Promise.resolve();
+    });
+
+    expect(powerSwitch).not.toBeDisabled();
+  });
+
+  it("ignores stale loadBootstrap resolution when a newer configUpdatedEvent arrived in flight", async () => {
+    let configCb:
+      | ((event: { payload: { config: typeof baseBootstrap.config } }) => void)
+      | null = null;
+    mockEvents.configUpdatedEvent.listen.mockImplementationOnce(
+      async (cb: typeof configCb) => {
+        configCb = cb;
+        return () => {
+          configCb = null;
+        };
+      },
+    );
+
+    let resolveRetryBoot:
+      | ((value: { status: "ok"; data: typeof baseBootstrap }) => void)
+      | null = null;
+
+    // First initial load fails so user sees Retry (calling loadBootstrap),
+    // or wait: test initial hydrate race directly where initial boot is in flight
+    // AND a live configUpdatedEvent with light theme arrives before stale dark boot resolves.
+    mockCommands.getAppBootstrap.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRetryBoot = resolve;
+        }),
+    );
+
+    render(<AppShell />);
+    await waitFor(() => {
+      expect(configCb).not.toBeNull();
+    });
+
+    // Live configUpdatedEvent delivers newer theme "light" while initial bootstrap is still in flight.
+    act(() => {
+      configCb?.({
+        payload: {
+          config: { ...baseBootstrap.config, theme: "light" },
+        },
+      });
+    });
+
+    // Stale bootstrap with theme "dark" resolves afterwards.
+    await act(async () => {
+      resolveRetryBoot?.({
+        status: "ok",
+        data: {
+          ...baseBootstrap,
+          config: { ...baseBootstrap.config, theme: "dark" },
+        },
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+    });
+
+    // The newer "light" theme from configUpdatedEvent must be preserved, not overwritten by stale "dark"!
+    fireEvent.click(screen.getByRole("button", { name: /^Settings/i }));
+    await screen.findByRole("heading", { name: "Settings" });
+    expect(screen.getByRole("button", { name: "Light" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
 });
