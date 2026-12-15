@@ -412,25 +412,44 @@ pub trait HygienePlatform: Send + Sync {
 }
 
 fn classify_io_delete_err(err: &std::io::Error) -> DeleteStatus {
+    tracing::debug!(
+        error = %err,
+        raw_os_error = ?err.raw_os_error(),
+        kind = ?err.kind(),
+        "Filesystem deletion operation failed"
+    );
     if matches!(err.raw_os_error(), Some(32 | 33)) {
-        DeleteStatus::Locked(format!("File in use ({err})"))
+        DeleteStatus::Locked("File is currently in use by another app.".to_string())
+    } else if err.kind() == std::io::ErrorKind::PermissionDenied || err.raw_os_error() == Some(5) {
+        DeleteStatus::Failed(
+            "Permission denied. Close the app or run with elevated permissions.".to_string(),
+        )
+    } else if err.raw_os_error() == Some(145) {
+        DeleteStatus::Failed(
+            "Directory could not be removed because some items remained inside.".to_string(),
+        )
     } else {
-        DeleteStatus::Failed(err.to_string())
+        DeleteStatus::Failed("Unable to delete item due to a filesystem error.".to_string())
     }
 }
 
 fn classify_trash_err(err: &trash::Error) -> DeleteStatus {
     let msg = err.to_string();
+    tracing::debug!(error = %msg, "Recycle Bin deletion failed");
     if let trash::Error::Os { code, .. } = err {
         match *code as u32 {
             // COPYENGINE_E_SHARING_VIOLATION_SRC, COPYENGINE_E_SHARING_VIOLATION_DEST,
             // HRESULT_FROM_WIN32(ERROR_SHARING_VIOLATION), HRESULT_FROM_WIN32(ERROR_LOCK_VIOLATION)
             0x8027_000C | 0x8027_000D | 0x8007_0020 | 0x8007_0021 => {
-                return DeleteStatus::Locked(msg);
+                return DeleteStatus::Locked(
+                    "File is currently in use by another app.".to_string(),
+                );
             }
             // COPYENGINE_E_ACCESS_DENIED_SRC, E_ACCESSDENIED
             0x8027_0007 | 0x8007_0005 => {
-                return DeleteStatus::Failed(msg);
+                return DeleteStatus::Failed(
+                    "Permission denied while moving item to the Recycle Bin.".to_string(),
+                );
             }
             _ => {}
         }
@@ -445,9 +464,15 @@ fn classify_trash_err(err: &trash::Error) -> DeleteStatus {
         || lower.contains("0x80070020")
         || lower.contains("0x80070021")
     {
-        DeleteStatus::Locked(msg)
+        DeleteStatus::Locked("File is currently in use by another app.".to_string())
+    } else if lower.contains("access denied")
+        || lower.contains("permission")
+        || lower.contains("0x80270007")
+        || lower.contains("0x80070005")
+    {
+        DeleteStatus::Failed("Permission denied while moving item to the Recycle Bin.".to_string())
     } else {
-        DeleteStatus::Failed(msg)
+        DeleteStatus::Failed("Unable to move item to the Recycle Bin.".to_string())
     }
 }
 
@@ -1254,10 +1279,13 @@ mod win32_impl {
         };
 
         if is_reparse_or_symlink_meta(&root_meta) {
-            return DeleteStatus::Failed(format!(
-                "Refused to permanently delete reparse point or symlink '{}'",
-                path.display()
-            ));
+            tracing::warn!(
+                path = %path.display(),
+                "Refused to permanently delete symbolic link or reparse point"
+            );
+            return DeleteStatus::Failed(
+                "Skipped protected link or shortcut for safety.".to_string(),
+            );
         }
 
         if !root_meta.is_dir() {
@@ -1344,12 +1372,13 @@ mod win32_impl {
                     };
 
                     if is_reparse_or_symlink_meta(&child_meta) {
+                        tracing::warn!(
+                            path = %child_path.display(),
+                            "Refused to permanently delete nested symbolic link or reparse point"
+                        );
                         stack[top_idx].child_other_failure = true;
                         first_failure.get_or_insert_with(|| {
-                            format!(
-                                "Refused to permanently delete nested reparse point or symlink '{}'",
-                                child_path.display()
-                            )
+                            "Skipped protected link or shortcut for safety.".to_string()
                         });
                         continue;
                     }
@@ -1393,12 +1422,13 @@ mod win32_impl {
                 match std::fs::symlink_metadata(&frame.path) {
                     Ok(meta) => {
                         if is_reparse_or_symlink_meta(&meta) {
+                            tracing::warn!(
+                                path = %frame.path.display(),
+                                "Refused to permanently delete symbolic link or reparse point"
+                            );
                             frame_other = true;
                             first_failure.get_or_insert_with(|| {
-                                format!(
-                                    "Refused to permanently delete reparse point or symlink '{}'",
-                                    frame.path.display()
-                                )
+                                "Skipped protected link or shortcut for safety.".to_string()
                             });
                         } else {
                             clear_readonly_if_set(&frame.path, &meta);
@@ -1418,8 +1448,16 @@ mod win32_impl {
                 if let Some(err) = remove_err {
                     if err.raw_os_error() == Some(WIN32_ERROR_DIR_NOT_EMPTY) {
                         if !frame_locked && !frame_other {
+                            tracing::debug!(
+                                path = %frame.path.display(),
+                                error = %err,
+                                "Directory remained non-empty during permanent delete"
+                            );
                             frame_other = true;
-                            first_failure.get_or_insert_with(|| err.to_string());
+                            first_failure.get_or_insert_with(|| {
+                                "Directory could not be removed because some items remained inside."
+                                    .to_string()
+                            });
                         }
                     } else {
                         match classify_io_delete_err(&err) {
@@ -1439,15 +1477,17 @@ mod win32_impl {
                         parent.child_locked |= frame_locked;
                         parent.child_other_failure |= frame_other;
                     } else if frame_other {
-                        return DeleteStatus::Failed(
-                            first_failure.unwrap_or_else(|| err.to_string()),
-                        );
+                        return DeleteStatus::Failed(first_failure.unwrap_or_else(|| {
+                            "Unable to permanently delete directory.".to_string()
+                        }));
                     } else if frame_locked {
-                        return DeleteStatus::Locked(
-                            first_locked.unwrap_or_else(|| err.to_string()),
-                        );
+                        return DeleteStatus::Locked(first_locked.unwrap_or_else(|| {
+                            "Directory contains files currently in use by another app.".to_string()
+                        }));
                     } else {
-                        return DeleteStatus::Failed(err.to_string());
+                        return DeleteStatus::Failed(
+                            "Unable to permanently delete directory.".to_string(),
+                        );
                     }
                 } else if frame_other || frame_locked {
                     // Propagate reparse refusal if directory itself was turned into a reparse point.
@@ -1457,11 +1497,11 @@ mod win32_impl {
                     } else if path_may_still_exist(&frame.path) {
                         if frame_other {
                             return DeleteStatus::Failed(first_failure.unwrap_or_else(|| {
-                                "Failed to permanently delete directory".to_string()
+                                "Unable to permanently delete directory.".to_string()
                             }));
                         }
                         return DeleteStatus::Locked(first_locked.unwrap_or_else(|| {
-                            "Directory contains files in use by another process".to_string()
+                            "Directory contains files currently in use by another app.".to_string()
                         }));
                     }
                 }
@@ -3618,6 +3658,59 @@ mod tests {
             classify_io_delete_err(&std::io::Error::from_raw_os_error(5)),
             DeleteStatus::Failed(_)
         ));
+    }
+
+    #[test]
+    fn classify_delete_errors_hide_raw_os_codes_and_hresults() {
+        for locked_hr in [0x8027_000C_u32, 0x8027_000D, 0x8007_0020, 0x8007_0021] {
+            let err = trash::Error::Os {
+                code: locked_hr as i32,
+                description: format!("HRESULT({locked_hr:#010X}) sharing violation"),
+            };
+            match classify_trash_err(&err) {
+                DeleteStatus::Locked(reason) => {
+                    assert!(!reason.is_empty());
+                    assert!(
+                        !reason.contains("0x80")
+                            && !reason.contains("HRESULT")
+                            && !reason.contains("os error"),
+                        "leaked raw trash lock error: {reason}"
+                    );
+                }
+                other => panic!("expected Locked, got {other:?}"),
+            }
+        }
+
+        for failed_hr in [0x8027_0007_u32, 0x8007_0005, 0x8000_4005] {
+            let err = trash::Error::Os {
+                code: failed_hr as i32,
+                description: format!("HRESULT({failed_hr:#010X}) failure"),
+            };
+            match classify_trash_err(&err) {
+                DeleteStatus::Failed(reason) => {
+                    assert!(!reason.is_empty());
+                    assert!(
+                        !reason.contains("0x80")
+                            && !reason.contains("HRESULT")
+                            && !reason.contains("os error"),
+                        "leaked raw trash failure: {reason}"
+                    );
+                }
+                other => panic!("expected Failed, got {other:?}"),
+            }
+        }
+
+        for raw_code in [32, 33, 5, 145] {
+            let status = classify_io_delete_err(&std::io::Error::from_raw_os_error(raw_code));
+            let reason = match status {
+                DeleteStatus::Locked(msg) | DeleteStatus::Failed(msg) => msg,
+                DeleteStatus::Deleted => panic!("expected error status for os code {raw_code}"),
+            };
+            assert!(
+                !reason.contains("os error") && !reason.contains(&raw_code.to_string()),
+                "leaked raw os error {raw_code} in: {reason}"
+            );
+        }
     }
 
     #[test]
