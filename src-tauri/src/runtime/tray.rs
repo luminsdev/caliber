@@ -1,11 +1,33 @@
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tauri::menu::{Menu, MenuItem};
+use jiff::{SignedDuration, Timestamp};
+use tauri::menu::{CheckMenuItem, IsMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager};
 
+use crate::modules::power::types::{KeepAwakeMode, KeepAwakeState};
+use crate::runtime::session::{SessionModeId, SessionState, SessionStatus};
 use crate::runtime::state::AppRuntime;
-use crate::runtime::windows::{WindowLabel, show_and_focus_main, toggle_window};
+use crate::runtime::windows::{
+    WindowLabel, is_window_actively_visible, show_and_focus_main, toggle_window,
+};
+
+const TRAY_ID: &str = "caliber-tray";
+const BASELINE_TOOLTIP: &str = "Caliber — Windows System Workbench";
+const MAX_TOOLTIP_UTF16: usize = 127;
+
+const TRAY_STATUS_ID: &str = "tray-status-header";
+const TRAY_SESSION_SUBMENU_ID: &str = "tray-session-submenu";
+const TRAY_SESSION_FOCUS_ID: &str = "tray-session-focus";
+const TRAY_SESSION_GAME_ID: &str = "tray-session-game";
+const TRAY_SESSION_BATTERY_ID: &str = "tray-session-battery";
+const TRAY_SESSION_PRESENT_ID: &str = "tray-session-present";
+const TRAY_SESSION_END_ID: &str = "tray-session-end";
+const TRAY_SESSION_RESTORE_ID: &str = "tray-session-restore";
+const TRAY_SESSION_DISMISS_ID: &str = "tray-session-dismiss";
+const TRAY_KEEP_AWAKE_STATUS_ID: &str = "tray-keep-awake-status";
+const TRAY_KEEP_AWAKE_STOP_ID: &str = "tray-keep-awake-stop";
 
 const TRAY_SHOW_ID: &str = "tray-show-main";
 const TRAY_MINI_ID: &str = "tray-toggle-mini";
@@ -13,30 +35,530 @@ const TRAY_PALETTE_ID: &str = "tray-toggle-palette";
 const TRAY_QUIT_ID: &str = "tray-quit";
 
 static QUIT_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static LAST_TRAY_VIEW_MODEL: Mutex<TraySyncCache> = Mutex::new(TraySyncCache::new());
 
-pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
-    let show_item = MenuItem::with_id(app, TRAY_SHOW_ID, "Show Caliber", true, None::<&str>)?;
-    let mini_item = MenuItem::with_id(app, TRAY_MINI_ID, "Toggle Mini Mode", true, None::<&str>)?;
-    let palette_item = MenuItem::with_id(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TraySnapshotInput {
+    pub session: SessionState,
+    pub keep_awake: Option<KeepAwakeState>,
+    pub power_enabled: bool,
+    pub mini_visible: bool,
+    pub palette_shortcut: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TraySessionAction {
+    None,
+    ActiveEnd,
+    Recovered,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrayViewModel {
+    pub tooltip: String,
+    pub status_label: String,
+    pub active_mode: Option<SessionModeId>,
+    pub session_action: TraySessionAction,
+    pub keep_awake_label: Option<String>,
+    pub mini_toggle_label: &'static str,
+    pub palette_label: String,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct TraySyncCache {
+    last: Option<TrayViewModel>,
+}
+
+impl TraySyncCache {
+    pub(crate) const fn new() -> Self {
+        Self { last: None }
+    }
+
+    pub(crate) fn should_apply(&self, next: &TrayViewModel, force: bool) -> bool {
+        if force {
+            return true;
+        }
+        self.last.as_ref() != Some(next)
+    }
+
+    pub(crate) fn record(&mut self, next: TrayViewModel) {
+        self.last = Some(next);
+    }
+}
+
+pub(crate) fn format_keep_awake_remaining(expires_at: Option<&str>, now: Timestamp) -> String {
+    let Some(expires) = expires_at.and_then(|raw| raw.parse::<Timestamp>().ok()) else {
+        return "Timed".to_string();
+    };
+    let remaining = expires.duration_since(now);
+    if remaining <= SignedDuration::ZERO || remaining < SignedDuration::from_secs(60) {
+        return "< 1m left".to_string();
+    }
+
+    let whole_secs = remaining.as_secs();
+    let effective_secs = if remaining.subsec_nanos() > 0 {
+        whole_secs.saturating_add(1)
+    } else {
+        whole_secs
+    };
+    let total_minutes = effective_secs.saturating_add(59) / 60;
+    let hours = total_minutes / 60;
+    let minutes = total_minutes % 60;
+
+    if hours == 0 {
+        format!("~{minutes}m left")
+    } else if minutes == 0 {
+        format!("~{hours}h left")
+    } else {
+        format!("~{hours}h {minutes}m left")
+    }
+}
+
+pub(crate) fn truncate_tooltip_utf16(text: &str) -> String {
+    if text.encode_utf16().count() <= MAX_TOOLTIP_UTF16 {
+        return text.to_string();
+    }
+
+    const ELLIPSIS: &str = "...";
+    let budget = MAX_TOOLTIP_UTF16.saturating_sub(ELLIPSIS.len());
+    let mut out = String::new();
+    let mut used_utf16 = 0usize;
+
+    for ch in text.chars() {
+        let len = ch.len_utf16();
+        if used_utf16.saturating_add(len) > budget {
+            break;
+        }
+        out.push(ch);
+        used_utf16 = used_utf16.saturating_add(len);
+    }
+    out.push_str(ELLIPSIS);
+    out
+}
+
+pub(crate) fn build_tray_view_model(input: &TraySnapshotInput, now: Timestamp) -> TrayViewModel {
+    let (status_label, tooltip_session, active_mode, session_action) =
+        match (input.session.status, input.session.mode) {
+            (SessionStatus::Active, Some(mode)) => (
+                format!("Session: {} Mode", mode.display_name()),
+                Some(format!("{} Mode", mode.display_name())),
+                Some(mode),
+                TraySessionAction::ActiveEnd,
+            ),
+            (SessionStatus::Recovered, Some(mode)) => (
+                format!("Session: {} (Interrupted)", mode.display_name()),
+                Some(format!("Recovered: {}", mode.display_name())),
+                None,
+                TraySessionAction::Recovered,
+            ),
+            (SessionStatus::Recovered, None) => (
+                "Session: Interrupted".to_string(),
+                Some("Recovered Session".to_string()),
+                None,
+                TraySessionAction::Recovered,
+            ),
+            _ => (
+                "Session: Idle".to_string(),
+                None,
+                None,
+                TraySessionAction::None,
+            ),
+        };
+
+    let (keep_awake_label, tooltip_awake) = match (input.power_enabled, input.keep_awake.as_ref()) {
+        (true, Some(state)) if state.active => match state.mode {
+            KeepAwakeMode::Indefinite => (
+                Some("Keep Awake: Indefinite".to_string()),
+                Some("Awake (Indefinite)".to_string()),
+            ),
+            KeepAwakeMode::Timed => {
+                let remaining = format_keep_awake_remaining(state.expires_at.as_deref(), now);
+                (
+                    Some(format!("Keep Awake: {remaining}")),
+                    Some(format!("Awake ({remaining})")),
+                )
+            }
+            KeepAwakeMode::Off => (None, None),
+        },
+        _ => (None, None),
+    };
+
+    let tooltip = if tooltip_session.is_none() && tooltip_awake.is_none() {
+        BASELINE_TOOLTIP.to_string()
+    } else {
+        let mut parts = vec!["Caliber".to_string()];
+        if let Some(session_part) = tooltip_session {
+            parts.push(session_part);
+        }
+        if let Some(awake_part) = tooltip_awake {
+            parts.push(awake_part);
+        }
+        truncate_tooltip_utf16(&parts.join(" · "))
+    };
+
+    let mini_toggle_label = if input.mini_visible {
+        "Hide Mini Mode"
+    } else {
+        "Show Mini Mode"
+    };
+
+    let trimmed_shortcut = input.palette_shortcut.trim();
+    let palette_label = if trimmed_shortcut.is_empty() {
+        "Command Palette".to_string()
+    } else {
+        format!("Command Palette ({trimmed_shortcut})")
+    };
+
+    TrayViewModel {
+        tooltip,
+        status_label,
+        active_mode,
+        session_action,
+        keep_awake_label,
+        mini_toggle_label,
+        palette_label,
+    }
+}
+
+fn snapshot_input_from_app(app: &AppHandle) -> TraySnapshotInput {
+    let mini_visible = is_window_actively_visible(app, WindowLabel::Mini);
+    if let Some(runtime) = app.try_state::<AppRuntime>() {
+        TraySnapshotInput {
+            session: runtime.session_state(),
+            keep_awake: runtime.cached_keep_awake_state(),
+            power_enabled: runtime.is_power_enabled(),
+            mini_visible,
+            palette_shortcut: runtime.palette_shortcut(),
+        }
+    } else {
+        TraySnapshotInput {
+            session: SessionState::idle(),
+            keep_awake: None,
+            power_enabled: false,
+            mini_visible,
+            palette_shortcut: String::new(),
+        }
+    }
+}
+
+fn build_tray_menu(app: &AppHandle, vm: &TrayViewModel) -> tauri::Result<Menu<tauri::Wry>> {
+    let status_item =
+        MenuItem::with_id(app, TRAY_STATUS_ID, &vm.status_label, false, None::<&str>)?;
+
+    let focus_item = CheckMenuItem::with_id(
         app,
-        TRAY_PALETTE_ID,
-        "Toggle Command Palette",
+        TRAY_SESSION_FOCUS_ID,
+        SessionModeId::Focus.display_name(),
         true,
+        vm.active_mode == Some(SessionModeId::Focus),
         None::<&str>,
     )?;
+    let game_item = CheckMenuItem::with_id(
+        app,
+        TRAY_SESSION_GAME_ID,
+        SessionModeId::Game.display_name(),
+        true,
+        vm.active_mode == Some(SessionModeId::Game),
+        None::<&str>,
+    )?;
+    let battery_item = CheckMenuItem::with_id(
+        app,
+        TRAY_SESSION_BATTERY_ID,
+        SessionModeId::Battery.display_name(),
+        true,
+        vm.active_mode == Some(SessionModeId::Battery),
+        None::<&str>,
+    )?;
+    let present_item = CheckMenuItem::with_id(
+        app,
+        TRAY_SESSION_PRESENT_ID,
+        SessionModeId::Present.display_name(),
+        true,
+        vm.active_mode == Some(SessionModeId::Present),
+        None::<&str>,
+    )?;
+
+    let session_action_sep = match vm.session_action {
+        TraySessionAction::None => None,
+        TraySessionAction::ActiveEnd | TraySessionAction::Recovered => {
+            Some(PredefinedMenuItem::separator(app)?)
+        }
+    };
+    let end_item = if vm.session_action == TraySessionAction::ActiveEnd {
+        Some(MenuItem::with_id(
+            app,
+            TRAY_SESSION_END_ID,
+            "End Session",
+            true,
+            None::<&str>,
+        )?)
+    } else {
+        None
+    };
+    let restore_item = if vm.session_action == TraySessionAction::Recovered {
+        Some(MenuItem::with_id(
+            app,
+            TRAY_SESSION_RESTORE_ID,
+            "Restore Baseline",
+            true,
+            None::<&str>,
+        )?)
+    } else {
+        None
+    };
+    let dismiss_item = if vm.session_action == TraySessionAction::Recovered {
+        Some(MenuItem::with_id(
+            app,
+            TRAY_SESSION_DISMISS_ID,
+            "Keep Current State",
+            true,
+            None::<&str>,
+        )?)
+    } else {
+        None
+    };
+
+    let mut session_items: Vec<&dyn IsMenuItem<tauri::Wry>> =
+        vec![&focus_item, &game_item, &battery_item, &present_item];
+    if let Some(sep) = &session_action_sep {
+        session_items.push(sep);
+    }
+    if let Some(item) = &end_item {
+        session_items.push(item);
+    }
+    if let Some(item) = &restore_item {
+        session_items.push(item);
+    }
+    if let Some(item) = &dismiss_item {
+        session_items.push(item);
+    }
+
+    let session_submenu = Submenu::with_id_and_items(
+        app,
+        TRAY_SESSION_SUBMENU_ID,
+        "Session Mode",
+        true,
+        &session_items,
+    )?;
+
+    let keep_awake_sep = if vm.keep_awake_label.is_some() {
+        Some(PredefinedMenuItem::separator(app)?)
+    } else {
+        None
+    };
+    let keep_awake_status_item = match &vm.keep_awake_label {
+        Some(label) => Some(MenuItem::with_id(
+            app,
+            TRAY_KEEP_AWAKE_STATUS_ID,
+            label,
+            false,
+            None::<&str>,
+        )?),
+        None => None,
+    };
+    let keep_awake_stop_item = if vm.keep_awake_label.is_some() {
+        Some(MenuItem::with_id(
+            app,
+            TRAY_KEEP_AWAKE_STOP_ID,
+            "Stop Keep Awake",
+            true,
+            None::<&str>,
+        )?)
+    } else {
+        None
+    };
+
+    let nav_sep = PredefinedMenuItem::separator(app)?;
+    let show_item = MenuItem::with_id(app, TRAY_SHOW_ID, "Show Caliber", true, None::<&str>)?;
+    let mini_item = MenuItem::with_id(app, TRAY_MINI_ID, vm.mini_toggle_label, true, None::<&str>)?;
+    let palette_item =
+        MenuItem::with_id(app, TRAY_PALETTE_ID, &vm.palette_label, true, None::<&str>)?;
+    let quit_sep = PredefinedMenuItem::separator(app)?;
     let quit_item = MenuItem::with_id(app, TRAY_QUIT_ID, "Quit Caliber", true, None::<&str>)?;
 
-    let menu = Menu::with_items(app, &[&show_item, &mini_item, &palette_item, &quit_item])?;
+    let mut top_items: Vec<&dyn IsMenuItem<tauri::Wry>> = vec![&status_item, &session_submenu];
+    if let Some(sep) = &keep_awake_sep {
+        top_items.push(sep);
+    }
+    if let Some(item) = &keep_awake_status_item {
+        top_items.push(item);
+    }
+    if let Some(item) = &keep_awake_stop_item {
+        top_items.push(item);
+    }
+    top_items.push(&nav_sep);
+    top_items.push(&show_item);
+    top_items.push(&mini_item);
+    top_items.push(&palette_item);
+    top_items.push(&quit_sep);
+    top_items.push(&quit_item);
 
-    let mut builder = TrayIconBuilder::with_id("caliber-tray")
-        .tooltip("Caliber — Windows System Workbench")
+    Menu::with_items(app, &top_items)
+}
+
+fn lock_tray_cache() -> std::sync::MutexGuard<'static, TraySyncCache> {
+    LAST_TRAY_VIEW_MODEL.lock().unwrap_or_else(|poisoned| {
+        tracing::error!("LAST_TRAY_VIEW_MODEL lock poisoned; recovering");
+        poisoned.into_inner()
+    })
+}
+
+fn sync_tray_state_inner(app: &AppHandle, force: bool) {
+    if QUIT_IN_PROGRESS.load(Ordering::Acquire) {
+        return;
+    }
+    let handle = app.clone();
+    if let Err(err) = app.run_on_main_thread(move || {
+        if QUIT_IN_PROGRESS.load(Ordering::Acquire) {
+            return;
+        }
+        let input = snapshot_input_from_app(&handle);
+        let vm = build_tray_view_model(&input, Timestamp::now());
+
+        let should_apply = {
+            let cache = lock_tray_cache();
+            cache.should_apply(&vm, force)
+        };
+        if !should_apply {
+            return;
+        }
+
+        let Some(tray) = handle.tray_by_id(TRAY_ID) else {
+            return;
+        };
+
+        let menu = match build_tray_menu(&handle, &vm) {
+            Ok(menu) => menu,
+            Err(err) => {
+                tracing::warn!(error = %err, "Failed to build tray menu");
+                return;
+            }
+        };
+
+        if let Err(err) = tray.set_tooltip(Some(vm.tooltip.as_str())) {
+            tracing::warn!(error = %err, "Failed to update tray tooltip");
+            return;
+        }
+        if let Err(err) = tray.set_menu(Some(menu)) {
+            tracing::warn!(error = %err, "Failed to update tray menu");
+            return;
+        }
+
+        let mut cache = lock_tray_cache();
+        cache.record(vm);
+    }) {
+        tracing::debug!(error = %err, "Failed to dispatch tray sync onto main thread");
+    }
+}
+
+pub fn sync_tray_state(app: &AppHandle) {
+    sync_tray_state_inner(app, false);
+}
+
+pub fn force_sync_tray_state(app: &AppHandle) {
+    sync_tray_state_inner(app, true);
+}
+
+fn session_mode_from_menu_id(id: &str) -> Option<SessionModeId> {
+    match id {
+        TRAY_SESSION_FOCUS_ID => Some(SessionModeId::Focus),
+        TRAY_SESSION_GAME_ID => Some(SessionModeId::Game),
+        TRAY_SESSION_BATTERY_ID => Some(SessionModeId::Battery),
+        TRAY_SESSION_PRESENT_ID => Some(SessionModeId::Present),
+        _ => None,
+    }
+}
+
+fn spawn_session_mode_click(app_handle: &AppHandle, target_mode: SessionModeId) {
+    let handle = app_handle.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if QUIT_IN_PROGRESS.load(Ordering::Acquire) {
+            return;
+        }
+        let Some(runtime) = handle.try_state::<AppRuntime>() else {
+            return;
+        };
+        let current = runtime.session_state();
+        if current.status == SessionStatus::Active && current.mode == Some(target_mode) {
+            // Windows/muda natively unchecks a CheckMenuItem on click; reconcile back to truth.
+            force_sync_tray_state(&handle);
+            return;
+        }
+        if let Err(err) = runtime.start_session_mode(target_mode) {
+            tracing::warn!(
+                mode = ?target_mode,
+                error = %err,
+                "Failed to start Session Mode from tray"
+            );
+            force_sync_tray_state(&handle);
+        }
+    });
+}
+
+pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
+    let initial_input = snapshot_input_from_app(app);
+    let initial_vm = build_tray_view_model(&initial_input, Timestamp::now());
+    let menu = build_tray_menu(app, &initial_vm)?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip(&initial_vm.tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app_handle, event| {
             if QUIT_IN_PROGRESS.load(Ordering::Acquire) {
                 return;
             }
-            match event.id().as_ref() {
+            let id = event.id().as_ref();
+            if let Some(mode) = session_mode_from_menu_id(id) {
+                spawn_session_mode_click(app_handle, mode);
+                return;
+            }
+            match id {
+                TRAY_SESSION_END_ID | TRAY_SESSION_RESTORE_ID => {
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if QUIT_IN_PROGRESS.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if let Some(runtime) = handle.try_state::<AppRuntime>()
+                            && let Err(err) = runtime.end_session_mode()
+                        {
+                            tracing::warn!(error = %err, "Failed to end Session Mode from tray");
+                            force_sync_tray_state(&handle);
+                        }
+                    });
+                }
+                TRAY_SESSION_DISMISS_ID => {
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if QUIT_IN_PROGRESS.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if let Some(runtime) = handle.try_state::<AppRuntime>()
+                            && let Err(err) = runtime.dismiss_recovered_session()
+                        {
+                            tracing::warn!(
+                                error = %err,
+                                "Failed to dismiss recovered session from tray"
+                            );
+                            force_sync_tray_state(&handle);
+                        }
+                    });
+                }
+                TRAY_KEEP_AWAKE_STOP_ID => {
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if QUIT_IN_PROGRESS.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if let Some(runtime) = handle.try_state::<AppRuntime>()
+                            && let Err(err) = runtime.stop_keep_awake()
+                        {
+                            tracing::warn!(error = %err, "Failed to stop Keep Awake from tray");
+                            force_sync_tray_state(&handle);
+                        }
+                    });
+                }
                 TRAY_SHOW_ID => show_and_focus_main(app_handle),
                 TRAY_MINI_ID => {
                     let handle = app_handle.clone();
@@ -80,13 +602,31 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
             if QUIT_IN_PROGRESS.load(Ordering::Acquire) {
                 return;
             }
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_and_focus_main(tray.app_handle());
+            match event {
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                } => {
+                    show_and_focus_main(tray.app_handle());
+                }
+                TrayIconEvent::Enter { .. }
+                | TrayIconEvent::Click {
+                    button: MouseButton::Right,
+                    button_state: MouseButtonState::Down,
+                    ..
+                } => {
+                    let app_handle = tray.app_handle();
+                    if app_handle.try_state::<AppRuntime>().is_some_and(|runtime| {
+                        runtime.is_power_enabled()
+                            && runtime.cached_keep_awake_state().is_some_and(|state| {
+                                state.active && state.mode == KeepAwakeMode::Timed
+                            })
+                    }) {
+                        sync_tray_state(app_handle);
+                    }
+                }
+                _ => {}
             }
         });
 
@@ -95,5 +635,220 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     builder.build(app)?;
+    let mut cache = lock_tray_cache();
+    cache.record(initial_vm);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::{SignedDuration, Timestamp};
+
+    use crate::modules::power::types::{KeepAwakeMode, KeepAwakeState};
+    use crate::runtime::session::{SessionModeId, SessionState, SessionStatus};
+
+    use super::*;
+
+    fn fixed_now() -> Timestamp {
+        "2026-12-15T12:00:00Z".parse().unwrap()
+    }
+
+    #[test]
+    fn idle_view_model_uses_baseline_tooltip_and_compact_menu() {
+        let input = TraySnapshotInput {
+            session: SessionState::idle(),
+            keep_awake: None,
+            power_enabled: true,
+            mini_visible: false,
+            palette_shortcut: "Alt+Space".to_string(),
+        };
+
+        let vm = build_tray_view_model(&input, fixed_now());
+
+        assert_eq!(vm.tooltip, "Caliber — Windows System Workbench");
+        assert_eq!(vm.status_label, "Session: Idle");
+        assert_eq!(vm.active_mode, None);
+        assert_eq!(vm.session_action, TraySessionAction::None);
+        assert_eq!(vm.keep_awake_label, None);
+        assert_eq!(vm.mini_toggle_label, "Show Mini Mode");
+        assert_eq!(vm.palette_label, "Command Palette (Alt+Space)");
+    }
+
+    #[test]
+    fn active_session_and_timed_keep_awake_build_live_tooltip_and_actions() {
+        let now = fixed_now();
+        let expires_at = (now + SignedDuration::from_secs(42 * 60 + 10)).to_string();
+        let input = TraySnapshotInput {
+            session: SessionState {
+                status: SessionStatus::Active,
+                mode: Some(SessionModeId::Focus),
+                started_at: Some(now.to_string()),
+                knobs: Vec::new(),
+                notice: None,
+            },
+            keep_awake: Some(KeepAwakeState {
+                active: true,
+                mode: KeepAwakeMode::Timed,
+                keep_display_on: true,
+                duration_minutes: Some(60),
+                started_at: Some(now.to_string()),
+                expires_at: Some(expires_at),
+            }),
+            power_enabled: true,
+            mini_visible: true,
+            palette_shortcut: "   ".to_string(),
+        };
+
+        let vm = build_tray_view_model(&input, now);
+
+        assert_eq!(vm.tooltip, "Caliber · Focus Mode · Awake (~43m left)");
+        assert_eq!(vm.status_label, "Session: Focus Mode");
+        assert_eq!(vm.active_mode, Some(SessionModeId::Focus));
+        assert_eq!(vm.session_action, TraySessionAction::ActiveEnd);
+        assert_eq!(
+            vm.keep_awake_label.as_deref(),
+            Some("Keep Awake: ~43m left")
+        );
+        assert_eq!(vm.mini_toggle_label, "Hide Mini Mode");
+        assert_eq!(vm.palette_label, "Command Palette");
+    }
+
+    #[test]
+    fn recovered_session_exposes_restore_and_dismiss_actions() {
+        let now = fixed_now();
+        let input = TraySnapshotInput {
+            session: SessionState {
+                status: SessionStatus::Recovered,
+                mode: Some(SessionModeId::Game),
+                started_at: Some(now.to_string()),
+                knobs: Vec::new(),
+                notice: None,
+            },
+            keep_awake: Some(KeepAwakeState {
+                active: true,
+                mode: KeepAwakeMode::Indefinite,
+                keep_display_on: false,
+                duration_minutes: None,
+                started_at: Some(now.to_string()),
+                expires_at: None,
+            }),
+            power_enabled: true,
+            mini_visible: false,
+            palette_shortcut: "Alt+Space".to_string(),
+        };
+
+        let vm = build_tray_view_model(&input, now);
+
+        assert_eq!(vm.tooltip, "Caliber · Recovered: Game · Awake (Indefinite)");
+        assert_eq!(vm.status_label, "Session: Game (Interrupted)");
+        assert_eq!(vm.active_mode, None);
+        assert_eq!(vm.session_action, TraySessionAction::Recovered);
+        assert_eq!(
+            vm.keep_awake_label.as_deref(),
+            Some("Keep Awake: Indefinite")
+        );
+
+        let recovered_only = TraySnapshotInput {
+            keep_awake: None,
+            ..input
+        };
+        let vm_no_awake = build_tray_view_model(&recovered_only, now);
+        assert_eq!(vm_no_awake.tooltip, "Caliber · Recovered: Game");
+    }
+
+    #[test]
+    fn power_disabled_hides_keep_awake_even_if_stale_state_passed() {
+        let now = fixed_now();
+        let input = TraySnapshotInput {
+            session: SessionState::idle(),
+            keep_awake: Some(KeepAwakeState {
+                active: true,
+                mode: KeepAwakeMode::Indefinite,
+                keep_display_on: true,
+                duration_minutes: None,
+                started_at: Some(now.to_string()),
+                expires_at: None,
+            }),
+            power_enabled: false,
+            mini_visible: false,
+            palette_shortcut: "Alt+Space".to_string(),
+        };
+
+        let vm = build_tray_view_model(&input, now);
+
+        assert_eq!(vm.keep_awake_label, None);
+        assert!(!vm.tooltip.contains("Awake"));
+        assert_eq!(vm.tooltip, "Caliber — Windows System Workbench");
+    }
+
+    #[test]
+    fn format_keep_awake_remaining_handles_hours_minutes_subminute_past_and_invalid() {
+        let now = fixed_now();
+        let plus_90m = (now + SignedDuration::from_secs(90 * 60)).to_string();
+        let plus_120m = (now + SignedDuration::from_secs(120 * 60)).to_string();
+        let plus_45s = (now + SignedDuration::from_secs(45)).to_string();
+        let minus_5s = (now - SignedDuration::from_secs(5)).to_string();
+
+        assert_eq!(
+            format_keep_awake_remaining(Some(&plus_90m), now),
+            "~1h 30m left"
+        );
+        assert_eq!(
+            format_keep_awake_remaining(Some(&plus_120m), now),
+            "~2h left"
+        );
+        assert_eq!(
+            format_keep_awake_remaining(Some(&plus_45s), now),
+            "< 1m left"
+        );
+        assert_eq!(
+            format_keep_awake_remaining(Some(&minus_5s), now),
+            "< 1m left"
+        );
+        assert_eq!(format_keep_awake_remaining(None, now), "Timed");
+        assert_eq!(
+            format_keep_awake_remaining(Some("not-a-timestamp"), now),
+            "Timed"
+        );
+    }
+
+    #[test]
+    fn truncate_tooltip_utf16_respects_127_unit_win32_limit_with_multibyte_chars() {
+        let short = "Caliber · Focus Mode";
+        assert_eq!(truncate_tooltip_utf16(short), short);
+
+        let long = format!("Caliber · {}", "🔥·".repeat(80));
+        assert!(long.encode_utf16().count() > 127);
+
+        let truncated = truncate_tooltip_utf16(&long);
+        assert!(truncated.ends_with("..."));
+        assert!(truncated.encode_utf16().count() <= 127);
+        assert!(truncated.encode_utf16().count() >= 125);
+    }
+
+    #[test]
+    fn should_apply_tray_update_skips_identical_unless_forced() {
+        let mut cache = TraySyncCache::default();
+        let input = TraySnapshotInput {
+            session: SessionState::idle(),
+            keep_awake: None,
+            power_enabled: true,
+            mini_visible: false,
+            palette_shortcut: "Alt+Space".to_string(),
+        };
+        let vm1 = build_tray_view_model(&input, fixed_now());
+        let vm2 = build_tray_view_model(
+            &TraySnapshotInput {
+                mini_visible: true,
+                ..input
+            },
+            fixed_now(),
+        );
+
+        assert!(cache.should_apply(&vm1, false));
+        cache.record(vm1.clone());
+        assert!(!cache.should_apply(&vm1, false));
+        assert!(cache.should_apply(&vm1, true));
+        assert!(cache.should_apply(&vm2, false));
+    }
 }

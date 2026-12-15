@@ -184,6 +184,7 @@ fn sync_monitor_visibility_on_main(app: &AppHandle) {
             visible: mini_visible,
         }
         .emit_to(app, WindowLabel::Mini.as_str());
+        crate::runtime::tray::sync_tray_state(app);
     }
 
     let any_visible = main_visible || mini_visible;

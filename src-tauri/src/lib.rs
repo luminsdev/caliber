@@ -10,6 +10,7 @@ pub mod modules;
 pub mod runtime;
 
 use crate::core::event_bus::CoreEvent;
+use crate::core::module::ModuleId;
 use crate::core::platform::caliber_data_dir;
 use crate::ipc::events::{
     AuditLogSnapshotEvent, AuditLogUpdatedEvent, ConfigUpdatedEvent, HotkeyStatusUpdatedEvent,
@@ -19,7 +20,7 @@ use crate::ipc::events::{
 use crate::runtime::hotkeys::register_initial_hotkey;
 use crate::runtime::logging::init_logging;
 use crate::runtime::state::AppRuntime;
-use crate::runtime::tray::setup_tray;
+use crate::runtime::tray::{setup_tray, sync_tray_state};
 use crate::runtime::windows::{
     WindowLabel, attach_window_handlers, is_window_actively_visible, show_and_focus_main,
     sync_monitor_visibility, toggle_window,
@@ -113,6 +114,9 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                         Ok(CoreEvent::ModuleHealthChanged { module, health }) => {
                             let evt = ModuleHealthEvent { module, health };
                             let _ = evt.emit(&bridge_handle);
+                            if module == ModuleId::Power {
+                                sync_tray_state(&bridge_handle);
+                            }
                         }
                         Ok(CoreEvent::AuditEntryRecorded { entry }) => {
                             let evt = AuditLogUpdatedEvent { entry };
@@ -121,6 +125,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                         Ok(CoreEvent::ConfigUpdated { config }) => {
                             let evt = ConfigUpdatedEvent { config };
                             let _ = evt.emit(&bridge_handle);
+                            sync_tray_state(&bridge_handle);
                         }
                         Ok(CoreEvent::PowerStateChanged) => {
                             if let Some(runtime) = bridge_handle.try_state::<AppRuntime>()
@@ -129,6 +134,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                                 let evt = PowerStateEvent { snapshot };
                                 let _ = evt.emit(&bridge_handle);
                             }
+                            sync_tray_state(&bridge_handle);
                         }
                         Ok(CoreEvent::MonitorTelemetryUpdated) => {
                             if let Some(runtime) = bridge_handle.try_state::<AppRuntime>()
@@ -163,6 +169,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                                 };
                                 let _ = evt.emit(&bridge_handle);
                             }
+                            sync_tray_state(&bridge_handle);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                             tracing::warn!(
@@ -212,6 +219,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                                         .emit_to(&bridge_handle, WindowLabel::Main.as_str());
                                 }
                             }
+                            sync_tray_state(&bridge_handle);
                         }
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
