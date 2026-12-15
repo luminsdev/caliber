@@ -1,33 +1,9 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct DriveStorageOverview {
-    pub drive_root: String,
-    pub total_bytes: f64,
-    pub free_bytes: f64,
-    pub used_bytes: f64,
-    pub recycle_bin_bytes: f64,
-    pub recycle_bin_items: u32,
-    pub captured_at: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum CacheSafetyTier {
-    Safe,
-    Review,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum CacheCategory {
-    System,
-    Browser,
-    Ide,
-    Developer,
-}
+pub use crate::core::platform::hygiene::{
+    CacheCategory, CacheSafetyTier, DriveStorageOverview, StartupSource,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -149,37 +125,6 @@ pub struct CleanCachesResult {
     pub failed_count: u32,
     pub reclaimed_bytes: f64,
     pub failures: Vec<CleanItemFailure>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum StartupSource {
-    HkcuRun,
-    HklmRun,
-    HklmRunWow64,
-    UserStartupFolder,
-    CommonStartupFolder,
-    MsixStartupTask,
-}
-
-impl StartupSource {
-    pub fn is_user_modifiable(self) -> bool {
-        matches!(
-            self,
-            Self::HkcuRun | Self::UserStartupFolder | Self::MsixStartupTask
-        )
-    }
-
-    pub fn prefix(self) -> &'static str {
-        match self {
-            Self::HkcuRun => "hkcu",
-            Self::HklmRun => "hklm",
-            Self::HklmRunWow64 => "hklm_wow64",
-            Self::UserStartupFolder => "user_folder",
-            Self::CommonStartupFolder => "common_folder",
-            Self::MsixStartupTask => "msix",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]

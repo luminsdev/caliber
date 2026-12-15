@@ -6,8 +6,22 @@
     reason = "Isolated Win32 Restart Manager FFI adapter for file lock inspection"
 )]
 
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
 use crate::core::error::{AppError, ErrorCode};
-use crate::modules::processes::types::LockAppType;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum LockAppType {
+    Unknown,
+    MainWindow,
+    OtherWindow,
+    Service,
+    Explorer,
+    Console,
+    Critical,
+}
 
 const WIN32_ERROR_MAX_SESSIONS_REACHED: u32 = 353;
 pub(crate) const MAX_RM_PROCESS_RESULTS: usize = 256;

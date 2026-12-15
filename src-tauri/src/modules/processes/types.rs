@@ -1,53 +1,8 @@
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum TransportProtocol {
-    Tcp,
-    Udp,
-}
-
-impl TransportProtocol {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Tcp => "TCP",
-            Self::Udp => "UDP",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum ProcessPriority {
-    Idle,
-    BelowNormal,
-    Normal,
-    AboveNormal,
-    High,
-}
-
-impl ProcessPriority {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::BelowNormal => "below_normal",
-            Self::Normal => "normal",
-            Self::AboveNormal => "above_normal",
-            Self::High => "high",
-        }
-    }
-
-    pub fn display_label(self) -> &'static str {
-        match self {
-            Self::Idle => "Low",
-            Self::BelowNormal => "Below Normal",
-            Self::Normal => "Normal",
-            Self::AboveNormal => "Above Normal",
-            Self::High => "High",
-        }
-    }
-}
+pub use crate::core::platform::processes::{ProcessPriority, TransportProtocol};
+pub use crate::core::platform::restart_manager::LockAppType;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -112,18 +67,6 @@ pub struct TameResult {
     pub skipped_access_denied_count: u32,
     pub skipped_already_in_state_count: u32,
     pub failed_count: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
-#[serde(rename_all = "snake_case")]
-pub enum LockAppType {
-    Unknown,
-    MainWindow,
-    OtherWindow,
-    Service,
-    Explorer,
-    Console,
-    Critical,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
