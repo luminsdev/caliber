@@ -16,6 +16,7 @@ These rules govern design, implementation, testing, code review, and release eng
    - Rust backend working set (excluding WebView2 shared browser runtime): **≤ 50 MB**.
    - Cold start to tray/usable main window: **≤ 1.5s** on SSD.
    - Any change introducing background polling must justify its interval and show self-diagnostics impact.
+6. **Cohesion Over Length-Driven Splits:** Treat file length as a review signal, never as a standalone reason to refactor (many Rust files include large inline `#[cfg(test)]` modules). Avoid premature abstraction and file fragmentation; split only when it establishes a concrete responsibility boundary, ownership split, reuse seam, or testability gain.
 
 ## 2. Implementation Rules
 
