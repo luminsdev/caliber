@@ -8,6 +8,7 @@ use crate::core::event_bus::HotkeyStatus;
 use crate::core::module::{ModuleHealth, ModuleId};
 use crate::modules::monitor::types::{FlightIncident, FpsSnapshot, MonitorTelemetryTick};
 use crate::modules::power::types::PowerSnapshot;
+use crate::runtime::session::SessionState;
 use crate::runtime::windows::MainSection;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
@@ -82,4 +83,10 @@ pub struct MonitorFpsEvent {
 #[serde(rename_all = "camelCase")]
 pub struct MonitorIncidentsEvent {
     pub incidents: Vec<FlightIncident>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionStateEvent {
+    pub session: SessionState,
 }

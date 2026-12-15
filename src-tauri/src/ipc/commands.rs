@@ -6,7 +6,9 @@ use tauri::Manager;
 use tauri::State;
 
 use crate::core::audit::AuditEntry;
-use crate::core::config::{AppConfig, HygieneConfig, MonitorConfig, SmartIdleConfig, ThemeMode};
+use crate::core::config::{
+    AppConfig, HygieneConfig, MonitorConfig, SessionProfilesConfig, SmartIdleConfig, ThemeMode,
+};
 use crate::core::diagnostics::{SelfDiagnosticsSnapshot, collect_self_diagnostics};
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::event_bus::HotkeyStatus;
@@ -22,6 +24,7 @@ use crate::modules::power::types::{PowerSnapshot, PowerTelemetry, SmartIdleDryRu
 use crate::modules::processes::types::{
     FileLockReport, PortBinding, ProcessPriority, ProcessesSnapshot, TameResult, TerminateResult,
 };
+use crate::runtime::session::{SessionModeId, SessionState, SessionTransitionResult};
 use crate::runtime::state::{AppBootstrap, AppRuntime};
 use crate::runtime::undo::UndoAuditResult;
 use crate::runtime::windows::{
@@ -121,6 +124,59 @@ pub async fn undo_audit_entry(
 
 #[tauri::command]
 #[specta::specta]
+pub fn get_session_state(state: State<'_, AppRuntime>) -> Result<SessionState, AppError> {
+    Ok(state.session_state())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn start_session_mode(
+    mode: SessionModeId,
+    state: State<'_, AppRuntime>,
+) -> Result<SessionTransitionResult, AppError> {
+    let runtime = state.inner().clone();
+    run_blocking("Start session mode", move || {
+        runtime.start_session_mode(mode)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn end_session_mode(
+    state: State<'_, AppRuntime>,
+) -> Result<SessionTransitionResult, AppError> {
+    let runtime = state.inner().clone();
+    run_blocking("End session mode", move || runtime.end_session_mode()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn dismiss_recovered_session(
+    state: State<'_, AppRuntime>,
+) -> Result<SessionState, AppError> {
+    let runtime = state.inner().clone();
+    run_blocking("Dismiss recovered session", move || {
+        runtime.dismiss_recovered_session()
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn update_session_profiles(
+    profiles: SessionProfilesConfig,
+    state: State<'_, AppRuntime>,
+) -> Result<AppConfig, AppError> {
+    let runtime = state.inner().clone();
+    run_blocking("Session profiles update", move || {
+        runtime.persist_session_profiles(profiles)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn toggle_window(label: WindowLabel, app: tauri::AppHandle) -> Result<bool, AppError> {
     run_blocking("Window toggle", move || runtime_toggle_window(&app, label)).await
 }
@@ -192,8 +248,8 @@ pub async fn start_keep_awake(
 #[tauri::command]
 #[specta::specta]
 pub async fn stop_keep_awake(state: State<'_, AppRuntime>) -> Result<PowerSnapshot, AppError> {
-    let power = state.power();
-    run_blocking("Keep Awake stop", move || power.stop_keep_awake()).await
+    let runtime = state.inner().clone();
+    run_blocking("Keep Awake stop", move || runtime.stop_keep_awake()).await
 }
 
 #[tauri::command]
@@ -202,9 +258,9 @@ pub async fn switch_power_plan(
     plan_guid: String,
     state: State<'_, AppRuntime>,
 ) -> Result<PowerSnapshot, AppError> {
-    let power = state.power();
+    let runtime = state.inner().clone();
     run_blocking("Power Plan switch", move || {
-        power.switch_power_plan(&plan_guid)
+        runtime.switch_power_plan(&plan_guid)
     })
     .await
 }
@@ -334,9 +390,9 @@ pub async fn set_process_tamed(
     include_children: bool,
     state: State<'_, AppRuntime>,
 ) -> Result<TameResult, AppError> {
-    let processes = state.processes();
+    let runtime = state.inner().clone();
     run_blocking("Process Efficiency mode update", move || {
-        processes.set_process_tamed(
+        runtime.set_process_tamed(
             pid,
             &expected_name,
             expected_creation_time.as_deref(),
@@ -354,9 +410,9 @@ pub async fn tame_processes_by_name(
     tamed: bool,
     state: State<'_, AppRuntime>,
 ) -> Result<TameResult, AppError> {
-    let processes = state.processes();
+    let runtime = state.inner().clone();
     run_blocking("Process group Efficiency mode update", move || {
-        processes.tame_processes_by_name(&query, tamed)
+        runtime.tame_processes_by_name(&query, tamed)
     })
     .await
 }

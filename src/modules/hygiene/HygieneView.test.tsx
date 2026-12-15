@@ -463,7 +463,7 @@ describe("HygieneView", () => {
     mockCommands.updateHygieneConfig.mockResolvedValueOnce({
       status: "ok",
       data: {
-        schemaVersion: 5,
+        schemaVersion: 6,
         theme: "dark",
         startMinimized: false,
         paletteShortcut: "Alt+Space",
@@ -498,6 +498,12 @@ describe("HygieneView", () => {
           prometheusEnabled: false,
           prometheusPort: 9464,
         },
+        sessions: {
+          focus: { tameApps: [] },
+          game: { tameApps: [] },
+          battery: { tameApps: [] },
+          present: { tameApps: [] },
+        },
       },
     });
     fireEvent.click(screen.getByRole("button", { name: "Add Folder" }));
@@ -519,7 +525,7 @@ describe("HygieneView", () => {
     mockCommands.updateHygieneConfig.mockResolvedValueOnce({
       status: "ok",
       data: {
-        schemaVersion: 5,
+        schemaVersion: 6,
         theme: "dark",
         startMinimized: false,
         paletteShortcut: "Alt+Space",
@@ -553,6 +559,12 @@ describe("HygieneView", () => {
           fpsEnabled: false,
           prometheusEnabled: false,
           prometheusPort: 9464,
+        },
+        sessions: {
+          focus: { tameApps: [] },
+          game: { tameApps: [] },
+          battery: { tameApps: [] },
+          present: { tameApps: [] },
         },
       },
     });
