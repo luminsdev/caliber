@@ -246,7 +246,8 @@ export function useShellAuditLog({
       const handledByActiveModuleView =
         (currentTab === "power" && entry.module === "power") ||
         (currentTab === "processes" && entry.module === "processes") ||
-        (currentTab === "hygiene" && entry.module === "hygiene");
+        (currentTab === "hygiene" && entry.module === "hygiene") ||
+        (currentTab === "calibration" && entry.action === "keep_awake.start");
       if (!handledByActiveModuleView) {
         shellNoticeKeyRef.current += 1;
         setShellUndoing(false);
