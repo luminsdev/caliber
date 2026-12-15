@@ -128,9 +128,10 @@ Every feature module implements a uniform lifecycle interface:
   `{ code: ErrorCode, category: "user" | "permission" | "unavailable" | "internal", message: string, detail?: string, recoverable: boolean }`.
 - Prevents fragile string-matching on error text in the frontend and keeps raw OS errors mapped cleanly to user-actionable guidance.
 
-### 3.5 `AuditLog`
-- Append-only rotating local JSONL (or SQLite table when query needs grow) at `%APPDATA%\Caliber\audit.jsonl`.
-- Records every mutating action: `timestamp`, `module`, `action`, `target`, `dry_run`, `outcome`, `undo_hint`, `error_code`.
+### 3.5 `AuditLog` & Executable Undo
+- Append-only rotating local JSONL at `%APPDATA%\Caliber\audit.jsonl` (rotated to `audit.1.jsonl`, backed by a bounded 500-entry in-memory ring cache).
+- Records every mutating action: `id`, `timestamp`, `module`, `action`, `target`, `dry_run`, `outcome`, `undo_hint`, backward-compatible `undo_action: Option<UndoAction>`, `undoes_entry_id: Option<String>`, and `error_code`.
+- Executing 1-click Undo dispatches through `runtime/undo.rs` (`AppRuntime::execute_undo_action` / `undo_audit_entry`) without mutating historical lines—appending a linked undo record (`undoes_entry_id`) while preserving strict module isolation, Zero-Cost disabled checks, and `PinnedProcessIdentity` anti-PID-reuse verification.
 - Read-only telemetry polling is **never** written to `AuditLog`.
 
 ### 3.6 Isolated `platform/` Adapters & Self-Footprint Diagnostics
