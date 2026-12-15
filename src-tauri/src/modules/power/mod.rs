@@ -262,7 +262,15 @@ impl PowerModule {
         duration_minutes: Option<u32>,
         keep_display_on: bool,
     ) -> Result<PowerSnapshot, AppError> {
-        self.start_keep_awake_inner(None, duration_minutes, keep_display_on)
+        self.start_keep_awake_inner(None, duration_minutes, keep_display_on, true)
+    }
+
+    pub fn start_keep_awake_for_undo(
+        &self,
+        duration_minutes: Option<u32>,
+        keep_display_on: bool,
+    ) -> Result<PowerSnapshot, AppError> {
+        self.start_keep_awake_inner(None, duration_minutes, keep_display_on, false)
     }
 
     #[cfg(test)]
@@ -272,7 +280,7 @@ impl PowerModule {
         duration_minutes: Option<u32>,
         keep_display_on: bool,
     ) -> Result<PowerSnapshot, AppError> {
-        self.start_keep_awake_inner(duration, duration_minutes, keep_display_on)
+        self.start_keep_awake_inner(duration, duration_minutes, keep_display_on, true)
     }
 
     fn start_keep_awake_inner(
@@ -280,6 +288,7 @@ impl PowerModule {
         custom_duration: Option<Duration>,
         duration_minutes: Option<u32>,
         keep_display_on: bool,
+        record_audit: bool,
     ) -> Result<PowerSnapshot, AppError> {
         let target_label = match duration_minutes {
             Some(mins) => format!("{mins}m (display={keep_display_on})"),
@@ -349,31 +358,35 @@ impl PowerModule {
 
         match result {
             Ok(snapshot) => {
-                ctx.record_audit(
-                    AuditEntry::new(
-                        "power",
-                        "keep_awake.start",
-                        target_label,
-                        false,
-                        AuditOutcome::Success,
-                    )
-                    .with_undo_hint("Stop Keep Awake in Power or run 'awake off'")
-                    .with_undo_action(UndoAction::StopKeepAwake),
-                );
+                if record_audit {
+                    ctx.record_audit(
+                        AuditEntry::new(
+                            "power",
+                            "keep_awake.start",
+                            target_label,
+                            false,
+                            AuditOutcome::Success,
+                        )
+                        .with_undo_hint("Stop Keep Awake in Power or run 'awake off'")
+                        .with_undo_action(UndoAction::StopKeepAwake),
+                    );
+                }
                 ctx.event_bus.publish(CoreEvent::PowerStateChanged);
                 Ok(snapshot)
             }
             Err(err) => {
-                ctx.record_audit(
-                    AuditEntry::new(
-                        "power",
-                        "keep_awake.start",
-                        target_label,
-                        false,
-                        AuditOutcome::Failed,
-                    )
-                    .with_error_code(err.code),
-                );
+                if record_audit {
+                    ctx.record_audit(
+                        AuditEntry::new(
+                            "power",
+                            "keep_awake.start",
+                            target_label,
+                            false,
+                            AuditOutcome::Failed,
+                        )
+                        .with_error_code(err.code),
+                    );
+                }
                 Err(err)
             }
         }

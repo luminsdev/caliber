@@ -59,6 +59,18 @@ impl AppRuntime {
                     Ok("Keep Awake was already inactive.".to_string())
                 }
             }
+            UndoAction::StartKeepAwake {
+                duration_minutes,
+                keep_display_on,
+            } => {
+                let _ = self
+                    .power()
+                    .start_keep_awake_for_undo(*duration_minutes, *keep_display_on)?;
+                match duration_minutes {
+                    Some(mins) => Ok(format!("Restored Keep Awake ({mins}m).")),
+                    None => Ok("Restored Keep Awake.".to_string()),
+                }
+            }
             UndoAction::SetStartupEnabled {
                 entry_id, enabled, ..
             } => {
@@ -858,5 +870,56 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(empty_ct_err.code, ErrorCode::InvalidInput);
+    }
+
+    #[test]
+    fn execute_undo_action_start_keep_awake_restores_without_forward_audit() {
+        let h = TestHarness::new(vec![]);
+        assert!(h.runtime.list_audit_entries(10).unwrap().is_empty());
+
+        let indefinite_summary = h
+            .runtime
+            .execute_undo_action(&UndoAction::StartKeepAwake {
+                duration_minutes: None,
+                keep_display_on: true,
+            })
+            .unwrap();
+        assert!(indefinite_summary.contains("Keep Awake"));
+        let snap_indef = h.runtime.power().snapshot().unwrap();
+        assert!(snap_indef.keep_awake.active);
+        assert_eq!(
+            snap_indef.keep_awake.mode,
+            crate::modules::power::types::KeepAwakeMode::Indefinite
+        );
+        assert!(snap_indef.keep_awake.keep_display_on);
+        assert!(
+            h.runtime.list_audit_entries(10).unwrap().is_empty(),
+            "StartKeepAwake undo must not emit a duplicate forward keep_awake.start audit entry"
+        );
+
+        let timed_summary = h
+            .runtime
+            .execute_undo_action(&UndoAction::StartKeepAwake {
+                duration_minutes: Some(30),
+                keep_display_on: false,
+            })
+            .unwrap();
+        assert!(timed_summary.contains("30m"));
+        let snap_timed = h.runtime.power().snapshot().unwrap();
+        assert!(snap_timed.keep_awake.active);
+        assert_eq!(
+            snap_timed.keep_awake.mode,
+            crate::modules::power::types::KeepAwakeMode::Timed
+        );
+        assert_eq!(snap_timed.keep_awake.duration_minutes, Some(30));
+        assert!(!snap_timed.keep_awake.keep_display_on);
+        assert!(
+            h.runtime.bootstrap().unwrap().config.power.keep_display_on,
+            "StartKeepAwake undo must not mutate persisted config.power.keep_display_on"
+        );
+        assert!(
+            h.runtime.list_audit_entries(10).unwrap().is_empty(),
+            "StartKeepAwake undo must remain audit-silent"
+        );
     }
 }

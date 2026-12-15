@@ -57,6 +57,11 @@ pub enum UndoAction {
     },
     StopKeepAwake,
     #[serde(rename_all = "camelCase")]
+    StartKeepAwake {
+        duration_minutes: Option<u32>,
+        keep_display_on: bool,
+    },
+    #[serde(rename_all = "camelCase")]
     SetStartupEnabled {
         entry_id: String,
         entry_name: String,
@@ -90,6 +95,12 @@ impl UndoAction {
         match self {
             Self::SwitchPowerPlan { plan_name, .. } => format!("Switch back to {plan_name}"),
             Self::StopKeepAwake => "Stop Keep Awake".to_string(),
+            Self::StartKeepAwake {
+                duration_minutes, ..
+            } => match duration_minutes {
+                Some(mins) => format!("Restore Keep Awake ({mins}m)"),
+                None => "Restore Keep Awake".to_string(),
+            },
             Self::SetStartupEnabled {
                 entry_name,
                 enabled,
@@ -1452,6 +1463,14 @@ mod tests {
                 plan_name: "Balanced".to_string(),
             },
             UndoAction::StopKeepAwake,
+            UndoAction::StartKeepAwake {
+                duration_minutes: None,
+                keep_display_on: true,
+            },
+            UndoAction::StartKeepAwake {
+                duration_minutes: Some(30),
+                keep_display_on: false,
+            },
             UndoAction::SetStartupEnabled {
                 entry_id: "hkcu-run:Discord".to_string(),
                 entry_name: "Discord".to_string(),
