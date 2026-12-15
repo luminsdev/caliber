@@ -401,6 +401,24 @@ impl ProcessesModule {
         tamed: bool,
         include_children: bool,
     ) -> Result<TameResult, AppError> {
+        let (result, _) = self.set_process_tamed_with_targets(
+            pid,
+            expected_name,
+            expected_creation_time,
+            tamed,
+            include_children,
+        )?;
+        Ok(result)
+    }
+
+    pub fn set_process_tamed_with_targets(
+        &self,
+        pid: u32,
+        expected_name: &str,
+        expected_creation_time: Option<&str>,
+        tamed: bool,
+        include_children: bool,
+    ) -> Result<(TameResult, Vec<PinnedProcessTarget>), AppError> {
         let (ctx, execution) = {
             let _gate = self
                 .snapshot_gate
@@ -421,10 +439,21 @@ impl ProcessesModule {
         if let Some(entry) = execution.audit_entry {
             ctx.record_audit(entry);
         }
-        execution.result
+        execution
+            .result
+            .map(|result| (result, execution.affected_targets))
     }
 
     pub fn tame_processes_by_name(&self, query: &str, tamed: bool) -> Result<TameResult, AppError> {
+        let (result, _) = self.tame_processes_by_name_with_targets(query, tamed)?;
+        Ok(result)
+    }
+
+    pub fn tame_processes_by_name_with_targets(
+        &self,
+        query: &str,
+        tamed: bool,
+    ) -> Result<(TameResult, Vec<PinnedProcessTarget>), AppError> {
         let (ctx, execution) = {
             let _gate = self
                 .snapshot_gate
@@ -438,7 +467,52 @@ impl ProcessesModule {
         if let Some(entry) = execution.audit_entry {
             ctx.record_audit(entry);
         }
-        execution.result
+        execution
+            .result
+            .map(|result| (result, execution.affected_targets))
+    }
+
+    pub fn tame_processes_by_name_for_session(
+        &self,
+        query: &str,
+    ) -> Result<(TameResult, Vec<PinnedProcessTarget>), AppError> {
+        let execution = {
+            let _gate = self
+                .snapshot_gate
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let _ctx = self.lifecycle.ensure_active("Processes")?;
+            tame_processes_by_name_impl(&self.tame_context(), query, true)
+        };
+
+        execution
+            .result
+            .map(|result| (result, execution.affected_targets))
+    }
+
+    pub fn filter_living_pinned_targets(
+        &self,
+        targets: &[PinnedProcessTarget],
+    ) -> Result<Vec<PinnedProcessTarget>, AppError> {
+        let _gate = self
+            .snapshot_gate
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ctx = self.lifecycle.ensure_active("Processes")?;
+
+        let mut living = Vec::new();
+        for target in targets {
+            let expected_ct = target.creation_time.trim();
+            if expected_ct.is_empty() {
+                continue;
+            }
+            if let Some(proc) = self.platform.inspect_process(target.pid)?
+                && proc.creation_time.as_deref().map(str::trim) == Some(expected_ct)
+            {
+                living.push(target.clone());
+            }
+        }
+        Ok(living)
     }
 
     pub fn untame_pinned_targets_for_undo(
@@ -2011,5 +2085,47 @@ mod tests {
         );
         assert_eq!(untame_calls[0].1.previous_memory_priority, Some(5));
         assert!(untame_calls[0].1.restore_memory_priority);
+    }
+
+    #[test]
+    fn session_tame_returns_pinned_targets_silently_and_filters_living_targets() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        let (module, _dir, audit_log) = setup_module(Arc::clone(&platform));
+
+        let (result, targets) = module.tame_processes_by_name_for_session("node").unwrap();
+        assert_eq!(result.applied_count, 1);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].pid, 1200);
+        assert_eq!(targets[0].process_name, "node.exe");
+        assert_eq!(targets[0].creation_time, "100200");
+        assert!(
+            audit_log.recent(10).unwrap().is_empty(),
+            "tame_processes_by_name_for_session must not write a forward audit entry"
+        );
+
+        // filter_living_pinned_targets keeps exact live (pid, creation_time) and drops exited or reused PIDs.
+        let candidates = vec![
+            targets[0].clone(),
+            PinnedProcessTarget {
+                pid: 1200,
+                process_name: "node.exe".to_string(),
+                creation_time: "999999".to_string(),
+            },
+            PinnedProcessTarget {
+                pid: 7777,
+                process_name: "gone.exe".to_string(),
+                creation_time: "100001".to_string(),
+            },
+        ];
+        let living = module.filter_living_pinned_targets(&candidates).unwrap();
+        assert_eq!(living, vec![targets[0].clone()]);
+
+        // set_process_tamed_with_targets returns affected targets for manual untame as well.
+        let (untame_res, untamed_targets) = module
+            .set_process_tamed_with_targets(1200, "node.exe", Some("100200"), false, false)
+            .unwrap();
+        assert_eq!(untame_res.applied_count, 1);
+        assert_eq!(untamed_targets, vec![targets[0].clone()]);
+        assert_eq!(audit_log.recent(10).unwrap().len(), 1);
     }
 }

@@ -246,13 +246,19 @@ pub(crate) struct TameContext<'a> {
 pub(crate) struct TameExecution {
     pub result: Result<TameResult, AppError>,
     pub audit_entry: Option<AuditEntry>,
+    pub affected_targets: Vec<PinnedProcessTarget>,
 }
 
 impl TameExecution {
-    fn ok(result: TameResult, audit_entry: AuditEntry) -> Self {
+    fn ok(
+        result: TameResult,
+        audit_entry: AuditEntry,
+        affected_targets: Vec<PinnedProcessTarget>,
+    ) -> Self {
         Self {
             result: Ok(result),
             audit_entry: Some(audit_entry),
+            affected_targets,
         }
     }
 
@@ -260,6 +266,7 @@ impl TameExecution {
         Self {
             result: Err(err),
             audit_entry,
+            affected_targets: Vec::new(),
         }
     }
 }
@@ -564,14 +571,17 @@ fn apply_single_tame(
                 let mut entry =
                     AuditEntry::new("processes", action, target, false, AuditOutcome::Success)
                         .with_undo_hint(format!("Untame {} (PID {pid})", applied.process_name));
+                let mut affected_targets = Vec::new();
                 if let Some(creation_time) = pinned_ct {
+                    let target_pin = PinnedProcessTarget {
+                        pid,
+                        process_name: applied.process_name.clone(),
+                        creation_time,
+                    };
+                    affected_targets.push(target_pin.clone());
                     entry = entry.with_undo_action(UndoAction::UntameProcesses {
                         target_name: applied.process_name.clone(),
-                        targets: vec![PinnedProcessTarget {
-                            pid,
-                            process_name: applied.process_name.clone(),
-                            creation_time,
-                        }],
+                        targets: vec![target_pin],
                     });
                 }
                 TameExecution::ok(
@@ -585,6 +595,7 @@ fn apply_single_tame(
                         failed_count: 0,
                     },
                     entry,
+                    affected_targets,
                 )
             }
             Err(err) => {
@@ -602,6 +613,13 @@ fn apply_single_tame(
             Some(&mut observed_name),
         ) {
             Ok(untamed) => {
+                let pinned_ct =
+                    pinned_creation_time(untamed.creation_time.as_deref(), expected_creation_time);
+                let affected_targets = vec![PinnedProcessTarget {
+                    pid,
+                    process_name: untamed.process_name.clone(),
+                    creation_time: pinned_ct.unwrap_or_default(),
+                }];
                 let target = format!("{} (PID {pid})", untamed.process_name);
                 let entry =
                     AuditEntry::new("processes", action, target, false, AuditOutcome::Success);
@@ -616,6 +634,7 @@ fn apply_single_tame(
                         failed_count: 0,
                     },
                     entry,
+                    affected_targets,
                 )
             }
             Err(err) => {
@@ -712,7 +731,16 @@ fn apply_group_tame(tame_ctx: &TameContext<'_>, request: &GroupTameRequest<'_>) 
                 proc.creation_time.as_deref(),
                 None,
             ) {
-                Ok(_) => {
+                Ok(untamed) => {
+                    let pinned_ct = pinned_creation_time(
+                        untamed.creation_time.as_deref(),
+                        proc.creation_time.as_deref(),
+                    );
+                    applied_targets.push(PinnedProcessTarget {
+                        pid: proc.pid,
+                        process_name: untamed.process_name,
+                        creation_time: pinned_ct.unwrap_or_default(),
+                    });
                     tally.applied = tally.applied.saturating_add(1);
                 }
                 Err(err) => tally.record_error(err.code),
@@ -752,12 +780,16 @@ fn apply_group_tame(tame_ctx: &TameContext<'_>, request: &GroupTameRequest<'_>) 
         if !applied_targets.is_empty() {
             entry = entry.with_undo_action(UndoAction::UntameProcesses {
                 target_name: request.target_name.to_string(),
-                targets: applied_targets,
+                targets: applied_targets.clone(),
             });
         }
     }
 
-    TameExecution::ok(tally.into_result(request.target_name, request.tamed), entry)
+    TameExecution::ok(
+        tally.into_result(request.target_name, request.tamed),
+        entry,
+        applied_targets,
+    )
 }
 
 pub(crate) fn untame_pinned_targets_for_undo_impl(
