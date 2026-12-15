@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::core::atomic_io::rename_with_retry;
+use crate::core::atomic_io::{ensure_path_not_reparse, rename_with_retry};
 use crate::core::error::{AppError, ErrorCode};
 
 pub const DEFAULT_AUDIT_MAX_BYTES: u64 = 5 * 1024 * 1024;
@@ -141,6 +141,8 @@ impl AuditLog {
             })?;
         }
 
+        ensure_path_not_reparse(&self.path, true, ErrorCode::AuditIo)?;
+
         if self.rotate_if_needed(incoming_bytes)? {
             let keep = inner.active_file_entries.min(AUDIT_RING_CAPACITY);
             if let Some(ring) = inner.ring.as_mut() {
@@ -149,9 +151,12 @@ impl AuditLog {
             inner.active_file_entries = 0;
         }
 
+        ensure_path_not_reparse(&self.path, true, ErrorCode::AuditIo)?;
+
         {
             let mut file = OpenOptions::new()
                 .create(true)
+                .read(true)
                 .append(true)
                 .open(&self.path)
                 .map_err(|err| {
@@ -159,7 +164,36 @@ impl AuditLog {
                         .with_detail(err.to_string())
                 })?;
 
-            file.write_all(payload.as_bytes()).map_err(|err| {
+            let existing_len = file
+                .metadata()
+                .map_err(|err| {
+                    AppError::internal(ErrorCode::AuditIo, "Failed to stat audit log file")
+                        .with_detail(err.to_string())
+                })?
+                .len();
+
+            let needs_leading_newline = if existing_len > 0 {
+                file.seek(SeekFrom::End(-1)).map_err(|err| {
+                    AppError::internal(ErrorCode::AuditIo, "Failed to inspect audit log tail")
+                        .with_detail(err.to_string())
+                })?;
+                let mut last_byte = [0_u8; 1];
+                file.read_exact(&mut last_byte).map_err(|err| {
+                    AppError::internal(ErrorCode::AuditIo, "Failed to read audit log tail")
+                        .with_detail(err.to_string())
+                })?;
+                last_byte[0] != b'\n'
+            } else {
+                false
+            };
+
+            let write_buf = if needs_leading_newline {
+                format!("\n{payload}")
+            } else {
+                payload
+            };
+
+            file.write_all(write_buf.as_bytes()).map_err(|err| {
                 AppError::internal(ErrorCode::AuditIo, "Failed to append audit log entry")
                     .with_detail(err.to_string())
             })?;
@@ -220,7 +254,8 @@ impl AuditLog {
     }
 
     fn rotate_if_needed(&self, incoming_bytes: u64) -> Result<bool, AppError> {
-        let current_len = match fs::metadata(&self.path) {
+        ensure_path_not_reparse(&self.path, true, ErrorCode::AuditIo)?;
+        let current_len = match fs::symlink_metadata(&self.path) {
             Ok(meta) => meta.len(),
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
             Err(err) => {
@@ -237,6 +272,7 @@ impl AuditLog {
         }
 
         let rotated = rotated_path(&self.path);
+        ensure_path_not_reparse(&rotated, true, ErrorCode::AuditIo)?;
         rename_with_retry(&self.path, &rotated, ErrorCode::AuditIo)?;
         Ok(true)
     }
@@ -260,6 +296,8 @@ fn read_tail_entries_with_chunk_size(
     if max_entries == 0 {
         return Ok(Vec::new());
     }
+
+    ensure_path_not_reparse(path, true, ErrorCode::AuditIo)?;
 
     let mut file = match OpenOptions::new().read(true).open(path) {
         Ok(file) => file,
@@ -1122,5 +1160,95 @@ mod tests {
                 prop_assert_eq!(in_mem, disk_hydrated);
             }
         }
+    }
+
+    #[test]
+    fn record_inserts_newline_after_truncated_prior_line_so_new_entry_survives() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("audit.jsonl");
+        fs::write(&path, r#"{"id":"truncated-partial""#).unwrap();
+
+        let log = AuditLog::new(path.clone());
+        let recorded = log
+            .record(AuditEntry::new(
+                "hygiene",
+                "clean_caches",
+                "Temp",
+                false,
+                AuditOutcome::Success,
+            ))
+            .expect("recording after truncated line should succeed");
+
+        let fresh = AuditLog::new(path);
+        let entries = fresh
+            .recent(10)
+            .expect("reading hydrated log should succeed");
+        assert_eq!(
+            entries.len(),
+            1,
+            "new valid entry must survive truncated predecessor"
+        );
+        assert_eq!(entries[0].id, recorded.id);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn audit_log_rejects_reparse_points_for_active_and_rotated_files() {
+        let dir = TempDir::new().unwrap();
+        let target_dir = dir.path().join("outside-target");
+        fs::create_dir_all(&target_dir).unwrap();
+
+        let active_junc = dir.path().join("audit.jsonl");
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &active_junc.to_string_lossy(),
+                &target_dir.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J should succeed");
+
+        let log = AuditLog::new(active_junc.clone());
+        let rec_err = log
+            .record(AuditEntry::new(
+                "hygiene",
+                "clean_caches",
+                "Temp",
+                false,
+                AuditOutcome::Success,
+            ))
+            .expect_err("recording to reparse active audit.jsonl must fail");
+        assert_eq!(rec_err.code, ErrorCode::PathNotAllowed);
+
+        let read_err = log
+            .recent(5)
+            .expect_err("reading reparse active audit.jsonl must fail");
+        assert_eq!(read_err.code, ErrorCode::PathNotAllowed);
+        let _ = fs::remove_dir(&active_junc);
+
+        let rotated_junc = dir.path().join("audit.1.jsonl");
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &rotated_junc.to_string_lossy(),
+                &target_dir.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J for rotated log should succeed");
+
+        let active_real = dir.path().join("audit.jsonl");
+        fs::write(&active_real, "").unwrap();
+        let log_rotated = AuditLog::with_max_bytes(active_real, 10);
+        let read_rot_err = log_rotated
+            .recent(5)
+            .expect_err("reading reparse audit.1.jsonl must fail");
+        assert_eq!(read_rot_err.code, ErrorCode::PathNotAllowed);
+        let _ = fs::remove_dir(&rotated_junc);
     }
 }
