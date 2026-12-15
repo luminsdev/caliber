@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use jiff::Timestamp;
 
-use crate::core::audit::{AuditEntry, AuditOutcome};
+use crate::core::audit::{AuditEntry, AuditOutcome, UndoAction};
 use crate::core::config::HygieneConfig;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
@@ -495,6 +495,23 @@ impl HygieneModule {
         entry_id: &str,
         enabled: bool,
     ) -> Result<StartupEntry, AppError> {
+        self.set_startup_entry_enabled_inner(entry_id, enabled, true)
+    }
+
+    pub fn set_startup_entry_enabled_for_undo(
+        &self,
+        entry_id: &str,
+        enabled: bool,
+    ) -> Result<StartupEntry, AppError> {
+        self.set_startup_entry_enabled_inner(entry_id, enabled, false)
+    }
+
+    fn set_startup_entry_enabled_inner(
+        &self,
+        entry_id: &str,
+        enabled: bool,
+        record_audit: bool,
+    ) -> Result<StartupEntry, AppError> {
         let action = if enabled {
             "startup.restore"
         } else {
@@ -525,28 +542,37 @@ impl HygieneModule {
                         AuditOutcome::Success,
                     ));
                 }
-                let hint = if enabled {
-                    format!("Disable '{}' in Hygiene -> Startup Manager", updated.name)
-                } else {
-                    format!("Restore '{}' in Hygiene -> Startup Manager", updated.name)
-                };
-                ctx.record_audit(
-                    AuditEntry::new(
-                        "hygiene",
-                        action,
-                        updated.name.clone(),
-                        false,
-                        AuditOutcome::Success,
-                    )
-                    .with_undo_hint(hint),
-                );
+                if record_audit {
+                    let hint = if enabled {
+                        format!("Disable '{}' in Hygiene -> Startup Manager", updated.name)
+                    } else {
+                        format!("Restore '{}' in Hygiene -> Startup Manager", updated.name)
+                    };
+                    ctx.record_audit(
+                        AuditEntry::new(
+                            "hygiene",
+                            action,
+                            updated.name.clone(),
+                            false,
+                            AuditOutcome::Success,
+                        )
+                        .with_undo_hint(hint)
+                        .with_undo_action(UndoAction::SetStartupEnabled {
+                            entry_id: updated.id.clone(),
+                            entry_name: updated.name.clone(),
+                            enabled: !enabled,
+                        }),
+                    );
+                }
                 Ok(updated)
             }
             Err(err) => {
-                ctx.record_audit(
-                    AuditEntry::new("hygiene", action, entry_id, false, AuditOutcome::Failed)
-                        .with_error_code(err.code),
-                );
+                if record_audit {
+                    ctx.record_audit(
+                        AuditEntry::new("hygiene", action, entry_id, false, AuditOutcome::Failed)
+                            .with_error_code(err.code),
+                    );
+                }
                 Err(err)
             }
         }

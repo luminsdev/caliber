@@ -61,6 +61,7 @@ export type {
   MonitorTelemetryTick,
   MonitorTopConsumers,
   PaletteOpenedEvent,
+  PinnedProcessTarget,
   PortBinding,
   PowerConfig,
   PowerPlan,
@@ -103,6 +104,8 @@ export type {
   ThemeMode,
   TopConsumerEntry,
   TransportProtocol,
+  UndoAction,
+  UndoAuditResult,
   WindowLabel,
   WindowVisibilityEvent,
 } from "./bindings";

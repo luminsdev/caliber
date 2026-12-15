@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Mutex;
 
-use crate::core::audit::{AuditEntry, AuditOutcome};
+use crate::core::audit::{AuditEntry, AuditOutcome, PinnedProcessTarget, UndoAction};
 use crate::core::error::{AppError, ErrorCategory, ErrorCode};
 use crate::core::module::ModuleContext;
 use crate::core::platform::cpu_tracker::ProcessCacheKey;
@@ -427,9 +427,16 @@ fn apply_single_tame(
         });
         match outcome {
             Ok(applied) => {
+                let pinned_ct = applied
+                    .creation_time
+                    .as_deref()
+                    .or(expected_creation_time)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string);
                 tame_ledger.record_tamed(
                     pid,
-                    applied.creation_time.as_deref().or(expected_creation_time),
+                    pinned_ct.as_deref(),
                     TamedProcessRecord {
                         previous_priority: applied.previous_priority,
                         previous_memory_priority: applied.previous_memory_priority,
@@ -437,10 +444,20 @@ fn apply_single_tame(
                     },
                 );
                 let target = format!("{} (PID {pid})", applied.process_name);
-                ctx.record_audit(
+                let mut entry =
                     AuditEntry::new("processes", action, target, false, AuditOutcome::Success)
-                        .with_undo_hint(format!("Untame {} (PID {pid})", applied.process_name)),
-                );
+                        .with_undo_hint(format!("Untame {} (PID {pid})", applied.process_name));
+                if let Some(creation_time) = pinned_ct {
+                    entry = entry.with_undo_action(UndoAction::UntameProcesses {
+                        target_name: applied.process_name.clone(),
+                        targets: vec![PinnedProcessTarget {
+                            pid,
+                            process_name: applied.process_name.clone(),
+                            creation_time,
+                        }],
+                    });
+                }
+                ctx.record_audit(entry);
                 Ok(TameResult {
                     target_name: applied.process_name,
                     tamed: true,
@@ -541,6 +558,7 @@ fn apply_group_tame(
     let by_pid: HashMap<u32, &RawProcessInfo> = raw_processes.iter().map(|p| (p.pid, p)).collect();
 
     let mut applied_count: u32 = 0;
+    let mut applied_targets: Vec<PinnedProcessTarget> = Vec::new();
     let mut skipped_protected_count: u32 = 0;
     let mut skipped_access_denied_count: u32 = 0;
     let mut skipped_already_in_state_count: u32 = 0;
@@ -582,18 +600,29 @@ fn apply_group_tame(
             });
             match outcome {
                 Ok(applied) => {
+                    let pinned_ct = applied
+                        .creation_time
+                        .as_deref()
+                        .or(proc.creation_time.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string);
                     tame_ledger.record_tamed(
                         proc.pid,
-                        applied
-                            .creation_time
-                            .as_deref()
-                            .or(proc.creation_time.as_deref()),
+                        pinned_ct.as_deref(),
                         TamedProcessRecord {
                             previous_priority: applied.previous_priority,
                             previous_memory_priority: applied.previous_memory_priority,
                             memory_priority_applied: applied.memory_priority_applied,
                         },
                     );
+                    if let Some(creation_time) = pinned_ct {
+                        applied_targets.push(PinnedProcessTarget {
+                            pid: proc.pid,
+                            process_name: applied.process_name,
+                            creation_time,
+                        });
+                    }
                     applied_count = applied_count.saturating_add(1);
                 }
                 Err(err) => match err.code {
@@ -715,6 +744,12 @@ fn apply_group_tame(
     );
     if tamed && applied_count > 0 {
         entry = entry.with_undo_hint(format!("Untame {target_name} group"));
+        if !applied_targets.is_empty() {
+            entry = entry.with_undo_action(UndoAction::UntameProcesses {
+                target_name: target_name.to_string(),
+                targets: applied_targets,
+            });
+        }
     }
     ctx.record_audit(entry);
 
@@ -725,6 +760,129 @@ fn apply_group_tame(
         skipped_protected_count,
         skipped_access_denied_count,
         skipped_already_in_state_count,
+        failed_count,
+    })
+}
+
+pub(crate) fn untame_pinned_targets_for_undo_impl(
+    platform: &dyn ProcessesPlatform,
+    tame_ledger: &TameLedger,
+    self_pid: u32,
+    target_name: &str,
+    targets: &[PinnedProcessTarget],
+) -> Result<TameResult, AppError> {
+    if targets.is_empty() {
+        return Err(AppError::user(
+            ErrorCode::InvalidInput,
+            "No process targets recorded for this Efficiency mode undo action.",
+        ));
+    }
+
+    let single_target = targets.len() == 1;
+    let mut applied_count: u32 = 0;
+    let mut skipped_protected_count: u32 = 0;
+    let mut skipped_access_denied_count: u32 = 0;
+    let mut failed_count: u32 = 0;
+
+    for target in targets {
+        let trimmed_name = target.process_name.trim();
+        let trimmed_ct = target.creation_time.trim();
+        if trimmed_ct.is_empty() {
+            let err = AppError::user(
+                ErrorCode::InvalidInput,
+                "Process start timestamp is required to safely verify identity before undo.",
+            );
+            if single_target {
+                return Err(err);
+            }
+            failed_count = failed_count.saturating_add(1);
+            continue;
+        }
+        if let Err(err) = check_static_mutation_guards(target.pid, trimmed_name, self_pid) {
+            if single_target {
+                return Err(err);
+            }
+            if err.code == ErrorCode::ProtectedProcess {
+                skipped_protected_count = skipped_protected_count.saturating_add(1);
+            } else {
+                failed_count = failed_count.saturating_add(1);
+            }
+            continue;
+        }
+
+        let outcome = platform.untame_process_verified(target.pid, &mut |identity| {
+            validate_mutation_target(identity, trimmed_name, Some(trimmed_ct), self_pid)?;
+            let saved_record = tame_ledger.peek(
+                target.pid,
+                identity.creation_time.as_deref().or(Some(trimmed_ct)),
+            );
+            Ok(restore_spec_from_record(saved_record.as_ref()))
+        });
+
+        match outcome {
+            Ok(untamed) => {
+                let _ = tame_ledger.take_for_untame(
+                    target.pid,
+                    untamed.creation_time.as_deref().or(Some(trimmed_ct)),
+                );
+                applied_count = applied_count.saturating_add(1);
+            }
+            Err(err) => {
+                if single_target {
+                    return Err(err);
+                }
+                match err.code {
+                    ErrorCode::ProtectedProcess => {
+                        skipped_protected_count = skipped_protected_count.saturating_add(1);
+                    }
+                    ErrorCode::PermissionDenied => {
+                        skipped_access_denied_count = skipped_access_denied_count.saturating_add(1);
+                    }
+                    ErrorCode::ProcessNotFound => {
+                        // Exited or PID reused; continue untaming remaining valid targets.
+                    }
+                    _ => {
+                        failed_count = failed_count.saturating_add(1);
+                    }
+                }
+            }
+        }
+    }
+
+    if applied_count == 0 {
+        return Err(if skipped_access_denied_count > 0 {
+            AppError::permission(format!(
+                "Access denied while restoring Efficiency mode for '{target_name}'."
+            ))
+        } else if skipped_protected_count > 0 {
+            AppError::new(
+                ErrorCode::ProtectedProcess,
+                ErrorCategory::Permission,
+                format!("Refused to modify protected process group '{target_name}'."),
+                true,
+            )
+        } else if failed_count > 0 {
+            AppError::internal(
+                ErrorCode::Internal,
+                format!("Failed to restore Efficiency mode for '{target_name}'."),
+            )
+        } else {
+            AppError::user(
+                ErrorCode::ProcessNotFound,
+                format!(
+                    "None of the original '{target_name}' processes are still running to restore."
+                ),
+            )
+        });
+    }
+
+    Ok(TameResult {
+        target_name: target_name.to_string(),
+        tamed: false,
+        applied_count,
+        skipped_protected_count,
+        skipped_access_denied_count,
+        skipped_already_in_state_count: 0,
         failed_count,
     })
 }

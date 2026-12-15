@@ -24,6 +24,7 @@ use crate::modules::processes::types::{
 };
 use crate::runtime::hotkeys::{rollback_registered_hotkey, update_registered_hotkey};
 use crate::runtime::state::{AppBootstrap, AppRuntime};
+use crate::runtime::undo::UndoAuditResult;
 use crate::runtime::windows::{
     MainSection, WindowLabel, hide_window as runtime_hide_window,
     navigate_main_view as runtime_navigate_main_view, toggle_window as runtime_toggle_window,
@@ -102,6 +103,19 @@ pub async fn list_audit_entries(
     let runtime = state.inner().clone();
     run_blocking("Audit log query", move || {
         runtime.list_audit_entries(bounded)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn undo_audit_entry(
+    entry_id: String,
+    state: State<'_, AppRuntime>,
+) -> Result<UndoAuditResult, AppError> {
+    let runtime = state.inner().clone();
+    run_blocking("Audit log undo", move || {
+        runtime.undo_audit_entry(&entry_id)
     })
     .await
 }

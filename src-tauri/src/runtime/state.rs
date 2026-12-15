@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
@@ -5,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 
-use crate::core::audit::{AuditEntry, AuditLog, AuditOutcome};
+use crate::core::audit::{AuditEntry, AuditLog, AuditOutcome, UndoAction};
 use crate::core::config::{
     AppConfig, ConfigNotice, ConfigStore, HygieneConfig, MonitorConfig, SmartIdleConfig, ThemeMode,
 };
@@ -47,6 +48,7 @@ struct AppRuntimeInner {
     config: RwLock<AppConfig>,
     config_write_lock: Mutex<()>,
     hotkey_update_lock: Mutex<()>,
+    in_flight_undos: Mutex<HashSet<String>>,
     hygiene_scan_gate: Arc<tokio::sync::Semaphore>,
     diagnostics_gate: Arc<tokio::sync::Semaphore>,
     config_notice: Option<ConfigNotice>,
@@ -89,6 +91,7 @@ impl AppRuntime {
             config: RwLock::new(loaded.config),
             config_write_lock: Mutex::new(()),
             hotkey_update_lock: Mutex::new(()),
+            in_flight_undos: Mutex::new(HashSet::new()),
             hygiene_scan_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             diagnostics_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             config_notice: loaded.notice,
@@ -207,6 +210,15 @@ impl AppRuntime {
         module: ModuleId,
         enabled: bool,
     ) -> Result<ModuleStatus, AppError> {
+        self.set_module_enabled_internal(module, enabled, true)
+    }
+
+    pub(crate) fn set_module_enabled_internal(
+        &self,
+        module: ModuleId,
+        enabled: bool,
+        record_audit: bool,
+    ) -> Result<ModuleStatus, AppError> {
         let action = if enabled {
             "module.enable"
         } else {
@@ -259,32 +271,40 @@ impl AppRuntime {
                     config: updated_config,
                 });
 
-                let entry = AuditEntry::new(
-                    "shell",
-                    action,
-                    module.as_str(),
-                    false,
-                    AuditOutcome::Success,
-                )
-                .with_undo_hint(format!(
-                    "{} '{}' in Settings",
-                    if enabled { "Disable" } else { "Enable" },
-                    module.display_name()
-                ));
-                self.0.context.record_audit(entry);
+                if record_audit {
+                    let entry = AuditEntry::new(
+                        "shell",
+                        action,
+                        module.as_str(),
+                        false,
+                        AuditOutcome::Success,
+                    )
+                    .with_undo_hint(format!(
+                        "{} '{}' in Settings",
+                        if enabled { "Disable" } else { "Enable" },
+                        module.display_name()
+                    ))
+                    .with_undo_action(UndoAction::SetModuleEnabled {
+                        module,
+                        enabled: !enabled,
+                    });
+                    self.0.context.record_audit(entry);
+                }
 
                 Ok(status)
             }
             Err(err) => {
-                let entry = AuditEntry::new(
-                    "shell",
-                    action,
-                    module.as_str(),
-                    false,
-                    AuditOutcome::Failed,
-                )
-                .with_error_code(err.code);
-                self.0.context.record_audit(entry);
+                if record_audit {
+                    let entry = AuditEntry::new(
+                        "shell",
+                        action,
+                        module.as_str(),
+                        false,
+                        AuditOutcome::Failed,
+                    )
+                    .with_error_code(err.code);
+                    self.0.context.record_audit(entry);
+                }
                 Err(err)
             }
         }
@@ -469,6 +489,14 @@ impl AppRuntime {
     }
 
     pub fn set_fps_tracking(&self, enabled: bool) -> Result<FpsSnapshot, AppError> {
+        self.set_fps_tracking_internal(enabled, true)
+    }
+
+    pub(crate) fn set_fps_tracking_internal(
+        &self,
+        enabled: bool,
+        record_audit: bool,
+    ) -> Result<FpsSnapshot, AppError> {
         let mut persisted_config: Option<AppConfig> = None;
         let snapshot = {
             let config_guard = self.lock_config_write();
@@ -489,22 +517,25 @@ impl AppRuntime {
             });
         }
 
-        let action = if enabled { "fps.enable" } else { "fps.disable" };
-        let undo_hint = if enabled {
-            "Disable FPS tracking in Monitor"
-        } else {
-            "Enable FPS tracking in Monitor"
-        };
-        self.0.context.record_audit(
-            AuditEntry::new(
-                "monitor",
-                action,
-                format!("fps_enabled={enabled}"),
-                false,
-                AuditOutcome::Success,
-            )
-            .with_undo_hint(undo_hint),
-        );
+        if record_audit {
+            let action = if enabled { "fps.enable" } else { "fps.disable" };
+            let undo_hint = if enabled {
+                "Disable FPS tracking in Monitor"
+            } else {
+                "Enable FPS tracking in Monitor"
+            };
+            self.0.context.record_audit(
+                AuditEntry::new(
+                    "monitor",
+                    action,
+                    format!("fps_enabled={enabled}"),
+                    false,
+                    AuditOutcome::Success,
+                )
+                .with_undo_hint(undo_hint)
+                .with_undo_action(UndoAction::SetFpsTracking { enabled: !enabled }),
+            );
+        }
         Ok(snapshot)
     }
 
@@ -558,6 +589,69 @@ impl AppRuntime {
 
     pub fn list_audit_entries(&self, limit: usize) -> Result<Vec<AuditEntry>, AppError> {
         self.0.context.audit_log.recent(limit)
+    }
+
+    pub(crate) fn context(&self) -> &ModuleContext {
+        &self.0.context
+    }
+
+    pub(crate) fn try_begin_undo(&self, entry_id: &str) -> Result<bool, AppError> {
+        let mut set = self
+            .0
+            .in_flight_undos
+            .lock()
+            .map_err(|_| AppError::internal(ErrorCode::Internal, "Undo lock poisoned"))?;
+        Ok(set.insert(entry_id.to_string()))
+    }
+
+    pub(crate) fn finish_undo(&self, entry_id: &str) {
+        if let Ok(mut set) = self.0.in_flight_undos.lock() {
+            set.remove(entry_id);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn initialize_with_modules(
+        data_dir: &Path,
+        monitor: Arc<MonitorModule>,
+        power: Arc<PowerModule>,
+        processes: Arc<ProcessesModule>,
+        hygiene: Arc<HygieneModule>,
+    ) -> Result<Self, AppError> {
+        let config_store = ConfigStore::new(data_dir.join("config.json"));
+        let loaded = config_store.load_or_init()?;
+        let audit_log = Arc::new(AuditLog::new(data_dir.join("audit.jsonl")));
+        let event_bus = EventBus::default();
+        let context = ModuleContext {
+            event_bus,
+            audit_log,
+        };
+
+        let mut registry = ModuleRegistry::new();
+        registry.register(Arc::clone(&monitor) as Arc<dyn crate::core::module::Module>);
+        registry.register(Arc::clone(&power) as Arc<dyn crate::core::module::Module>);
+        registry.register(Arc::clone(&processes) as Arc<dyn crate::core::module::Module>);
+        registry.register(Arc::clone(&hygiene) as Arc<dyn crate::core::module::Module>);
+        let _ = registry.sync_with_config(&loaded.config.modules, &context);
+
+        Ok(Self(Arc::new(AppRuntimeInner {
+            config_store,
+            config: RwLock::new(loaded.config),
+            config_write_lock: Mutex::new(()),
+            hotkey_update_lock: Mutex::new(()),
+            in_flight_undos: Mutex::new(HashSet::new()),
+            hygiene_scan_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            diagnostics_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            config_notice: loaded.notice,
+            hotkey_status: RwLock::new(HotkeyStatus::Disabled),
+            registry,
+            monitor,
+            power,
+            processes,
+            hygiene,
+            context,
+            shutdown_done: AtomicBool::new(false),
+        })))
     }
 
     pub fn should_start_minimized(&self) -> bool {
