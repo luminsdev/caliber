@@ -23,8 +23,16 @@ fn embed_windows_manifest() {
         return;
     }
 
-    let Ok(out_dir) = std::env::var("OUT_DIR") else {
-        return;
+    let out_dir = match std::env::var("OUT_DIR") {
+        Ok(dir) => dir,
+        Err(err) => {
+            let _ = std::io::Write::write_all(
+                &mut std::io::stderr(),
+                format!("Failed to resolve OUT_DIR for Windows asInvoker manifest: {err}\n")
+                    .as_bytes(),
+            );
+            std::process::exit(1);
+        }
     };
 
     let manifest_path = std::path::PathBuf::from(out_dir).join("caliber.manifest");
@@ -52,13 +60,23 @@ fn embed_windows_manifest() {
 </assembly>
 "#;
 
-    if std::fs::write(&manifest_path, MANIFEST_XML).is_ok() {
-        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
-        println!(
-            "cargo:rustc-link-arg=/MANIFESTINPUT:{}",
-            manifest_path.display()
+    if let Err(err) = std::fs::write(&manifest_path, MANIFEST_XML) {
+        let _ = std::io::Write::write_all(
+            &mut std::io::stderr(),
+            format!(
+                "Failed to write Windows asInvoker manifest to {}: {err}\n",
+                manifest_path.display()
+            )
+            .as_bytes(),
         );
+        std::process::exit(1);
     }
+
+    println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+    println!(
+        "cargo:rustc-link-arg=/MANIFESTINPUT:{}",
+        manifest_path.display()
+    );
 }
 
 #[cfg(not(target_os = "windows"))]
