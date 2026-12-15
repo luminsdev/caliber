@@ -379,6 +379,11 @@ export function HygieneView({
       <ToastNotice
         message={state.actionNotice}
         noticeKey={state.noticeKey}
+        actionLabel={state.canUndoNotice ? "Undo" : undefined}
+        actionBusy={state.undoingNotice}
+        onAction={
+          state.canUndoNotice ? () => void state.triggerUndoNotice() : undefined
+        }
         onDismiss={state.clearActionNotice}
       />
     </div>

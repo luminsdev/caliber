@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useUndoableNotice } from "@/shared/hooks/useUndoableNotice";
 import {
   commands,
   type AppConfig,
@@ -57,6 +58,8 @@ export interface UseHygieneStateResult {
   actionError: AppError | null;
   actionNotice: string | null;
   noticeKey: number;
+  canUndoNotice: boolean;
+  undoingNotice: boolean;
   refreshStorageOverview: () => Promise<void>;
   runDryRunScan: (options: CacheScanOptions) => Promise<void>;
   cleanSelected: (
@@ -72,6 +75,7 @@ export interface UseHygieneStateResult {
   toggleStartupEntry: (entryId: string, enabled: boolean) => Promise<void>;
   clearActionError: () => void;
   clearActionNotice: () => void;
+  triggerUndoNotice: () => Promise<void>;
 }
 
 export function useHygieneState(
@@ -105,8 +109,6 @@ export function useHygieneState(
   const [savingConfig, setSavingConfig] = useState(false);
 
   const [actionError, setActionError] = useState<AppError | null>(null);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const [noticeKey, setNoticeKey] = useState(0);
 
   // Render-time reset when module flips inactive (react-hooks/set-state-in-effect compliant).
   if (active !== prevActive) {
@@ -128,7 +130,6 @@ export function useHygieneState(
       setBusyEntryId(null);
       setSavingConfig(false);
       setActionError(null);
-      setActionNotice(null);
     }
   }
 
@@ -142,6 +143,7 @@ export function useHygieneState(
   const onCacheStateChangeRef = useRef(onCacheStateChange);
   const rawStartupRef = useRef(rawStartup);
   const rawBootTaxRef = useRef(rawBootTax);
+  const refreshStartupRef = useRef<(() => Promise<void>) | null>(null);
   const overviewSeqRef = useRef(0);
   const overviewFetchedRef = useRef(false);
   const overviewSettledRef = useRef(false);
@@ -223,10 +225,22 @@ export function useHygieneState(
     rawBootTaxRef.current = rawBootTax;
   }, [rawBootTax]);
 
-  const emitNotice = useCallback((message: string) => {
-    setActionNotice(message);
-    setNoticeKey((prev) => prev + 1);
-  }, []);
+  const {
+    actionNotice,
+    noticeKey,
+    undoEntry,
+    undoing: undoingNotice,
+    emitNotice,
+    triggerUndo: triggerUndoNotice,
+    clearActionNotice,
+  } = useUndoableNotice({
+    module: "hygiene",
+    enabled: active,
+    onUndoError: setActionError,
+    onAfterUndo: async () => {
+      await refreshStartupRef.current?.();
+    },
+  });
 
   const triggerBootTaxMeasurement = useCallback(() => {
     if (!activeRef.current || !startupTabActiveRef.current) return;
@@ -506,7 +520,7 @@ export function useHygieneState(
       const session = sessionSeqRef.current;
       setCleaning(true);
       setActionError(null);
-      setActionNotice(null);
+      clearActionNotice();
 
       try {
         const res = await commands.cleanHygieneCaches(
@@ -590,7 +604,7 @@ export function useHygieneState(
         }
       }
     },
-    [emitNotice, refreshStorageOverview, updateCacheState],
+    [clearActionNotice, emitNotice, refreshStorageOverview, updateCacheState],
   );
 
   const revealPath = useCallback(async (path: string) => {
@@ -737,6 +751,10 @@ export function useHygieneState(
     }
   }, [clearBootTaxTimer, emitNotice, triggerBootTaxMeasurement]);
 
+  useEffect(() => {
+    refreshStartupRef.current = refreshStartup;
+  }, [refreshStartup]);
+
   const toggleStartupEntry = useCallback(
     async (entryId: string, enabled: boolean) => {
       if (!activeRef.current) return;
@@ -780,6 +798,7 @@ export function useHygieneState(
             : isRunningNow
               ? `Disabled "${res.data.name}" for next sign-in (still running now).`
               : `Disabled "${res.data.name}" at sign-in (synced with Windows Task Manager).`,
+          { auditAction: enabled ? "startup.restore" : "startup.disable" },
         );
       } finally {
         if (
@@ -795,7 +814,6 @@ export function useHygieneState(
   );
 
   const clearActionError = useCallback(() => setActionError(null), []);
-  const clearActionNotice = useCallback(() => setActionNotice(null), []);
 
   return {
     storageOverview,
@@ -817,8 +835,10 @@ export function useHygieneState(
     busyEntryId: active ? busyEntryId : null,
     savingConfig: active ? savingConfig : false,
     actionError: active ? actionError : null,
-    actionNotice: active ? actionNotice : null,
+    actionNotice,
     noticeKey,
+    canUndoNotice: undoEntry !== null,
+    undoingNotice,
     refreshStorageOverview,
     runDryRunScan,
     cleanSelected,
@@ -830,5 +850,6 @@ export function useHygieneState(
     toggleStartupEntry,
     clearActionError,
     clearActionNotice,
+    triggerUndoNotice,
   };
 }
