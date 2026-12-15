@@ -256,6 +256,18 @@ export function CalibrationView({
         ) ?? null)
       : null);
 
+  const tryoutRevertedExternally =
+    tryoutPhase === "active" &&
+    effectiveTryoutEntry !== null &&
+    auditEntries.some(
+      (entry) =>
+        entry.outcome === "success" &&
+        entry.undoesEntryId === effectiveTryoutEntry.id,
+    );
+
+  const effectiveTryoutPhase: "idle" | "active" | "verified" =
+    tryoutRevertedExternally ? "verified" : tryoutPhase;
+
   const handleCopyCommand = async () => {
     setCopyError(null);
     try {
@@ -370,7 +382,10 @@ export function CalibrationView({
     const knownIds = new Set(auditEntries.map((entry) => entry.id));
     setTryoutKnownIds(knownIds);
     try {
-      const result = await commands.startKeepAwake(15, false);
+      const result = await commands.startKeepAwake(
+        15,
+        config.power.keepDisplayOn,
+      );
       if (!mountedRef.current) return;
       if (result.status === "error") {
         setActionError(result.error);
@@ -449,7 +464,8 @@ export function CalibrationView({
     (snapshot.rtssShm === "connected" ||
       (snapshot.presentmonAvailable &&
         (snapshot.inPerfLogUsers === true || snapshot.isElevated === true)));
-  const workflowReady = projectRoots.length > 0 || tryoutPhase === "verified";
+  const workflowReady =
+    projectRoots.length > 0 || effectiveTryoutPhase === "verified";
 
   const readyCount = snapshot
     ? [postureReady, hotkeyReady, sensorsReady, fpsReady, workflowReady].filter(
@@ -1009,7 +1025,8 @@ export function CalibrationView({
                       baseline.
                     </span>
                   </div>
-                ) : keepAwakeActiveExternal && tryoutPhase !== "active" ? (
+                ) : keepAwakeActiveExternal &&
+                  effectiveTryoutPhase === "idle" ? (
                   <div className="flex items-start gap-2 rounded-lg bg-[var(--well)]/60 px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
                     <AlertTriangle
                       aria-hidden="true"
@@ -1020,7 +1037,7 @@ export function CalibrationView({
                       overwrite your active timer.
                     </span>
                   </div>
-                ) : tryoutPhase === "verified" ? (
+                ) : effectiveTryoutPhase === "verified" ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--well)]/60 px-3 py-2.5 text-xs text-[var(--ink-primary)]">
                     <span className="inline-flex items-center gap-1.5">
                       <CheckCircle2
@@ -1038,7 +1055,7 @@ export function CalibrationView({
                       View Audit Log
                     </button>
                   </div>
-                ) : tryoutPhase === "active" ? (
+                ) : effectiveTryoutPhase === "active" ? (
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--well)]/60 px-3 py-2.5 text-xs text-[var(--ink-primary)]">
                     <span className="flex min-w-0 items-center gap-2">
                       <StatusDot tone="running" />

@@ -88,6 +88,21 @@ describe("useShellAuditLog", () => {
     });
     expect(result.current.shellNotice).toBeNull();
 
+    // While viewing Calibration, keep_awake.start is handled inline by CalibrationView itself.
+    rerender({ activeSection: "calibration" });
+    act(() => {
+      emitAudit?.({
+        payload: {
+          entry: makeEntry({
+            id: "cal-ka-1",
+            module: "power",
+            action: "keep_awake.start",
+          }),
+        },
+      });
+    });
+    expect(result.current.shellNotice).toBeNull();
+
     // Switch to Monitor -> Power undoable entry now surfaces a shell toast.
     rerender({ activeSection: "monitor" });
     act(() => {

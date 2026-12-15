@@ -550,7 +550,7 @@ describe("CalibrationView", () => {
     );
 
     await waitFor(() => {
-      expect(mockCommands.startKeepAwake).toHaveBeenCalledWith(15, false);
+      expect(mockCommands.startKeepAwake).toHaveBeenCalledWith(15, true);
     });
     await waitFor(() => {
       expect(
@@ -605,5 +605,64 @@ describe("CalibrationView", () => {
     expect(enablePowerBtn).toBeInTheDocument();
     fireEvent.click(enablePowerBtn);
     expect(onToggleModule).toHaveBeenCalledWith("power", true);
+  });
+
+  it("transitions_tryout_to_verified_when_reverted_externally_via_audit_log", async () => {
+    const keepAwakeEntry: AuditEntry = {
+      id: "audit-ka-ext",
+      timestamp: "2026-12-15T14:02:00Z",
+      module: "power",
+      action: "keep_awake.start",
+      target: "15m · display awake",
+      dryRun: false,
+      outcome: "success",
+      undoHint: "Stop Keep Awake",
+      undoAction: { kind: "stop_keep_awake" },
+      undoesEntryId: null,
+      errorCode: null,
+    };
+
+    mockCommands.listAuditEntries.mockResolvedValueOnce({
+      status: "ok",
+      data: [keepAwakeEntry],
+    });
+
+    const { rerender, props } = renderCalibration();
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Try Keep Awake (15m)" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Try Keep Awake (15m)" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Undo Action" }),
+      ).toBeInTheDocument();
+    });
+
+    rerender(
+      <CalibrationView
+        {...props}
+        auditEntries={[
+          {
+            ...keepAwakeEntry,
+            id: "audit-ka-ext-undo",
+            action: "keep_awake.start.undo",
+            undoAction: null,
+            undoesEntryId: "audit-ka-ext",
+          },
+          keepAwakeEntry,
+        ]}
+      />,
+    );
+
+    expect(screen.getByText(/Reverted cleanly/i)).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Undo Action" }),
+    ).not.toBeInTheDocument();
   });
 });
