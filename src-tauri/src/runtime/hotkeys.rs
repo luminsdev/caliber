@@ -1,8 +1,10 @@
 use tauri::AppHandle;
 use tauri_plugin_global_shortcut::{GlobalShortcut, GlobalShortcutExt, Modifiers, Shortcut};
 
+use crate::core::audit::{AuditEntry, AuditOutcome};
 use crate::core::error::{AppError, ErrorCode};
 pub use crate::core::event_bus::HotkeyStatus;
+use crate::runtime::state::AppRuntime;
 
 #[derive(Debug, Clone)]
 pub struct HotkeyUpdateError {
@@ -125,28 +127,92 @@ impl ShortcutBackend for TauriShortcutBackend<'_> {
     }
 }
 
-/// Live-updates the global Command Palette shortcut with rollback if the new shortcut conflicts.
-pub fn update_registered_hotkey(
-    app: &AppHandle,
-    previous_configured: &str,
-    next_input: &str,
-) -> Result<(String, HotkeyStatus), HotkeyUpdateError> {
-    let backend = TauriShortcutBackend(app.global_shortcut());
-    update_registered_hotkey_with(&backend, previous_configured, next_input)
-}
+impl AppRuntime {
+    /// Atomically updates the global Command Palette shortcut in the OS backend, persists
+    /// the canonical shortcut to `config.json`, updates runtime hotkey status, emits events,
+    /// and writes an `AuditLog` entry (rolling back OS registration if disk persistence fails).
+    pub fn update_palette_shortcut(
+        &self,
+        app: &AppHandle,
+        shortcut: &str,
+    ) -> Result<HotkeyStatus, AppError> {
+        let backend = TauriShortcutBackend(app.global_shortcut());
+        self.update_palette_shortcut_with(&backend, shortcut)
+    }
 
-/// Rolls back an already-registered shortcut after config persistence fails.
-///
-/// Unregisters `failed_canonical` (unless it matches `previous_configured` and is already
-/// registered) and attempts to restore `previous_configured` without ever re-registering
-/// `failed_canonical` on conflict. Returns the truthful live [`HotkeyStatus`].
-pub fn rollback_registered_hotkey(
-    app: &AppHandle,
-    failed_canonical: &str,
-    previous_configured: &str,
-) -> HotkeyStatus {
-    let backend = TauriShortcutBackend(app.global_shortcut());
-    rollback_registered_hotkey_with(&backend, failed_canonical, previous_configured)
+    fn update_palette_shortcut_with(
+        &self,
+        backend: &dyn ShortcutBackend,
+        shortcut: &str,
+    ) -> Result<HotkeyStatus, AppError> {
+        let outcome = {
+            let _hotkey_guard = self.lock_hotkey_update();
+            let previous = self.palette_shortcut();
+            match update_registered_hotkey_with(backend, &previous, shortcut) {
+                Ok((canonical, status)) => match self.save_palette_shortcut(canonical.clone()) {
+                    Ok(updated_config) => {
+                        let status_stored = self.store_hotkey_status(status.clone());
+                        Ok((previous, canonical, status, status_stored, updated_config))
+                    }
+                    Err(save_err) => {
+                        let rolled_back_status =
+                            rollback_registered_hotkey_with(backend, &canonical, &previous);
+                        let status_stored = self.store_hotkey_status(rolled_back_status.clone());
+                        Err((save_err, status_stored.then_some(rolled_back_status)))
+                    }
+                },
+                Err(update_err) => {
+                    let publish_status = update_err
+                        .updated_status
+                        .filter(|status| self.store_hotkey_status(status.clone()));
+                    Err((update_err.error, publish_status))
+                }
+            }
+        };
+
+        match outcome {
+            Ok((previous, canonical, status, status_stored, updated_config)) => {
+                if status_stored {
+                    self.publish_hotkey_status(status.clone());
+                }
+                self.publish_config_updated(updated_config);
+
+                let target = if canonical.is_empty() {
+                    "disabled".to_string()
+                } else {
+                    canonical
+                };
+                let mut entry = AuditEntry::new(
+                    "shell",
+                    "hotkey.update",
+                    target,
+                    false,
+                    AuditOutcome::Success,
+                );
+                if !previous.is_empty() {
+                    entry = entry.with_undo_hint(format!("Restore '{previous}' in Settings"));
+                }
+                self.context().record_audit(entry);
+                Ok(status)
+            }
+            Err((err, updated_status)) => {
+                if let Some(status) = updated_status {
+                    self.publish_hotkey_status(status);
+                }
+                self.context().record_audit(
+                    AuditEntry::new(
+                        "shell",
+                        "hotkey.update",
+                        shortcut,
+                        false,
+                        AuditOutcome::Failed,
+                    )
+                    .with_error_code(err.code),
+                );
+                Err(err)
+            }
+        }
+    }
 }
 
 fn rollback_registered_hotkey_with(
@@ -566,5 +632,161 @@ mod tests {
         );
         assert!(backend.unregister_calls.lock().unwrap().is_empty());
         assert!(backend.register_calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn runtime_update_palette_shortcut_persists_emits_events_and_audits_success_and_disable() {
+        use tempfile::TempDir;
+
+        use crate::core::config::ConfigStore;
+        use crate::core::event_bus::CoreEvent;
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+        let backend = MockShortcutBackend::new();
+        let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
+        let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
+        backend.registered.lock().unwrap().insert(alt_space);
+        runtime.set_hotkey_status(HotkeyStatus::Registered {
+            shortcut: "Alt+Space".to_string(),
+        });
+
+        let mut rx = runtime.event_bus().subscribe();
+        let status = runtime
+            .update_palette_shortcut_with(&backend, "  ctrl+alt+p ")
+            .unwrap();
+        assert_eq!(
+            status,
+            HotkeyStatus::Registered {
+                shortcut: "Ctrl+Alt+P".to_string()
+            }
+        );
+        assert!(!backend.is_registered(alt_space));
+        assert!(backend.is_registered(ctrl_alt_p));
+        assert_eq!(runtime.palette_shortcut(), "Ctrl+Alt+P");
+
+        let on_disk = ConfigStore::new(dir.path().join("config.json"))
+            .load_or_init()
+            .unwrap()
+            .config;
+        assert_eq!(on_disk.palette_shortcut, "Ctrl+Alt+P");
+
+        let mut saw_hotkey_ev = false;
+        let mut saw_config_ev = false;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                CoreEvent::HotkeyStatusChanged { status }
+                    if status
+                        == HotkeyStatus::Registered {
+                            shortcut: "Ctrl+Alt+P".to_string(),
+                        } =>
+                {
+                    saw_hotkey_ev = true;
+                }
+                CoreEvent::ConfigUpdated { config } if config.palette_shortcut == "Ctrl+Alt+P" => {
+                    saw_config_ev = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_hotkey_ev);
+        assert!(saw_config_ev);
+
+        let audit = runtime.list_audit_entries(5).unwrap();
+        assert_eq!(audit[0].action, "hotkey.update");
+        assert_eq!(audit[0].target, "Ctrl+Alt+P");
+        assert_eq!(audit[0].outcome, AuditOutcome::Success);
+        assert_eq!(
+            audit[0].undo_hint.as_deref(),
+            Some("Restore 'Alt+Space' in Settings")
+        );
+
+        // Clearing shortcut disables hotkey and records target "disabled".
+        let disabled = runtime
+            .update_palette_shortcut_with(&backend, "   ")
+            .unwrap();
+        assert_eq!(disabled, HotkeyStatus::Disabled);
+        assert!(!backend.is_registered(ctrl_alt_p));
+        assert_eq!(runtime.palette_shortcut(), "");
+        let latest = runtime.list_audit_entries(1).unwrap().pop().unwrap();
+        assert_eq!(latest.target, "disabled");
+        assert_eq!(latest.outcome, AuditOutcome::Success);
+
+        runtime.shutdown();
+    }
+
+    #[test]
+    fn runtime_update_palette_shortcut_rolls_back_os_hotkey_when_config_save_fails() {
+        use std::fs;
+        use tempfile::TempDir;
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+        let backend = MockShortcutBackend::new();
+        let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
+        let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
+        backend.registered.lock().unwrap().insert(alt_space);
+        runtime.set_hotkey_status(HotkeyStatus::Registered {
+            shortcut: "Alt+Space".to_string(),
+        });
+
+        let config_path = dir.path().join("config.json");
+        fs::remove_file(&config_path).unwrap();
+        fs::create_dir(&config_path).unwrap();
+
+        let err = runtime
+            .update_palette_shortcut_with(&backend, "Ctrl+Alt+P")
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigIo);
+        assert!(!backend.is_registered(ctrl_alt_p));
+        assert!(backend.is_registered(alt_space));
+        assert_eq!(runtime.palette_shortcut(), "Alt+Space");
+        assert_eq!(
+            runtime.bootstrap().unwrap().hotkey_status,
+            HotkeyStatus::Registered {
+                shortcut: "Alt+Space".to_string()
+            }
+        );
+
+        let audit = runtime.list_audit_entries(5).unwrap();
+        assert_eq!(audit[0].action, "hotkey.update");
+        assert_eq!(audit[0].outcome, AuditOutcome::Failed);
+        assert_eq!(audit[0].error_code, Some(ErrorCode::ConfigIo));
+
+        runtime.shutdown();
+    }
+
+    #[test]
+    fn runtime_update_palette_shortcut_conflict_updates_status_and_records_failed_audit() {
+        use tempfile::TempDir;
+
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+        let backend = MockShortcutBackend::new();
+        let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
+        let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
+        backend.registered.lock().unwrap().insert(alt_space);
+        backend.fail_register.lock().unwrap().insert(ctrl_alt_p);
+        backend.fail_register.lock().unwrap().insert(alt_space);
+        runtime.set_hotkey_status(HotkeyStatus::Registered {
+            shortcut: "Alt+Space".to_string(),
+        });
+
+        let err = runtime
+            .update_palette_shortcut_with(&backend, "Ctrl+Alt+P")
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::ShortcutConflict);
+        assert_eq!(runtime.palette_shortcut(), "Alt+Space");
+        assert!(matches!(
+            runtime.bootstrap().unwrap().hotkey_status,
+            HotkeyStatus::Conflict { ref shortcut, .. } if shortcut == "Alt+Space"
+        ));
+
+        let audit = runtime.list_audit_entries(5).unwrap();
+        assert_eq!(audit[0].action, "hotkey.update");
+        assert_eq!(audit[0].outcome, AuditOutcome::Failed);
+        assert_eq!(audit[0].error_code, Some(ErrorCode::ShortcutConflict));
+
+        runtime.shutdown();
     }
 }
