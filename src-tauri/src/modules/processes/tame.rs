@@ -5,13 +5,16 @@ use std::sync::Mutex;
 
 use crate::core::audit::{AuditEntry, AuditOutcome, PinnedProcessTarget, UndoAction};
 use crate::core::error::{AppError, ErrorCategory, ErrorCode};
-use crate::core::module::ModuleContext;
 use crate::core::platform::cpu_tracker::ProcessCacheKey;
-use crate::core::platform::processes::{ProcessesPlatform, RawProcessInfo, UntameRestoreSpec};
+use crate::core::platform::processes::{
+    ProcessesPlatform, RawProcessInfo, UntameOutcome, UntameRestoreSpec,
+};
 use crate::core::process_tree::{build_effective_parents, collect_subtree_pids};
-use crate::modules::processes::guard::{assess_protection, validate_mutation_target};
+use crate::modules::processes::guard::{
+    assess_protection, check_static_mutation_guards, compute_self_descendants,
+    validate_mutation_target,
+};
 use crate::modules::processes::types::{ProcessPriority, TameResult};
-use crate::modules::processes::{check_static_mutation_guards, compute_self_descendants};
 
 pub const MEMORY_PRIORITY_NORMAL_VALUE: u32 = 5;
 
@@ -234,42 +237,187 @@ fn audit_action(tamed: bool) -> &'static str {
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Internal orchestration helper sharing ProcessesModule fields cleanly"
-)]
+pub(crate) struct TameContext<'a> {
+    pub platform: &'a dyn ProcessesPlatform,
+    pub ledger: &'a TameLedger,
+    pub self_pid: u32,
+}
+
+pub(crate) struct TameExecution {
+    pub result: Result<TameResult, AppError>,
+    pub audit_entry: Option<AuditEntry>,
+}
+
+impl TameExecution {
+    fn ok(result: TameResult, audit_entry: AuditEntry) -> Self {
+        Self {
+            result: Ok(result),
+            audit_entry: Some(audit_entry),
+        }
+    }
+
+    fn err(err: AppError, audit_entry: Option<AuditEntry>) -> Self {
+        Self {
+            result: Err(err),
+            audit_entry,
+        }
+    }
+}
+
+struct GroupTameRequest<'a> {
+    raw_processes: &'a [RawProcessInfo],
+    self_descendants: &'a HashSet<u32>,
+    target_name: &'a str,
+    root_pid: Option<u32>,
+    candidate_pids: &'a [u32],
+    tamed: bool,
+}
+
+#[derive(Default)]
+struct TameTally {
+    applied: u32,
+    skipped_protected: u32,
+    skipped_access_denied: u32,
+    skipped_already_in_state: u32,
+    failed: u32,
+}
+
+impl TameTally {
+    fn record_error(&mut self, code: ErrorCode) {
+        match code {
+            ErrorCode::ProtectedProcess => {
+                self.skipped_protected = self.skipped_protected.saturating_add(1);
+            }
+            ErrorCode::PermissionDenied => {
+                self.skipped_access_denied = self.skipped_access_denied.saturating_add(1);
+            }
+            ErrorCode::ProcessNotFound => {
+                // Exited or PID reused mid-loop; ignore cleanly without failing the group.
+            }
+            _ => {
+                self.failed = self.failed.saturating_add(1);
+            }
+        }
+    }
+
+    fn empty_group_error(&self, target_name: &str, for_undo: bool) -> AppError {
+        if self.skipped_access_denied > 0 {
+            let msg = if for_undo {
+                format!("Access denied while restoring Efficiency mode for '{target_name}'.")
+            } else {
+                format!(
+                    "Access denied for all eligible '{target_name}' processes. They may require administrator privileges."
+                )
+            };
+            AppError::permission(msg)
+        } else if self.skipped_protected > 0 {
+            AppError::new(
+                ErrorCode::ProtectedProcess,
+                ErrorCategory::Permission,
+                format!("Refused to modify protected process group '{target_name}'."),
+                true,
+            )
+        } else if self.failed > 0 {
+            let msg = if for_undo {
+                format!("Failed to restore Efficiency mode for '{target_name}'.")
+            } else {
+                format!("Failed to update Efficiency mode for '{target_name}'.")
+            };
+            AppError::internal(ErrorCode::Internal, msg)
+        } else {
+            let msg = if for_undo {
+                format!(
+                    "None of the original '{target_name}' processes are still running to restore."
+                )
+            } else {
+                format!("No running processes remain for '{target_name}'.")
+            };
+            AppError::user(ErrorCode::ProcessNotFound, msg)
+        }
+    }
+
+    fn into_result(self, target_name: &str, tamed: bool) -> TameResult {
+        TameResult {
+            target_name: target_name.to_string(),
+            tamed,
+            applied_count: self.applied,
+            skipped_protected_count: self.skipped_protected,
+            skipped_access_denied_count: self.skipped_access_denied,
+            skipped_already_in_state_count: self.skipped_already_in_state,
+            failed_count: self.failed,
+        }
+    }
+}
+
+fn pinned_creation_time(applied_ct: Option<&str>, fallback_ct: Option<&str>) -> Option<String> {
+    applied_ct
+        .or(fallback_ct)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn failed_audit(action: &str, target: impl Into<String>, code: ErrorCode) -> AuditEntry {
+    AuditEntry::new("processes", action, target, false, AuditOutcome::Failed).with_error_code(code)
+}
+
+/// Peeks the ledger after pinning the process handle so failed untames never drop
+/// restore metadata, then removes the ledger entry only after the OS call succeeds.
+fn untame_process_and_update_ledger(
+    tame_ctx: &TameContext<'_>,
+    pid: u32,
+    expected_name: &str,
+    expected_creation_time: Option<&str>,
+    mut observed_name: Option<&mut Option<String>>,
+) -> Result<UntameOutcome, AppError> {
+    let untamed = tame_ctx
+        .platform
+        .untame_process_verified(pid, &mut |identity| {
+            if let Some(slot) = observed_name.as_deref_mut() {
+                *slot = Some(identity.name.clone());
+            }
+            validate_mutation_target(
+                identity,
+                expected_name,
+                expected_creation_time,
+                tame_ctx.self_pid,
+            )?;
+            let saved_record = tame_ctx.ledger.peek(
+                pid,
+                identity.creation_time.as_deref().or(expected_creation_time),
+            );
+            Ok(restore_spec_from_record(saved_record.as_ref()))
+        })?;
+    let _ = tame_ctx.ledger.take_for_untame(
+        pid,
+        untamed.creation_time.as_deref().or(expected_creation_time),
+    );
+    Ok(untamed)
+}
+
 pub(crate) fn set_process_tamed_impl(
-    platform: &dyn ProcessesPlatform,
-    tame_ledger: &TameLedger,
-    ctx: &ModuleContext,
-    self_pid: u32,
+    tame_ctx: &TameContext<'_>,
     pid: u32,
     expected_name: &str,
     expected_creation_time: Option<&str>,
     tamed: bool,
     include_children: bool,
-) -> Result<TameResult, AppError> {
+) -> TameExecution {
     let action = audit_action(tamed);
     let trimmed_expected = expected_name.trim();
-    if let Err(err) = check_static_mutation_guards(pid, trimmed_expected, self_pid) {
+    if let Err(err) = check_static_mutation_guards(pid, trimmed_expected, tame_ctx.self_pid) {
         let target = if trimmed_expected.is_empty() {
             format!("PID {pid}")
         } else {
             format!("{trimmed_expected} (PID {pid})")
         };
-        ctx.record_audit(
-            AuditEntry::new("processes", action, target, false, AuditOutcome::Failed)
-                .with_error_code(err.code),
-        );
-        return Err(err);
+        let entry = failed_audit(action, target, err.code);
+        return TameExecution::err(err, Some(entry));
     }
 
     if !include_children {
         return apply_single_tame(
-            platform,
-            tame_ledger,
-            ctx,
-            self_pid,
+            tame_ctx,
             pid,
             trimmed_expected,
             expected_creation_time,
@@ -277,26 +425,20 @@ pub(crate) fn set_process_tamed_impl(
         );
     }
 
-    let raw_batch = platform.list_processes()?;
+    let raw_batch = match tame_ctx.platform.list_processes() {
+        Ok(batch) => batch,
+        Err(err) => return TameExecution::err(err, None),
+    };
     let raw_processes = raw_batch.processes;
-    let self_descendants = compute_self_descendants(&raw_processes, self_pid);
+    let self_descendants = compute_self_descendants(&raw_processes, tame_ctx.self_pid);
 
     let Some(root_proc) = raw_processes.iter().find(|p| p.pid == pid) else {
         let err = AppError::user(
             ErrorCode::ProcessNotFound,
             format!("Process '{trimmed_expected}' (PID {pid}) is no longer running."),
         );
-        ctx.record_audit(
-            AuditEntry::new(
-                "processes",
-                action,
-                format!("{trimmed_expected} (PID {pid})"),
-                false,
-                AuditOutcome::Failed,
-            )
-            .with_error_code(err.code),
-        );
-        return Err(err);
+        let entry = failed_audit(action, format!("{trimmed_expected} (PID {pid})"), err.code);
+        return TameExecution::err(err, Some(entry));
     };
 
     let root_identity = crate::core::platform::processes::PinnedProcessIdentity {
@@ -310,19 +452,10 @@ pub(crate) fn set_process_tamed_impl(
         &root_identity,
         trimmed_expected,
         expected_creation_time,
-        self_pid,
+        tame_ctx.self_pid,
     ) {
-        ctx.record_audit(
-            AuditEntry::new(
-                "processes",
-                action,
-                format!("{} (PID {pid})", root_proc.name),
-                false,
-                AuditOutcome::Failed,
-            )
-            .with_error_code(err.code),
-        );
-        return Err(err);
+        let entry = failed_audit(action, format!("{} (PID {pid})", root_proc.name), err.code);
+        return TameExecution::err(err, Some(entry));
     }
 
     let node_specs: Vec<(u32, Option<u32>, &str)> = raw_processes
@@ -333,48 +466,38 @@ pub(crate) fn set_process_tamed_impl(
     let candidate_pids = collect_subtree_pids(&effective_parents, pid);
 
     apply_group_tame(
-        platform,
-        tame_ledger,
-        ctx,
-        self_pid,
-        &raw_processes,
-        &self_descendants,
-        &root_proc.name,
-        Some(pid),
-        &candidate_pids,
-        tamed,
+        tame_ctx,
+        &GroupTameRequest {
+            raw_processes: &raw_processes,
+            self_descendants: &self_descendants,
+            target_name: &root_proc.name,
+            root_pid: Some(pid),
+            candidate_pids: &candidate_pids,
+            tamed,
+        },
     )
 }
 
 pub(crate) fn tame_processes_by_name_impl(
-    platform: &dyn ProcessesPlatform,
-    tame_ledger: &TameLedger,
-    ctx: &ModuleContext,
-    self_pid: u32,
+    tame_ctx: &TameContext<'_>,
     query: &str,
     tamed: bool,
-) -> Result<TameResult, AppError> {
+) -> TameExecution {
     let action = audit_action(tamed);
-    let raw_batch = platform.list_processes()?;
+    let raw_batch = match tame_ctx.platform.list_processes() {
+        Ok(batch) => batch,
+        Err(err) => return TameExecution::err(err, None),
+    };
     let raw_processes = raw_batch.processes;
     let (target_name, root_pids) = match resolve_name_match_roots(&raw_processes, query) {
         Ok(found) => found,
         Err(err) => {
-            ctx.record_audit(
-                AuditEntry::new(
-                    "processes",
-                    action,
-                    query.trim().to_string(),
-                    false,
-                    AuditOutcome::Failed,
-                )
-                .with_error_code(err.code),
-            );
-            return Err(err);
+            let entry = failed_audit(action, query.trim().to_string(), err.code);
+            return TameExecution::err(err, Some(entry));
         }
     };
 
-    let self_descendants = compute_self_descendants(&raw_processes, self_pid);
+    let self_descendants = compute_self_descendants(&raw_processes, tame_ctx.self_pid);
     let node_specs: Vec<(u32, Option<u32>, &str)> = raw_processes
         .iter()
         .map(|p| (p.pid, p.parent_pid, p.name.as_str()))
@@ -390,51 +513,45 @@ pub(crate) fn tame_processes_by_name_impl(
     let candidate_pids: Vec<u32> = unique_pids.into_iter().collect();
 
     apply_group_tame(
-        platform,
-        tame_ledger,
-        ctx,
-        self_pid,
-        &raw_processes,
-        &self_descendants,
-        &target_name,
-        None,
-        &candidate_pids,
-        tamed,
+        tame_ctx,
+        &GroupTameRequest {
+            raw_processes: &raw_processes,
+            self_descendants: &self_descendants,
+            target_name: &target_name,
+            root_pid: None,
+            candidate_pids: &candidate_pids,
+            tamed,
+        },
     )
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Single-PID tame helper sharing ProcessesModule context"
-)]
 fn apply_single_tame(
-    platform: &dyn ProcessesPlatform,
-    tame_ledger: &TameLedger,
-    ctx: &ModuleContext,
-    self_pid: u32,
+    tame_ctx: &TameContext<'_>,
     pid: u32,
     trimmed_expected: &str,
     expected_creation_time: Option<&str>,
     tamed: bool,
-) -> Result<TameResult, AppError> {
+) -> TameExecution {
     let action = audit_action(tamed);
     let mut observed_name: Option<String> = None;
 
     if tamed {
-        let outcome = platform.tame_process_verified(pid, &mut |identity| {
-            observed_name = Some(identity.name.clone());
-            validate_mutation_target(identity, trimmed_expected, expected_creation_time, self_pid)
-        });
+        let outcome = tame_ctx
+            .platform
+            .tame_process_verified(pid, &mut |identity| {
+                observed_name = Some(identity.name.clone());
+                validate_mutation_target(
+                    identity,
+                    trimmed_expected,
+                    expected_creation_time,
+                    tame_ctx.self_pid,
+                )
+            });
         match outcome {
             Ok(applied) => {
-                let pinned_ct = applied
-                    .creation_time
-                    .as_deref()
-                    .or(expected_creation_time)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string);
-                tame_ledger.record_tamed(
+                let pinned_ct =
+                    pinned_creation_time(applied.creation_time.as_deref(), expected_creation_time);
+                tame_ctx.ledger.record_tamed(
                     pid,
                     pinned_ct.as_deref(),
                     TamedProcessRecord {
@@ -457,114 +574,68 @@ fn apply_single_tame(
                         }],
                     });
                 }
-                ctx.record_audit(entry);
-                Ok(TameResult {
-                    target_name: applied.process_name,
-                    tamed: true,
-                    applied_count: 1,
-                    skipped_protected_count: 0,
-                    skipped_access_denied_count: 0,
-                    skipped_already_in_state_count: 0,
-                    failed_count: 0,
-                })
+                TameExecution::ok(
+                    TameResult {
+                        target_name: applied.process_name,
+                        tamed: true,
+                        applied_count: 1,
+                        skipped_protected_count: 0,
+                        skipped_access_denied_count: 0,
+                        skipped_already_in_state_count: 0,
+                        failed_count: 0,
+                    },
+                    entry,
+                )
             }
             Err(err) => {
                 let target_name = observed_name.unwrap_or_else(|| trimmed_expected.to_string());
-                ctx.record_audit(
-                    AuditEntry::new(
-                        "processes",
-                        action,
-                        format!("{target_name} (PID {pid})"),
-                        false,
-                        AuditOutcome::Failed,
-                    )
-                    .with_error_code(err.code),
-                );
-                Err(err)
+                let entry = failed_audit(action, format!("{target_name} (PID {pid})"), err.code);
+                TameExecution::err(err, Some(entry))
             }
         }
     } else {
-        // Peek existing record after pinning the handle so failed untames never lose
-        // restore metadata and `expected_creation_time == None` still resolves TameLedger
-        // via the pinned process's OS creation time.
-        let outcome = platform.untame_process_verified(pid, &mut |identity| {
-            observed_name = Some(identity.name.clone());
-            validate_mutation_target(identity, trimmed_expected, expected_creation_time, self_pid)?;
-            let saved_record = tame_ledger.peek(
-                pid,
-                identity.creation_time.as_deref().or(expected_creation_time),
-            );
-            Ok(restore_spec_from_record(saved_record.as_ref()))
-        });
-        match outcome {
+        match untame_process_and_update_ledger(
+            tame_ctx,
+            pid,
+            trimmed_expected,
+            expected_creation_time,
+            Some(&mut observed_name),
+        ) {
             Ok(untamed) => {
-                let _ = tame_ledger.take_for_untame(
-                    pid,
-                    untamed.creation_time.as_deref().or(expected_creation_time),
-                );
                 let target = format!("{} (PID {pid})", untamed.process_name);
-                ctx.record_audit(AuditEntry::new(
-                    "processes",
-                    action,
-                    target,
-                    false,
-                    AuditOutcome::Success,
-                ));
-                Ok(TameResult {
-                    target_name: untamed.process_name,
-                    tamed: false,
-                    applied_count: 1,
-                    skipped_protected_count: 0,
-                    skipped_access_denied_count: 0,
-                    skipped_already_in_state_count: 0,
-                    failed_count: 0,
-                })
+                let entry =
+                    AuditEntry::new("processes", action, target, false, AuditOutcome::Success);
+                TameExecution::ok(
+                    TameResult {
+                        target_name: untamed.process_name,
+                        tamed: false,
+                        applied_count: 1,
+                        skipped_protected_count: 0,
+                        skipped_access_denied_count: 0,
+                        skipped_already_in_state_count: 0,
+                        failed_count: 0,
+                    },
+                    entry,
+                )
             }
             Err(err) => {
                 let target_name = observed_name.unwrap_or_else(|| trimmed_expected.to_string());
-                ctx.record_audit(
-                    AuditEntry::new(
-                        "processes",
-                        action,
-                        format!("{target_name} (PID {pid})"),
-                        false,
-                        AuditOutcome::Failed,
-                    )
-                    .with_error_code(err.code),
-                );
-                Err(err)
+                let entry = failed_audit(action, format!("{target_name} (PID {pid})"), err.code);
+                TameExecution::err(err, Some(entry))
             }
         }
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Group/subtree tame loop sharing snapshot context"
-)]
-fn apply_group_tame(
-    platform: &dyn ProcessesPlatform,
-    tame_ledger: &TameLedger,
-    ctx: &ModuleContext,
-    self_pid: u32,
-    raw_processes: &[RawProcessInfo],
-    self_descendants: &HashSet<u32>,
-    target_name: &str,
-    root_pid: Option<u32>,
-    candidate_pids: &[u32],
-    tamed: bool,
-) -> Result<TameResult, AppError> {
-    let action = audit_action(tamed);
-    let by_pid: HashMap<u32, &RawProcessInfo> = raw_processes.iter().map(|p| (p.pid, p)).collect();
+fn apply_group_tame(tame_ctx: &TameContext<'_>, request: &GroupTameRequest<'_>) -> TameExecution {
+    let action = audit_action(request.tamed);
+    let by_pid: HashMap<u32, &RawProcessInfo> =
+        request.raw_processes.iter().map(|p| (p.pid, p)).collect();
 
-    let mut applied_count: u32 = 0;
+    let mut tally = TameTally::default();
     let mut applied_targets: Vec<PinnedProcessTarget> = Vec::new();
-    let mut skipped_protected_count: u32 = 0;
-    let mut skipped_access_denied_count: u32 = 0;
-    let mut skipped_already_in_state_count: u32 = 0;
-    let mut failed_count: u32 = 0;
 
-    for &candidate_pid in candidate_pids {
+    for &candidate_pid in request.candidate_pids {
         let Some(&proc) = by_pid.get(&candidate_pid) else {
             continue;
         };
@@ -572,42 +643,43 @@ fn apply_group_tame(
             proc.pid,
             &proc.name,
             proc.exe_path.as_deref(),
-            self_pid,
-            self_descendants.contains(&proc.pid),
+            tame_ctx.self_pid,
+            request.self_descendants.contains(&proc.pid),
         );
         if assessment.protected {
-            skipped_protected_count = skipped_protected_count.saturating_add(1);
+            tally.skipped_protected = tally.skipped_protected.saturating_add(1);
             continue;
         }
         if proc.access_limited {
-            skipped_access_denied_count = skipped_access_denied_count.saturating_add(1);
+            tally.skipped_access_denied = tally.skipped_access_denied.saturating_add(1);
             continue;
         }
 
-        let is_tracked_tamed = tame_ledger.is_tamed(proc.pid, proc.creation_time.as_deref());
-        if tamed {
+        let is_tracked_tamed = tame_ctx
+            .ledger
+            .is_tamed(proc.pid, proc.creation_time.as_deref());
+        if request.tamed {
             if is_tracked_tamed {
-                skipped_already_in_state_count = skipped_already_in_state_count.saturating_add(1);
+                tally.skipped_already_in_state = tally.skipped_already_in_state.saturating_add(1);
                 continue;
             }
-            let outcome = platform.tame_process_verified(proc.pid, &mut |identity| {
-                validate_mutation_target(
-                    identity,
-                    &proc.name,
-                    proc.creation_time.as_deref(),
-                    self_pid,
-                )
-            });
+            let outcome = tame_ctx
+                .platform
+                .tame_process_verified(proc.pid, &mut |identity| {
+                    validate_mutation_target(
+                        identity,
+                        &proc.name,
+                        proc.creation_time.as_deref(),
+                        tame_ctx.self_pid,
+                    )
+                });
             match outcome {
                 Ok(applied) => {
-                    let pinned_ct = applied
-                        .creation_time
-                        .as_deref()
-                        .or(proc.creation_time.as_deref())
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_string);
-                    tame_ledger.record_tamed(
+                    let pinned_ct = pinned_creation_time(
+                        applied.creation_time.as_deref(),
+                        proc.creation_time.as_deref(),
+                    );
+                    tame_ctx.ledger.record_tamed(
                         proc.pid,
                         pinned_ct.as_deref(),
                         TamedProcessRecord {
@@ -623,116 +695,49 @@ fn apply_group_tame(
                             creation_time,
                         });
                     }
-                    applied_count = applied_count.saturating_add(1);
+                    tally.applied = tally.applied.saturating_add(1);
                 }
-                Err(err) => match err.code {
-                    ErrorCode::ProtectedProcess => {
-                        skipped_protected_count = skipped_protected_count.saturating_add(1);
-                    }
-                    ErrorCode::PermissionDenied => {
-                        skipped_access_denied_count = skipped_access_denied_count.saturating_add(1);
-                    }
-                    ErrorCode::ProcessNotFound => {
-                        // Exited mid-loop; ignore cleanly without failing the group.
-                    }
-                    _ => {
-                        failed_count = failed_count.saturating_add(1);
-                    }
-                },
+                Err(err) => tally.record_error(err.code),
             }
         } else {
             // Untame eligible processes: either tracked in TameLedger or externally at Idle priority.
             if !is_tracked_tamed && proc.priority != Some(ProcessPriority::Idle) {
-                skipped_already_in_state_count = skipped_already_in_state_count.saturating_add(1);
+                tally.skipped_already_in_state = tally.skipped_already_in_state.saturating_add(1);
                 continue;
             }
-            let outcome = platform.untame_process_verified(proc.pid, &mut |identity| {
-                validate_mutation_target(
-                    identity,
-                    &proc.name,
-                    proc.creation_time.as_deref(),
-                    self_pid,
-                )?;
-                let saved_record = tame_ledger.peek(
-                    proc.pid,
-                    identity
-                        .creation_time
-                        .as_deref()
-                        .or(proc.creation_time.as_deref()),
-                );
-                Ok(restore_spec_from_record(saved_record.as_ref()))
-            });
-            match outcome {
-                Ok(untamed) => {
-                    let _ = tame_ledger.take_for_untame(
-                        proc.pid,
-                        untamed
-                            .creation_time
-                            .as_deref()
-                            .or(proc.creation_time.as_deref()),
-                    );
-                    applied_count = applied_count.saturating_add(1);
+            match untame_process_and_update_ledger(
+                tame_ctx,
+                proc.pid,
+                &proc.name,
+                proc.creation_time.as_deref(),
+                None,
+            ) {
+                Ok(_) => {
+                    tally.applied = tally.applied.saturating_add(1);
                 }
-                Err(err) => match err.code {
-                    ErrorCode::ProtectedProcess => {
-                        skipped_protected_count = skipped_protected_count.saturating_add(1);
-                    }
-                    ErrorCode::PermissionDenied => {
-                        skipped_access_denied_count = skipped_access_denied_count.saturating_add(1);
-                    }
-                    ErrorCode::ProcessNotFound => {
-                        // Exited mid-loop; ignore cleanly without failing the group.
-                    }
-                    _ => {
-                        failed_count = failed_count.saturating_add(1);
-                    }
-                },
+                Err(err) => tally.record_error(err.code),
             }
         }
     }
 
-    let total_candidates = u32::try_from(candidate_pids.len()).unwrap_or(u32::MAX);
-    let target_label = match root_pid {
+    let total_candidates = u32::try_from(request.candidate_pids.len()).unwrap_or(u32::MAX);
+    let target_label = match request.root_pid {
         Some(pid) => {
-            format!("{target_name} (PID {pid}, {applied_count}/{total_candidates} processes)")
+            format!(
+                "{} (PID {pid}, {}/{total_candidates} processes)",
+                request.target_name, tally.applied
+            )
         }
-        None => format!("{target_name} ({applied_count}/{total_candidates} processes)"),
+        None => format!(
+            "{} ({}/{total_candidates} processes)",
+            request.target_name, tally.applied
+        ),
     };
 
-    if applied_count == 0 && skipped_already_in_state_count == 0 {
-        let err = if skipped_access_denied_count > 0 {
-            AppError::permission(format!(
-                "Access denied for all eligible '{target_name}' processes. They may require administrator privileges."
-            ))
-        } else if skipped_protected_count > 0 {
-            AppError::new(
-                ErrorCode::ProtectedProcess,
-                ErrorCategory::Permission,
-                format!("Refused to modify protected process group '{target_name}'."),
-                true,
-            )
-        } else if failed_count > 0 {
-            AppError::internal(
-                ErrorCode::Internal,
-                format!("Failed to update Efficiency mode for '{target_name}'."),
-            )
-        } else {
-            AppError::user(
-                ErrorCode::ProcessNotFound,
-                format!("No running processes remain for '{target_name}'."),
-            )
-        };
-        ctx.record_audit(
-            AuditEntry::new(
-                "processes",
-                action,
-                target_label,
-                false,
-                AuditOutcome::Failed,
-            )
-            .with_error_code(err.code),
-        );
-        return Err(err);
+    if tally.applied == 0 && tally.skipped_already_in_state == 0 {
+        let err = tally.empty_group_error(request.target_name, false);
+        let entry = failed_audit(action, target_label, err.code);
+        return TameExecution::err(err, Some(entry));
     }
 
     let mut entry = AuditEntry::new(
@@ -742,32 +747,21 @@ fn apply_group_tame(
         false,
         AuditOutcome::Success,
     );
-    if tamed && applied_count > 0 {
-        entry = entry.with_undo_hint(format!("Untame {target_name} group"));
+    if request.tamed && tally.applied > 0 {
+        entry = entry.with_undo_hint(format!("Untame {} group", request.target_name));
         if !applied_targets.is_empty() {
             entry = entry.with_undo_action(UndoAction::UntameProcesses {
-                target_name: target_name.to_string(),
+                target_name: request.target_name.to_string(),
                 targets: applied_targets,
             });
         }
     }
-    ctx.record_audit(entry);
 
-    Ok(TameResult {
-        target_name: target_name.to_string(),
-        tamed,
-        applied_count,
-        skipped_protected_count,
-        skipped_access_denied_count,
-        skipped_already_in_state_count,
-        failed_count,
-    })
+    TameExecution::ok(tally.into_result(request.target_name, request.tamed), entry)
 }
 
 pub(crate) fn untame_pinned_targets_for_undo_impl(
-    platform: &dyn ProcessesPlatform,
-    tame_ledger: &TameLedger,
-    self_pid: u32,
+    tame_ctx: &TameContext<'_>,
     target_name: &str,
     targets: &[PinnedProcessTarget],
 ) -> Result<TameResult, AppError> {
@@ -779,10 +773,7 @@ pub(crate) fn untame_pinned_targets_for_undo_impl(
     }
 
     let single_target = targets.len() == 1;
-    let mut applied_count: u32 = 0;
-    let mut skipped_protected_count: u32 = 0;
-    let mut skipped_access_denied_count: u32 = 0;
-    let mut failed_count: u32 = 0;
+    let mut tally = TameTally::default();
 
     for target in targets {
         let trimmed_name = target.process_name.trim();
@@ -795,96 +786,42 @@ pub(crate) fn untame_pinned_targets_for_undo_impl(
             if single_target {
                 return Err(err);
             }
-            failed_count = failed_count.saturating_add(1);
+            tally.failed = tally.failed.saturating_add(1);
             continue;
         }
-        if let Err(err) = check_static_mutation_guards(target.pid, trimmed_name, self_pid) {
+        if let Err(err) = check_static_mutation_guards(target.pid, trimmed_name, tame_ctx.self_pid)
+        {
             if single_target {
                 return Err(err);
             }
-            if err.code == ErrorCode::ProtectedProcess {
-                skipped_protected_count = skipped_protected_count.saturating_add(1);
-            } else {
-                failed_count = failed_count.saturating_add(1);
-            }
+            tally.record_error(err.code);
             continue;
         }
 
-        let outcome = platform.untame_process_verified(target.pid, &mut |identity| {
-            validate_mutation_target(identity, trimmed_name, Some(trimmed_ct), self_pid)?;
-            let saved_record = tame_ledger.peek(
-                target.pid,
-                identity.creation_time.as_deref().or(Some(trimmed_ct)),
-            );
-            Ok(restore_spec_from_record(saved_record.as_ref()))
-        });
-
-        match outcome {
-            Ok(untamed) => {
-                let _ = tame_ledger.take_for_untame(
-                    target.pid,
-                    untamed.creation_time.as_deref().or(Some(trimmed_ct)),
-                );
-                applied_count = applied_count.saturating_add(1);
+        match untame_process_and_update_ledger(
+            tame_ctx,
+            target.pid,
+            trimmed_name,
+            Some(trimmed_ct),
+            None,
+        ) {
+            Ok(_) => {
+                tally.applied = tally.applied.saturating_add(1);
             }
             Err(err) => {
                 if single_target {
                     return Err(err);
                 }
-                match err.code {
-                    ErrorCode::ProtectedProcess => {
-                        skipped_protected_count = skipped_protected_count.saturating_add(1);
-                    }
-                    ErrorCode::PermissionDenied => {
-                        skipped_access_denied_count = skipped_access_denied_count.saturating_add(1);
-                    }
-                    ErrorCode::ProcessNotFound => {
-                        // Exited or PID reused; continue untaming remaining valid targets.
-                    }
-                    _ => {
-                        failed_count = failed_count.saturating_add(1);
-                    }
-                }
+                tally.record_error(err.code);
             }
         }
     }
 
-    if applied_count == 0 {
-        return Err(if skipped_access_denied_count > 0 {
-            AppError::permission(format!(
-                "Access denied while restoring Efficiency mode for '{target_name}'."
-            ))
-        } else if skipped_protected_count > 0 {
-            AppError::new(
-                ErrorCode::ProtectedProcess,
-                ErrorCategory::Permission,
-                format!("Refused to modify protected process group '{target_name}'."),
-                true,
-            )
-        } else if failed_count > 0 {
-            AppError::internal(
-                ErrorCode::Internal,
-                format!("Failed to restore Efficiency mode for '{target_name}'."),
-            )
-        } else {
-            AppError::user(
-                ErrorCode::ProcessNotFound,
-                format!(
-                    "None of the original '{target_name}' processes are still running to restore."
-                ),
-            )
-        });
+    if tally.applied == 0 {
+        return Err(tally.empty_group_error(target_name, true));
     }
 
-    Ok(TameResult {
-        target_name: target_name.to_string(),
-        tamed: false,
-        applied_count,
-        skipped_protected_count,
-        skipped_access_denied_count,
-        skipped_already_in_state_count: 0,
-        failed_count,
-    })
+    Ok(tally.into_result(target_name, false))
 }
 
 #[cfg(test)]

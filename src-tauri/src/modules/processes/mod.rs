@@ -1,13 +1,13 @@
 use std::cmp::Ordering;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use jiff::Timestamp;
 
 use crate::core::audit::{AuditEntry, AuditOutcome, PinnedProcessTarget, UndoAction};
-use crate::core::error::{AppError, ErrorCategory, ErrorCode};
+use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
 use crate::core::platform::cpu_tracker::ProcessCacheKey;
 use crate::core::platform::processes::{
@@ -19,12 +19,15 @@ pub mod locks;
 pub mod tame;
 pub mod types;
 
-use crate::modules::processes::guard::{assess_protection, validate_mutation_target};
+use crate::modules::processes::guard::{
+    assess_protection, check_static_mutation_guards, compute_self_descendants, creation_time_lte,
+    validate_mutation_target,
+};
 use crate::modules::processes::locks::{
     collect_lock_candidates, dedup_raw_lock_holders, sort_file_lock_holders,
 };
 use crate::modules::processes::tame::{
-    TameLedger, set_process_tamed_impl, tame_processes_by_name_impl,
+    TameContext, TameLedger, set_process_tamed_impl, tame_processes_by_name_impl,
     untame_pinned_targets_for_undo_impl,
 };
 use crate::modules::processes::types::{
@@ -118,36 +121,15 @@ impl ProcessesModule {
                 entry.insert(inspected);
             }
 
-            let owner = inspected_cache.get(&binding.pid).and_then(Option::as_ref);
-            let process_name = owner
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| format!("PID {}", binding.pid));
-            let exe_path = owner.and_then(|p| p.exe_path.clone());
-            let creation_time = owner.and_then(|p| p.creation_time.clone());
-            let access_limited = owner.map(|p| p.access_limited).unwrap_or(true);
             let is_descendant =
                 self.is_self_descendant_via_inspect(binding.pid, &mut inspected_cache);
-            let assessment = assess_protection(
-                binding.pid,
-                &process_name,
-                exe_path.as_deref(),
+            let owner = inspected_cache.get(&binding.pid).and_then(Option::as_ref);
+            bindings.push(build_port_binding(
+                binding,
+                owner,
                 self.self_pid,
                 is_descendant,
-            );
-
-            bindings.push(PortBinding {
-                protocol: binding.protocol,
-                local_addr: binding.local_addr,
-                local_port: binding.local_port,
-                state: binding.state,
-                pid: binding.pid,
-                process_name,
-                exe_path,
-                creation_time,
-                protected: assessment.protected,
-                protected_reason: assessment.reason,
-                access_limited,
-            });
+            ));
         }
 
         sort_and_dedup_ports(&mut bindings);
@@ -403,6 +385,14 @@ impl ProcessesModule {
         Ok(exe_path)
     }
 
+    fn tame_context(&self) -> TameContext<'_> {
+        TameContext {
+            platform: self.platform.as_ref(),
+            ledger: &self.tame_ledger,
+            self_pid: self.self_pid,
+        }
+    }
+
     pub fn set_process_tamed(
         &self,
         pid: u32,
@@ -411,40 +401,44 @@ impl ProcessesModule {
         tamed: bool,
         include_children: bool,
     ) -> Result<TameResult, AppError> {
-        let _gate = self
-            .snapshot_gate
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let ctx = self.lifecycle.ensure_active("Processes")?;
+        let (ctx, execution) = {
+            let _gate = self
+                .snapshot_gate
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let ctx = self.lifecycle.ensure_active("Processes")?;
+            let execution = set_process_tamed_impl(
+                &self.tame_context(),
+                pid,
+                expected_name,
+                expected_creation_time,
+                tamed,
+                include_children,
+            );
+            (ctx, execution)
+        };
 
-        set_process_tamed_impl(
-            self.platform.as_ref(),
-            &self.tame_ledger,
-            &ctx,
-            self.self_pid,
-            pid,
-            expected_name,
-            expected_creation_time,
-            tamed,
-            include_children,
-        )
+        if let Some(entry) = execution.audit_entry {
+            ctx.record_audit(entry);
+        }
+        execution.result
     }
 
     pub fn tame_processes_by_name(&self, query: &str, tamed: bool) -> Result<TameResult, AppError> {
-        let _gate = self
-            .snapshot_gate
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let ctx = self.lifecycle.ensure_active("Processes")?;
+        let (ctx, execution) = {
+            let _gate = self
+                .snapshot_gate
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let ctx = self.lifecycle.ensure_active("Processes")?;
+            let execution = tame_processes_by_name_impl(&self.tame_context(), query, tamed);
+            (ctx, execution)
+        };
 
-        tame_processes_by_name_impl(
-            self.platform.as_ref(),
-            &self.tame_ledger,
-            &ctx,
-            self.self_pid,
-            query,
-            tamed,
-        )
+        if let Some(entry) = execution.audit_entry {
+            ctx.record_audit(entry);
+        }
+        execution.result
     }
 
     pub fn untame_pinned_targets_for_undo(
@@ -458,13 +452,7 @@ impl ProcessesModule {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let _ctx = self.lifecycle.ensure_active("Processes")?;
 
-        untame_pinned_targets_for_undo_impl(
-            self.platform.as_ref(),
-            &self.tame_ledger,
-            self.self_pid,
-            target_name,
-            targets,
-        )
+        untame_pinned_targets_for_undo_impl(&self.tame_context(), target_name, targets)
     }
 
     pub fn inspect_file_locks(&self, paths: Vec<String>) -> Result<FileLockReport, AppError> {
@@ -710,83 +698,39 @@ impl Module for ProcessesModule {
     }
 }
 
-pub(crate) fn check_static_mutation_guards(
-    pid: u32,
-    trimmed_expected_name: &str,
+fn build_port_binding(
+    binding: RawPortBinding,
+    owner: Option<&RawProcessInfo>,
     self_pid: u32,
-) -> Result<(), AppError> {
-    if trimmed_expected_name.is_empty() {
-        return Err(AppError::user(
-            ErrorCode::InvalidInput,
-            "Expected process name is required to verify PID identity before modification.",
-        ));
+    is_self_descendant: bool,
+) -> PortBinding {
+    let process_name = owner
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| format!("PID {}", binding.pid));
+    let exe_path = owner.and_then(|p| p.exe_path.clone());
+    let creation_time = owner.and_then(|p| p.creation_time.clone());
+    let access_limited = owner.map(|p| p.access_limited).unwrap_or(true);
+    let assessment = assess_protection(
+        binding.pid,
+        &process_name,
+        exe_path.as_deref(),
+        self_pid,
+        is_self_descendant,
+    );
+
+    PortBinding {
+        protocol: binding.protocol,
+        local_addr: binding.local_addr,
+        local_port: binding.local_port,
+        state: binding.state,
+        pid: binding.pid,
+        process_name,
+        exe_path,
+        creation_time,
+        protected: assessment.protected,
+        protected_reason: assessment.reason,
+        access_limited,
     }
-
-    if pid == 0 || pid == 4 || pid == self_pid {
-        let assessment = assess_protection(pid, trimmed_expected_name, None, self_pid, false);
-        let reason = assessment
-            .reason
-            .unwrap_or_else(|| "Protected system process".to_string());
-        return Err(AppError::new(
-            ErrorCode::ProtectedProcess,
-            ErrorCategory::Permission,
-            format!(
-                "Refused to modify protected process '{trimmed_expected_name}' (PID {pid}): {reason}"
-            ),
-            true,
-        ));
-    }
-
-    Ok(())
-}
-
-fn creation_time_lte(parent: Option<&str>, child: Option<&str>) -> bool {
-    match (parent, child) {
-        (Some(p), Some(c)) => match (p.parse::<u64>(), c.parse::<u64>()) {
-            (Ok(p_val), Ok(c_val)) => p_val <= c_val,
-            _ => p <= c,
-        },
-        _ => true,
-    }
-}
-
-pub(crate) fn compute_self_descendants(
-    raw_processes: &[RawProcessInfo],
-    self_pid: u32,
-) -> HashSet<u32> {
-    let by_pid: HashMap<u32, &RawProcessInfo> = raw_processes.iter().map(|p| (p.pid, p)).collect();
-    let mut children_by_parent: HashMap<u32, Vec<&RawProcessInfo>> = HashMap::new();
-    for proc in raw_processes {
-        if let Some(parent_pid) = proc.parent_pid
-            && parent_pid != proc.pid
-        {
-            children_by_parent.entry(parent_pid).or_default().push(proc);
-        }
-    }
-
-    let mut descendants = HashSet::new();
-    let mut queue = VecDeque::new();
-    let self_ct = by_pid
-        .get(&self_pid)
-        .and_then(|p| p.creation_time.as_deref());
-    queue.push_back((self_pid, self_ct));
-
-    while let Some((parent_pid, parent_ct)) = queue.pop_front() {
-        if let Some(children) = children_by_parent.get(&parent_pid) {
-            for child in children {
-                if child.pid == self_pid || descendants.contains(&child.pid) {
-                    continue;
-                }
-                if !creation_time_lte(parent_ct, child.creation_time.as_deref()) {
-                    continue;
-                }
-                descendants.insert(child.pid);
-                queue.push_back((child.pid, child.creation_time.as_deref()));
-            }
-        }
-    }
-
-    descendants
 }
 
 fn sort_and_dedup_ports(ports: &mut Vec<PortBinding>) {
@@ -838,33 +782,8 @@ fn build_snapshot(
         .into_iter()
         .map(|binding| {
             let owner = proc_index.get(&binding.pid).copied();
-            let process_name = owner
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| format!("PID {}", binding.pid));
-            let exe_path = owner.and_then(|p| p.exe_path.clone());
-            let creation_time = owner.and_then(|p| p.creation_time.clone());
-            let access_limited = owner.map(|p| p.access_limited).unwrap_or(true);
-            let assessment = assess_protection(
-                binding.pid,
-                &process_name,
-                exe_path.as_deref(),
-                self_pid,
-                self_descendants.contains(&binding.pid),
-            );
-
-            PortBinding {
-                protocol: binding.protocol,
-                local_addr: binding.local_addr,
-                local_port: binding.local_port,
-                state: binding.state,
-                pid: binding.pid,
-                process_name,
-                exe_path,
-                creation_time,
-                protected: assessment.protected,
-                protected_reason: assessment.reason,
-                access_limited,
-            }
+            let is_descendant = self_descendants.contains(&binding.pid);
+            build_port_binding(binding, owner, self_pid, is_descendant)
         })
         .collect();
 
