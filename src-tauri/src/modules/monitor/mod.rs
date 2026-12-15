@@ -30,7 +30,7 @@ use crate::modules::monitor::fps::FpsEngine;
 use crate::modules::monitor::prometheus::{PrometheusCache, PrometheusServer};
 use crate::modules::monitor::sensors::{SensorChain, apply_sensor_bundle};
 use crate::modules::monitor::types::{
-    FlightIncident, FpsSnapshot, FpsState, IncidentExportFormat, MonitorSnapshot,
+    FlightIncident, FpsSnapshot, FpsState, GpuSource, IncidentExportFormat, MonitorSnapshot,
     MonitorTelemetryTick, MonitorTopConsumers, PrometheusStatus, SensorStatus, SystemHardwareInfo,
     TelemetryHistoryPoint,
 };
@@ -455,6 +455,18 @@ impl MonitorModule {
 
     pub fn cached_fps(&self) -> FpsSnapshot {
         self.fps_engine.snapshot()
+    }
+
+    pub fn has_nvml_gpu(&self) -> bool {
+        self.cached_tick().is_some_and(|tick| {
+            tick.gpu
+                .as_ref()
+                .is_some_and(|gpu| gpu.source == GpuSource::Nvml)
+        })
+    }
+
+    pub fn is_presentmon_available(&self) -> bool {
+        self.fps_engine.is_presentmon_available()
     }
 
     pub fn cached_incidents(&self) -> Vec<FlightIncident> {
