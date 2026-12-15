@@ -54,6 +54,15 @@ impl TameLedger {
         map.entry(key).or_insert(record);
     }
 
+    pub fn peek(&self, pid: u32, creation_time: Option<&str>) -> Option<TamedProcessRecord> {
+        let key = Self::key_for(pid, creation_time)?;
+        let map = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        map.get(&key).cloned()
+    }
+
     pub fn take_for_untame(
         &self,
         pid: u32,
@@ -458,18 +467,17 @@ fn apply_single_tame(
             }
         }
     } else {
-        // Peek existing record so failed untames don't lose restore metadata.
-        let saved_record = {
-            let map = tame_ledger
-                .entries
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            TameLedger::key_for(pid, expected_creation_time).and_then(|k| map.get(&k).cloned())
-        };
-        let restore_spec = restore_spec_from_record(saved_record.as_ref());
-        let outcome = platform.untame_process_verified(pid, &restore_spec, &mut |identity| {
+        // Peek existing record after pinning the handle so failed untames never lose
+        // restore metadata and `expected_creation_time == None` still resolves TameLedger
+        // via the pinned process's OS creation time.
+        let outcome = platform.untame_process_verified(pid, &mut |identity| {
             observed_name = Some(identity.name.clone());
-            validate_mutation_target(identity, trimmed_expected, expected_creation_time, self_pid)
+            validate_mutation_target(identity, trimmed_expected, expected_creation_time, self_pid)?;
+            let saved_record = tame_ledger.peek(
+                pid,
+                identity.creation_time.as_deref().or(expected_creation_time),
+            );
+            Ok(restore_spec_from_record(saved_record.as_ref()))
         });
         match outcome {
             Ok(untamed) => {
@@ -609,24 +617,22 @@ fn apply_group_tame(
                 skipped_already_in_state_count = skipped_already_in_state_count.saturating_add(1);
                 continue;
             }
-            let saved_record = {
-                let map = tame_ledger
-                    .entries
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                TameLedger::key_for(proc.pid, proc.creation_time.as_deref())
-                    .and_then(|k| map.get(&k).cloned())
-            };
-            let restore_spec = restore_spec_from_record(saved_record.as_ref());
-            let outcome =
-                platform.untame_process_verified(proc.pid, &restore_spec, &mut |identity| {
-                    validate_mutation_target(
-                        identity,
-                        &proc.name,
-                        proc.creation_time.as_deref(),
-                        self_pid,
-                    )
-                });
+            let outcome = platform.untame_process_verified(proc.pid, &mut |identity| {
+                validate_mutation_target(
+                    identity,
+                    &proc.name,
+                    proc.creation_time.as_deref(),
+                    self_pid,
+                )?;
+                let saved_record = tame_ledger.peek(
+                    proc.pid,
+                    identity
+                        .creation_time
+                        .as_deref()
+                        .or(proc.creation_time.as_deref()),
+                );
+                Ok(restore_spec_from_record(saved_record.as_ref()))
+            });
             match outcome {
                 Ok(untamed) => {
                     let _ = tame_ledger.take_for_untame(

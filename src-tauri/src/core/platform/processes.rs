@@ -101,8 +101,9 @@ pub trait ProcessesPlatform: Send + Sync {
     fn untame_process_verified(
         &self,
         pid: u32,
-        restore: &UntameRestoreSpec,
-        validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+        resolve_restore: &mut dyn FnMut(
+            &PinnedProcessIdentity,
+        ) -> Result<UntameRestoreSpec, AppError>,
     ) -> Result<UntameOutcome, AppError>;
     fn query_file_locks(&self, file_paths: &[String]) -> Result<Vec<RawLockHolder>, AppError>;
     fn pick_lock_target_path(
@@ -1054,12 +1055,17 @@ mod win32_impl {
         fn untame_process_verified(
             &self,
             pid: u32,
-            restore: &UntameRestoreSpec,
-            validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+            resolve_restore: &mut dyn FnMut(
+                &PinnedProcessIdentity,
+            ) -> Result<UntameRestoreSpec, AppError>,
         ) -> Result<UntameOutcome, AppError> {
             let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION;
+            let mut resolved_restore: Option<UntameRestoreSpec> = None;
             let (handle, identity) =
-                match open_and_pin_for_mutation(self, pid, access, "untame", validator)? {
+                match open_and_pin_for_mutation(self, pid, access, "untame", &mut |identity| {
+                    resolved_restore = Some(resolve_restore(identity)?);
+                    Ok(())
+                })? {
                     Some(pinned) => pinned,
                     None => {
                         return Err(AppError::user(
@@ -1068,6 +1074,12 @@ mod win32_impl {
                         ));
                     }
                 };
+            let restore = resolved_restore.ok_or_else(|| {
+                AppError::internal(
+                    ErrorCode::Internal,
+                    "Process validation did not produce restore settings.",
+                )
+            })?;
 
             let throttle_clear = PROCESS_POWER_THROTTLING_STATE {
                 Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
@@ -1905,8 +1917,9 @@ impl ProcessesPlatform for Win32ProcessesPlatform {
     fn untame_process_verified(
         &self,
         _pid: u32,
-        _restore: &UntameRestoreSpec,
-        _validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+        _resolve_restore: &mut dyn FnMut(
+            &PinnedProcessIdentity,
+        ) -> Result<UntameRestoreSpec, AppError>,
     ) -> Result<UntameOutcome, AppError> {
         Err(AppError::unavailable(
             "Efficiency mode restore requires Windows",

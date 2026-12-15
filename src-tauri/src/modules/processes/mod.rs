@@ -1075,8 +1075,9 @@ mod tests {
         fn untame_process_verified(
             &self,
             pid: u32,
-            restore: &UntameRestoreSpec,
-            validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+            resolve_restore: &mut dyn FnMut(
+                &PinnedProcessIdentity,
+            ) -> Result<UntameRestoreSpec, AppError>,
         ) -> Result<UntameOutcome, AppError> {
             let Some((identity, _)) = self.build_pinned_identity(pid) else {
                 return Err(AppError::user(
@@ -1084,11 +1085,8 @@ mod tests {
                     format!("Process (PID {pid}) is no longer running."),
                 ));
             };
-            validator(&identity)?;
-            self.untamed_calls
-                .lock()
-                .unwrap()
-                .push((pid, restore.clone()));
+            let restore = resolve_restore(&identity)?;
+            self.untamed_calls.lock().unwrap().push((pid, restore));
             Ok(UntameOutcome {
                 process_name: identity.name,
                 creation_time: identity.creation_time,
@@ -1568,6 +1566,36 @@ mod tests {
                 previous_memory_priority: Some(5),
                 restore_memory_priority: true,
             }
+        );
+    }
+
+    #[test]
+    fn untame_without_expected_creation_time_still_restores_tame_ledger_priority() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        // Raise PID 1200's pre-tame priority to AboveNormal so Normal fallback is distinguishable.
+        {
+            let mut procs = platform.processes.lock().unwrap();
+            let node = procs.iter_mut().find(|p| p.pid == 1200).unwrap();
+            node.priority = Some(ProcessPriority::AboveNormal);
+        }
+        let (module, _dir, _audit) = setup_module(Arc::clone(&platform));
+
+        module
+            .set_process_tamed(1200, "node.exe", Some("100200"), true, false)
+            .unwrap();
+
+        // Untame without passing expected_creation_time: must still look up TameLedger via
+        // the pinned process creation time and restore AboveNormal instead of Normal.
+        module
+            .set_process_tamed(1200, "node.exe", None, false, false)
+            .unwrap();
+
+        let calls = platform.untamed_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].1.previous_priority,
+            Some(ProcessPriority::AboveNormal),
+            "untame must restore TameLedger priority even when expected_creation_time is None"
         );
     }
 
