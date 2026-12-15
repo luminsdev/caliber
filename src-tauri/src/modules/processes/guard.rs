@@ -1,9 +1,10 @@
 //! Protected-process and PID-reuse safety guard for the `processes` module.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 
 use crate::core::error::{AppError, ErrorCategory, ErrorCode};
-use crate::core::platform::processes::PinnedProcessIdentity;
+use crate::core::platform::processes::{PinnedProcessIdentity, RawProcessInfo};
 use crate::core::platform::strip_verbatim_prefix;
 
 /// Core Windows system processes that must never be terminated or reprioritized by Caliber.
@@ -194,6 +195,85 @@ pub fn validate_mutation_target(
     }
 
     Ok(())
+}
+
+pub(crate) fn check_static_mutation_guards(
+    pid: u32,
+    trimmed_expected_name: &str,
+    self_pid: u32,
+) -> Result<(), AppError> {
+    if trimmed_expected_name.is_empty() {
+        return Err(AppError::user(
+            ErrorCode::InvalidInput,
+            "Expected process name is required to verify PID identity before modification.",
+        ));
+    }
+
+    if pid == 0 || pid == 4 || pid == self_pid {
+        let assessment = assess_protection(pid, trimmed_expected_name, None, self_pid, false);
+        let reason = assessment
+            .reason
+            .unwrap_or_else(|| "Protected system process".to_string());
+        return Err(AppError::new(
+            ErrorCode::ProtectedProcess,
+            ErrorCategory::Permission,
+            format!(
+                "Refused to modify protected process '{trimmed_expected_name}' (PID {pid}): {reason}"
+            ),
+            true,
+        ));
+    }
+
+    Ok(())
+}
+
+pub(crate) fn creation_time_lte(parent: Option<&str>, child: Option<&str>) -> bool {
+    match (parent, child) {
+        (Some(p), Some(c)) => match (p.parse::<u64>(), c.parse::<u64>()) {
+            (Ok(p_val), Ok(c_val)) => p_val <= c_val,
+            _ => p <= c,
+        },
+        _ => true,
+    }
+}
+
+pub(crate) fn compute_self_descendants(
+    raw_processes: &[RawProcessInfo],
+    self_pid: u32,
+) -> HashSet<u32> {
+    let by_pid: HashMap<u32, &RawProcessInfo> = raw_processes.iter().map(|p| (p.pid, p)).collect();
+    let mut children_by_parent: HashMap<u32, Vec<&RawProcessInfo>> = HashMap::new();
+    for proc in raw_processes {
+        if let Some(parent_pid) = proc.parent_pid
+            && parent_pid != proc.pid
+        {
+            children_by_parent.entry(parent_pid).or_default().push(proc);
+        }
+    }
+
+    let mut descendants = HashSet::new();
+    let mut queue = VecDeque::new();
+    let self_ct = by_pid
+        .get(&self_pid)
+        .and_then(|p| p.creation_time.as_deref());
+    queue.push_back((self_pid, self_ct));
+
+    while let Some((parent_pid, parent_ct)) = queue.pop_front() {
+        if let Some(children) = children_by_parent.get(&parent_pid) {
+            for child in children {
+                if child.pid == self_pid || descendants.contains(&child.pid) {
+                    continue;
+                }
+                if !creation_time_lte(parent_ct, child.creation_time.as_deref()) {
+                    continue;
+                }
+                descendants.insert(child.pid);
+                queue.push_back((child.pid, child.creation_time.as_deref()));
+            }
+        }
+    }
+
+    descendants
 }
 
 #[cfg(test)]
