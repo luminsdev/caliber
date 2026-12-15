@@ -2122,8 +2122,40 @@ mod tests {
             let mut bytes = Vec::with_capacity(4 + tail.len());
             bytes.extend_from_slice(&HWINFO_SIGNATURE_ACTIVE.to_le_bytes());
             bytes.extend_from_slice(&tail);
-            let _ = compute_hwinfo_required_len(&bytes);
-            let _ = parse_hwinfo_memory(&bytes);
+            let req_res = compute_hwinfo_required_len(&bytes);
+            if let Ok(req_len) = req_res {
+                prop_assert!(req_len >= HWINFO_HEADER_MIN_SIZE);
+            }
+            if let Ok(bundle) = parse_hwinfo_memory(&bytes) {
+                prop_assert!(req_res.is_ok(), "valid parsed buffer must have valid required_len");
+                if let Ok(req_len) = req_res {
+                    prop_assert!(bytes.len() >= req_len);
+                }
+                if let Some(t) = bundle.cpu_temperature_c {
+                    prop_assert!(t.is_finite());
+                }
+                for &core_t in &bundle.cpu_core_temperatures_c {
+                    prop_assert!(core_t.is_finite());
+                }
+                if let Some(p) = bundle.cpu_power_watts {
+                    prop_assert!(p.is_finite());
+                }
+                if let Some(t) = bundle.gpu_temperature_c {
+                    prop_assert!(t.is_finite());
+                }
+                if let Some(t) = bundle.gpu_hotspot_c {
+                    prop_assert!(t.is_finite());
+                }
+                if let Some(p) = bundle.gpu_power_watts {
+                    prop_assert!(p.is_finite());
+                }
+                if let Some(f) = bundle.gpu_fan_percent {
+                    prop_assert!(f.is_finite());
+                }
+                if let Some(u) = bundle.gpu_usage_percent {
+                    prop_assert!(u.is_finite());
+                }
+            }
         }
     }
 }

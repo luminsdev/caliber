@@ -1258,11 +1258,36 @@ mod tests {
         let md1 = render_incidents_markdown(&incidents, Some(&sys_info));
         let md2 = render_incidents_markdown(&incidents, Some(&sys_info));
         assert_eq!(md1, md2);
-        assert!(md1.contains("AMD Ryzen 7 7800X3D"));
-        assert!(md1.contains("WORKSTATION"));
-        assert!(md1.contains("Commit 96%"));
-        assert!(md1.contains("vmmemWSL"));
-        assert!(md1.contains("rustc.exe"));
+
+        let md_lines: Vec<&str> = md1.lines().collect();
+        for expected_line in [
+            "# Caliber Flight Recorder Report",
+            "## System Hardware",
+            "- **Host:** WORKSTATION",
+            "- **OS:** Windows 11 24H2",
+            "- **CPU:** AMD Ryzen 7 7800X3D (8 cores / 16 threads)",
+            "- **Physical RAM:** 32.0 GB",
+            "- **GPU:** NVIDIA GeForce RTX 4080 (16.0 GB VRAM)",
+            "## Captured Incidents (1)",
+            "- **Trigger:** Commit 96%",
+            "#### Top CPU Processes",
+            "| Process | PID | Instances | CPU | Memory |",
+            "| rustc.exe | 1001 | 4 | 62.5% | 2.00 GB |",
+            "#### Top Memory Processes",
+            "| Process | PID | Instances | Memory | CPU |",
+            "| vmmemWSL | 2001 | 1 | 12.00 GB | 8.0% |",
+        ] {
+            assert!(
+                md_lines.contains(&expected_line),
+                "expected exact Markdown line `{expected_line}` in:\n{md1}"
+            );
+        }
+        assert!(
+            md_lines
+                .iter()
+                .any(|line| line.starts_with("### #1 — ") && line.ends_with(" (Critical)")),
+            "expected critical incident #1 heading in:\n{md1}"
+        );
         for forbidden in [
             "K32GetPerformanceInfo",
             "PERFORMANCE_INFORMATION",
@@ -1279,10 +1304,45 @@ mod tests {
         let json_str = render_incidents_json(&incidents, Some(&sys_info)).unwrap();
         let parsed: serde_json::Value = serde_json::from_str(&json_str).unwrap();
         assert_eq!(parsed["schemaVersion"], serde_json::json!(1));
-        assert_eq!(parsed["incidents"].as_array().unwrap().len(), 1);
+        assert!(
+            parsed["exportedAt"]
+                .as_str()
+                .is_some_and(|ts| ts.parse::<Timestamp>().is_ok())
+        );
         assert_eq!(
-            parsed["systemInfo"]["hostname"],
-            serde_json::json!("WORKSTATION")
+            parsed["systemInfo"],
+            serde_json::json!({
+                "cpuName": "AMD Ryzen 7 7800X3D",
+                "cpuCores": 8,
+                "cpuThreads": 16,
+                "ramTotalBytes": 34_359_738_368.0,
+                "gpuName": "NVIDIA GeForce RTX 4080",
+                "gpuVramTotalBytes": 17_179_869_184.0,
+                "osName": "Windows 11",
+                "osVersion": "24H2",
+                "hostname": "WORKSTATION",
+                "uptimeSeconds": 3600.0,
+            })
+        );
+        let incident_arr = parsed["incidents"].as_array().unwrap();
+        assert_eq!(incident_arr.len(), 1);
+        assert_eq!(incident_arr[0]["id"], serde_json::json!(1));
+        assert_eq!(
+            incident_arr[0]["kind"],
+            serde_json::json!("commit_pressure")
+        );
+        assert_eq!(incident_arr[0]["severity"], serde_json::json!("critical"));
+        assert_eq!(
+            incident_arr[0]["triggerValueLabel"],
+            serde_json::json!("Commit 96%")
+        );
+        assert_eq!(
+            incident_arr[0]["topCpu"][0]["name"],
+            serde_json::json!("rustc.exe")
+        );
+        assert_eq!(
+            incident_arr[0]["topMemory"][0]["name"],
+            serde_json::json!("vmmemWSL")
         );
     }
 }
