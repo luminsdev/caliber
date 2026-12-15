@@ -1,21 +1,37 @@
-import { useEffect, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { GripVertical, Loader2, RotateCcw, X } from "lucide-react";
 import {
   commands,
   events,
   type BatteryTelemetry,
   type FpsSnapshot,
+  type MainSection,
+  type SessionState,
   type ThemeMode,
 } from "@/shared/ipc";
 import { formatBatteryRuntime, formatPowerWatts } from "@/shared/format";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { useWindowVisibility } from "@/shared/hooks/useWindowVisibility";
+import { encodeProcessesTopLink } from "@/shared/navigation";
 import { cn } from "@/shared/ui/cn";
 import { resolveModuleHealthBadge } from "@/shared/ui/moduleState";
 import { StatusDot } from "@/shared/ui/StatusDot";
+import { ModeReticleMark } from "@/app/components/ModeReticleMark";
+import { modeMeta } from "@/app/components/sessionModeMeta";
 import { useMiniMonitorFeed } from "./useMiniMonitorFeed";
 import { useMiniPowerFeed } from "./useMiniPowerFeed";
+
+const IDLE_SESSION: SessionState = {
+  status: "idle",
+  mode: null,
+  startedAt: null,
+  knobs: [],
+  notice: null,
+};
+
+const METRIC_SLOT_CLASS =
+  "caliber-no-drag caliber-pressable flex min-w-0 cursor-pointer items-baseline gap-1 whitespace-nowrap rounded-md px-1.5 py-1 transition-colors duration-150 hover:bg-[var(--surface-hover)]";
 
 function formatPercent(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "—";
@@ -97,7 +113,12 @@ function resolveMiniBatteryDisplay(battery: BatteryTelemetry): {
 
 export function MiniShell() {
   const [theme, setTheme] = useState<ThemeMode | null>(null);
+  const [session, setSession] = useState<SessionState>(IDLE_SESSION);
+  const [busySession, setBusySession] = useState(false);
   const liveThemeArrivedRef = useRef(false);
+  const liveSessionArrivedRef = useRef(false);
+  const busySessionRef = useRef(false);
+  const mountedRef = useRef(true);
   const windowVisible = useWindowVisibility();
 
   const {
@@ -138,7 +159,13 @@ export function MiniShell() {
     applyMonitorConfigEnabled(payload.config.modules.monitor);
   });
 
+  useTauriEvent(events.sessionStateEvent, (payload) => {
+    liveSessionArrivedRef.current = true;
+    setSession(payload.session);
+  });
+
   useEffect(() => {
+    mountedRef.current = true;
     document.title = "Caliber Mini";
     document.documentElement.classList.add("window-transparent");
     document.body.classList.add("window-transparent");
@@ -153,6 +180,9 @@ export function MiniShell() {
       if (!liveThemeArrivedRef.current) {
         setTheme(boot.data.config.theme);
       }
+      if (!liveSessionArrivedRef.current) {
+        setSession(boot.data.session);
+      }
 
       applyPowerBootstrap(boot.data);
       applyMonitorBootstrap(boot.data);
@@ -161,6 +191,7 @@ export function MiniShell() {
 
     return () => {
       active = false;
+      mountedRef.current = false;
     };
   }, [applyMonitorBootstrap, applyPowerBootstrap]);
 
@@ -169,12 +200,60 @@ export function MiniShell() {
     void commands.hideWindow("mini");
   };
 
+  const navigateMain = (section: MainSection, query: string | null) => {
+    void commands.navigateMainView(section, query);
+  };
+
+  const handleMetricKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    section: MainSection,
+    query: string | null,
+  ) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      navigateMain(section, query);
+    }
+  };
+
+  const handleEndSession = async () => {
+    if (busySessionRef.current) return;
+    busySessionRef.current = true;
+    setBusySession(true);
+    try {
+      const res = await commands.endSessionMode();
+      if (mountedRef.current && res.status === "ok") {
+        liveSessionArrivedRef.current = true;
+        setSession(res.data.session);
+      }
+    } finally {
+      busySessionRef.current = false;
+      if (mountedRef.current) {
+        setBusySession(false);
+      }
+    }
+  };
+
   const healthDisplay = resolveModuleHealthBadge({
     id: "monitor",
     name: "Monitor",
     enabled: monitorEnabled,
     health: monitorHealth,
   });
+  const activeModeMeta =
+    session.status === "active" ? modeMeta(session.mode) : null;
+  const activeSessionModeAttr =
+    session.status === "active" && session.mode
+      ? session.mode
+      : session.status === "recovered"
+        ? "recovered"
+        : undefined;
+  const showSessionAction =
+    session.status === "active" || session.status === "recovered";
+  const sessionActionLabel =
+    session.status === "recovered"
+      ? "Restore pre-session baseline"
+      : `End ${activeModeMeta?.label ?? "Session"} Mode`;
+
   const cpuUsage = monitorEnabled && tick ? formatPercent(tick.cpu.usagePercent) : "—";
   const cpuTemp = monitorEnabled && tick ? formatTemperature(tick.cpu.temperatureC) : null;
   const gpuAvailable =
@@ -199,20 +278,69 @@ export function MiniShell() {
     <div className="h-full w-full p-1">
       <main
         data-tauri-drag-region
-        className="mini-drag-region caliber-squircle group flex h-full w-full items-center justify-between gap-2.5 rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_92%,transparent)] px-3.5 text-[var(--ink-primary)] shadow-[inset_0_1px_0_var(--specular-top)]"
+        data-session-mode={activeSessionModeAttr}
+        className="mini-drag-region caliber-mini-pill caliber-squircle group flex h-full w-full items-center justify-between gap-2 rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_92%,transparent)] px-3 text-[var(--ink-primary)] shadow-[inset_0_1px_0_var(--specular-top)]"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <div
-            className="flex shrink-0 items-center gap-2"
-            title={`Monitor: ${healthDisplay.label}`}
-          >
-            <StatusDot tone={healthDisplay.tone} />
-            <span className="sr-only">
-              Monitor status: {healthDisplay.label}
-            </span>
-            <span className="text-xs font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
-              Mini
-            </span>
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <div
+              data-tauri-drag-region
+              className="flex shrink-0 items-center gap-1.5"
+              title={`Monitor: ${healthDisplay.label}`}
+            >
+              <GripVertical
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]/60"
+              />
+              <span className="sr-only">
+                Monitor status: {healthDisplay.label}
+              </span>
+              {session.status === "active" && activeModeMeta ? (
+                <>
+                  <ModeReticleMark
+                    mode={activeModeMeta.id}
+                    className={activeModeMeta.activeToneClass}
+                  />
+                  <span className="text-xs font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                    {activeModeMeta.shortLabel}
+                  </span>
+                </>
+              ) : session.status === "recovered" ? (
+                <>
+                  <StatusDot tone="degraded" />
+                  <span className="text-xs font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                    Recovered
+                  </span>
+                </>
+              ) : (
+                <>
+                  <StatusDot tone={healthDisplay.tone} />
+                  <span className="text-xs font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                    Mini
+                  </span>
+                </>
+              )}
+            </div>
+
+            {showSessionAction ? (
+              <button
+                type="button"
+                aria-label={sessionActionLabel}
+                title={sessionActionLabel}
+                disabled={busySession}
+                onClick={() => void handleEndSession()}
+                className="caliber-no-drag caliber-pressable flex h-6 min-h-6 w-6 min-w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-150 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-wait disabled:opacity-60"
+              >
+                {busySession ? (
+                  <Loader2
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 animate-spin"
+                  />
+                ) : (
+                  <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
+                )}
+              </button>
+            ) : null}
           </div>
 
           <span
@@ -223,11 +351,23 @@ export function MiniShell() {
           <div
             data-testid="mini-metrics"
             aria-live="off"
-            className="flex min-w-0 flex-1 items-center justify-between gap-2.5 overflow-hidden tabular-nums"
+            className="flex min-w-0 flex-1 items-center justify-between gap-1 overflow-hidden tabular-nums"
           >
-            <div
+            <button
+              type="button"
               data-testid="mini-slot-cpu"
-              className="flex min-w-0 items-baseline gap-1 whitespace-nowrap"
+              title="Double-click to inspect top CPU processes"
+              onDoubleClick={() =>
+                navigateMain("processes", encodeProcessesTopLink("cpu"))
+              }
+              onKeyDown={(event) =>
+                handleMetricKeyDown(
+                  event,
+                  "processes",
+                  encodeProcessesTopLink("cpu"),
+                )
+              }
+              className={METRIC_SLOT_CLASS}
             >
               <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
                 CPU
@@ -236,15 +376,19 @@ export function MiniShell() {
                 {cpuUsage}
               </span>
               {cpuTemp ? (
-                <span className="truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]">
+                <span className="mini-temp-readout truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]">
                   {cpuTemp}
                 </span>
               ) : null}
-            </div>
+            </button>
 
-            <div
+            <button
+              type="button"
               data-testid="mini-slot-gpu"
-              className="flex min-w-0 items-baseline gap-1 whitespace-nowrap"
+              title="Double-click to open Monitor"
+              onDoubleClick={() => navigateMain("monitor", null)}
+              onKeyDown={(event) => handleMetricKeyDown(event, "monitor", null)}
+              className={METRIC_SLOT_CLASS}
             >
               <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
                 GPU
@@ -260,15 +404,27 @@ export function MiniShell() {
                 {gpuUsage}
               </span>
               {gpuTemp ? (
-                <span className="truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]">
+                <span className="mini-temp-readout truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]">
                   {gpuTemp}
                 </span>
               ) : null}
-            </div>
+            </button>
 
-            <div
+            <button
+              type="button"
               data-testid="mini-slot-ram"
-              className="flex min-w-0 items-baseline gap-1 whitespace-nowrap"
+              title="Double-click to inspect top Memory processes"
+              onDoubleClick={() =>
+                navigateMain("processes", encodeProcessesTopLink("memory"))
+              }
+              onKeyDown={(event) =>
+                handleMetricKeyDown(
+                  event,
+                  "processes",
+                  encodeProcessesTopLink("memory"),
+                )
+              }
+              className={METRIC_SLOT_CLASS}
             >
               <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
                 RAM
@@ -276,11 +432,15 @@ export function MiniShell() {
               <span className="font-mono text-xs font-medium text-[var(--ink-primary)]">
                 {ramUsage}
               </span>
-            </div>
+            </button>
 
-            <div
+            <button
+              type="button"
               data-testid="mini-slot-fps"
-              className="flex min-w-0 items-baseline gap-1 whitespace-nowrap"
+              title="Double-click to open Monitor"
+              onDoubleClick={() => navigateMain("monitor", null)}
+              onKeyDown={(event) => handleMetricKeyDown(event, "monitor", null)}
+              className={METRIC_SLOT_CLASS}
             >
               <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
                 FPS
@@ -295,13 +455,16 @@ export function MiniShell() {
               >
                 {fpsDisplay.value}
               </span>
-            </div>
+            </button>
 
             {batteryDisplay ? (
-              <div
+              <button
+                type="button"
                 data-testid="mini-slot-battery"
-                title={batteryDisplay.tooltip}
-                className="flex min-w-0 items-baseline gap-1 whitespace-nowrap"
+                title={`${batteryDisplay.tooltip} · Double-click to open Power`}
+                onDoubleClick={() => navigateMain("power", null)}
+                onKeyDown={(event) => handleMetricKeyDown(event, "power", null)}
+                className={METRIC_SLOT_CLASS}
               >
                 <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
                   BAT
@@ -314,7 +477,7 @@ export function MiniShell() {
                 >
                   {batteryDisplay.value}
                 </span>
-              </div>
+              </button>
             ) : null}
           </div>
         </div>

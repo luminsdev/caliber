@@ -13,6 +13,8 @@ import type {
   PowerSnapshot,
   PowerStateEvent,
   PowerTelemetry,
+  SessionStateEvent,
+  SessionTransitionResult,
 } from "@/shared/ipc";
 
 const mockCommands = vi.hoisted(() => ({
@@ -20,6 +22,8 @@ const mockCommands = vi.hoisted(() => ({
   getMonitorSnapshot: vi.fn(),
   getPowerTelemetry: vi.fn(),
   hideWindow: vi.fn(),
+  navigateMainView: vi.fn(),
+  endSessionMode: vi.fn(),
 }));
 
 const mockEvents = vi.hoisted(() => ({
@@ -28,6 +32,7 @@ const mockEvents = vi.hoisted(() => ({
   monitorTelemetryEvent: { listen: vi.fn() },
   monitorFpsEvent: { listen: vi.fn() },
   powerStateEvent: { listen: vi.fn() },
+  sessionStateEvent: { listen: vi.fn() },
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -275,6 +280,9 @@ describe("MiniShell", () => {
   let emitPowerState:
     | ((event: { payload: PowerStateEvent }) => void)
     | undefined;
+  let emitSessionState:
+    | ((event: { payload: SessionStateEvent }) => void)
+    | undefined;
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -283,6 +291,7 @@ describe("MiniShell", () => {
     emitTelemetry = undefined;
     emitFps = undefined;
     emitPowerState = undefined;
+    emitSessionState = undefined;
 
     mockEvents.configUpdatedEvent.listen.mockImplementation((cb) => {
       emitConfig = cb;
@@ -304,6 +313,10 @@ describe("MiniShell", () => {
       emitPowerState = cb;
       return Promise.resolve(() => {});
     });
+    mockEvents.sessionStateEvent.listen.mockImplementation((cb) => {
+      emitSessionState = cb;
+      return Promise.resolve(() => {});
+    });
 
     mockCommands.getAppBootstrap.mockResolvedValue({
       status: "ok",
@@ -318,6 +331,21 @@ describe("MiniShell", () => {
       data: makePowerTelemetry(),
     });
     mockCommands.hideWindow.mockResolvedValue({ status: "ok", data: null });
+    mockCommands.navigateMainView.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
+    mockCommands.endSessionMode.mockResolvedValue({
+      status: "ok",
+      data: {
+        session: makeBootstrap(true).session,
+        summary: "Session ended",
+        warnings: [],
+        restoredCount: 0,
+        preservedOverrideCount: 0,
+        skippedCount: 0,
+      },
+    });
   });
 
   it("hydrates_and_updates_live_cpu_gpu_ram_fps_metrics", async () => {
@@ -847,5 +875,233 @@ describe("MiniShell", () => {
     });
 
     expect(screen.queryByTestId("mini-slot-battery")).not.toBeInTheDocument();
+  });
+
+  it("navigates_main_window_on_metric_double_click_and_keyboard_activation_not_single_click", async () => {
+    mockCommands.getPowerTelemetry.mockResolvedValue({
+      status: "ok",
+      data: makePowerTelemetry({
+        availability: "ready",
+        powerSource: "battery",
+        chargeState: "discharging",
+        chargePercent: 52,
+        powerMw: -9_800,
+        batteryCount: 1,
+      }),
+    });
+
+    render(<MiniShell />);
+
+    const cpuSlot = await screen.findByTestId("mini-slot-cpu");
+    const gpuSlot = screen.getByTestId("mini-slot-gpu");
+    const ramSlot = screen.getByTestId("mini-slot-ram");
+    const fpsSlot = screen.getByTestId("mini-slot-fps");
+    const batSlot = await screen.findByTestId("mini-slot-battery");
+
+    // Plain single-click on passive telemetry slots must NOT steal focus or navigate.
+    fireEvent.click(cpuSlot);
+    fireEvent.click(gpuSlot);
+    fireEvent.click(ramSlot);
+    fireEvent.click(fpsSlot);
+    fireEvent.click(batSlot);
+    expect(mockCommands.navigateMainView).not.toHaveBeenCalled();
+
+    // Double-click navigates directly to the matching main diagnostic view.
+    fireEvent.doubleClick(cpuSlot);
+    expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
+      "processes",
+      "top:cpu",
+    );
+
+    fireEvent.doubleClick(ramSlot);
+    expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
+      "processes",
+      "top:memory",
+    );
+
+    fireEvent.doubleClick(gpuSlot);
+    expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
+      "monitor",
+      null,
+    );
+
+    fireEvent.doubleClick(fpsSlot);
+    expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
+      "monitor",
+      null,
+    );
+
+    fireEvent.doubleClick(batSlot);
+    expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
+      "power",
+      null,
+    );
+
+    // Keyboard activation (Enter / Space) provides full accessibility parity.
+    fireEvent.keyDown(cpuSlot, { key: "Enter" });
+    expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
+      "processes",
+      "top:cpu",
+    );
+
+    fireEvent.keyDown(ramSlot, { key: " " });
+    expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
+      "processes",
+      "top:memory",
+    );
+    expect(mockCommands.navigateMainView).toHaveBeenCalledTimes(7);
+  });
+
+  it("displays_active_session_mode_hairline_and_ends_session_with_duplicate_click_guard", async () => {
+    render(<MiniShell />);
+
+    const mainEl = await screen.findByRole("main");
+    await waitFor(() => {
+      expect(mockCommands.getAppBootstrap).toHaveBeenCalledTimes(1);
+    });
+    expect(mainEl).not.toHaveAttribute("data-session-mode");
+    expect(screen.getByText("Mini")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: /End .* Mode/i }),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      emitSessionState?.({
+        payload: {
+          session: {
+            status: "active",
+            mode: "focus",
+            startedAt: "2026-12-15T12:00:00Z",
+            knobs: [],
+            notice: null,
+          },
+        },
+      });
+    });
+
+    expect(mainEl).toHaveAttribute("data-session-mode", "focus");
+    expect(screen.getByText("Focus")).toBeInTheDocument();
+    expect(screen.getByText("Monitor status: Running")).toBeInTheDocument();
+
+    const endBtn = screen.getByRole("button", { name: "End Focus Mode" });
+    let resolveEnd!: (res: {
+      status: "ok";
+      data: SessionTransitionResult;
+    }) => void;
+    mockCommands.endSessionMode.mockImplementationOnce(
+      () =>
+        new Promise<{ status: "ok"; data: SessionTransitionResult }>(
+          (resolve) => {
+            resolveEnd = resolve;
+          },
+        ),
+    );
+
+    // Rapid duplicate clicks while in flight must only invoke endSessionMode once.
+    fireEvent.click(endBtn);
+    fireEvent.click(endBtn);
+    expect(mockCommands.endSessionMode).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveEnd({
+        status: "ok",
+        data: {
+          session: {
+            status: "idle",
+            mode: null,
+            startedAt: null,
+            knobs: [],
+            notice: null,
+          },
+          summary: "Ended Focus Mode",
+          warnings: [],
+          restoredCount: 1,
+          preservedOverrideCount: 0,
+          skippedCount: 0,
+        },
+      });
+      await Promise.resolve();
+    });
+
+    expect(mainEl).not.toHaveAttribute("data-session-mode");
+    expect(screen.getByText("Mini")).toBeInTheDocument();
+  });
+
+  it("displays_recovered_session_and_restores_baseline", async () => {
+    const recoveredBootstrap = makeBootstrap(true);
+    recoveredBootstrap.session = {
+      status: "recovered",
+      mode: "game",
+      startedAt: "2026-12-15T11:30:00Z",
+      knobs: [],
+      notice: null,
+    };
+    mockCommands.getAppBootstrap.mockResolvedValueOnce({
+      status: "ok",
+      data: recoveredBootstrap,
+    });
+
+    render(<MiniShell />);
+
+    const mainEl = await screen.findByRole("main");
+    await waitFor(() => {
+      expect(mainEl).toHaveAttribute("data-session-mode", "recovered");
+    });
+    expect(screen.getByText("Recovered")).toBeInTheDocument();
+
+    const restoreBtn = screen.getByRole("button", {
+      name: "Restore pre-session baseline",
+    });
+    fireEvent.click(restoreBtn);
+
+    await waitFor(() => {
+      expect(mockCommands.endSessionMode).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("preserves_live_session_event_arriving_before_bootstrap_resolves", async () => {
+    let resolveBootstrap!: (res: { status: "ok"; data: AppBootstrap }) => void;
+    mockCommands.getAppBootstrap.mockImplementationOnce(
+      () =>
+        new Promise<{ status: "ok"; data: AppBootstrap }>((resolve) => {
+          resolveBootstrap = resolve;
+        }),
+    );
+
+    render(<MiniShell />);
+
+    await waitFor(() => {
+      expect(emitSessionState).toBeDefined();
+    });
+
+    act(() => {
+      emitSessionState?.({
+        payload: {
+          session: {
+            status: "active",
+            mode: "battery",
+            startedAt: "2026-12-15T12:05:00Z",
+            knobs: [],
+            notice: null,
+          },
+        },
+      });
+    });
+
+    const mainEl = screen.getByRole("main");
+    expect(mainEl).toHaveAttribute("data-session-mode", "battery");
+    expect(screen.getByText("Battery")).toBeInTheDocument();
+
+    // Stale bootstrap resolving with idle must not overwrite the live session state.
+    await act(async () => {
+      resolveBootstrap({
+        status: "ok",
+        data: makeBootstrap(true),
+      });
+      await Promise.resolve();
+    });
+
+    expect(mainEl).toHaveAttribute("data-session-mode", "battery");
+    expect(screen.getByText("Battery")).toBeInTheDocument();
   });
 });
