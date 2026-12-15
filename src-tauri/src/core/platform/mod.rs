@@ -14,9 +14,49 @@ pub mod power;
 pub mod processes;
 pub mod restart_manager;
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use crate::core::error::{AppError, ErrorCode};
+
+fn is_verbatim_drive_prefix(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    bytes.len() >= 6
+        && &bytes[..4] == br"\\?\"
+        && bytes[4].is_ascii_alphabetic()
+        && bytes[5] == b':'
+        && (bytes.len() == 6 || bytes[6] == b'\\' || bytes[6] == b'/')
+}
+
+/// Returns `true` if `path` is a UNC (`\\server\share`), verbatim-UNC (`\\?\UNC\...`),
+/// Win32 device (`\\.\...`, `\\?\Volume{...}`), or NT object namespace (`\??\...`) path,
+/// while allowing local verbatim drive paths (`\\?\<Drive>:\...`).
+pub fn is_unc_or_device_path(path: &Path) -> bool {
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        match prefix.kind() {
+            Prefix::UNC(..)
+            | Prefix::VerbatimUNC(..)
+            | Prefix::DeviceNS(..)
+            | Prefix::Verbatim(_) => return true,
+            Prefix::Disk(_) | Prefix::VerbatimDisk(_) => {}
+        }
+    }
+
+    let raw = path.to_string_lossy();
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 4
+        && matches!(bytes[0], b'\\' | b'/')
+        && bytes[1] == b'?'
+        && bytes[2] == b'?'
+        && matches!(bytes[3], b'\\' | b'/')
+    {
+        return true;
+    }
+
+    bytes.len() >= 2
+        && matches!(bytes[0], b'\\' | b'/')
+        && matches!(bytes[1], b'\\' | b'/')
+        && !is_verbatim_drive_prefix(&raw)
+}
 
 /// Strips Windows extended-length verbatim path prefixes (`\\?\` and `\\?\UNC\`).
 pub fn strip_verbatim_prefix(path: &Path) -> String {
@@ -98,5 +138,38 @@ mod tests {
             r"C:\Normal\path.txt"
         );
         assert_eq!(strip_verbatim_prefix(Path::new("éé")), "éé");
+    }
+
+    #[test]
+    fn is_unc_or_device_path_classifies_network_device_and_local_paths() {
+        for forbidden in [
+            r"\\server\share\file.txt",
+            "//server/share/file.txt",
+            r"\\?\UNC\server\share\file.txt",
+            r"\\.\NUL",
+            r"\\.\C:\Windows",
+            "//./PhysicalDrive0",
+            r"\??\C:\Windows",
+            r"\??\NUL",
+            "/??/C:/Temp",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\",
+        ] {
+            assert!(
+                is_unc_or_device_path(Path::new(forbidden)),
+                "expected UNC/device path to be detected: {forbidden}"
+            );
+        }
+
+        for allowed in [
+            r"C:\Dev\app.exe",
+            "C:/Dev/app.exe",
+            r"\\?\C:\Dev\app.exe",
+            "relative/path.txt",
+        ] {
+            assert!(
+                !is_unc_or_device_path(Path::new(allowed)),
+                "expected local path to be allowed: {allowed}"
+            );
+        }
     }
 }
