@@ -72,6 +72,12 @@
     transparent
   );
 
+  /* Calibrated Session Mode Material Tones (optical hairline + reticle jewels) */
+  --mode-focus: light-dark(oklch(0.495 0.165 255), oklch(0.695 0.145 250));
+  --mode-game: light-dark(oklch(0.56 0.165 44), oklch(0.735 0.155 48));
+  --mode-battery: light-dark(oklch(0.47 0.125 162), oklch(0.72 0.12 162));
+  --mode-present: light-dark(oklch(0.48 0.055 78), oklch(0.79 0.065 82));
+
   /* Floating Overlay Shadows (declared on overlays only, never ghost-bordered) */
   --shadow-overlay: light-dark(
     0 18px 42px -12px rgb(15 23 42 / 0.18), 0 4px 12px -2px rgb(15 23 42 / 0.08),
@@ -183,6 +189,41 @@ a {
   border: 1px solid var(--border-subtle);
   border-radius: 0.75rem;
   box-shadow: inset 0 1px 0 var(--specular-top);
+}
+
+.caliber-sheet[data-session-mode="focus"] {
+  --session-mode-tone: var(--mode-focus);
+}
+
+.caliber-sheet[data-session-mode="game"] {
+  --session-mode-tone: var(--mode-game);
+}
+
+.caliber-sheet[data-session-mode="battery"] {
+  --session-mode-tone: var(--mode-battery);
+}
+
+.caliber-sheet[data-session-mode="present"] {
+  --session-mode-tone: var(--mode-present);
+}
+
+.caliber-sheet[data-session-mode="recovered"] {
+  --session-mode-tone: var(--signal-warn);
+}
+
+.caliber-sheet[data-session-mode] {
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in oklab, var(--session-mode-tone) 68%, transparent) 22%,
+    var(--session-mode-tone) 50%,
+    color-mix(in oklab, var(--session-mode-tone) 68%, transparent) 78%,
+    transparent 100%
+  );
+  background-size: 100% 1px;
+  background-position: top center;
+  background-repeat: no-repeat;
+  background-attachment: scroll;
 }
 
 @supports (corner-shape: squircle) {
@@ -537,6 +578,10 @@ dialog.caliber-dialog[open]::backdrop {
   .caliber-sheet {
     box-shadow: none;
     border-color: ButtonBorder;
+  }
+
+  .caliber-sheet[data-session-mode] {
+    background-image: none;
   }
 
   .caliber-meter {

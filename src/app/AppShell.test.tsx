@@ -2184,13 +2184,17 @@ describe("AppShell", () => {
       screen.getByRole("button", { name: /Presentation/i }),
     ).toBeInTheDocument();
 
-    // Start Focus mode -> active titlebar pill updates and shows knobs + End Session.
+    // Start Focus mode -> active titlebar pill and workspace optical hairline update.
     fireEvent.click(screen.getByRole("button", { name: /Focus/i }));
     await waitFor(() => {
       expect(mockCommands.startSessionMode).toHaveBeenCalledWith("focus");
       expect(modeTrigger).toHaveTextContent("Focus");
       expect(modeTrigger).toHaveAttribute("data-session-status", "active");
       expect(modeTrigger).toHaveAttribute("data-session-mode", "focus");
+      expect(screen.getByRole("main")).toHaveAttribute(
+        "data-session-mode",
+        "focus",
+      );
     });
 
     expect(screen.getByText("Power plan")).toBeInTheDocument();
@@ -2231,6 +2235,10 @@ describe("AppShell", () => {
     expect(screen.getByText("Session Recovered")).toBeInTheDocument();
     expect(modeTrigger).toHaveTextContent("Recovered");
     expect(modeTrigger).toHaveAttribute("data-session-status", "recovered");
+    expect(screen.getByRole("main")).toHaveAttribute(
+      "data-session-mode",
+      "recovered",
+    );
 
     mockCommands.dismissRecoveredSession.mockResolvedValueOnce({
       status: "ok",

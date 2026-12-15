@@ -710,6 +710,13 @@ export function AppShell() {
         {/* Elevated Inset Workspace Sheet */}
         <main
           ref={mainRef}
+          data-session-mode={
+            session.status === "active" && session.mode
+              ? session.mode
+              : session.status === "recovered"
+                ? "recovered"
+                : undefined
+          }
           className="caliber-sheet caliber-workspace caliber-workspace-viewport caliber-scroll min-w-0 flex-1"
         >
           <div className="mx-auto w-full max-w-[1240px] px-5 py-5 @2xl:px-7 @2xl:py-6">
