@@ -17,6 +17,12 @@ const sampleEntries: AuditEntry[] = [
     dryRun: false,
     outcome: "success",
     undoHint: "Switch back to Balanced",
+    undoAction: {
+      kind: "switch_power_plan",
+      planGuid: "381b4222-f694-41f0-9685-ff5bb260df2e",
+      planName: "Balanced",
+    },
+    undoesEntryId: null,
     errorCode: null,
   },
   {
@@ -28,6 +34,8 @@ const sampleEntries: AuditEntry[] = [
     dryRun: true,
     outcome: "dry_run",
     undoHint: null,
+    undoAction: null,
+    undoesEntryId: null,
     errorCode: null,
   },
   {
@@ -39,6 +47,8 @@ const sampleEntries: AuditEntry[] = [
     dryRun: false,
     outcome: "failed",
     undoHint: null,
+    undoAction: null,
+    undoesEntryId: null,
     errorCode: "permission_denied",
   },
 ];
@@ -126,5 +136,107 @@ describe("AuditLogView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(screen.getByText("power_plan.switch")).toBeInTheDocument();
     expect(screen.getByText("process.untame")).toBeInTheDocument();
+  });
+
+  it("renders executable Undo button, busy state, Reverted badge, and undo error banner", () => {
+    const onUndoEntry = vi.fn();
+    const onDismissUndoError = vi.fn();
+    const { rerender } = render(
+      <AuditLogView
+        entries={sampleEntries}
+        loading={false}
+        error={null}
+        onRefresh={vi.fn()}
+        onUndoEntry={onUndoEntry}
+      />,
+    );
+
+    const undoButton = screen.getByRole("button", {
+      name: "Undo: Switch back to Balanced",
+    });
+    expect(undoButton).toBeEnabled();
+    fireEvent.click(undoButton);
+    expect(onUndoEntry).toHaveBeenCalledWith(sampleEntries[0]);
+
+    // While undoing, the active row renders Undoing... and disables the button.
+    rerender(
+      <AuditLogView
+        entries={sampleEntries}
+        loading={false}
+        error={null}
+        undoingEntryId="audit-1"
+        onRefresh={vi.fn()}
+        onUndoEntry={onUndoEntry}
+      />,
+    );
+    expect(screen.getByText("Undoing...")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Undo: Switch back to Balanced" }),
+    ).toBeDisabled();
+
+    // A failed undo entry must NOT mark the original row as Reverted; undoError shows in ErrorBanner.
+    const failedUndoEntry: AuditEntry = {
+      id: "audit-undo-fail",
+      timestamp: "2026-12-12T08:03:00Z",
+      module: "power",
+      action: "power_plan.switch.undo",
+      target: "Switch back to Balanced",
+      dryRun: false,
+      outcome: "failed",
+      undoHint: null,
+      undoAction: null,
+      undoesEntryId: "audit-1",
+      errorCode: "module_disabled",
+    };
+    const undoError: AppError = {
+      code: "module_disabled",
+      category: "user",
+      message: "Power module is disabled. Enable it in Settings first.",
+      detail: null,
+      recoverable: true,
+    };
+    rerender(
+      <AuditLogView
+        entries={[failedUndoEntry, ...sampleEntries]}
+        loading={false}
+        error={null}
+        undoError={undoError}
+        onRefresh={vi.fn()}
+        onUndoEntry={onUndoEntry}
+        onDismissUndoError={onDismissUndoError}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Power module is disabled. Enable it in Settings first.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Undo: Switch back to Balanced" }),
+    ).toBeEnabled();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss undo error" }),
+    );
+    expect(onDismissUndoError).toHaveBeenCalledTimes(1);
+
+    // Once a successful undo entry links via undoesEntryId, the original row flips to Reverted.
+    const successUndoEntry: AuditEntry = {
+      ...failedUndoEntry,
+      id: "audit-undo-ok",
+      outcome: "success",
+      errorCode: null,
+    };
+    rerender(
+      <AuditLogView
+        entries={[successUndoEntry, ...sampleEntries]}
+        loading={false}
+        error={null}
+        onRefresh={vi.fn()}
+        onUndoEntry={onUndoEntry}
+      />,
+    );
+    expect(
+      screen.queryByRole("button", { name: "Undo: Switch back to Balanced" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText("Reverted")).toBeInTheDocument();
+    expect(screen.getByText("Undo record")).toBeInTheDocument();
   });
 });

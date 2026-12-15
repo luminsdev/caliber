@@ -1,14 +1,27 @@
 import { useMemo, useState } from "react";
-import { CheckCircle2, Eye, RefreshCw, Search, XCircle } from "lucide-react";
+import {
+  CheckCircle2,
+  Eye,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  XCircle,
+} from "lucide-react";
 import type { AppError, AuditEntry, AuditOutcome } from "@/shared/ipc";
 import { cn } from "@/shared/ui/cn";
+import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { ModuleStateView, type UiState } from "@/shared/ui/ModuleStateView";
 
 export interface AuditLogViewProps {
   entries: AuditEntry[];
   loading: boolean;
   error: AppError | null;
+  undoingEntryId?: string | null;
+  undoError?: AppError | null;
   onRefresh: () => void;
+  onUndoEntry?: (entry: AuditEntry) => void;
+  onDismissUndoError?: () => void;
 }
 
 type FilterOutcome = "all" | AuditOutcome;
@@ -49,7 +62,11 @@ export function AuditLogView({
   entries,
   loading,
   error,
+  undoingEntryId = null,
+  undoError = null,
   onRefresh,
+  onUndoEntry,
+  onDismissUndoError,
 }: AuditLogViewProps) {
   const [filterOutcome, setFilterOutcome] = useState<FilterOutcome>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -61,6 +78,16 @@ export function AuditLogView({
       : entries.length === 0
         ? "empty"
         : "ready";
+
+  const revertedEntryIds = useMemo(() => {
+    const reverted = new Set<string>();
+    for (const entry of entries) {
+      if (entry.outcome === "success" && entry.undoesEntryId) {
+        reverted.add(entry.undoesEntryId);
+      }
+    }
+    return reverted;
+  }, [entries]);
 
   const outcomeCounts = useMemo(() => {
     const counts: Record<FilterOutcome, number> = {
@@ -123,6 +150,14 @@ export function AuditLogView({
           Refresh
         </button>
       </header>
+
+      {undoError ? (
+        <ErrorBanner
+          error={undoError}
+          onDismiss={onDismissUndoError ?? (() => {})}
+          dismissLabel="Dismiss undo error"
+        />
+      ) : null}
 
       <ModuleStateView
         state={uiState}
@@ -229,36 +264,93 @@ export function AuditLogView({
                       Outcome
                     </th>
                     <th scope="col" className="px-3.5 py-2.5 font-medium">
-                      Undo Hint
+                      Undo
                     </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-subtle)]">
-                  {filteredEntries.map((entry) => (
-                    <tr
-                      key={entry.id}
-                      className="transition-colors duration-100 hover:bg-[var(--surface-hover)]/60"
-                    >
-                      <td className="px-3.5 py-2.5 font-mono text-[0.8125rem] whitespace-nowrap tabular-nums text-[var(--ink-muted)]">
-                        {entry.timestamp}
-                      </td>
-                      <td className="px-3.5 py-2.5 font-medium whitespace-nowrap text-[var(--ink-primary)]">
-                        {entry.module}
-                      </td>
-                      <td className="px-3.5 py-2.5 font-mono text-[0.8125rem] whitespace-nowrap text-[var(--ink-primary)]">
-                        {entry.action}
-                      </td>
-                      <td className="max-w-[200px] truncate px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]">
-                        {entry.target}
-                      </td>
-                      <td className="px-3.5 py-2.5 whitespace-nowrap">
-                        <OutcomePill outcome={entry.outcome} />
-                      </td>
-                      <td className="max-w-[240px] truncate px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-muted)]">
-                        {entry.undoHint ?? "—"}
-                      </td>
-                    </tr>
-                  ))}
+                  {filteredEntries.map((entry) => {
+                    const isReverted = revertedEntryIds.has(entry.id);
+                    const canUndo =
+                      !isReverted &&
+                      entry.outcome === "success" &&
+                      entry.undoAction !== null &&
+                      Boolean(onUndoEntry);
+                    const isUndoing = undoingEntryId === entry.id;
+                    return (
+                      <tr
+                        key={entry.id}
+                        className="transition-colors duration-100 hover:bg-[var(--surface-hover)]/60"
+                      >
+                        <td className="px-3.5 py-2.5 font-mono text-[0.8125rem] whitespace-nowrap tabular-nums text-[var(--ink-muted)]">
+                          {entry.timestamp}
+                        </td>
+                        <td className="px-3.5 py-2.5 font-medium whitespace-nowrap text-[var(--ink-primary)]">
+                          {entry.module}
+                        </td>
+                        <td className="px-3.5 py-2.5 font-mono text-[0.8125rem] whitespace-nowrap text-[var(--ink-primary)]">
+                          {entry.action}
+                        </td>
+                        <td
+                          className="max-w-[200px] truncate px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
+                          title={entry.target}
+                        >
+                          {entry.target}
+                        </td>
+                        <td className="px-3.5 py-2.5 whitespace-nowrap">
+                          <OutcomePill outcome={entry.outcome} />
+                        </td>
+                        <td className="max-w-[240px] px-3.5 py-2.5 text-[0.8125rem] whitespace-nowrap text-[var(--ink-muted)]">
+                          {isReverted ? (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+                              title={entry.undoHint ?? "Reverted"}
+                            >
+                              <RotateCcw
+                                aria-hidden="true"
+                                className="h-3 w-3"
+                              />
+                              Reverted
+                            </span>
+                          ) : canUndo && onUndoEntry ? (
+                            <button
+                              type="button"
+                              disabled={undoingEntryId !== null}
+                              aria-label={
+                                entry.undoHint
+                                  ? `Undo: ${entry.undoHint}`
+                                  : `Undo ${entry.action}`
+                              }
+                              title={entry.undoHint ?? undefined}
+                              onClick={() => onUndoEntry(entry)}
+                              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {isUndoing ? (
+                                <Loader2
+                                  aria-hidden="true"
+                                  className="h-3 w-3 animate-spin"
+                                />
+                              ) : (
+                                <RotateCcw
+                                  aria-hidden="true"
+                                  className="h-3 w-3"
+                                />
+                              )}
+                              <span>{isUndoing ? "Undoing..." : "Undo"}</span>
+                            </button>
+                          ) : (
+                            <span
+                              className="block truncate"
+                              title={entry.undoHint ?? undefined}
+                            >
+                              {entry.undoHint ??
+                                (entry.undoesEntryId ? "Undo record" : "—")}
+                            </span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

@@ -16,6 +16,7 @@ const mockCommands = vi.hoisted(() => ({
   updateShellSettings: vi.fn(),
   updatePaletteShortcut: vi.fn(),
   listAuditEntries: vi.fn(),
+  undoAuditEntry: vi.fn(),
   toggleWindow: vi.fn(),
   getProcessesSnapshot: vi.fn(),
   getProcessIcons: vi.fn(),
@@ -474,6 +475,8 @@ describe("AppShell", () => {
           dryRun: false,
           outcome: "success",
           undoHint: "Enable Hygiene in Settings",
+          undoAction: null,
+          undoesEntryId: null,
           errorCode: null,
         },
       ],
@@ -568,6 +571,8 @@ describe("AppShell", () => {
       dryRun: false,
       outcome: "success",
       undoHint: null,
+      undoAction: null,
+      undoesEntryId: null,
       errorCode: null,
     });
 
@@ -630,6 +635,8 @@ describe("AppShell", () => {
       dryRun: false,
       outcome: "success",
       undoHint: null,
+      undoAction: null,
+      undoesEntryId: null,
       errorCode: null,
     });
 
@@ -1043,7 +1050,29 @@ describe("AppShell", () => {
         });
       });
 
-      expect(screen.getByText("Ready for dry-run inspection")).toBeInTheDocument();
+      expect(screen.getByText("Hygiene module is disabled")).toBeInTheDocument();
+      expect(screen.queryByText("Cargo Registry Cache")).not.toBeInTheDocument();
+
+      await act(async () => {
+        configListenCall?.({
+          payload: {
+            config: {
+              ...enabledBootstrap.config,
+              modules: {
+                ...enabledBootstrap.config.modules,
+                hygiene: true,
+              },
+            },
+          },
+        });
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByText("Ready for dry-run inspection"),
+        ).toBeInTheDocument();
+      });
       expect(screen.queryByText("Cargo Registry Cache")).not.toBeInTheDocument();
 
       expect(consoleErrorSpy).not.toHaveBeenCalled();
@@ -1636,6 +1665,8 @@ describe("AppShell", () => {
               dryRun: boolean;
               outcome: "success" | "failed" | "dry_run";
               undoHint: string | null;
+              undoAction: null;
+              undoesEntryId: null;
               errorCode: null;
             }>;
           };
@@ -1673,6 +1704,8 @@ describe("AppShell", () => {
               dryRun: false,
               outcome: "success",
               undoHint: "Switch back",
+              undoAction: null,
+              undoesEntryId: null,
               errorCode: null,
             },
           ],
@@ -1830,5 +1863,172 @@ describe("AppShell", () => {
       "aria-pressed",
       "true",
     );
+  });
+
+  it("executes 1-click Undo from AuditLogView and surfaces cross-tab Undo toast without duplicating active module toasts", async () => {
+    let emitAudit:
+      | ((event: { payload: AuditLogUpdatedEvent }) => void)
+      | undefined;
+    mockEvents.auditLogUpdatedEvent.listen.mockImplementation((cb) => {
+      emitAudit = cb;
+      return Promise.resolve(() => {});
+    });
+
+    const undoableEntry: AuditEntry = {
+      id: "audit-plan-1",
+      timestamp: "2026-12-15T10:00:00Z",
+      module: "power",
+      action: "plan.switch",
+      target: "High Performance (8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c)",
+      dryRun: false,
+      outcome: "success",
+      undoHint: "Switch back to Balanced",
+      undoAction: {
+        kind: "switch_power_plan",
+        planGuid: "381b4222-f694-41f0-9685-ff5bb260df2e",
+        planName: "Balanced",
+      },
+      undoesEntryId: null,
+      errorCode: null,
+    };
+
+    const undoResultEntry: AuditEntry = {
+      id: "audit-plan-1-undo",
+      timestamp: "2026-12-15T10:00:05Z",
+      module: "power",
+      action: "plan.switch.undo",
+      target: "Switched power plan back to Balanced.",
+      dryRun: false,
+      outcome: "success",
+      undoHint: null,
+      undoAction: null,
+      undoesEntryId: "audit-plan-1",
+      errorCode: null,
+    };
+
+    const awakeUndoResultEntry: AuditEntry = {
+      id: "audit-awake-1-undo",
+      timestamp: "2026-12-15T10:01:05Z",
+      module: "power",
+      action: "keep_awake.start.undo",
+      target: "Stopped Keep Awake.",
+      dryRun: false,
+      outcome: "success",
+      undoHint: null,
+      undoAction: null,
+      undoesEntryId: "audit-awake-1",
+      errorCode: null,
+    };
+
+    mockCommands.listAuditEntries.mockResolvedValueOnce({
+      status: "ok",
+      data: [undoableEntry],
+    });
+    mockCommands.undoAuditEntry
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          originalEntryId: "audit-awake-1",
+          undoEntry: awakeUndoResultEntry,
+          summary: "Stopped Keep Awake.",
+        },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          originalEntryId: "audit-plan-1",
+          undoEntry: undoResultEntry,
+          summary: "Switched power plan back to Balanced.",
+        },
+      });
+
+    render(<AppShell />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+    });
+
+    // Cross-tab undoable event (e.g. from Command Palette while on Monitor) shows shell Undo toast.
+    const paletteAwakeEntry: AuditEntry = {
+      id: "audit-awake-1",
+      timestamp: "2026-12-15T10:01:00Z",
+      module: "power",
+      action: "keep_awake.start",
+      target: "30m",
+      dryRun: false,
+      outcome: "success",
+      undoHint: "Stop Keep Awake in Power or run 'awake off'",
+      undoAction: { kind: "stop_keep_awake" },
+      undoesEntryId: null,
+      errorCode: null,
+    };
+    act(() => {
+      emitAudit?.({ payload: { entry: paletteAwakeEntry } });
+    });
+
+    const notifications = screen.getByRole("region", {
+      name: "System notifications",
+    });
+    expect(notifications).toHaveTextContent("Keep Awake enabled (30m).");
+    fireEvent.click(within(notifications).getByRole("button", { name: "Undo" }));
+    await waitFor(() => {
+      expect(mockCommands.undoAuditEntry).toHaveBeenCalledWith("audit-awake-1");
+    });
+
+    // Navigating to Audit Log and clicking row Undo reverts entry and updates it to Reverted.
+    fireEvent.click(screen.getByRole("button", { name: /^Audit Log/i }));
+    await screen.findByRole("heading", { name: "Audit Log" });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Undo: Switch back to Balanced" }),
+    );
+    await waitFor(() => {
+      expect(mockCommands.undoAuditEntry).toHaveBeenCalledWith("audit-plan-1");
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText("Reverted")).toHaveLength(2);
+    });
+  });
+
+  it("synchronizes module enabled status and footer count when configUpdatedEvent arrives from Undo", async () => {
+    let emitConfig:
+      | ((event: { payload: { config: AppBootstrap["config"] } }) => void)
+      | undefined;
+    mockEvents.configUpdatedEvent.listen.mockImplementation((cb) => {
+      emitConfig = cb;
+      return Promise.resolve(() => {});
+    });
+
+    render(<AppShell />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText("3/4")).toBeInTheDocument();
+
+    act(() => {
+      emitConfig?.({
+        payload: {
+          config: {
+            ...baseBootstrap.config,
+            modules: { ...baseBootstrap.config.modules, hygiene: true },
+          },
+        },
+      });
+    });
+    expect(screen.getByText("4/4")).toBeInTheDocument();
+
+    act(() => {
+      emitConfig?.({
+        payload: {
+          config: {
+            ...baseBootstrap.config,
+            modules: { ...baseBootstrap.config.modules, hygiene: false },
+          },
+        },
+      });
+    });
+    expect(screen.getByText("3/4")).toBeInTheDocument();
   });
 });
