@@ -11,10 +11,60 @@
 use std::net::Ipv6Addr;
 use std::path::Path;
 
+use serde::{Deserialize, Serialize};
+use specta::Type;
+
 use crate::core::error::AppError;
 use crate::core::platform::restart_manager::RawLockHolder;
 pub use crate::core::platform::strip_verbatim_prefix;
-use crate::modules::processes::types::{ProcessPriority, TransportProtocol};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum TransportProtocol {
+    Tcp,
+    Udp,
+}
+
+impl TransportProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Tcp => "TCP",
+            Self::Udp => "UDP",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessPriority {
+    Idle,
+    BelowNormal,
+    Normal,
+    AboveNormal,
+    High,
+}
+
+impl ProcessPriority {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::BelowNormal => "below_normal",
+            Self::Normal => "normal",
+            Self::AboveNormal => "above_normal",
+            Self::High => "high",
+        }
+    }
+
+    pub fn display_label(self) -> &'static str {
+        match self {
+            Self::Idle => "Low",
+            Self::BelowNormal => "Below Normal",
+            Self::Normal => "Normal",
+            Self::AboveNormal => "Above Normal",
+            Self::High => "High",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RawProcessInfo {
