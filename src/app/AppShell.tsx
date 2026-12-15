@@ -52,8 +52,10 @@ import {
   ProcessesView,
   type ProcessesTab,
 } from "@/modules/processes/ProcessesView";
+import { SessionModePopover } from "./components/SessionModePopover";
 import { useShellAuditLog } from "./useShellAuditLog";
 import { useShellBootstrap } from "./useShellBootstrap";
+import { useShellSession } from "./useShellSession";
 import { AuditLogView } from "./views/AuditLogView";
 import { SettingsView } from "./views/SettingsView";
 
@@ -274,7 +276,26 @@ export function AppShell() {
     updateMonitorConfig,
     toggleWindow,
     updatePaletteShortcut,
+    applyConfigUpdate,
   } = useShellBootstrap({ onActionError: setActionError });
+
+  const {
+    session,
+    busySession,
+    savingSessionProfiles,
+    sessionNotice,
+    startSessionMode,
+    endSessionMode,
+    dismissRecoveredSession,
+    updateSessionProfiles,
+    dismissSessionNotice,
+  } = useShellSession({
+    bootstrapSession: bootstrap?.session ?? null,
+    onActionError: setActionError,
+    onConfigUpdated: applyConfigUpdate,
+  });
+  const [dismissedSessionResetNotice, setDismissedSessionResetNotice] =
+    useState<string | null>(null);
 
   const {
     auditEntries,
@@ -523,8 +544,17 @@ export function AppShell() {
           <Kbd className="shrink-0">{paletteShortcutBadge}</Kbd>
         </button>
 
-        {/* Right Controls: Mini Mode + Window Caption Controls */}
+        {/* Right Controls: Session Mode + Mini Mode + Window Caption Controls */}
         <div className="flex items-center justify-end gap-1">
+          <SessionModePopover
+            session={session}
+            profiles={bootstrap?.config.sessions ?? null}
+            busy={busySession}
+            onStartMode={startSessionMode}
+            onEndSession={endSessionMode}
+            onDismissRecovered={dismissRecoveredSession}
+          />
+
           <button
             type="button"
             onClick={() => void toggleWindow("mini")}
@@ -700,6 +730,94 @@ export function AppShell() {
               </div>
             ) : null}
 
+            {session.status === "recovered" ? (
+              <div
+                role="alert"
+                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_32%,transparent)] bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-primary)]"
+              >
+                <div className="flex min-w-0 items-start gap-3">
+                  <AlertTriangle
+                    aria-hidden="true"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-[var(--signal-warn)]"
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-semibold">Session Recovered</p>
+                    <p className="text-[var(--ink-secondary)]">
+                      Previous{" "}
+                      {session.mode === "present"
+                        ? "Presentation"
+                        : session.mode
+                          ? session.mode.charAt(0).toUpperCase() +
+                            session.mode.slice(1)
+                          : "Session"}{" "}
+                      session was interrupted before ending.{" "}
+                      <span className="tabular-nums">
+                        {
+                          session.knobs.filter(
+                            (k) =>
+                              k.status !== "overridden" &&
+                              k.undoAction !== null,
+                          ).length
+                        }
+                      </span>{" "}
+                      {session.knobs.filter(
+                        (k) =>
+                          k.status !== "overridden" && k.undoAction !== null,
+                      ).length === 1
+                        ? "setting"
+                        : "settings"}{" "}
+                      can be restored.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busySession}
+                    onClick={() => void dismissRecoveredSession()}
+                    className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Keep Current State
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busySession}
+                    onClick={() => void endSessionMode()}
+                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    Restore Baseline
+                  </button>
+                </div>
+              </div>
+            ) : session.notice &&
+              session.notice !== dismissedSessionResetNotice ? (
+              <div
+                role="alert"
+                className="mb-5 flex items-start justify-between gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_32%,transparent)] bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-primary)]"
+              >
+                <div className="flex min-w-0 items-start gap-3">
+                  <AlertTriangle
+                    aria-hidden="true"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-[var(--signal-warn)]"
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-semibold">Session State Reset</p>
+                    <p className="text-[var(--ink-secondary)]">
+                      {session.notice}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Dismiss session state notice"
+                  onClick={() => setDismissedSessionResetNotice(session.notice)}
+                  className="caliber-pressable flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <X aria-hidden="true" className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ) : null}
+
             <ErrorBanner
               error={actionError}
               onDismiss={() => setActionError(null)}
@@ -804,12 +922,14 @@ export function AppShell() {
                 savingSettings={savingSettings}
                 savingMonitorSettings={savingMonitorSettings}
                 savingHotkey={savingHotkey}
+                savingSessionProfiles={savingSessionProfiles}
                 onToggleModule={(id, enabled) => void toggleModule(id, enabled)}
                 onUpdateShellSettings={(theme, min) =>
                   void updateShellSettings(theme, min)
                 }
                 onUpdateMonitorConfig={updateMonitorConfig}
                 onUpdatePaletteShortcut={updatePaletteShortcut}
+                onUpdateSessionProfiles={updateSessionProfiles}
                 onToggleWindow={(label) => void toggleWindow(label)}
               />
             )}
@@ -818,13 +938,22 @@ export function AppShell() {
       </div>
 
       <ToastNotice
-        message={shellNotice?.message ?? null}
-        noticeKey={shellNotice?.key}
+        message={sessionNotice?.message ?? shellNotice?.message ?? null}
+        noticeKey={
+          sessionNotice
+            ? sessionNotice.key * 2 + 1
+            : shellNotice
+              ? shellNotice.key * 2
+              : undefined
+        }
+        tone={sessionNotice?.tone ?? "ok"}
         regionLabel="System notifications"
-        actionLabel={shellNotice?.undoEntry ? "Undo" : undefined}
-        actionBusy={shellUndoing}
+        actionLabel={
+          !sessionNotice && shellNotice?.undoEntry ? "Undo" : undefined
+        }
+        actionBusy={!sessionNotice && shellUndoing}
         onAction={
-          shellNotice?.undoEntry
+          !sessionNotice && shellNotice?.undoEntry
             ? () => {
                 const target = shellNotice.undoEntry;
                 if (target) {
@@ -833,7 +962,9 @@ export function AppShell() {
               }
             : undefined
         }
-        onDismiss={dismissShellNotice}
+        onDismiss={
+          sessionNotice ? dismissSessionNotice : dismissShellNotice
+        }
       />
     </div>
   );
