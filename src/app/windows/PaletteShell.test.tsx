@@ -5,6 +5,7 @@ import type {
   HotkeyStatusUpdatedEvent,
   PaletteOpenedEvent,
   PowerSnapshot,
+  SessionStateEvent,
 } from "@/shared/ipc";
 
 type TauriWindow = Window & {
@@ -36,6 +37,8 @@ const mockCommands = vi.hoisted(() => ({
   updateShellSettings: vi.fn(),
   setFpsTracking: vi.fn(),
   updateMonitorConfig: vi.fn(),
+  startSessionMode: vi.fn(),
+  endSessionMode: vi.fn(),
 }));
 
 const mockEvents = vi.hoisted(() => ({
@@ -45,6 +48,7 @@ const mockEvents = vi.hoisted(() => ({
   hotkeyStatusUpdatedEvent: { listen: vi.fn() },
   moduleHealthEvent: { listen: vi.fn() },
   monitorFpsEvent: { listen: vi.fn() },
+  sessionStateEvent: { listen: vi.fn() },
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -201,6 +205,7 @@ describe("PaletteShell", () => {
     mockEvents.powerStateEvent.listen.mockResolvedValue(() => {});
     mockEvents.moduleHealthEvent.listen.mockResolvedValue(() => {});
     mockEvents.monitorFpsEvent.listen.mockResolvedValue(() => {});
+    mockEvents.sessionStateEvent.listen.mockResolvedValue(() => {});
     mockEvents.hotkeyStatusUpdatedEvent.listen.mockImplementation((cb) => {
       emitHotkey = cb;
       return Promise.resolve(() => {});
@@ -731,6 +736,93 @@ describe("PaletteShell", () => {
         null,
       );
       expect(mockCommands.hideWindow).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("hydrates session state, updates live via sessionStateEvent, and executes mode focus and mode off", async () => {
+    let emitSession:
+      | ((event: { payload: SessionStateEvent }) => void)
+      | undefined;
+    mockEvents.sessionStateEvent.listen.mockImplementation((cb) => {
+      emitSession = cb;
+      return Promise.resolve(() => {});
+    });
+
+    const activeFocusState = {
+      status: "active" as const,
+      mode: "focus" as const,
+      startedAt: "2026-12-15T12:00:00Z",
+      knobs: [],
+      notice: null,
+    };
+    const idleState = {
+      status: "idle" as const,
+      mode: null,
+      startedAt: null,
+      knobs: [],
+      notice: null,
+    };
+
+    mockCommands.startSessionMode.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        session: activeFocusState,
+        summary: "Started Focus mode.",
+        restoredCount: 0,
+        preservedOverrideCount: 0,
+        skippedCount: 0,
+        warnings: [],
+      },
+    });
+    mockCommands.endSessionMode.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        session: idleState,
+        summary: "Ended Focus mode.",
+        restoredCount: 2,
+        preservedOverrideCount: 0,
+        skippedCount: 0,
+        warnings: [],
+      },
+    });
+
+    render(<PaletteShell />);
+    await waitFor(() => {
+      expect(emitOpened).toBeDefined();
+      expect(emitSession).toBeDefined();
+    });
+
+    act(() => {
+      emitOpened?.({ payload: { seq: 1 } });
+    });
+    await waitFor(() => {
+      expect(mockCommands.getAppBootstrap).toHaveBeenCalledTimes(1);
+    });
+
+    const combobox = screen.getByRole("combobox", {
+      name: "Command Palette query",
+    });
+
+    fireEvent.change(combobox, { target: { value: "mode focus" } });
+    fireEvent.keyDown(combobox, { key: "Enter" });
+    await waitFor(() => {
+      expect(mockCommands.startSessionMode).toHaveBeenCalledWith("focus");
+      expect(mockCommands.hideWindow).toHaveBeenCalledWith("palette");
+    });
+
+    // Live event marks focus active; mode off now runs endSessionMode.
+    act(() => {
+      emitSession?.({ payload: { session: activeFocusState } });
+    });
+    fireEvent.change(combobox, { target: { value: "mode off" } });
+    const offOption = screen.getAllByRole("option")[0];
+    expect(offOption).toHaveTextContent("mode off");
+    expect(offOption).not.toHaveAttribute("aria-disabled", "true");
+
+    fireEvent.keyDown(combobox, { key: "Enter" });
+    await waitFor(() => {
+      expect(mockCommands.endSessionMode).toHaveBeenCalledTimes(1);
+      expect(mockCommands.hideWindow).toHaveBeenCalledTimes(2);
     });
   });
 });

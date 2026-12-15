@@ -903,4 +903,93 @@ describe("commandParser (fast-check properties)", () => {
     expect(enableCmd?.id).toBe("power-enable");
     expect(enableCmd?.priorityMatch).toBe(true);
   });
+
+  it("ranks mode focus/game/battery/present/off commands with active, idle, and recovered states", () => {
+    const idleCtx = {
+      ...allEnabledCtx,
+      sessionState: {
+        status: "idle" as const,
+        mode: null,
+        startedAt: null,
+        knobs: [],
+        notice: null,
+      },
+      sessionProfiles: {
+        focus: { tameApps: ["discord", "slack"] },
+        game: { tameApps: [] },
+        battery: { tameApps: ["spotify"] },
+        present: { tameApps: [] },
+      },
+    };
+
+    const focusCmd = buildPaletteCommands("mode focus", idleCtx)[0];
+    expect(focusCmd?.label).toBe("mode focus");
+    expect(focusCmd?.group).toBe("Workbench");
+    expect(focusCmd?.priorityMatch).toBe(true);
+    expect(focusCmd?.disabled).toBeFalsy();
+    expect(focusCmd?.description).toContain("2 Efficiency mode apps");
+    expect(focusCmd?.action).toEqual({ type: "session_start", mode: "focus" });
+
+    const gameCmd = buildPaletteCommands("mode game", idleCtx)[0];
+    expect(gameCmd?.label).toBe("mode game");
+    expect(gameCmd?.action).toEqual({ type: "session_start", mode: "game" });
+
+    const batteryCmd = buildPaletteCommands("mode battery", idleCtx)[0];
+    expect(batteryCmd?.label).toBe("mode battery");
+    expect(batteryCmd?.description).toContain("1 Efficiency mode app");
+    expect(batteryCmd?.action).toEqual({
+      type: "session_start",
+      mode: "battery",
+    });
+
+    const presentCmd = buildPaletteCommands("mode present", idleCtx)[0];
+    expect(presentCmd?.label).toBe("mode present");
+    expect(presentCmd?.action).toEqual({
+      type: "session_start",
+      mode: "present",
+    });
+
+    const idleOffCmd = buildPaletteCommands("mode off", idleCtx)[0];
+    expect(idleOffCmd?.label).toBe("mode off");
+    expect(idleOffCmd?.disabled).toBe(true);
+    expect(idleOffCmd?.badge).toBe("Off");
+
+    // Active Focus session disables mode focus with Active badge and enables mode off.
+    const activeCtx = {
+      ...idleCtx,
+      sessionState: {
+        status: "active" as const,
+        mode: "focus" as const,
+        startedAt: "2026-12-15T12:00:00Z",
+        knobs: [],
+        notice: null,
+      },
+    };
+    const activeFocus = buildPaletteCommands("mode focus", activeCtx)[0];
+    expect(activeFocus?.badge).toBe("Active");
+    expect(activeFocus?.disabled).toBe(true);
+
+    const activeOff = buildPaletteCommands("mode off", activeCtx)[0];
+    expect(activeOff?.disabled).toBeFalsy();
+    expect(activeOff?.badge).toBe("Active");
+    expect(activeOff?.description).toContain("Focus");
+    expect(activeOff?.action).toEqual({ type: "session_end" });
+
+    // Recovered session enables mode off with Recovered badge and baseline restore copy.
+    const recoveredCtx = {
+      ...idleCtx,
+      sessionState: {
+        status: "recovered" as const,
+        mode: "game" as const,
+        startedAt: "2026-12-15T11:00:00Z",
+        knobs: [],
+        notice: null,
+      },
+    };
+    const recoveredOff = buildPaletteCommands("mode off", recoveredCtx)[0];
+    expect(recoveredOff?.disabled).toBeFalsy();
+    expect(recoveredOff?.badge).toBe("Recovered");
+    expect(recoveredOff?.description).toContain("baseline");
+    expect(recoveredOff?.action).toEqual({ type: "session_end" });
+  });
 });

@@ -7,6 +7,7 @@ import {
   Coffee,
   CornerDownLeft,
   Cpu,
+  Layers,
   Moon,
   Palette,
   PictureInPicture2,
@@ -24,6 +25,7 @@ import {
   type HotkeyStatus,
   type ModuleHealth,
   type PowerSnapshot,
+  type SessionState,
 } from "@/shared/ipc";
 import { encodeProcessesLockLink } from "@/shared/navigation";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
@@ -38,6 +40,8 @@ import {
 
 function iconFor(kind: PaletteIconKind) {
   switch (kind) {
+    case "session":
+      return Layers;
     case "monitor":
       return Activity;
     case "awake":
@@ -89,6 +93,7 @@ export function PaletteShell() {
   const [powerSnapshot, setPowerSnapshot] = useState<PowerSnapshot | null>(
     null,
   );
+  const [sessionState, setSessionState] = useState<SessionState | null>(null);
   const [executing, setExecuting] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<AppError | null>(null);
@@ -125,6 +130,7 @@ export function PaletteShell() {
       hydratedRef.current = true;
       setConfig(boot.data.config);
       setHotkeyStatus(boot.data.hotkeyStatus);
+      setSessionState(boot.data.session);
       const monitorMod = boot.data.modules.find((m) => m.id === "monitor");
       setMonitorHealth(monitorMod?.health ?? null);
       if (boot.data.config.modules.power) {
@@ -192,6 +198,10 @@ export function PaletteShell() {
     setHotkeyStatus(payload.status);
   });
 
+  useTauriEvent(events.sessionStateEvent, (payload) => {
+    setSessionState(payload.session);
+  });
+
   useEffect(() => {
     mountedRef.current = true;
     document.title = "Caliber Command Palette";
@@ -251,6 +261,8 @@ export function PaletteShell() {
         processesEnabled,
         hygieneEnabled,
         powerSnapshot,
+        sessionState,
+        sessionProfiles: config?.sessions ?? null,
       }),
     [
       query,
@@ -261,6 +273,8 @@ export function PaletteShell() {
       processesEnabled,
       hygieneEnabled,
       powerSnapshot,
+      sessionState,
+      config?.sessions,
     ],
   );
 
@@ -301,7 +315,23 @@ export function PaletteShell() {
       const action = item.action;
       let hideAfter = true;
 
-      if (action.type === "fps_toggle") {
+      if (action.type === "session_start") {
+        const res = await commands.startSessionMode(action.mode);
+        if (!isCurrentSession()) return;
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+        setSessionState(res.data.session);
+      } else if (action.type === "session_end") {
+        const res = await commands.endSessionMode();
+        if (!isCurrentSession()) return;
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+        setSessionState(res.data.session);
+      } else if (action.type === "fps_toggle") {
         const res = await commands.setFpsTracking(action.enabled);
         if (!isCurrentSession()) return;
         if (res.status === "error") {
@@ -561,7 +591,7 @@ export function PaletteShell() {
               setSelectedIndex(0);
               setError(null);
             }}
-            placeholder="Type a command (e.g. fps on, metrics on, port 3000, awake 2h, clean cargo)..."
+            placeholder="Type a command (e.g. mode focus, fps on, port 3000, awake 2h, clean cargo)..."
             className="w-full bg-transparent text-[0.9375rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]"
           />
           <button
@@ -624,10 +654,10 @@ export function PaletteShell() {
                 No matching commands
               </p>
               <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                Try <code className="font-mono">port 3000</code>,{" "}
-                <code className="font-mono">awake 45m</code>,{" "}
-                <code className="font-mono">clean cargo</code>, or{" "}
-                <code className="font-mono">startup</code>.
+                Try <code className="font-mono">mode focus</code>,{" "}
+                <code className="font-mono">port 3000</code>,{" "}
+                <code className="font-mono">awake 45m</code>, or{" "}
+                <code className="font-mono">clean cargo</code>.
               </p>
             </div>
           ) : (
