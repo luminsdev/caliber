@@ -1,13 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import {
-  BatteryCharging,
-  ChevronDown,
-  Gamepad2,
-  Layers,
-  Loader2,
-  Presentation,
-  Target,
-} from "lucide-react";
+import { ChevronDown, Layers, Loader2 } from "lucide-react";
 import type {
   SessionKnobRecord,
   SessionKnobStatus,
@@ -31,12 +23,9 @@ interface ModeCardMeta {
   id: SessionModeId;
   label: string;
   shortLabel: string;
-  summary: string;
-  icon: typeof Target;
-  dotClass: string;
-  triggerAccentClass: string;
-  iconBoxClass: string;
-  switchIconClass: string;
+  specLine: string;
+  activeToneClass: string;
+  hoverToneClass: string;
 }
 
 const SESSION_MODES: readonly ModeCardMeta[] = [
@@ -44,80 +33,76 @@ const SESSION_MODES: readonly ModeCardMeta[] = [
     id: "focus",
     label: "Focus",
     shortLabel: "Focus",
-    summary: "High Performance, Keep Awake, FPS Off",
-    icon: Target,
-    dotClass: "bg-[var(--accent)] shadow-[0_0_0_2px_var(--accent-soft)]",
-    triggerAccentClass:
-      "border-[color-mix(in_oklab,var(--accent)_42%,var(--border-subtle))]",
-    iconBoxClass:
-      "border-[color-mix(in_oklab,var(--accent)_28%,var(--border-subtle))] bg-[var(--accent-soft)] text-[var(--accent)]",
-    switchIconClass: "text-[var(--accent)]",
+    specLine: "High Perf · Awake · FPS Off",
+    activeToneClass: "text-[var(--mode-focus)]",
+    hoverToneClass:
+      "group-hover:text-[var(--mode-focus)] group-focus-visible:text-[var(--mode-focus)]",
   },
   {
     id: "game",
     label: "Game",
     shortLabel: "Game",
-    summary: "High Performance, Keep Awake, FPS On",
-    icon: Gamepad2,
-    dotClass:
-      "bg-[var(--signal-danger)] shadow-[0_0_0_2px_var(--signal-danger-soft)]",
-    triggerAccentClass:
-      "border-[color-mix(in_oklab,var(--signal-danger)_42%,var(--border-subtle))]",
-    iconBoxClass:
-      "border-[color-mix(in_oklab,var(--signal-danger)_28%,var(--border-subtle))] bg-[var(--signal-danger-soft)] text-[var(--signal-danger)]",
-    switchIconClass: "text-[var(--signal-danger)]",
+    specLine: "High Perf · Awake · FPS On",
+    activeToneClass: "text-[var(--mode-game)]",
+    hoverToneClass:
+      "group-hover:text-[var(--mode-game)] group-focus-visible:text-[var(--mode-game)]",
   },
   {
     id: "battery",
     label: "Battery",
     shortLabel: "Battery",
-    summary: "Power Saver, Keep Awake Off, FPS Off",
-    icon: BatteryCharging,
-    dotClass: "bg-[var(--signal-ok)] shadow-[0_0_0_2px_var(--signal-ok-soft)]",
-    triggerAccentClass:
-      "border-[color-mix(in_oklab,var(--signal-ok)_42%,var(--border-subtle))]",
-    iconBoxClass:
-      "border-[color-mix(in_oklab,var(--signal-ok)_28%,var(--border-subtle))] bg-[var(--signal-ok-soft)] text-[var(--signal-ok)]",
-    switchIconClass: "text-[var(--signal-ok)]",
+    specLine: "Power Saver · Awake Off",
+    activeToneClass: "text-[var(--mode-battery)]",
+    hoverToneClass:
+      "group-hover:text-[var(--mode-battery)] group-focus-visible:text-[var(--mode-battery)]",
   },
   {
     id: "present",
     label: "Presentation",
     shortLabel: "Present",
-    summary: "Keep Awake, FPS Off (Power plan untouched)",
-    icon: Presentation,
-    dotClass:
-      "bg-[var(--signal-info)] shadow-[0_0_0_2px_var(--signal-info-soft)]",
-    triggerAccentClass:
-      "border-[color-mix(in_oklab,var(--signal-info)_42%,var(--border-subtle))]",
-    iconBoxClass:
-      "border-[color-mix(in_oklab,var(--signal-info)_28%,var(--border-subtle))] bg-[var(--signal-info-soft)] text-[var(--signal-info)]",
-    switchIconClass: "text-[var(--signal-info)]",
+    specLine: "Awake · Plan untouched",
+    activeToneClass: "text-[var(--mode-present)]",
+    hoverToneClass:
+      "group-hover:text-[var(--mode-present)] group-focus-visible:text-[var(--mode-present)]",
   },
 ];
-
-function ModeLedDot({
-  dotClass,
-  size = "sm",
-}: {
-  dotClass: string;
-  size?: "sm" | "md";
-}) {
-  return (
-    <span
-      aria-hidden="true"
-      className={cn(
-        "inline-block shrink-0 rounded-full",
-        size === "md" ? "h-2.5 w-2.5" : "h-2 w-2",
-        dotClass,
-      )}
-    />
-  );
-}
 
 function modeMeta(mode: SessionModeId | null): ModeCardMeta | null {
   if (!mode) return null;
   return SESSION_MODES.find((m) => m.id === mode) ?? null;
+}
+
+/**
+ * Shape-coded geometric reticle mark (WCAG 1.4.1 dual encoding: shape + tone).
+ * Stays monochrome when idle; illuminates with the calibrated material tone on active or hover.
+ */
+function ModeReticleMark({
+  mode,
+  className,
+}: {
+  mode: SessionModeId;
+  className?: string;
+}) {
+  return (
+    <svg
+      aria-hidden="true"
+      viewBox="0 0 10 10"
+      className={cn(
+        "h-2.5 w-2.5 shrink-0 transition-colors duration-150",
+        className,
+      )}
+    >
+      {mode === "focus" ? (
+        <rect x="2" y="2" width="6" height="6" rx="1" fill="currentColor" />
+      ) : mode === "game" ? (
+        <polygon points="5,1 9,5 5,9 1,5" fill="currentColor" />
+      ) : mode === "battery" ? (
+        <rect x="1" y="3" width="8" height="4" rx="2" fill="currentColor" />
+      ) : (
+        <circle cx="5" cy="5" r="3" fill="currentColor" />
+      )}
+    </svg>
+  );
 }
 
 function formatStartedTime(iso: string | null): string | null {
@@ -137,8 +122,7 @@ function knobStatusBadge(status: SessionKnobStatus): {
     case "applied":
       return {
         label: "Applied",
-        className:
-          "bg-[var(--signal-ok-soft)] text-[var(--signal-ok)]",
+        className: "bg-[var(--signal-ok-soft)] text-[var(--signal-ok)]",
       };
     case "already_in_target":
       return {
@@ -148,14 +132,12 @@ function knobStatusBadge(status: SessionKnobStatus): {
     case "overridden":
       return {
         label: "Overridden",
-        className:
-          "bg-[var(--signal-info-soft)] text-[var(--signal-info)]",
+        className: "bg-[var(--signal-info-soft)] text-[var(--signal-info)]",
       };
     case "skipped":
       return {
         label: "Skipped",
-        className:
-          "bg-[var(--signal-warn-soft)] text-[var(--signal-warn)]",
+        className: "bg-[var(--signal-warn-soft)] text-[var(--signal-warn)]",
       };
   }
 }
@@ -171,15 +153,20 @@ function KnobList({ knobs }: { knobs: readonly SessionKnobRecord[] }) {
         return (
           <li
             key={knob.id}
-            className="flex items-start justify-between gap-3 px-3.5 py-2.5"
+            className="flex items-start justify-between gap-3 px-3.5 py-2 text-xs"
           >
             <div className="min-w-0 space-y-0.5">
-              <p className="truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
-                {knob.label}
-              </p>
-              <p className="truncate text-xs text-[var(--ink-muted)]">
-                {knob.detail ?? knob.targetSummary}
-              </p>
+              <div className="flex items-center gap-1.5">
+                <span className="font-medium text-[var(--ink-primary)]">
+                  {knob.label}
+                </span>
+                <span className="truncate text-[var(--ink-muted)]">
+                  {knob.targetSummary}
+                </span>
+              </div>
+              {knob.detail ? (
+                <p className="text-[var(--ink-muted)]">{knob.detail}</p>
+              ) : null}
             </div>
             <span
               className={cn(
@@ -273,18 +260,16 @@ export function SessionModePopover({
           "caliber-pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[0.8125rem] font-medium",
           session.status === "idle"
             ? "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            : cn(
-                "border bg-[var(--surface-raised)] text-[var(--ink-primary)] shadow-[var(--shadow-control)] hover:bg-[var(--surface-hover)]",
-                session.status === "active" && activeMeta
-                  ? activeMeta.triggerAccentClass
-                  : "border-[color-mix(in_oklab,var(--signal-warn)_42%,var(--border-subtle))]",
-              ),
+            : "border border-[var(--border-default)] bg-[var(--surface-raised)] text-[var(--ink-primary)] shadow-[var(--shadow-control)] hover:bg-[var(--surface-hover)]",
         )}
       >
         {busy ? (
           <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
         ) : session.status === "active" && activeMeta ? (
-          <ModeLedDot dotClass={activeMeta.dotClass} />
+          <ModeReticleMark
+            mode={activeMeta.id}
+            className={activeMeta.activeToneClass}
+          />
         ) : session.status === "recovered" ? (
           <StatusDot tone="degraded" />
         ) : (
@@ -304,14 +289,17 @@ export function SessionModePopover({
         <div
           id={panelId}
           aria-label="Session Modes"
-          className="absolute top-full right-0 z-50 mt-1.5 w-[348px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-raised)] shadow-[var(--shadow-overlay)]"
+          className="absolute top-full right-0 z-50 mt-1.5 w-[356px] max-w-[calc(100vw-1.5rem)] overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-raised)] shadow-[var(--shadow-overlay)]"
         >
           {session.status === "active" && activeMeta ? (
             <div>
               <div className="flex items-center justify-between gap-3 px-3.5 py-3">
                 <div className="min-w-0 space-y-0.5">
                   <div className="flex items-center gap-2">
-                    <ModeLedDot dotClass={activeMeta.dotClass} />
+                    <ModeReticleMark
+                      mode={activeMeta.id}
+                      className={activeMeta.activeToneClass}
+                    />
                     <p className="truncate text-[0.875rem] font-semibold text-[var(--ink-primary)]">
                       {activeMeta.label} Mode
                     </p>
@@ -346,29 +334,26 @@ export function SessionModePopover({
                 </p>
                 <div className="grid grid-cols-3 gap-1.5">
                   {SESSION_MODES.filter((m) => m.id !== activeMeta.id).map(
-                    (mode) => {
-                      const Icon = mode.icon;
-                      return (
-                        <button
-                          key={mode.id}
-                          type="button"
-                          disabled={busy}
-                          onClick={() => {
-                            void onStartMode(mode.id);
-                          }}
-                          className="caliber-pressable flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-2 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
-                        >
-                          <Icon
-                            aria-hidden="true"
-                            className={cn(
-                              "h-3 w-3 shrink-0",
-                              mode.switchIconClass,
-                            )}
-                          />
-                          <span className="truncate">{mode.shortLabel}</span>
-                        </button>
-                      );
-                    },
+                    (mode) => (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          void onStartMode(mode.id);
+                        }}
+                        className="group caliber-pressable flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-2 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <ModeReticleMark
+                          mode={mode.id}
+                          className={cn(
+                            "text-[var(--ink-muted)]",
+                            mode.hoverToneClass,
+                          )}
+                        />
+                        <span className="truncate">{mode.shortLabel}</span>
+                      </button>
+                    ),
                   )}
                 </div>
               </div>
@@ -432,48 +417,45 @@ export function SessionModePopover({
                   Reversible system profiles. Manual changes always win.
                 </p>
               </div>
-              <ul className="divide-y divide-[var(--border-subtle)]">
+              <div className="grid grid-cols-2 gap-px bg-[var(--border-subtle)]">
                 {SESSION_MODES.map((mode) => {
-                  const Icon = mode.icon;
                   const appCount = profiles?.[mode.id]?.tameApps.length ?? 0;
                   return (
-                    <li key={mode.id}>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          void onStartMode(mode.id);
-                        }}
-                        className="flex w-full cursor-pointer items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors duration-100 hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <span
-                          className={cn(
-                            "mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md border",
-                            mode.iconBoxClass,
-                          )}
-                        >
-                          <Icon aria-hidden="true" className="h-3.5 w-3.5" />
-                        </span>
-                        <span className="min-w-0 flex-1 space-y-0.5">
-                          <span className="flex items-center justify-between gap-2">
-                            <span className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
-                              {mode.label}
-                            </span>
-                            {appCount > 0 ? (
-                              <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs tabular-nums text-[var(--ink-muted)]">
-                                +{appCount} {appCount === 1 ? "app" : "apps"}
-                              </span>
-                            ) : null}
-                          </span>
-                          <span className="block truncate text-xs text-[var(--ink-muted)]">
-                            {mode.summary}
+                    <button
+                      key={mode.id}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        void onStartMode(mode.id);
+                      }}
+                      className="group flex cursor-pointer flex-col justify-between gap-2 bg-[var(--surface-raised)] px-3.5 py-3 text-left transition-colors duration-150 hover:bg-[var(--surface-hover)] focus-visible:relative focus-visible:z-10 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <span className="flex w-full items-center justify-between gap-1.5">
+                        <span className="flex items-center gap-2">
+                          <ModeReticleMark
+                            mode={mode.id}
+                            className={cn(
+                              "text-[var(--ink-muted)]",
+                              mode.hoverToneClass,
+                            )}
+                          />
+                          <span className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                            {mode.label}
                           </span>
                         </span>
-                      </button>
-                    </li>
+                        {appCount > 0 ? (
+                          <span className="rounded bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)]">
+                            +{appCount}
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="block text-xs leading-snug text-[var(--ink-muted)]">
+                        {mode.specLine}
+                      </span>
+                    </button>
                   );
                 })}
-              </ul>
+              </div>
             </div>
           )}
         </div>
