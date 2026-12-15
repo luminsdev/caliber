@@ -296,6 +296,19 @@ impl FpsEngine {
         self
     }
 
+    /// Pure filesystem discovery check for bundled PresentMon; never spawns a worker or child process.
+    pub fn is_presentmon_available(&self) -> bool {
+        let resource_dir = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .resource_dir
+            .clone();
+        self.launcher
+            .find_executable(resource_dir.as_deref())
+            .is_some()
+    }
+
     pub fn set_resource_dir(&self, dir: Option<PathBuf>) {
         let available = self.launcher.find_executable(dir.as_deref()).is_some();
 
