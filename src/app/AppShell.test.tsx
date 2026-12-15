@@ -2189,6 +2189,8 @@ describe("AppShell", () => {
     await waitFor(() => {
       expect(mockCommands.startSessionMode).toHaveBeenCalledWith("focus");
       expect(modeTrigger).toHaveTextContent("Focus");
+      expect(modeTrigger).toHaveAttribute("data-session-status", "active");
+      expect(modeTrigger).toHaveAttribute("data-session-mode", "focus");
     });
 
     expect(screen.getByText("Power plan")).toBeInTheDocument();
@@ -2228,6 +2230,7 @@ describe("AppShell", () => {
 
     expect(screen.getByText("Session Recovered")).toBeInTheDocument();
     expect(modeTrigger).toHaveTextContent("Recovered");
+    expect(modeTrigger).toHaveAttribute("data-session-status", "recovered");
 
     mockCommands.dismissRecoveredSession.mockResolvedValueOnce({
       status: "ok",
