@@ -57,6 +57,7 @@ import { useShellAuditLog } from "./useShellAuditLog";
 import { useShellBootstrap } from "./useShellBootstrap";
 import { useShellSession } from "./useShellSession";
 import { AuditLogView } from "./views/AuditLogView";
+import { CalibrationView } from "./views/CalibrationView";
 import { SettingsView } from "./views/SettingsView";
 
 type NavSection = MainSection;
@@ -274,6 +275,8 @@ export function AppShell() {
     toggleModule,
     updateShellSettings,
     updateMonitorConfig,
+    updateHygieneConfig,
+    setCalibrationDismissed,
     toggleWindow,
     updatePaletteShortcut,
     applyConfigUpdate,
@@ -439,6 +442,10 @@ export function AppShell() {
   }, []);
 
   useEffect(() => {
+    if (active === "calibration") {
+      document.title = "System Calibration | Caliber";
+      return;
+    }
     const activeItem = NAV_ITEMS.find((item) => item.id === active);
     document.title = activeItem ? `${activeItem.label} | Caliber` : "Caliber";
   }, [active]);
@@ -470,7 +477,10 @@ export function AppShell() {
   }, [isCompactViewport, navigateTo]);
 
   useTauriEvent(events.mainNavigateEvent, (payload) => {
-    if (NAV_ITEMS.some((item) => item.id === payload.section)) {
+    if (
+      payload.section === "calibration" ||
+      NAV_ITEMS.some((item) => item.id === payload.section)
+    ) {
       navigateTo(payload.section, payload.query ?? null);
     }
   });
@@ -682,28 +692,40 @@ export function AppShell() {
             </div>
           </nav>
 
-          {/* Compact Trust Footer */}
-          <footer
-            className={cn(
-              "mt-2 flex items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)]/60 py-2 text-xs text-[var(--ink-muted)]",
-              railCollapsed ? "justify-center px-0" : "justify-between px-2.5",
-            )}
-            title="Standard User · Zero Kernel Drivers"
-          >
-            <span className="flex min-w-0 items-center gap-1.5">
-              <ShieldCheck
-                aria-hidden="true"
-                className="h-3.5 w-3.5 shrink-0 text-[var(--signal-ok)]"
-              />
-              {!railCollapsed ? (
-                <span className="truncate">Standard User · 0 Drivers</span>
-              ) : null}
-            </span>
-            {!railCollapsed ? (
-              <span className="shrink-0 font-mono tabular-nums text-[var(--ink-muted)]">
-                {enabledCount}/4
+          {/* Interactive Trust Footer (re-opens System Calibration) */}
+          <footer className="mt-2">
+            <button
+              type="button"
+              onClick={() => navigateTo("calibration")}
+              aria-current={active === "calibration" ? "page" : undefined}
+              title="Open System Calibration · Standard User · Zero Kernel Drivers"
+              className={cn(
+                "caliber-pressable flex w-full cursor-pointer items-center gap-2 rounded-lg border py-2 text-left text-xs transition-colors duration-100",
+                railCollapsed ? "justify-center px-0" : "justify-between px-2.5",
+                active === "calibration"
+                  ? "border-[var(--border-default)] bg-[var(--surface-raised)] font-medium text-[var(--ink-primary)] shadow-[var(--shadow-control)]"
+                  : "border-[var(--border-subtle)] bg-[var(--well)]/60 text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)]/70 hover:text-[var(--ink-primary)]",
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                <ShieldCheck
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--signal-ok)]"
+                />
+                {!railCollapsed ? (
+                  <span className="truncate">Standard User · 0 Drivers</span>
+                ) : (
+                  <span className="sr-only">
+                    Open System Calibration (Standard User · 0 Drivers)
+                  </span>
+                )}
               </span>
-            ) : null}
+              {!railCollapsed ? (
+                <span className="shrink-0 font-mono tabular-nums text-[var(--ink-muted)]">
+                  {enabledCount}/4
+                </span>
+              ) : null}
+            </button>
           </footer>
         </aside>
 
@@ -826,6 +848,47 @@ export function AppShell() {
               </div>
             ) : null}
 
+            {bootstrap &&
+            !bootstrap.config.calibration.dismissed &&
+            active !== "calibration" ? (
+              <div
+                role="region"
+                aria-label="First-run system calibration"
+                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-2.5 text-[0.8125rem] text-[var(--ink-primary)]"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <ShieldCheck
+                    aria-hidden="true"
+                    className="h-4 w-4 shrink-0 text-[var(--signal-ok)]"
+                  />
+                  <p className="min-w-0 truncate">
+                    <span className="font-semibold">System Calibration</span>
+                    <span className="text-[var(--ink-secondary)]">
+                      {" "}
+                      — Verify shortcuts, optional sensors, and reversible
+                      controls.
+                    </span>
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => navigateTo("calibration")}
+                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-[var(--accent-on-solid)] hover:brightness-110"
+                  >
+                    Open Checklist
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void setCalibrationDismissed(true)}
+                    className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
             <ErrorBanner
               error={actionError}
               onDismiss={() => setActionError(null)}
@@ -920,6 +983,21 @@ export function AppShell() {
                 }
                 onDismissUndoError={dismissAuditUndoError}
               />
+            ) : active === "calibration" ? (
+              <CalibrationView
+                config={bootstrap.config}
+                hotkeyStatus={bootstrap.hotkeyStatus}
+                session={session}
+                auditEntries={auditEntries}
+                savingHotkey={savingHotkey}
+                busyModules={busyModules}
+                onUpdatePaletteShortcut={updatePaletteShortcut}
+                onUpdateHygieneConfig={updateHygieneConfig}
+                onToggleModule={toggleModule}
+                onToggleWindow={(label) => void toggleWindow(label)}
+                onSetDismissed={setCalibrationDismissed}
+                onNavigate={(section) => navigateTo(section)}
+              />
             ) : (
               <SettingsView
                 config={bootstrap.config}
@@ -939,6 +1017,7 @@ export function AppShell() {
                 onUpdatePaletteShortcut={updatePaletteShortcut}
                 onUpdateSessionProfiles={updateSessionProfiles}
                 onToggleWindow={(label) => void toggleWindow(label)}
+                onOpenCalibration={() => navigateTo("calibration")}
               />
             )}
           </div>

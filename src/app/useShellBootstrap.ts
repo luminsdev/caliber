@@ -5,6 +5,7 @@ import {
   type AppBootstrap,
   type AppConfig,
   type AppError,
+  type HygieneConfig,
   type ModuleId,
   type ModuleStatus,
   type MonitorConfig,
@@ -32,6 +33,8 @@ export interface UseShellBootstrapResult {
     startMinimized: boolean,
   ) => Promise<void>;
   updateMonitorConfig: (next: MonitorConfig) => Promise<void>;
+  updateHygieneConfig: (next: HygieneConfig) => Promise<AppConfig | null>;
+  setCalibrationDismissed: (dismissed: boolean) => Promise<void>;
   toggleWindow: (label: WindowLabel) => Promise<void>;
   updatePaletteShortcut: (shortcut: string) => Promise<boolean>;
   applyConfigUpdate: (config: AppConfig) => void;
@@ -290,6 +293,35 @@ export function useShellBootstrap({
     }
   };
 
+  const updateHygieneConfig = async (
+    next: HygieneConfig,
+  ): Promise<AppConfig | null> => {
+    onActionErrorRef.current(null);
+    const result = await commands.updateHygieneConfig(next);
+    if (!mountedRef.current) return null;
+    if (result.status === "ok") {
+      setBootstrap((prev) =>
+        prev ? { ...prev, config: result.data } : prev,
+      );
+      return result.data;
+    }
+    onActionErrorRef.current(result.error);
+    return null;
+  };
+
+  const setCalibrationDismissed = async (dismissed: boolean) => {
+    onActionErrorRef.current(null);
+    const result = await commands.setCalibrationDismissed(dismissed);
+    if (!mountedRef.current) return;
+    if (result.status === "ok") {
+      setBootstrap((prev) =>
+        prev ? { ...prev, config: result.data } : prev,
+      );
+    } else {
+      onActionErrorRef.current(result.error);
+    }
+  };
+
   const toggleWindow = async (label: WindowLabel) => {
     onActionErrorRef.current(null);
     const result = await commands.toggleWindow(label);
@@ -361,6 +393,8 @@ export function useShellBootstrap({
     toggleModule,
     updateShellSettings,
     updateMonitorConfig,
+    updateHygieneConfig,
+    setCalibrationDismissed,
     toggleWindow,
     updatePaletteShortcut,
     applyConfigUpdate,

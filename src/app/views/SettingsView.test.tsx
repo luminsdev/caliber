@@ -73,6 +73,7 @@ const baseModules: ModuleStatus[] = [
 
 function renderSettings(overrides: Partial<SettingsViewProps> = {}) {
   const onUpdateSessionProfiles = vi.fn().mockResolvedValue(undefined);
+  const onOpenCalibration = vi.fn();
   const props: SettingsViewProps = {
     config: baseConfig,
     modules: baseModules,
@@ -89,11 +90,13 @@ function renderSettings(overrides: Partial<SettingsViewProps> = {}) {
     onUpdatePaletteShortcut: vi.fn().mockResolvedValue(true),
     onUpdateSessionProfiles,
     onToggleWindow: vi.fn(),
+    onOpenCalibration,
     ...overrides,
   };
   return {
     ...render(<SettingsView {...props} />),
     onUpdateSessionProfiles: props.onUpdateSessionProfiles,
+    onOpenCalibration: props.onOpenCalibration,
   };
 }
 
@@ -156,6 +159,7 @@ describe("SettingsView Session Modes", () => {
         onUpdatePaletteShortcut={vi.fn().mockResolvedValue(true)}
         onUpdateSessionProfiles={onUpdateSessionProfiles}
         onToggleWindow={vi.fn()}
+        onOpenCalibration={vi.fn()}
       />,
     );
 
@@ -190,5 +194,11 @@ describe("SettingsView Session Modes", () => {
         /Processes module is disabled — Efficiency mode rules will be skipped until enabled\./i,
       ),
     ).toBeInTheDocument();
+  });
+
+  it("triggers_onOpenCalibration_from_system_calibration_row", () => {
+    const { onOpenCalibration } = renderSettings();
+    fireEvent.click(screen.getByRole("button", { name: "Open Calibration" }));
+    expect(onOpenCalibration).toHaveBeenCalledTimes(1);
   });
 });

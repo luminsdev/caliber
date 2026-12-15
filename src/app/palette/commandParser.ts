@@ -867,6 +867,17 @@ export function buildPaletteCommands(
       action: { type: "navigate", section: "settings" },
     },
     {
+      id: "open-calibration",
+      label: "System Calibration",
+      description:
+        "Verify standard-user posture, hotkeys, optional sensors, FPS, and reversible controls",
+      keywords:
+        "calibrate calibration setup first run checklist hwinfo fps permissions standard user",
+      group: "Workbench",
+      icon: "window",
+      action: { type: "navigate", section: "calibration" },
+    },
+    {
       id: "toggle-mini",
       label: "mini",
       description: "Show or hide the always-on-top compact Mini Mode overlay",
