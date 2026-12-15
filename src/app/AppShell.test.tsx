@@ -1075,6 +1075,47 @@ describe("AppShell", () => {
       });
       expect(screen.queryByText("Cargo Registry Cache")).not.toBeInTheDocument();
 
+      // Re-scan, then verify moduleHealthEvent reporting Hygiene disabled also clears cached scan state.
+      fireEvent.click(
+        screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      );
+      await waitFor(() => {
+        expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
+      });
+
+      const healthListenCall =
+        mockEvents.moduleHealthEvent.listen.mock.calls[0]?.[0] as
+          | ((event: {
+              payload: {
+                module: string;
+                health: { state: "running" | "disabled" };
+              };
+            }) => void)
+          | undefined;
+      expect(healthListenCall).toBeDefined();
+      act(() => {
+        healthListenCall?.({
+          payload: { module: "hygiene", health: { state: "disabled" } },
+        });
+      });
+
+      expect(screen.getByText("Hygiene module is disabled")).toBeInTheDocument();
+      expect(screen.queryByText("Cargo Registry Cache")).not.toBeInTheDocument();
+
+      await act(async () => {
+        healthListenCall?.({
+          payload: { module: "hygiene", health: { state: "running" } },
+        });
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.getByText("Ready for dry-run inspection"),
+        ).toBeInTheDocument();
+      });
+      expect(screen.queryByText("Cargo Registry Cache")).not.toBeInTheDocument();
+
       expect(consoleErrorSpy).not.toHaveBeenCalled();
     } finally {
       consoleErrorSpy.mockRestore();

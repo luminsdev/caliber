@@ -21,15 +21,10 @@ import {
 import {
   commands,
   events,
-  type AppBootstrap,
   type AppError,
-  type AuditEntry,
   type MainSection,
   type ModuleId,
   type ModuleStatus,
-  type MonitorConfig,
-  type ThemeMode,
-  type WindowLabel,
 } from "@/shared/ipc";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
@@ -42,6 +37,7 @@ import {
 import { cn } from "@/shared/ui/cn";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { Kbd } from "@/shared/ui/Kbd";
+import { resolveModuleHealthBadge } from "@/shared/ui/moduleState";
 import { ModuleStateView } from "@/shared/ui/ModuleStateView";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
 import { ToastNotice } from "@/shared/ui/ToastNotice";
@@ -56,6 +52,8 @@ import {
   ProcessesView,
   type ProcessesTab,
 } from "@/modules/processes/ProcessesView";
+import { useShellAuditLog } from "./useShellAuditLog";
+import { useShellBootstrap } from "./useShellBootstrap";
 import { AuditLogView } from "./views/AuditLogView";
 import { SettingsView } from "./views/SettingsView";
 
@@ -74,8 +72,6 @@ interface NavItem {
   group: "workbench" | "system";
   icon: typeof Activity;
 }
-
-const AUDIT_ENTRY_LIMIT = 100;
 
 const NAV_ITEMS: readonly NavItem[] = [
   {
@@ -132,88 +128,6 @@ function isModuleSection(id: NavSection): id is ModuleId {
     id === "processes" ||
     id === "hygiene"
   );
-}
-
-function resolveHealthTone(mod: ModuleStatus | undefined): HealthTone {
-  if (!mod) {
-    return "disabled";
-  }
-  if (mod.health.state === "error") {
-    return "error";
-  }
-  if (!mod.enabled || mod.health.state === "disabled") {
-    return "disabled";
-  }
-  return mod.health.state;
-}
-
-function formatModuleDisplayName(moduleId: string): string {
-  switch (moduleId) {
-    case "monitor":
-      return "Monitor";
-    case "power":
-      return "Power";
-    case "processes":
-      return "Processes";
-    case "hygiene":
-      return "Hygiene";
-    default:
-      return moduleId;
-  }
-}
-
-function formatShellAuditToast(entry: AuditEntry): string {
-  switch (entry.action) {
-    case "module.disable":
-      return `Disabled ${formatModuleDisplayName(entry.target)} module.`;
-    case "module.enable":
-      return `Enabled ${formatModuleDisplayName(entry.target)} module.`;
-    case "fps.enable":
-      return "FPS tracking enabled.";
-    case "fps.disable":
-      return "FPS tracking disabled.";
-    case "plan.switch": {
-      const planName = entry.target.split(" (")[0]?.trim() || entry.target;
-      return `Switched power plan to ${planName}.`;
-    }
-    case "keep_awake.start":
-      return `Keep Awake enabled (${entry.target}).`;
-    case "startup.disable":
-      return `Disabled "${entry.target}" at sign-in.`;
-    case "startup.restore":
-      return `Enabled "${entry.target}" at sign-in.`;
-    case "process.tame":
-      return `Enabled Efficiency mode for ${entry.target}.`;
-    case "process.priority":
-      return `Updated priority for ${entry.target}.`;
-    default:
-      return `Applied ${entry.target}.`;
-  }
-}
-
-function mergeAuditEntries(
-  primary: readonly AuditEntry[],
-  secondary: readonly AuditEntry[],
-  limit = AUDIT_ENTRY_LIMIT,
-): AuditEntry[] {
-  const seen = new Set<string>();
-  const merged: AuditEntry[] = [];
-
-  for (const entry of primary) {
-    if (seen.has(entry.id)) continue;
-    seen.add(entry.id);
-    merged.push(entry);
-    if (merged.length >= limit) return merged;
-  }
-
-  for (const entry of secondary) {
-    if (seen.has(entry.id)) continue;
-    seen.add(entry.id);
-    merged.push(entry);
-    if (merged.length >= limit) return merged;
-  }
-
-  return merged;
 }
 
 function getCompactBreakpoint(): boolean {
@@ -345,28 +259,52 @@ export function AppShell() {
     );
   }, []);
 
-  const [bootstrap, setBootstrap] = useState<AppBootstrap | null>(null);
-  const [bootError, setBootError] = useState<AppError | null>(null);
-  const [loadingBoot, setLoadingBoot] = useState(true);
   const [actionError, setActionError] = useState<AppError | null>(null);
-  const [busyModules, setBusyModules] = useState<ReadonlySet<ModuleId>>(
-    () => new Set(),
-  );
-  const [savingSettings, setSavingSettings] = useState(false);
-  const [savingMonitorSettings, setSavingMonitorSettings] = useState(false);
-  const [savingHotkey, setSavingHotkey] = useState(false);
+  const {
+    bootstrap,
+    bootError,
+    loadingBoot,
+    busyModules,
+    savingSettings,
+    savingMonitorSettings,
+    savingHotkey,
+    loadBootstrap,
+    toggleModule,
+    updateShellSettings,
+    updateMonitorConfig,
+    toggleWindow,
+    updatePaletteShortcut,
+  } = useShellBootstrap({ onActionError: setActionError });
 
-  const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
-  const [loadingAudit, setLoadingAudit] = useState(false);
-  const [auditError, setAuditError] = useState<AppError | null>(null);
-  const [undoingEntryId, setUndoingEntryId] = useState<string | null>(null);
-  const [auditUndoError, setAuditUndoError] = useState<AppError | null>(null);
-  const [shellNotice, setShellNotice] = useState<{
-    message: string;
-    key: number;
-    undoEntry: AuditEntry | null;
-  } | null>(null);
-  const [shellUndoing, setShellUndoing] = useState(false);
+  const {
+    auditEntries,
+    loadingAudit,
+    auditError,
+    undoingEntryId,
+    auditUndoError,
+    shellNotice,
+    shellUndoing,
+    loadAuditEntries,
+    undoAuditEntry,
+    dismissAuditUndoError,
+    dismissShellNotice,
+  } = useShellAuditLog({
+    activeSection: active,
+    onActionError: setActionError,
+  });
+
+  const hygieneModule = bootstrap?.modules.find((m) => m.id === "hygiene");
+  const hygieneDisabled =
+    hygieneModule !== undefined &&
+    (!hygieneModule.enabled || hygieneModule.health.state === "disabled");
+  const [prevHygieneDisabled, setPrevHygieneDisabled] =
+    useState(hygieneDisabled);
+  if (hygieneDisabled !== prevHygieneDisabled) {
+    setPrevHygieneDisabled(hygieneDisabled);
+    if (hygieneDisabled) {
+      setHygieneCacheState(EMPTY_HYGIENE_CACHE_STATE);
+    }
+  }
 
   const [isCompactViewport, setIsCompactViewport] =
     useState<boolean>(getCompactBreakpoint);
@@ -377,32 +315,8 @@ export function AppShell() {
 
   const mainRef = useRef<HTMLElement | null>(null);
   const scrollPositionsRef = useRef<Partial<Record<NavSection, number>>>({});
-  const mountedRef = useRef(true);
-  const busyModulesRef = useRef<Set<ModuleId>>(new Set());
-  const bootLoadSeqRef = useRef(0);
-  const bootInFlightRef = useRef(false);
-  const pendingBootOverlayRef = useRef<{
-    config?: AppBootstrap["config"];
-    hotkeyStatus?: AppBootstrap["hotkeyStatus"];
-    moduleHealth?: Partial<Record<ModuleId, ModuleStatus["health"]>>;
-  }>({});
-  const auditLoadSeqRef = useRef(0);
-  const auditInFlightRef = useRef(false);
-  const pendingAuditEventsRef = useRef<AuditEntry[]>([]);
-  const activeSectionRef = useRef<NavSection>(active);
-  const shellNoticeRef = useRef(shellNotice);
-  const undoingEntryIdRef = useRef<string | null>(null);
-  const shellNoticeKeyRef = useRef(0);
   const systemScheme = useThemeSync(bootstrap?.config.theme);
   const windowControls = useWindowControls();
-
-  useEffect(() => {
-    activeSectionRef.current = active;
-  }, [active]);
-
-  useEffect(() => {
-    shellNoticeRef.current = shellNotice;
-  }, [shellNotice]);
 
   const navigateTo = useCallback(
     (next: NavSection, query: string | null = null) => {
@@ -502,153 +416,6 @@ export function AppShell() {
     return () => mq.removeEventListener("change", onChange);
   }, []);
 
-  const mergePendingBootOverlay = (data: AppBootstrap): AppBootstrap => {
-    const overlay = pendingBootOverlayRef.current;
-    const nextConfig = overlay.config ?? data.config;
-    const nextHotkey = overlay.hotkeyStatus ?? data.hotkeyStatus;
-    const healthOverrides = overlay.moduleHealth;
-    const nextModules =
-      overlay.config || healthOverrides
-        ? data.modules.map((mod) => {
-            const override = healthOverrides?.[mod.id];
-            return {
-              ...mod,
-              enabled: nextConfig.modules[mod.id],
-              health: override ?? mod.health,
-            };
-          })
-        : data.modules;
-    return {
-      ...data,
-      config: nextConfig,
-      hotkeyStatus: nextHotkey,
-      modules: nextModules,
-    };
-  };
-
-  const loadBootstrap = async () => {
-    const seq = ++bootLoadSeqRef.current;
-    if (!bootInFlightRef.current) {
-      pendingBootOverlayRef.current = {};
-    }
-    bootInFlightRef.current = true;
-    setLoadingBoot(true);
-    setBootError(null);
-    try {
-      const result = await commands.getAppBootstrap();
-      if (!mountedRef.current || seq !== bootLoadSeqRef.current) return;
-      if (result.status === "ok") {
-        setBootstrap(mergePendingBootOverlay(result.data));
-        setBootError(null);
-      } else {
-        setBootError(result.error);
-      }
-    } finally {
-      if (mountedRef.current && seq === bootLoadSeqRef.current) {
-        pendingBootOverlayRef.current = {};
-        bootInFlightRef.current = false;
-        setLoadingBoot(false);
-      }
-    }
-  };
-
-  const loadAuditEntries = async () => {
-    const seq = ++auditLoadSeqRef.current;
-    if (!auditInFlightRef.current) {
-      pendingAuditEventsRef.current = [];
-    }
-    auditInFlightRef.current = true;
-    setLoadingAudit(true);
-    setAuditError(null);
-    try {
-      const result = await commands.listAuditEntries(AUDIT_ENTRY_LIMIT);
-      if (!mountedRef.current || seq !== auditLoadSeqRef.current) return;
-      if (result.status === "ok") {
-        const arrivals = pendingAuditEventsRef.current;
-        setAuditEntries(mergeAuditEntries(arrivals, result.data));
-        setAuditError(null);
-      } else {
-        setAuditError(result.error);
-      }
-    } finally {
-      if (mountedRef.current && seq === auditLoadSeqRef.current) {
-        pendingAuditEventsRef.current = [];
-        auditInFlightRef.current = false;
-        setLoadingAudit(false);
-      }
-    }
-  };
-
-  useEffect(() => {
-    mountedRef.current = true;
-    let cancelled = false;
-    const bootSeq = ++bootLoadSeqRef.current;
-    if (!bootInFlightRef.current) {
-      pendingBootOverlayRef.current = {};
-    }
-    bootInFlightRef.current = true;
-    const auditSeq = ++auditLoadSeqRef.current;
-    if (!auditInFlightRef.current) {
-      pendingAuditEventsRef.current = [];
-    }
-    auditInFlightRef.current = true;
-
-    const hydrate = async () => {
-      try {
-        const [bootResult, auditResult] = await Promise.all([
-          commands.getAppBootstrap(),
-          commands.listAuditEntries(AUDIT_ENTRY_LIMIT),
-        ]);
-        if (cancelled) return;
-
-        if (bootSeq === bootLoadSeqRef.current) {
-          if (bootResult.status === "ok") {
-            setBootstrap(mergePendingBootOverlay(bootResult.data));
-            setBootError(null);
-          } else {
-            setBootError(bootResult.error);
-          }
-          setLoadingBoot(false);
-        }
-
-        if (auditSeq !== auditLoadSeqRef.current) return;
-
-        if (auditResult.status === "ok") {
-          const arrivals = pendingAuditEventsRef.current;
-          setAuditEntries(mergeAuditEntries(arrivals, auditResult.data));
-          setAuditError(null);
-        } else {
-          setAuditError(auditResult.error);
-        }
-      } finally {
-        if (!cancelled && bootSeq === bootLoadSeqRef.current) {
-          pendingBootOverlayRef.current = {};
-          bootInFlightRef.current = false;
-        }
-        if (!cancelled && auditSeq === auditLoadSeqRef.current) {
-          pendingAuditEventsRef.current = [];
-          auditInFlightRef.current = false;
-        }
-      }
-    };
-
-    void hydrate();
-    return () => {
-      cancelled = true;
-      mountedRef.current = false;
-      if (bootSeq === bootLoadSeqRef.current) {
-        bootLoadSeqRef.current += 1;
-        pendingBootOverlayRef.current = {};
-        bootInFlightRef.current = false;
-      }
-      if (auditSeq === auditLoadSeqRef.current) {
-        auditLoadSeqRef.current += 1;
-        pendingAuditEventsRef.current = [];
-        auditInFlightRef.current = false;
-      }
-    };
-  }, []);
-
   useEffect(() => {
     const activeItem = NAV_ITEMS.find((item) => item.id === active);
     document.title = activeItem ? `${activeItem.label} | Caliber` : "Caliber";
@@ -680,297 +447,11 @@ export function AppShell() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isCompactViewport, navigateTo]);
 
-  useTauriEvent(events.moduleHealthEvent, (payload) => {
-    if (
-      payload.module === "hygiene" &&
-      payload.health.state === "disabled"
-    ) {
-      setHygieneCacheState(EMPTY_HYGIENE_CACHE_STATE);
-    }
-    if (bootInFlightRef.current) {
-      pendingBootOverlayRef.current = {
-        ...pendingBootOverlayRef.current,
-        moduleHealth: {
-          ...pendingBootOverlayRef.current.moduleHealth,
-          [payload.module]: payload.health,
-        },
-      };
-    }
-    setBootstrap((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        modules: prev.modules.map((mod) =>
-          mod.id === payload.module ? { ...mod, health: payload.health } : mod,
-        ),
-      };
-    });
-  });
-
-  useTauriEvent(events.auditLogUpdatedEvent, (payload) => {
-    const entry = payload.entry;
-    if (auditInFlightRef.current) {
-      pendingAuditEventsRef.current = mergeAuditEntries(
-        [entry],
-        pendingAuditEventsRef.current,
-      );
-    }
-    setAuditEntries((prev) => mergeAuditEntries([entry], prev));
-
-    if (
-      entry.outcome === "success" &&
-      entry.undoesEntryId &&
-      shellNoticeRef.current?.undoEntry?.id === entry.undoesEntryId
-    ) {
-      setShellNotice((prev) => (prev ? { ...prev, undoEntry: null } : null));
-    }
-
-    if (entry.outcome === "success" && entry.undoAction !== null) {
-      const currentTab = activeSectionRef.current;
-      const handledByActiveModuleView =
-        (currentTab === "power" && entry.module === "power") ||
-        (currentTab === "processes" && entry.module === "processes") ||
-        (currentTab === "hygiene" && entry.module === "hygiene");
-      if (!handledByActiveModuleView) {
-        shellNoticeKeyRef.current += 1;
-        setShellUndoing(false);
-        setShellNotice({
-          message: formatShellAuditToast(entry),
-          key: shellNoticeKeyRef.current,
-          undoEntry: entry,
-        });
-      }
-    }
-  });
-
-  useTauriEvent(events.auditLogSnapshotEvent, (payload) => {
-    if (auditInFlightRef.current) {
-      pendingAuditEventsRef.current = mergeAuditEntries(
-        payload.entries,
-        pendingAuditEventsRef.current,
-      );
-    }
-    setAuditEntries((prev) => mergeAuditEntries(payload.entries, prev));
-    setAuditError(null);
-  });
-
-  useTauriEvent(events.configUpdatedEvent, (payload) => {
-    if (!payload.config.modules.hygiene) {
-      setHygieneCacheState(EMPTY_HYGIENE_CACHE_STATE);
-    }
-    if (bootInFlightRef.current) {
-      pendingBootOverlayRef.current = {
-        ...pendingBootOverlayRef.current,
-        config: payload.config,
-      };
-    }
-    setBootstrap((prev) =>
-      prev
-        ? {
-            ...prev,
-            config: payload.config,
-            modules: prev.modules.map((mod) => ({
-              ...mod,
-              enabled: payload.config.modules[mod.id],
-            })),
-          }
-        : prev,
-    );
-  });
-
-  useTauriEvent(events.hotkeyStatusUpdatedEvent, (payload) => {
-    if (bootInFlightRef.current) {
-      pendingBootOverlayRef.current = {
-        ...pendingBootOverlayRef.current,
-        hotkeyStatus: payload.status,
-      };
-    }
-    setBootstrap((prev) =>
-      prev ? { ...prev, hotkeyStatus: payload.status } : prev,
-    );
-  });
-
   useTauriEvent(events.mainNavigateEvent, (payload) => {
     if (NAV_ITEMS.some((item) => item.id === payload.section)) {
       navigateTo(payload.section, payload.query ?? null);
     }
   });
-
-  const handleUndoAuditEntry = async (
-    entry: AuditEntry,
-    source: "audit_view" | "shell_toast",
-  ) => {
-    if (undoingEntryIdRef.current !== null) return;
-    undoingEntryIdRef.current = entry.id;
-    setUndoingEntryId(entry.id);
-    if (source === "shell_toast") {
-      setShellUndoing(true);
-    }
-    setAuditUndoError(null);
-    setActionError(null);
-
-    try {
-      const result = await commands.undoAuditEntry(entry.id);
-      if (!mountedRef.current) return;
-      if (result.status === "ok") {
-        setAuditEntries((prev) =>
-          mergeAuditEntries([result.data.undoEntry], prev),
-        );
-        shellNoticeKeyRef.current += 1;
-        setShellNotice({
-          message: result.data.summary,
-          key: shellNoticeKeyRef.current,
-          undoEntry: null,
-        });
-      } else {
-        if (source === "audit_view") {
-          setAuditUndoError(result.error);
-        } else {
-          setShellNotice(null);
-          setActionError(result.error);
-        }
-      }
-    } catch (err: unknown) {
-      if (!mountedRef.current) return;
-      const fallbackError: AppError = {
-        code: "internal",
-        category: "internal",
-        message: "Failed to undo the selected audit entry.",
-        detail: err instanceof Error ? err.message : String(err),
-        recoverable: true,
-      };
-      if (source === "audit_view") {
-        setAuditUndoError(fallbackError);
-      } else {
-        setShellNotice(null);
-        setActionError(fallbackError);
-      }
-    } finally {
-      undoingEntryIdRef.current = null;
-      if (mountedRef.current) {
-        setUndoingEntryId(null);
-        setShellUndoing(false);
-      }
-    }
-  };
-
-  const handleToggleModule = async (module: ModuleId, enabled: boolean) => {
-    if (busyModulesRef.current.has(module)) return;
-    busyModulesRef.current.add(module);
-    setBusyModules(new Set(busyModulesRef.current));
-    setActionError(null);
-    try {
-      const result = await commands.setModuleEnabled(module, enabled);
-      if (!mountedRef.current) return;
-      if (result.status === "ok") {
-        if (module === "hygiene" && !result.data.enabled) {
-          setHygieneCacheState(EMPTY_HYGIENE_CACHE_STATE);
-        }
-        setBootstrap((prev) => {
-          if (!prev) return prev;
-          return {
-            ...prev,
-            config: {
-              ...prev.config,
-              modules: { ...prev.config.modules, [module]: enabled },
-            },
-            modules: prev.modules.map((m) =>
-              m.id === module ? result.data : m,
-            ),
-          };
-        });
-      } else {
-        setActionError(result.error);
-      }
-    } finally {
-      busyModulesRef.current.delete(module);
-      if (mountedRef.current) {
-        setBusyModules(new Set(busyModulesRef.current));
-      }
-    }
-  };
-
-  const handleUpdateShellSettings = async (
-    theme: ThemeMode,
-    startMinimized: boolean,
-  ) => {
-    setSavingSettings(true);
-    setActionError(null);
-    try {
-      const result = await commands.updateShellSettings(theme, startMinimized);
-      if (!mountedRef.current) return;
-      if (result.status === "ok") {
-        setBootstrap((prev) =>
-          prev ? { ...prev, config: result.data } : prev,
-        );
-      } else {
-        setActionError(result.error);
-      }
-    } finally {
-      if (mountedRef.current) {
-        setSavingSettings(false);
-      }
-    }
-  };
-
-  const handleUpdateMonitorConfig = async (next: MonitorConfig) => {
-    setSavingMonitorSettings(true);
-    setActionError(null);
-    try {
-      const result = await commands.updateMonitorConfig(next);
-      if (result.status === "ok") {
-        setBootstrap((prev) =>
-          prev ? { ...prev, config: result.data } : prev,
-        );
-      } else {
-        setActionError(result.error);
-      }
-    } finally {
-      setSavingMonitorSettings(false);
-    }
-  };
-
-  const handleToggleWindow = async (label: WindowLabel) => {
-    setActionError(null);
-    const result = await commands.toggleWindow(label);
-    if (result.status === "error") {
-      setActionError(result.error);
-    }
-  };
-
-  const handleUpdatePaletteShortcut = async (
-    shortcut: string,
-  ): Promise<boolean> => {
-    setSavingHotkey(true);
-    setActionError(null);
-    try {
-      const result = await commands.updatePaletteShortcut(shortcut);
-      if (result.status === "ok") {
-        setBootstrap((prev) =>
-          prev
-            ? {
-                ...prev,
-                hotkeyStatus: result.data,
-                config: {
-                  ...prev.config,
-                  paletteShortcut:
-                    result.data.state === "registered"
-                      ? result.data.shortcut
-                      : result.data.state === "disabled"
-                        ? ""
-                        : prev.config.paletteShortcut,
-                },
-              }
-            : prev,
-        );
-        return result.data.state !== "conflict";
-      }
-      setActionError(result.error);
-      return false;
-    } finally {
-      setSavingHotkey(false);
-    }
-  };
 
   const findModule = (id: ModuleId): ModuleStatus =>
     bootstrap?.modules.find((m) => m.id === id) ?? {
@@ -1031,7 +512,7 @@ export function AppShell() {
         {/* Centered Command Trigger Pill */}
         <button
           type="button"
-          onClick={() => void handleToggleWindow("palette")}
+          onClick={() => void toggleWindow("palette")}
           aria-label="Open Command Palette"
           className="caliber-no-drag caliber-pressable flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)]/90 px-3 text-left text-[0.8125rem] text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:bg-[var(--surface-raised)] hover:text-[var(--ink-secondary)]"
         >
@@ -1046,7 +527,7 @@ export function AppShell() {
         <div className="flex items-center justify-end gap-1">
           <button
             type="button"
-            onClick={() => void handleToggleWindow("mini")}
+            onClick={() => void toggleWindow("mini")}
             aria-label="Toggle Mini Mode overlay"
             title="Toggle Mini Mode"
             className="caliber-no-drag caliber-pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[0.8125rem] font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
@@ -1132,7 +613,9 @@ export function AppShell() {
                       item={item}
                       isCurrent={active === item.id}
                       railCollapsed={railCollapsed}
-                      healthTone={resolveHealthTone(mod)}
+                      healthTone={
+                        mod ? resolveModuleHealthBadge(mod).tone : "disabled"
+                      }
                       onSelect={navigateTo}
                     />
                   );
@@ -1241,8 +724,8 @@ export function AppShell() {
               <MonitorView
                 status={findModule("monitor")}
                 config={bootstrap.config.monitor}
-                onEnable={() => void handleToggleModule("monitor", true)}
-                onOpenMini={() => void handleToggleWindow("mini")}
+                onEnable={() => void toggleModule("monitor", true)}
+                onOpenMini={() => void toggleWindow("mini")}
                 onOpenSettings={() => navigateTo("settings")}
                 onInspectProcesses={(deepLinkQuery) =>
                   navigateTo("processes", deepLinkQuery)
@@ -1252,12 +735,12 @@ export function AppShell() {
             ) : active === "power" ? (
               <PowerView
                 status={findModule("power")}
-                onEnable={() => void handleToggleModule("power", true)}
+                onEnable={() => void toggleModule("power", true)}
               />
             ) : active === "processes" ? (
               <ProcessesView
                 status={findModule("processes")}
-                onEnable={() => void handleToggleModule("processes", true)}
+                onEnable={() => void toggleModule("processes", true)}
                 activeTab={processesTab}
                 onTabChange={setProcessesTab}
                 initialQuery={
@@ -1274,7 +757,7 @@ export function AppShell() {
               <HygieneView
                 status={findModule("hygiene")}
                 config={bootstrap.config.hygiene}
-                onEnable={() => void handleToggleModule("hygiene", true)}
+                onEnable={() => void toggleModule("hygiene", true)}
                 activeTab={hygieneTab}
                 onTabChange={setHygieneTab}
                 persistedCacheState={hygieneCacheState}
@@ -1307,9 +790,9 @@ export function AppShell() {
                 undoError={auditUndoError}
                 onRefresh={() => void loadAuditEntries()}
                 onUndoEntry={(entry) =>
-                  void handleUndoAuditEntry(entry, "audit_view")
+                  void undoAuditEntry(entry, "audit_view")
                 }
-                onDismissUndoError={() => setAuditUndoError(null)}
+                onDismissUndoError={dismissAuditUndoError}
               />
             ) : (
               <SettingsView
@@ -1321,15 +804,13 @@ export function AppShell() {
                 savingSettings={savingSettings}
                 savingMonitorSettings={savingMonitorSettings}
                 savingHotkey={savingHotkey}
-                onToggleModule={(id, enabled) =>
-                  void handleToggleModule(id, enabled)
-                }
+                onToggleModule={(id, enabled) => void toggleModule(id, enabled)}
                 onUpdateShellSettings={(theme, min) =>
-                  void handleUpdateShellSettings(theme, min)
+                  void updateShellSettings(theme, min)
                 }
-                onUpdateMonitorConfig={handleUpdateMonitorConfig}
-                onUpdatePaletteShortcut={handleUpdatePaletteShortcut}
-                onToggleWindow={(label) => void handleToggleWindow(label)}
+                onUpdateMonitorConfig={updateMonitorConfig}
+                onUpdatePaletteShortcut={updatePaletteShortcut}
+                onToggleWindow={(label) => void toggleWindow(label)}
               />
             )}
           </div>
@@ -1347,12 +828,12 @@ export function AppShell() {
             ? () => {
                 const target = shellNotice.undoEntry;
                 if (target) {
-                  void handleUndoAuditEntry(target, "shell_toast");
+                  void undoAuditEntry(target, "shell_toast");
                 }
               }
             : undefined
         }
-        onDismiss={() => setShellNotice(null)}
+        onDismiss={dismissShellNotice}
       />
     </div>
   );
