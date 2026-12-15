@@ -136,7 +136,7 @@ const samplePowerSnapshot: PowerSnapshot = {
 const sampleBootstrap: AppBootstrap = {
   appVersion: "0.1.0",
   config: {
-    schemaVersion: 6,
+    schemaVersion: 7,
     theme: "dark",
     startMinimized: false,
     paletteShortcut: "Alt+Space",
@@ -170,6 +170,9 @@ const sampleBootstrap: AppBootstrap = {
       game: { tameApps: [] },
       battery: { tameApps: [] },
       present: { tameApps: [] },
+    },
+    calibration: {
+      dismissed: true,
     },
   },
   configNotice: null,

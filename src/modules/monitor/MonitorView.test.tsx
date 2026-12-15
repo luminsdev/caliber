@@ -197,7 +197,7 @@ function makeSnapshot(
 
 function makeAppConfig(monitor: MonitorConfig): AppConfig {
   return {
-    schemaVersion: 6,
+    schemaVersion: 7,
     theme: "dark",
     startMinimized: false,
     paletteShortcut: "Alt+Space",
@@ -230,6 +230,9 @@ function makeAppConfig(monitor: MonitorConfig): AppConfig {
       game: { tameApps: [] },
       battery: { tameApps: [] },
       present: { tameApps: [] },
+    },
+    calibration: {
+      dismissed: true,
     },
   };
 }

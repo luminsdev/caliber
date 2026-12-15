@@ -81,6 +81,9 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::render_monitor_incidents_report,
             commands::save_monitor_incidents_report,
             commands::get_self_diagnostics,
+            commands::get_calibration_snapshot,
+            commands::set_calibration_dismissed,
+            commands::pick_hygiene_project_root,
         ])
         .events(collect_events![
             events::ModuleHealthEvent,
@@ -311,6 +314,34 @@ mod tests {
         assert!(
             generated.contains("SessionProfilesConfig"),
             "Generated bindings must include SessionProfilesConfig type"
+        );
+        assert!(
+            generated.contains("getCalibrationSnapshot"),
+            "Generated bindings must include getCalibrationSnapshot command"
+        );
+        assert!(
+            generated.contains("setCalibrationDismissed"),
+            "Generated bindings must include setCalibrationDismissed command"
+        );
+        assert!(
+            generated.contains("pickHygieneProjectRoot"),
+            "Generated bindings must include pickHygieneProjectRoot command"
+        );
+        assert!(
+            generated.contains("CalibrationSnapshot"),
+            "Generated bindings must include CalibrationSnapshot type"
+        );
+        assert!(
+            generated.contains("CalibrationConfig"),
+            "Generated bindings must include CalibrationConfig type"
+        );
+        assert!(
+            generated.contains("SharedMemoryProbeState"),
+            "Generated bindings must include SharedMemoryProbeState type"
+        );
+        assert!(
+            generated.contains("\"calibration\""),
+            "Generated bindings must include calibration MainSection variant"
         );
     }
 

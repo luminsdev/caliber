@@ -13,7 +13,7 @@ vi.mock("@/shared/ipc", () => ({
 import { SettingsView, type SettingsViewProps } from "./SettingsView";
 
 const baseConfig: AppConfig = {
-  schemaVersion: 6,
+  schemaVersion: 7,
   theme: "dark",
   startMinimized: false,
   paletteShortcut: "Alt+Space",
@@ -53,6 +53,9 @@ const baseConfig: AppConfig = {
     game: { tameApps: [] },
     battery: { tameApps: [] },
     present: { tameApps: [] },
+  },
+  calibration: {
+    dismissed: false,
   },
 };
 

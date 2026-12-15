@@ -40,6 +40,10 @@ const mockCommands = vi.hoisted(() => ({
   getPowerState: vi.fn(),
   getPowerTelemetry: vi.fn(),
   getSelfDiagnostics: vi.fn(),
+  getCalibrationSnapshot: vi.fn(),
+  setCalibrationDismissed: vi.fn(),
+  pickHygieneProjectRoot: vi.fn(),
+  updateHygieneConfig: vi.fn(),
   startSessionMode: vi.fn(),
   endSessionMode: vi.fn(),
   dismissRecoveredSession: vi.fn(),
@@ -71,7 +75,7 @@ import { AppShell } from "./AppShell";
 const baseBootstrap: AppBootstrap = {
   appVersion: "0.1.0",
   config: {
-    schemaVersion: 6,
+    schemaVersion: 7,
     theme: "dark",
     startMinimized: false,
     paletteShortcut: "Alt+Space",
@@ -111,6 +115,9 @@ const baseBootstrap: AppBootstrap = {
       game: { tameApps: [] },
       battery: { tameApps: [] },
       present: { tameApps: [] },
+    },
+    calibration: {
+      dismissed: true,
     },
   },
   configNotice: {

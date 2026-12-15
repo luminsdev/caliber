@@ -58,6 +58,9 @@ export const commands = {
 	renderMonitorIncidentsReport: (incidentId: number | null, format: IncidentExportFormat, options?: InvokeOptions) => typedError<string, AppError>(__TAURI_INVOKE("render_monitor_incidents_report", { incidentId, format }, options)),
 	saveMonitorIncidentsReport: (incidentId: number | null, format: IncidentExportFormat, options?: InvokeOptions) => typedError<string | null, AppError>(__TAURI_INVOKE("save_monitor_incidents_report", { incidentId, format }, options)),
 	getSelfDiagnostics: (options?: InvokeOptions) => typedError<SelfDiagnosticsSnapshot, AppError>(__TAURI_INVOKE("get_self_diagnostics", undefined, options)),
+	getCalibrationSnapshot: (options?: InvokeOptions) => typedError<CalibrationSnapshot, AppError>(__TAURI_INVOKE("get_calibration_snapshot", undefined, options)),
+	setCalibrationDismissed: (dismissed: boolean, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("set_calibration_dismissed", { dismissed }, options)),
+	pickHygieneProjectRoot: (options?: InvokeOptions) => typedError<string | null, AppError>(__TAURI_INVOKE("pick_hygiene_project_root", undefined, options)),
 };
 
 /** Events */
@@ -97,6 +100,7 @@ export type AppConfig = {
 	hygiene: HygieneConfig,
 	monitor: MonitorConfig,
 	sessions: SessionProfilesConfig,
+	calibration: CalibrationConfig,
 };
 
 export type AppError = {
@@ -205,6 +209,27 @@ export type CacheTargetSummary = {
 	reparseSkippedCount: number,
 	minAgeHours: number | null,
 	skippedRecentCount: number,
+};
+
+export type CalibrationConfig = {
+	dismissed: boolean,
+};
+
+export type CalibrationSnapshot = {
+	capturedAt: string,
+	isElevated: boolean | null,
+	hotkeyStatus: HotkeyStatus,
+	monitorEnabled: boolean,
+	sensorsEnabled: boolean,
+	nvmlDetected: boolean,
+	hwinfoShm: SharedMemoryProbeState,
+	fpsEnabled: boolean,
+	rtssShm: SharedMemoryProbeState,
+	inPerfLogUsers: boolean | null,
+	presentmonAvailable: boolean,
+	hygieneEnabled: boolean,
+	projectScanRoots: string[],
+	powerEnabled: boolean,
 };
 
 export type CleanCachesResult = {
@@ -409,7 +434,7 @@ export type MainNavigateEvent = {
 	query: string | null,
 };
 
-export type MainSection = "monitor" | "power" | "processes" | "hygiene" | "audit" | "settings";
+export type MainSection = "monitor" | "power" | "processes" | "hygiene" | "audit" | "settings" | "calibration";
 
 export type ModuleHealth = { state: "disabled" } | { state: "running" } | { state: "degraded"; reason: string } | { state: "error"; code: ErrorCode; message: string };
 
@@ -658,6 +683,8 @@ export type SessionTransitionResult = {
 	skippedCount: number,
 	warnings: string[],
 };
+
+export type SharedMemoryProbeState = "connected" | "not_running" | "access_denied" | "unavailable";
 
 export type SleepLockState = "clear" | "external_active" | "masked_by_caliber";
 

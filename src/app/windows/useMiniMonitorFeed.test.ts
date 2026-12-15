@@ -29,7 +29,7 @@ function makeBootstrap(monitorEnabled: boolean): AppBootstrap {
   return {
     appVersion: "0.1.0",
     config: {
-      schemaVersion: 6,
+      schemaVersion: 7,
       theme: "dark",
       startMinimized: false,
       paletteShortcut: "Alt+Space",
@@ -69,6 +69,9 @@ function makeBootstrap(monitorEnabled: boolean): AppBootstrap {
         game: { tameApps: [] },
         battery: { tameApps: [] },
         present: { tameApps: [] },
+      },
+      calibration: {
+        dismissed: true,
       },
     },
     configNotice: null,

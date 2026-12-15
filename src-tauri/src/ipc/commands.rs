@@ -13,6 +13,7 @@ use crate::core::diagnostics::{SelfDiagnosticsSnapshot, collect_self_diagnostics
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::event_bus::HotkeyStatus;
 use crate::core::module::{ModuleId, ModuleStatus};
+use crate::core::platform::file_dialog::pick_folder_dialog;
 use crate::modules::hygiene::types::{
     CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview,
     StartupBootTaxSnapshot, StartupEntry, StartupSnapshot,
@@ -24,6 +25,7 @@ use crate::modules::power::types::{PowerSnapshot, PowerTelemetry, SmartIdleDryRu
 use crate::modules::processes::types::{
     FileLockReport, PortBinding, ProcessPriority, ProcessesSnapshot, TameResult, TerminateResult,
 };
+use crate::runtime::calibration::CalibrationSnapshot;
 use crate::runtime::session::{SessionModeId, SessionState, SessionTransitionResult};
 use crate::runtime::state::{AppBootstrap, AppRuntime};
 use crate::runtime::undo::UndoAuditResult;
@@ -673,4 +675,50 @@ pub async fn get_self_diagnostics(
 ) -> Result<SelfDiagnosticsSnapshot, AppError> {
     let gate = state.diagnostics_gate();
     run_blocking_bounded("Self diagnostics", gate, || Ok(collect_self_diagnostics())).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_calibration_snapshot(
+    state: State<'_, AppRuntime>,
+) -> Result<CalibrationSnapshot, AppError> {
+    let runtime = state.inner().clone();
+    let gate = state.calibration_gate();
+    run_blocking_bounded("System calibration probe", gate, move || {
+        runtime.calibration_snapshot()
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_calibration_dismissed(
+    dismissed: bool,
+    state: State<'_, AppRuntime>,
+) -> Result<AppConfig, AppError> {
+    let runtime = state.inner().clone();
+    run_blocking("Calibration dismissal update", move || {
+        runtime.set_calibration_dismissed(dismissed)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pick_hygiene_project_root(app: tauri::AppHandle) -> Result<Option<String>, AppError> {
+    #[cfg(windows)]
+    let parent_hwnd = app
+        .get_webview_window("main")
+        .and_then(|win| win.hwnd().ok())
+        .map(|hwnd| hwnd.0 as isize);
+    #[cfg(not(windows))]
+    let parent_hwnd = {
+        let _ = &app;
+        None
+    };
+
+    run_blocking("Hygiene folder picker", move || {
+        pick_folder_dialog("Select project root folder for Hygiene", parent_hwnd)
+    })
+    .await
 }
