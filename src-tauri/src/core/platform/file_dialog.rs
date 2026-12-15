@@ -29,6 +29,15 @@ pub fn default_report_filename(incident_id: Option<u32>, ext: &str) -> String {
     }
 }
 
+pub(crate) fn sanitize_dialog_title(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        "Select folder"
+    } else {
+        trimmed
+    }
+}
+
 pub(crate) fn map_dialog_show_hresult(hr: i32) -> Result<Option<()>, AppError> {
     if hr == HRESULT_ERROR_CANCELLED {
         Ok(None)
@@ -111,6 +120,7 @@ mod win32_impl {
 
     fn pick_in_sta_thread(
         pick_folder: bool,
+        title: &str,
         parent_hwnd: Option<isize>,
     ) -> Result<Option<String>, AppError> {
         let _com = ComGuard::init_apartment()?;
@@ -149,11 +159,7 @@ mod win32_impl {
             .with_detail(err.to_string())
         })?;
 
-        let title_wide = to_wide_null(if pick_folder {
-            "Select folder to inspect locks"
-        } else {
-            "Select file to inspect locks"
-        });
+        let title_wide = to_wide_null(sanitize_dialog_title(title));
         // SAFETY: `title_wide` is a valid NUL-terminated UTF-16 string for the duration of `SetTitle`.
         unsafe { dialog.SetTitle(PCWSTR(title_wide.as_ptr())) }.map_err(|err| {
             AppError::internal(
@@ -211,13 +217,14 @@ mod win32_impl {
         Ok((!cleaned.is_empty()).then_some(cleaned))
     }
 
-    pub fn pick_path_dialog(
+    fn spawn_pick_dialog(
         pick_folder: bool,
+        title: String,
         parent_hwnd: Option<isize>,
     ) -> Result<Option<String>, AppError> {
         let handle = std::thread::Builder::new()
             .name("caliber-file-dialog-sta".to_string())
-            .spawn(move || pick_in_sta_thread(pick_folder, parent_hwnd))
+            .spawn(move || pick_in_sta_thread(pick_folder, &title, parent_hwnd))
             .map_err(|err| {
                 AppError::internal(ErrorCode::Internal, "Failed to launch Windows file picker.")
                     .with_detail(err.to_string())
@@ -229,6 +236,25 @@ mod win32_impl {
                 "Windows file picker helper thread terminated unexpectedly.",
             )
         })?
+    }
+
+    pub fn pick_path_dialog(
+        pick_folder: bool,
+        parent_hwnd: Option<isize>,
+    ) -> Result<Option<String>, AppError> {
+        let title = if pick_folder {
+            "Select folder to inspect locks"
+        } else {
+            "Select file to inspect locks"
+        };
+        spawn_pick_dialog(pick_folder, title.to_string(), parent_hwnd)
+    }
+
+    pub fn pick_folder_dialog(
+        title: &str,
+        parent_hwnd: Option<isize>,
+    ) -> Result<Option<String>, AppError> {
+        spawn_pick_dialog(true, sanitize_dialog_title(title).to_string(), parent_hwnd)
     }
 
     fn save_in_sta_thread(
@@ -400,7 +426,7 @@ mod win32_impl {
 }
 
 #[cfg(windows)]
-pub use win32_impl::{pick_path_dialog, pick_save_path_dialog};
+pub use win32_impl::{pick_folder_dialog, pick_path_dialog, pick_save_path_dialog};
 
 #[cfg(not(windows))]
 pub fn pick_path_dialog(
@@ -408,6 +434,14 @@ pub fn pick_path_dialog(
     _parent_hwnd: Option<isize>,
 ) -> Result<Option<String>, AppError> {
     Err(AppError::unavailable("File picker requires Windows"))
+}
+
+#[cfg(not(windows))]
+pub fn pick_folder_dialog(
+    _title: &str,
+    _parent_hwnd: Option<isize>,
+) -> Result<Option<String>, AppError> {
+    Err(AppError::unavailable("Folder picker requires Windows"))
 }
 
 #[cfg(not(windows))]
@@ -461,5 +495,15 @@ mod tests {
             default_report_filename(None, "..."),
             "caliber-incidents-session.md"
         );
+    }
+
+    #[test]
+    fn sanitize_dialog_title_falls_back_on_blank_or_nul() {
+        assert_eq!(
+            sanitize_dialog_title("Select project root folder"),
+            "Select project root folder"
+        );
+        assert_eq!(sanitize_dialog_title("   "), "Select folder");
+        assert_eq!(sanitize_dialog_title("bad\0title"), "Select folder");
     }
 }
