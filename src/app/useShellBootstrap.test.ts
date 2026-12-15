@@ -34,7 +34,7 @@ import { useShellBootstrap } from "./useShellBootstrap";
 const baseBootstrap: AppBootstrap = {
   appVersion: "0.1.0",
   config: {
-    schemaVersion: 5,
+    schemaVersion: 6,
     theme: "dark",
     startMinimized: false,
     paletteShortcut: "Alt+Space",
@@ -69,6 +69,12 @@ const baseBootstrap: AppBootstrap = {
       prometheusEnabled: false,
       prometheusPort: 9464,
     },
+    sessions: {
+      focus: { tameApps: [] },
+      game: { tameApps: [] },
+      battery: { tameApps: [] },
+      present: { tameApps: [] },
+    },
   },
   configNotice: null,
   modules: [
@@ -98,6 +104,13 @@ const baseBootstrap: AppBootstrap = {
     },
   ],
   hotkeyStatus: { state: "registered", shortcut: "Alt+Space" },
+  session: {
+    status: "idle",
+    mode: null,
+    startedAt: null,
+    knobs: [],
+    notice: null,
+  },
 };
 
 const sampleError: AppError = {

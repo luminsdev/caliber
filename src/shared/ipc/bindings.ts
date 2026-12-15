@@ -11,6 +11,11 @@ export const commands = {
 	updateShellSettings: (theme: ThemeMode, startMinimized: boolean, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_shell_settings", { theme, startMinimized }, options)),
 	listAuditEntries: (limit: number, options?: InvokeOptions) => typedError<AuditEntry[], AppError>(__TAURI_INVOKE("list_audit_entries", { limit }, options)),
 	undoAuditEntry: (entryId: string, options?: InvokeOptions) => typedError<UndoAuditResult, AppError>(__TAURI_INVOKE("undo_audit_entry", { entryId }, options)),
+	getSessionState: (options?: InvokeOptions) => typedError<SessionState, AppError>(__TAURI_INVOKE("get_session_state", undefined, options)),
+	startSessionMode: (mode: SessionModeId, options?: InvokeOptions) => typedError<SessionTransitionResult, AppError>(__TAURI_INVOKE("start_session_mode", { mode }, options)),
+	endSessionMode: (options?: InvokeOptions) => typedError<SessionTransitionResult, AppError>(__TAURI_INVOKE("end_session_mode", undefined, options)),
+	dismissRecoveredSession: (options?: InvokeOptions) => typedError<SessionState, AppError>(__TAURI_INVOKE("dismiss_recovered_session", undefined, options)),
+	updateSessionProfiles: (profiles: SessionProfilesConfig, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_session_profiles", { profiles }, options)),
 	toggleWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("toggle_window", { label }, options)),
 	hideWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("hide_window", { label }, options)),
 	getWindowVisibility: (options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("get_window_visibility", undefined, options)),
@@ -68,6 +73,7 @@ export const events = {
 	monitorTelemetryEvent: makeEvent<MonitorTelemetryEvent, MonitorTelemetryEvent>("monitor-telemetry-event"),
 	paletteOpenedEvent: makeEvent<PaletteOpenedEvent, PaletteOpenedEvent>("palette-opened-event"),
 	powerStateEvent: makeEvent<PowerStateEvent, PowerStateEvent>("power-state-event"),
+	sessionStateEvent: makeEvent<SessionStateEvent, SessionStateEvent>("session-state-event"),
 	windowVisibilityEvent: makeEvent<WindowVisibilityEvent, WindowVisibilityEvent>("window-visibility-event"),
 };
 
@@ -78,6 +84,7 @@ export type AppBootstrap = {
 	configNotice: ConfigNotice | null,
 	modules: ModuleStatus[],
 	hotkeyStatus: HotkeyStatus,
+	session: SessionState,
 };
 
 export type AppConfig = {
@@ -89,6 +96,7 @@ export type AppConfig = {
 	power: PowerConfig,
 	hygiene: HygieneConfig,
 	monitor: MonitorConfig,
+	sessions: SessionProfilesConfig,
 };
 
 export type AppError = {
@@ -601,6 +609,56 @@ export type SensorProviderKind = "none" | "hwinfo" | "acpi_thermal_zone";
 
 export type SensorStatus = { state: "disabled" } | { state: "running"; provider: SensorProviderKind; detail: string } | { state: "degraded"; reason: string } | { state: "error"; message: string };
 
+export type SessionKnobKind = "power_plan" | "keep_awake" | "fps_tracking" | "tame_apps";
+
+export type SessionKnobRecord = {
+	id: string,
+	kind: SessionKnobKind,
+	label: string,
+	targetSummary: string,
+	status: SessionKnobStatus,
+	detail: string | null,
+	undoAction: UndoAction | null,
+};
+
+export type SessionKnobStatus = "applied" | "already_in_target" | "overridden" | "skipped";
+
+export type SessionModeId = "focus" | "game" | "battery" | "present";
+
+export type SessionModeProfileConfig = {
+	tameApps: string[],
+};
+
+export type SessionProfilesConfig = {
+	focus: SessionModeProfileConfig,
+	game: SessionModeProfileConfig,
+	battery: SessionModeProfileConfig,
+	present: SessionModeProfileConfig,
+};
+
+export type SessionState = {
+	status: SessionStatus,
+	mode: SessionModeId | null,
+	startedAt: string | null,
+	knobs: SessionKnobRecord[],
+	notice: string | null,
+};
+
+export type SessionStateEvent = {
+	session: SessionState,
+};
+
+export type SessionStatus = "idle" | "active" | "recovered";
+
+export type SessionTransitionResult = {
+	session: SessionState,
+	summary: string,
+	restoredCount: number,
+	preservedOverrideCount: number,
+	skippedCount: number,
+	warnings: string[],
+};
+
 export type SleepLockState = "clear" | "external_active" | "masked_by_caliber";
 
 export type SleepLockStatus = {
@@ -766,7 +824,7 @@ export type TopConsumerEntry = {
 
 export type TransportProtocol = "tcp" | "udp";
 
-export type UndoAction = { kind: "switch_power_plan"; planGuid: string; planName: string } | { kind: "stop_keep_awake" } | { kind: "set_startup_enabled"; entryId: string; entryName: string; enabled: boolean } | { kind: "set_process_priority"; pid: number; processName: string; creationTime: string; priority: ProcessPriority } | { kind: "untame_processes"; targetName: string; targets: PinnedProcessTarget[] } | { kind: "set_module_enabled"; module: ModuleId; enabled: boolean } | { kind: "set_fps_tracking"; enabled: boolean };
+export type UndoAction = { kind: "switch_power_plan"; planGuid: string; planName: string } | { kind: "stop_keep_awake" } | { kind: "start_keep_awake"; durationMinutes: number | null; keepDisplayOn: boolean } | { kind: "set_startup_enabled"; entryId: string; entryName: string; enabled: boolean } | { kind: "set_process_priority"; pid: number; processName: string; creationTime: string; priority: ProcessPriority } | { kind: "untame_processes"; targetName: string; targets: PinnedProcessTarget[] } | { kind: "set_module_enabled"; module: ModuleId; enabled: boolean } | { kind: "set_fps_tracking"; enabled: boolean };
 
 export type UndoAuditResult = {
 	originalEntryId: string,

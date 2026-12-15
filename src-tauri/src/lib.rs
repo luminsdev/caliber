@@ -14,7 +14,7 @@ use crate::core::platform::caliber_data_dir;
 use crate::ipc::events::{
     AuditLogSnapshotEvent, AuditLogUpdatedEvent, ConfigUpdatedEvent, HotkeyStatusUpdatedEvent,
     ModuleHealthEvent, MonitorFpsEvent, MonitorIncidentsEvent, MonitorTelemetryEvent,
-    PowerStateEvent,
+    PowerStateEvent, SessionStateEvent,
 };
 use crate::runtime::hotkeys::register_initial_hotkey;
 use crate::runtime::logging::init_logging;
@@ -156,7 +156,14 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                             let evt = HotkeyStatusUpdatedEvent { status };
                             let _ = evt.emit(&bridge_handle);
                         }
-                        Ok(CoreEvent::SessionStateChanged) => {}
+                        Ok(CoreEvent::SessionStateChanged) => {
+                            if let Some(runtime) = bridge_handle.try_state::<AppRuntime>() {
+                                let evt = SessionStateEvent {
+                                    session: runtime.session_state(),
+                                };
+                                let _ = evt.emit(&bridge_handle);
+                            }
+                        }
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
                             tracing::warn!(
                                 skipped,
@@ -170,6 +177,10 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                                     .emit(&bridge_handle);
                                     let _ = HotkeyStatusUpdatedEvent {
                                         status: snapshot.hotkey_status,
+                                    }
+                                    .emit(&bridge_handle);
+                                    let _ = SessionStateEvent {
+                                        session: snapshot.session,
                                     }
                                     .emit(&bridge_handle);
                                     for status in snapshot.modules {

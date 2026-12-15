@@ -34,6 +34,11 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::update_shell_settings,
             commands::list_audit_entries,
             commands::undo_audit_entry,
+            commands::get_session_state,
+            commands::start_session_mode,
+            commands::end_session_mode,
+            commands::dismiss_recovered_session,
+            commands::update_session_profiles,
             commands::toggle_window,
             commands::hide_window,
             commands::get_window_visibility,
@@ -90,6 +95,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             events::MonitorTelemetryEvent,
             events::MonitorFpsEvent,
             events::MonitorIncidentsEvent,
+            events::SessionStateEvent,
         ])
 }
 
@@ -273,6 +279,38 @@ mod tests {
         assert!(
             generated.contains("PinnedProcessTarget"),
             "Generated bindings must include PinnedProcessTarget type"
+        );
+        assert!(
+            generated.contains("getSessionState"),
+            "Generated bindings must include getSessionState command"
+        );
+        assert!(
+            generated.contains("startSessionMode"),
+            "Generated bindings must include startSessionMode command"
+        );
+        assert!(
+            generated.contains("endSessionMode"),
+            "Generated bindings must include endSessionMode command"
+        );
+        assert!(
+            generated.contains("dismissRecoveredSession"),
+            "Generated bindings must include dismissRecoveredSession command"
+        );
+        assert!(
+            generated.contains("updateSessionProfiles"),
+            "Generated bindings must include updateSessionProfiles command"
+        );
+        assert!(
+            generated.contains("sessionStateEvent"),
+            "Generated bindings must include sessionStateEvent"
+        );
+        assert!(
+            generated.contains("SessionTransitionResult"),
+            "Generated bindings must include SessionTransitionResult type"
+        );
+        assert!(
+            generated.contains("SessionProfilesConfig"),
+            "Generated bindings must include SessionProfilesConfig type"
         );
     }
 

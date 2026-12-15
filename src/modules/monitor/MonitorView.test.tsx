@@ -197,7 +197,7 @@ function makeSnapshot(
 
 function makeAppConfig(monitor: MonitorConfig): AppConfig {
   return {
-    schemaVersion: 5,
+    schemaVersion: 6,
     theme: "dark",
     startMinimized: false,
     paletteShortcut: "Alt+Space",
@@ -225,6 +225,12 @@ function makeAppConfig(monitor: MonitorConfig): AppConfig {
       radarExtraRoots: [],
     },
     monitor,
+    sessions: {
+      focus: { tameApps: [] },
+      game: { tameApps: [] },
+      battery: { tameApps: [] },
+      present: { tameApps: [] },
+    },
   };
 }
 
