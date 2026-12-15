@@ -29,10 +29,16 @@ const mockCommands = vi.hoisted(() => ({
   setStartupEntryEnabled: vi.fn(),
   getStartupBootTax: vi.fn(),
   openWindowsStartupSettings: vi.fn(),
+  undoAuditEntry: vi.fn(),
+}));
+
+const mockEvents = vi.hoisted(() => ({
+  auditLogUpdatedEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
 }));
 
 vi.mock("@/shared/ipc", () => ({
   commands: mockCommands,
+  events: mockEvents,
 }));
 
 import { HygieneView } from "./HygieneView";

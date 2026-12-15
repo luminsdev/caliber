@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatTameSummary } from "@/shared/format";
+import { useUndoableNotice } from "@/shared/hooks/useUndoableNotice";
 import { useWindowVisibility } from "@/shared/hooks/useWindowVisibility";
 import {
   commands,
@@ -22,6 +23,8 @@ export interface UseProcessesStateResult {
   actionError: AppError | null;
   actionNotice: string | null;
   noticeKey: number;
+  canUndoNotice: boolean;
+  undoingNotice: boolean;
   busyAction: string | null;
   refreshSpeedMs: RefreshSpeedMs;
   setRefreshSpeedMs: (speedMs: RefreshSpeedMs) => void;
@@ -55,6 +58,7 @@ export interface UseProcessesStateResult {
   emitNotice: (message: string) => void;
   clearActionError: () => void;
   clearActionNotice: () => void;
+  triggerUndoNotice: () => Promise<void>;
 }
 
 interface FetchSnapshotOptions {
@@ -78,8 +82,6 @@ export function useProcessesState(
   const [rawLoadError, setRawLoadError] = useState<AppError | null>(null);
   const [pollError, setPollError] = useState<AppError | null>(null);
   const [actionError, setActionError] = useState<AppError | null>(null);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const [noticeKey, setNoticeKey] = useState(0);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [refreshSpeedMs, setRefreshSpeedMsState] =
     useState<RefreshSpeedMs>(2000);
@@ -118,7 +120,6 @@ export function useProcessesState(
       setRawLoadError(null);
       setPollError(null);
       setActionError(null);
-      setActionNotice(null);
       setBusyAction(null);
       setInteractionPaused(false);
       setCtrlHeld(false);
@@ -142,11 +143,6 @@ export function useProcessesState(
       manualRefreshCountRef.current = 0;
     };
   }, [active]);
-
-  const emitNotice = useCallback((message: string) => {
-    setActionNotice(message);
-    setNoticeKey((prev) => prev + 1);
-  }, []);
 
   const fetchSnapshot = useCallback(
     async ({
@@ -202,6 +198,28 @@ export function useProcessesState(
       }
     },
     [],
+  );
+
+  const {
+    actionNotice,
+    noticeKey,
+    undoEntry,
+    undoing: undoingNotice,
+    emitNotice: emitUndoableNotice,
+    triggerUndo: triggerUndoNotice,
+    clearActionNotice,
+  } = useUndoableNotice({
+    module: "processes",
+    enabled: active,
+    onUndoError: setActionError,
+    onAfterUndo: () => fetchSnapshot({ isInitial: false, force: true }),
+  });
+
+  const emitNotice = useCallback(
+    (message: string) => {
+      emitUndoableNotice(message);
+    },
+    [emitUndoableNotice],
   );
 
   // Task Manager convention: holding Ctrl freezes the live list for safe inspection.
@@ -463,7 +481,10 @@ export function useProcessesState(
             ),
           };
         });
-        emitNotice(`Updated priority for ${expectedName} (PID ${pid}).`);
+        emitUndoableNotice(
+          `Updated priority for ${expectedName} (PID ${pid}).`,
+          { auditAction: "process.priority" },
+        );
         return true;
       } finally {
         if (activeRef.current && session === sessionSeqRef.current) {
@@ -471,7 +492,7 @@ export function useProcessesState(
         }
       }
     },
-    [emitNotice],
+    [emitUndoableNotice],
   );
 
   const setProcessTamed = useCallback(
@@ -504,8 +525,11 @@ export function useProcessesState(
           return null;
         }
 
-        emitNotice(
+        emitUndoableNotice(
           formatTameSummary(res.data, includeChildren ? undefined : pid),
+          tamed && res.data.appliedCount > 0
+            ? { auditAction: "process.tame" }
+            : undefined,
         );
         if (refreshAfter) {
           await fetchSnapshot({ isInitial: false, force: true });
@@ -520,7 +544,7 @@ export function useProcessesState(
         }
       }
     },
-    [emitNotice, fetchSnapshot],
+    [emitUndoableNotice, fetchSnapshot],
   );
 
   const revealProcessFolder = useCallback(async (pid: number) => {
@@ -543,7 +567,6 @@ export function useProcessesState(
   }, []);
 
   const clearActionError = useCallback(() => setActionError(null), []);
-  const clearActionNotice = useCallback(() => setActionNotice(null), []);
 
   return {
     snapshot,
@@ -553,8 +576,10 @@ export function useProcessesState(
     loadError,
     pollError: active ? pollError : null,
     actionError: active ? actionError : null,
-    actionNotice: active ? actionNotice : null,
+    actionNotice,
     noticeKey,
+    canUndoNotice: undoEntry !== null,
+    undoingNotice,
     busyAction,
     refreshSpeedMs,
     setRefreshSpeedMs,
@@ -571,5 +596,6 @@ export function useProcessesState(
     emitNotice,
     clearActionError,
     clearActionNotice,
+    triggerUndoNotice,
   };
 }

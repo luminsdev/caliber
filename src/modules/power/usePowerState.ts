@@ -8,6 +8,7 @@ import {
   type SmartIdleDryRunResult,
 } from "@/shared/ipc";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
+import { useUndoableNotice } from "@/shared/hooks/useUndoableNotice";
 import { useWindowVisibility } from "@/shared/hooks/useWindowVisibility";
 
 export function formatRemainingClock(
@@ -32,11 +33,14 @@ export interface UsePowerStateResult {
   actionError: AppError | null;
   actionNotice: string | null;
   noticeKey: number;
+  canUndoNotice: boolean;
+  undoingNotice: boolean;
   busyAction: string | null;
   dryRunResult: SmartIdleDryRunResult | null;
   remainingClock: string | null;
   clearActionError: () => void;
   clearActionNotice: () => void;
+  triggerUndoNotice: () => Promise<void>;
   refresh: () => Promise<void>;
   startKeepAwake: (
     durationMinutes: number | null,
@@ -55,12 +59,24 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
   const [loading, setLoading] = useState(enabled);
   const [loadError, setLoadError] = useState<AppError | null>(null);
   const [actionError, setActionError] = useState<AppError | null>(null);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const [noticeKey, setNoticeKey] = useState(0);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [dryRunResult, setDryRunResult] =
     useState<SmartIdleDryRunResult | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const {
+    actionNotice,
+    noticeKey,
+    undoEntry,
+    undoing: undoingNotice,
+    emitNotice,
+    triggerUndo: triggerUndoNotice,
+    clearActionNotice,
+  } = useUndoableNotice({
+    module: "power",
+    enabled,
+    onUndoError: setActionError,
+  });
 
   // Reset state synchronously during render when Power flips disabled <-> enabled
   // so re-enable immediately displays the loading skeleton instead of a blank view.
@@ -70,7 +86,6 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
     setLoading(enabled);
     setLoadError(null);
     setActionError(null);
-    setActionNotice(null);
     setBusyAction(null);
     setDryRunResult(null);
   }
@@ -114,11 +129,6 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
   useEffect(() => {
     snapshotRef.current = snapshot;
   }, [snapshot]);
-
-  const emitNotice = useCallback((message: string) => {
-    setActionNotice(message);
-    setNoticeKey((prev) => prev + 1);
-  }, []);
 
   const refresh = useCallback(async () => {
     if (!enabledRef.current) return;
@@ -306,6 +316,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
         | { status: "error"; error: AppError }
       >,
       buildNotice?: (data: PowerSnapshot) => string | null,
+      auditAction?: string,
     ): Promise<boolean> => {
       if (!enabledRef.current) return false;
       const session = sessionSeqRef.current;
@@ -330,7 +341,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
           setNowMs(Date.now());
           const notice = buildNotice?.(result.data);
           if (notice) {
-            emitNotice(notice);
+            emitNotice(notice, auditAction ? { auditAction } : undefined);
           }
           return true;
         }
@@ -358,6 +369,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
           durationMinutes !== null
             ? `Keep Awake enabled for ${durationMinutes}m.`
             : "Keep Awake enabled indefinitely.",
+        "keep_awake.start",
       );
     },
     [runMutation],
@@ -382,6 +394,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
             ? `Switched power plan to ${activePlan.name}.`
             : "Switched Windows Power Plan.";
         },
+        "plan.switch",
       );
     },
     [runMutation],
@@ -439,20 +452,22 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
   }, []);
 
   const clearActionError = useCallback(() => setActionError(null), []);
-  const clearActionNotice = useCallback(() => setActionNotice(null), []);
 
   return {
     snapshot: effectiveSnapshot,
     loading: enabled ? loading : false,
     loadError: enabled ? loadError : null,
     actionError: enabled ? actionError : null,
-    actionNotice: enabled ? actionNotice : null,
+    actionNotice,
     noticeKey,
+    canUndoNotice: undoEntry !== null,
+    undoingNotice,
     busyAction: enabled ? busyAction : null,
     dryRunResult: enabled ? dryRunResult : null,
     remainingClock: formatRemainingClock(expiresAt, nowMs),
     clearActionError,
     clearActionNotice,
+    triggerUndoNotice,
     refresh,
     startKeepAwake,
     stopKeepAwake,

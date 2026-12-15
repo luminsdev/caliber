@@ -158,4 +158,47 @@ describe("ToastNotice", () => {
     vi.advanceTimersByTime(1000);
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
+
+  it("renders action button, extends default auto-dismiss to 6000ms, pauses while busy, and announces Actions available", () => {
+    const onDismiss = vi.fn();
+    const onAction = vi.fn();
+    const { rerender } = render(
+      <ToastNotice
+        message="Switched power plan to High Performance."
+        noticeKey={1}
+        actionLabel="Undo"
+        onAction={onAction}
+        onDismiss={onDismiss}
+      />,
+    );
+
+    const undoButton = screen.getByRole("button", { name: "Undo" });
+    expect(undoButton).toBeEnabled();
+    expect(
+      screen.getByText(
+        "Switched power plan to High Performance. Actions available.",
+      ),
+    ).toBeInTheDocument();
+
+    vi.advanceTimersByTime(5999);
+    expect(onDismiss).not.toHaveBeenCalled();
+
+    fireEvent.click(undoButton);
+    expect(onAction).toHaveBeenCalledTimes(1);
+
+    // Pausing auto-dismiss while actionBusy is true prevents mid-flight dismissal.
+    rerender(
+      <ToastNotice
+        message="Switched power plan to High Performance."
+        noticeKey={1}
+        actionLabel="Undo"
+        actionBusy={true}
+        onAction={onAction}
+        onDismiss={onDismiss}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Undoing..." })).toBeDisabled();
+    vi.advanceTimersByTime(20_000);
+    expect(onDismiss).not.toHaveBeenCalled();
+  });
 });

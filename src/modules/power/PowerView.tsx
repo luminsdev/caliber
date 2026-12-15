@@ -103,6 +103,11 @@ export function PowerView({ status, onEnable }: PowerViewProps) {
       <ToastNotice
         message={power.actionNotice}
         noticeKey={power.noticeKey}
+        actionLabel={power.canUndoNotice ? "Undo" : undefined}
+        actionBusy={power.undoingNotice}
+        onAction={
+          power.canUndoNotice ? () => void power.triggerUndoNotice() : undefined
+        }
         onDismiss={power.clearActionNotice}
       />
     </div>

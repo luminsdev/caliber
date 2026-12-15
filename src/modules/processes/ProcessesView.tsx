@@ -218,6 +218,8 @@ export function ProcessesView({
     actionError,
     actionNotice,
     noticeKey,
+    canUndoNotice,
+    undoingNotice,
     busyAction,
     refreshSpeedMs,
     setRefreshSpeedMs,
@@ -233,6 +235,7 @@ export function ProcessesView({
     emitNotice,
     clearActionError,
     clearActionNotice,
+    triggerUndoNotice,
   } = useProcessesState(
     isModuleActive,
     pendingTerminate !== null,
@@ -753,6 +756,19 @@ export function ProcessesView({
       <ToastNotice
         message={actionNotice}
         noticeKey={noticeKey}
+        actionLabel={canUndoNotice ? "Undo" : undefined}
+        actionBusy={undoingNotice}
+        onAction={
+          canUndoNotice
+            ? () => {
+                void triggerUndoNotice().then(() => {
+                  if (activeTab === "locks") {
+                    void recheckFileLocks();
+                  }
+                });
+              }
+            : undefined
+        }
         onDismiss={clearActionNotice}
       />
     </div>

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, type FocusEvent } from "react";
-import { CheckCircle2, Info, X } from "lucide-react";
+import { CheckCircle2, Info, Loader2, RotateCcw, X } from "lucide-react";
 
 export type ToastTone = "ok" | "info";
 
@@ -8,6 +8,10 @@ export interface ToastNoticeProps {
   noticeKey?: number;
   tone?: ToastTone;
   autoDismissMs?: number;
+  regionLabel?: string;
+  actionLabel?: string;
+  actionBusy?: boolean;
+  onAction?: () => void;
   onDismiss: () => void;
 }
 
@@ -24,19 +28,36 @@ export function ToastNotice({
   message,
   noticeKey,
   tone = "ok",
-  autoDismissMs = 4000,
+  autoDismissMs,
+  regionLabel = "Notifications",
+  actionLabel,
+  actionBusy = false,
+  onAction,
   onDismiss,
 }: ToastNoticeProps) {
+  const hasAction = Boolean(actionLabel && onAction);
+  const effectiveAutoDismissMs = autoDismissMs ?? (hasAction ? 6000 : 4000);
+  const announcement = message
+    ? hasAction
+      ? `${message} Actions available.`
+      : message
+    : "";
+
   const popoverId = useId();
   const popoverRef = useRef<PopoverElement | null>(null);
   const hoveredRef = useRef(false);
   const focusedRef = useRef(false);
+  const actionBusyRef = useRef(actionBusy);
   const timerRef = useRef<number | null>(null);
   const onDismissRef = useRef(onDismiss);
 
   useEffect(() => {
     onDismissRef.current = onDismiss;
   }, [onDismiss]);
+
+  useEffect(() => {
+    actionBusyRef.current = actionBusy;
+  }, [actionBusy]);
 
   useEffect(() => {
     const el = popoverRef.current;
@@ -56,7 +77,7 @@ export function ToastNotice({
 
       const doc = document as DocumentWithAriaNotify;
       if (typeof doc.ariaNotify === "function") {
-        doc.ariaNotify(message);
+        doc.ariaNotify(announcement);
       }
     } else {
       try {
@@ -70,24 +91,26 @@ export function ToastNotice({
         // Ignore when already closed or unsupported.
       }
     }
-  }, [message, noticeKey]);
+  }, [message, noticeKey, announcement]);
 
   useEffect(() => {
     hoveredRef.current = false;
     focusedRef.current = false;
+  }, [message, noticeKey]);
 
+  useEffect(() => {
     if (timerRef.current !== null) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
 
-    if (!message || autoDismissMs <= 0) return;
+    if (!message || effectiveAutoDismissMs <= 0 || actionBusy) return;
 
     timerRef.current = window.setTimeout(() => {
-      if (!hoveredRef.current && !focusedRef.current) {
+      if (!hoveredRef.current && !focusedRef.current && !actionBusyRef.current) {
         onDismissRef.current();
       }
-    }, autoDismissMs);
+    }, effectiveAutoDismissMs);
 
     return () => {
       if (timerRef.current !== null) {
@@ -95,7 +118,7 @@ export function ToastNotice({
         timerRef.current = null;
       }
     };
-  }, [message, noticeKey, autoDismissMs]);
+  }, [message, noticeKey, effectiveAutoDismissMs, actionBusy]);
 
   const clearTimer = () => {
     if (timerRef.current !== null) {
@@ -105,14 +128,14 @@ export function ToastNotice({
   };
 
   const scheduleResume = () => {
-    if (!message || autoDismissMs <= 0) return;
+    if (!message || effectiveAutoDismissMs <= 0 || actionBusyRef.current) return;
     if (hoveredRef.current || focusedRef.current) return;
     clearTimer();
     timerRef.current = window.setTimeout(() => {
-      if (!hoveredRef.current && !focusedRef.current) {
+      if (!hoveredRef.current && !focusedRef.current && !actionBusyRef.current) {
         onDismissRef.current();
       }
-    }, autoDismissMs);
+    }, effectiveAutoDismissMs);
   };
 
   const handleMouseEnter = () => {
@@ -157,7 +180,7 @@ export function ToastNotice({
     <>
       <div
         role="region"
-        aria-label="Notifications"
+        aria-label={regionLabel}
         className="pointer-events-none"
       >
         <div
@@ -169,7 +192,7 @@ export function ToastNotice({
           onMouseLeave={handleMouseLeave}
           onFocus={handleFocus}
           onBlur={handleBlur}
-          className={`caliber-toast pointer-events-auto m-0 max-w-[420px] rounded-xl bg-[var(--surface-raised)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-primary)] shadow-[var(--shadow-overlay)] ${
+          className={`caliber-toast pointer-events-auto m-0 max-w-[min(480px,calc(100vw-2.5rem))] rounded-xl bg-[var(--surface-raised)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-primary)] shadow-[var(--shadow-overlay)] ${
             !supportsPopover
               ? message
                 ? "fixed right-5 bottom-5 z-50"
@@ -186,14 +209,34 @@ export function ToastNotice({
                 />
                 <span className="min-w-0 leading-snug">{message}</span>
               </div>
-              <button
-                type="button"
-                aria-label="Dismiss notification"
-                onClick={handleManualDismiss}
-                className="caliber-pressable inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <X aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {hasAction ? (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={onAction}
+                    className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    {actionBusy ? (
+                      <Loader2
+                        aria-hidden="true"
+                        className="h-3 w-3 animate-spin"
+                      />
+                    ) : (
+                      <RotateCcw aria-hidden="true" className="h-3 w-3" />
+                    )}
+                    <span>{actionBusy ? "Undoing..." : actionLabel}</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  aria-label="Dismiss notification"
+                  onClick={handleManualDismiss}
+                  className="caliber-pressable inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <X aria-hidden="true" className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
           ) : null}
         </div>
@@ -201,7 +244,7 @@ export function ToastNotice({
 
       {/* Persistent ARIA live region fallback for screen readers */}
       <div aria-live="polite" aria-atomic="true" className="sr-only">
-        {message ?? ""}
+        {announcement}
       </div>
     </>
   );
