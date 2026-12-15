@@ -62,6 +62,7 @@ struct AppRuntimeInner {
     in_flight_undos: Mutex<HashSet<String>>,
     hygiene_scan_gate: Arc<tokio::sync::Semaphore>,
     diagnostics_gate: Arc<tokio::sync::Semaphore>,
+    calibration_gate: Arc<tokio::sync::Semaphore>,
     config_notice: Option<ConfigNotice>,
     hotkey_status: RwLock<HotkeyStatus>,
     registry: ModuleRegistry,
@@ -139,6 +140,7 @@ impl AppRuntime {
             in_flight_undos: Mutex::new(HashSet::new()),
             hygiene_scan_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             diagnostics_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            calibration_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             config_notice: loaded.notice,
             hotkey_status: RwLock::new(HotkeyStatus::Disabled),
             registry,
@@ -177,6 +179,18 @@ impl AppRuntime {
 
     pub fn diagnostics_gate(&self) -> Arc<tokio::sync::Semaphore> {
         Arc::clone(&self.0.diagnostics_gate)
+    }
+
+    pub fn calibration_gate(&self) -> Arc<tokio::sync::Semaphore> {
+        Arc::clone(&self.0.calibration_gate)
+    }
+
+    pub fn set_calibration_dismissed(&self, dismissed: bool) -> Result<AppConfig, AppError> {
+        let updated = self.mutate_config(|cfg| {
+            cfg.calibration.dismissed = dismissed;
+        })?;
+        self.publish_config_updated(updated.clone());
+        Ok(updated)
     }
 
     pub fn cached_power_snapshot(&self) -> Option<PowerSnapshot> {
@@ -1912,6 +1926,40 @@ mod tests {
             25
         );
         assert_eq!(runtime.list_audit_entries(10).unwrap().len(), before_count);
+        runtime.shutdown();
+    }
+
+    #[test]
+    fn set_calibration_dismissed_persists_and_publishes_config_updated_without_audit_noise() {
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+        let config_path = dir.path().join("config.json");
+        let mut rx = runtime.event_bus().subscribe();
+
+        assert!(!runtime.bootstrap().unwrap().config.calibration.dismissed);
+
+        let updated = runtime.set_calibration_dismissed(true).unwrap();
+        assert!(updated.calibration.dismissed);
+        let on_disk = ConfigStore::new(config_path.clone())
+            .load_or_init()
+            .unwrap()
+            .config;
+        assert!(on_disk.calibration.dismissed);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            CoreEvent::ConfigUpdated {
+                config: updated.clone()
+            }
+        );
+        assert!(
+            runtime.list_audit_entries(10).unwrap().is_empty(),
+            "dismissing calibration must not pollute AuditLog"
+        );
+
+        let restored = runtime.set_calibration_dismissed(false).unwrap();
+        assert!(!restored.calibration.dismissed);
+        let on_disk_restored = ConfigStore::new(config_path).load_or_init().unwrap().config;
+        assert!(!on_disk_restored.calibration.dismissed);
         runtime.shutdown();
     }
 }
