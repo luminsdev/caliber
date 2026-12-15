@@ -39,6 +39,7 @@ Read the authoritative doc before proposing structural or UI changes:
   - Keep IPC structs serde-symmetric (no `#[serde(default)]` or `skip_serializing_if` — `.disable_serde_phases()` is active).
   - Rust floats (`f64`/`f32`) export as `number | null` in TypeScript — format null-safely.
 - **Check integrity:** Never skip or weaken tests, or bypass checks with unjustified suppressions.
+- **Cohesion over length-driven splits:** Treat file length only as a review signal (inline Rust `#[cfg(test)]` inflates totals)—never split files or add abstractions without a concrete boundary, reuse, or testability benefit.
 - **Living docs & Git naming:** Keep transient specs/plans outside the repo (use `docs/adr/`, `docs/ARCHITECTURE.md`, and PR descriptions). Name branches, commit subjects, PR titles, and code comments after technical scope/behavior — never `Wave`, `Phase`, `Milestone`, `Step`, or `Task` labels.
 
 ## Validation
