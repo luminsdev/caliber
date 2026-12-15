@@ -115,12 +115,16 @@ export function KeepAwakeSection({
   );
   const [copiedCommand, setCopiedCommand] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const mountedRef = useRef(true);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
       }
     };
   }, []);
@@ -132,15 +136,19 @@ export function KeepAwakeSection({
         throw new Error("Clipboard unavailable");
       }
       await navigator.clipboard.writeText("powercfg /requests");
+      if (!mountedRef.current) return;
       setCopiedCommand(true);
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
       copyTimerRef.current = window.setTimeout(() => {
-        setCopiedCommand(false);
         copyTimerRef.current = null;
+        if (mountedRef.current) {
+          setCopiedCommand(false);
+        }
       }, 2000);
     } catch {
+      if (!mountedRef.current) return;
       setCopiedCommand(false);
       setCopyError("Could not copy command to clipboard.");
     }

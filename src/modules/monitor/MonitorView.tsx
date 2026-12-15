@@ -141,16 +141,21 @@ export function MonitorView({
     }
   }
 
+  const mountedRef = useRef(true);
   const copyUrlTimerRef = useRef<number | null>(null);
   const copySnapTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       if (copyUrlTimerRef.current !== null) {
         window.clearTimeout(copyUrlTimerRef.current);
+        copyUrlTimerRef.current = null;
       }
       if (copySnapTimerRef.current !== null) {
         window.clearTimeout(copySnapTimerRef.current);
+        copySnapTimerRef.current = null;
       }
     };
   }, []);
@@ -170,16 +175,21 @@ export function MonitorView({
       void navigator.clipboard
         .writeText(url)
         .then(() => {
+          if (!mountedRef.current) return;
           setCopiedUrl(true);
           announceStatus("Metrics URL copied");
           if (copyUrlTimerRef.current !== null) {
             window.clearTimeout(copyUrlTimerRef.current);
           }
           copyUrlTimerRef.current = window.setTimeout(() => {
-            setCopiedUrl(false);
+            copyUrlTimerRef.current = null;
+            if (mountedRef.current) {
+              setCopiedUrl(false);
+            }
           }, 2000);
         })
         .catch(() => {
+          if (!mountedRef.current) return;
           announceStatus("Unable to copy metrics URL");
         });
     },
@@ -203,16 +213,21 @@ export function MonitorView({
     void navigator.clipboard
       .writeText(summary)
       .then(() => {
+        if (!mountedRef.current) return;
         setCopiedSnapshot(true);
         announceStatus("Hardware snapshot copied");
         if (copySnapTimerRef.current !== null) {
           window.clearTimeout(copySnapTimerRef.current);
         }
         copySnapTimerRef.current = window.setTimeout(() => {
-          setCopiedSnapshot(false);
+          copySnapTimerRef.current = null;
+          if (mountedRef.current) {
+            setCopiedSnapshot(false);
+          }
         }, 2000);
       })
       .catch(() => {
+        if (!mountedRef.current) return;
         announceStatus("Unable to copy hardware snapshot");
       });
   }, [announceStatus, monitor.history, monitor.snapshot]);
@@ -269,10 +284,11 @@ export function MonitorView({
       }
 
       void monitor.renderIncidentsReport(incidentId, format).then((text) => {
-        if (!text) return;
+        if (!mountedRef.current || !text) return;
         void navigator.clipboard
           .writeText(text)
           .then(() => {
+            if (!mountedRef.current) return;
             announceStatus(
               incidentId === null
                 ? "Flight Recorder session copied"
@@ -280,6 +296,7 @@ export function MonitorView({
             );
           })
           .catch(() => {
+            if (!mountedRef.current) return;
             announceStatus("Unable to copy Flight Recorder report");
           });
       });
