@@ -3,6 +3,9 @@ import type {
   ModuleId,
   PowerPlan,
   PowerSnapshot,
+  SessionModeId,
+  SessionProfilesConfig,
+  SessionState,
   ThemeMode,
   WindowLabel,
 } from "@/shared/ipc";
@@ -10,6 +13,8 @@ import { formatBatteryPaletteBadge, formatPowerWatts } from "@/shared/format";
 import { encodeProcessesTopLink } from "@/shared/navigation";
 
 export type PaletteAction =
+  | { type: "session_start"; mode: SessionModeId }
+  | { type: "session_end" }
   | { type: "fps_toggle"; enabled: boolean }
   | { type: "prometheus_toggle"; enabled: boolean }
   | { type: "awake_start"; durationMinutes: number | null }
@@ -27,6 +32,7 @@ export type PaletteAction =
   | { type: "set_theme"; theme: ThemeMode };
 
 export type PaletteIconKind =
+  | "session"
   | "monitor"
   | "awake"
   | "power"
@@ -58,7 +64,48 @@ export interface PaletteContextState {
   processesEnabled: boolean;
   hygieneEnabled: boolean;
   powerSnapshot: PowerSnapshot | null;
+  sessionState?: SessionState | null;
+  sessionProfiles?: SessionProfilesConfig | null;
 }
+
+const SESSION_MODE_NAMES: Record<SessionModeId, string> = {
+  focus: "Focus",
+  game: "Game",
+  battery: "Battery",
+  present: "Presentation",
+};
+
+const SESSION_MODE_PRESETS: ReadonlyArray<{
+  mode: SessionModeId;
+  cmd: string;
+  baseDescription: string;
+  keywords: string;
+}> = [
+  {
+    mode: "focus",
+    cmd: "mode focus",
+    baseDescription: "Start Focus session (High Performance, Keep Awake, FPS Off)",
+    keywords: "session mode focus work deep performance awake profile",
+  },
+  {
+    mode: "game",
+    cmd: "mode game",
+    baseDescription: "Start Game session (High Performance, Keep Awake, FPS On)",
+    keywords: "session mode game gaming fps performance awake profile",
+  },
+  {
+    mode: "battery",
+    cmd: "mode battery",
+    baseDescription: "Start Battery session (Power Saver, Keep Awake Off, FPS Off)",
+    keywords: "session mode battery saver eco laptop power profile",
+  },
+  {
+    mode: "present",
+    cmd: "mode present",
+    baseDescription: "Start Presentation session (Keep Awake, FPS Off)",
+    keywords: "session mode present presentation meeting screen share awake profile",
+  },
+];
 
 const PLAN_ALIASES: Record<PowerPlan["kind"], string> = {
   balanced: "power balanced",
@@ -708,6 +755,62 @@ export function buildPaletteCommands(
   }
 
   // --- Workbench & Window Navigation ---
+  const sessionState = ctx.sessionState ?? null;
+  const sessionStatus = sessionState?.status ?? "idle";
+  const activeSessionMode =
+    sessionStatus === "active" ? (sessionState?.mode ?? null) : null;
+  const isModeQuery = /^mode\b/.test(normalized);
+
+  for (const preset of SESSION_MODE_PRESETS) {
+    const isRunningThisMode = activeSessionMode === preset.mode;
+    const configuredApps =
+      ctx.sessionProfiles?.[preset.mode]?.tameApps.length ?? 0;
+    const appsSuffix =
+      configuredApps > 0
+        ? ` · ${configuredApps} Efficiency mode ${configuredApps === 1 ? "app" : "apps"}`
+        : "";
+    items.push({
+      id: `session-mode-${preset.mode}`,
+      label: preset.cmd,
+      description: isRunningThisMode
+        ? `${SESSION_MODE_NAMES[preset.mode]} session is currently active`
+        : `${preset.baseDescription}${appsSuffix}`,
+      keywords: preset.keywords,
+      group: "Workbench",
+      icon: "session",
+      badge: isRunningThisMode ? "Active" : undefined,
+      disabled: isRunningThisMode,
+      priorityMatch: isModeQuery,
+      action: { type: "session_start", mode: preset.mode },
+    });
+  }
+
+  const modeOffActiveLabel = sessionState?.mode
+    ? SESSION_MODE_NAMES[sessionState.mode]
+    : "Session";
+  items.push({
+    id: "session-mode-off",
+    label: "mode off",
+    description:
+      sessionStatus === "active"
+        ? `End active ${modeOffActiveLabel} session and restore baseline`
+        : sessionStatus === "recovered"
+          ? `Restore baseline from interrupted ${modeOffActiveLabel} session`
+          : "No active session running",
+    keywords: "session mode off end stop restore baseline cancel",
+    group: "Workbench",
+    icon: "session",
+    badge:
+      sessionStatus === "active"
+        ? "Active"
+        : sessionStatus === "recovered"
+          ? "Recovered"
+          : "Off",
+    disabled: sessionStatus === "idle",
+    priorityMatch: isModeQuery,
+    action: { type: "session_end" },
+  });
+
   items.push(
     {
       id: "open-processes",
