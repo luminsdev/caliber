@@ -5,9 +5,7 @@ use specta::Type;
 use crate::core::config::AppConfig;
 use crate::core::error::AppError;
 use crate::core::event_bus::HotkeyStatus;
-use crate::core::platform::calibration::{
-    CalibrationSecurityProbe, Win32CalibrationSecurityProbe,
-};
+use crate::core::platform::calibration::{CalibrationSecurityProbe, Win32CalibrationSecurityProbe};
 use crate::core::platform::monitor::{
     SharedMemoryError, SharedMemoryReader, Win32SharedMemoryReader,
 };
@@ -96,11 +94,8 @@ pub(crate) fn collect_calibration_snapshot_with(
         &[HWINFO_GLOBAL_MAP_NAME, HWINFO_LOCAL_MAP_NAME],
         HWINFO_SIGNATURE_ACTIVE,
     );
-    let rtss_shm = probe_shm_signature(
-        shm_reader,
-        &[RTSS_SHARED_MEMORY_NAME],
-        RTSS_VALID_SIGNATURE,
-    );
+    let rtss_shm =
+        probe_shm_signature(shm_reader, &[RTSS_SHARED_MEMORY_NAME], RTSS_VALID_SIGNATURE);
 
     CalibrationSnapshot {
         captured_at: Timestamp::now().to_string(),
@@ -209,7 +204,8 @@ mod tests {
         let valid_hwinfo = HWINFO_SIGNATURE_ACTIVE.to_le_bytes().to_vec();
 
         // Direct Global hit
-        let global_hit = MockShmReader::new(vec![(HWINFO_GLOBAL_MAP_NAME, Ok(valid_hwinfo.clone()))]);
+        let global_hit =
+            MockShmReader::new(vec![(HWINFO_GLOBAL_MAP_NAME, Ok(valid_hwinfo.clone()))]);
         assert_eq!(
             probe_shm_signature(
                 &global_hit,
@@ -345,12 +341,16 @@ mod tests {
     fn app_runtime_calibration_snapshot_succeeds_when_all_modules_disabled() {
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::initialize(dir.path()).unwrap();
-        runtime.set_module_enabled(ModuleId::Monitor, false).unwrap();
+        runtime
+            .set_module_enabled(ModuleId::Monitor, false)
+            .unwrap();
         runtime.set_module_enabled(ModuleId::Power, false).unwrap();
         runtime
             .set_module_enabled(ModuleId::Processes, false)
             .unwrap();
-        runtime.set_module_enabled(ModuleId::Hygiene, false).unwrap();
+        runtime
+            .set_module_enabled(ModuleId::Hygiene, false)
+            .unwrap();
 
         let snap = runtime.calibration_snapshot().unwrap();
         assert!(!snap.monitor_enabled);
