@@ -762,7 +762,7 @@ export function ProcessesView({
           canUndoNotice
             ? () => {
                 void triggerUndoNotice().then(() => {
-                  if (activeTab === "locks") {
+                  if (effectiveTab === "locks") {
                     void recheckFileLocks();
                   }
                 });
