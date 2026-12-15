@@ -637,7 +637,11 @@ impl CoordinatorContext<'_> {
     }
 
     fn presentmon_available(&self) -> bool {
-        self.find_presentmon().is_some()
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .snapshot
+            .presentmon_available
     }
 
     fn run_rtss_while_available(&self) {
@@ -1528,6 +1532,77 @@ mod tests {
         assert_eq!(spawn_count.load(Ordering::SeqCst), 1);
         assert_eq!(engine.snapshot().status, FpsState::WaitingForGame);
         engine.stop();
+    }
+
+    #[test]
+    fn rtss_polling_uses_cached_presentmon_available_without_probing_filesystem() {
+        let tick = 50_000u32;
+        let shm = Arc::new(SwitchableRtssReader::new(Ok(build_valid_rtss_mapping(
+            4242,
+            "rtss_game.exe",
+            tick,
+        ))));
+        let etw = Arc::new(RecordingEtwController::new(None));
+        let find_calls = Arc::new(AtomicUsize::new(0));
+        let launcher = Arc::new(CountingFindLauncher {
+            available: true,
+            find_calls: Arc::clone(&find_calls),
+        });
+
+        let engine = FpsEngine::with_dependencies(
+            Arc::clone(&shm) as Arc<dyn SharedMemoryReader>,
+            Arc::clone(&etw) as Arc<dyn EtwSessionController>,
+            launcher,
+            Arc::new(move || tick),
+            fast_timing(Duration::from_secs(30)),
+        );
+        // Constructor probes once.
+        assert_eq!(find_calls.load(Ordering::SeqCst), 1);
+
+        let (tx, rx) = mpsc::channel();
+        engine
+            .start(Arc::new(move |snap| {
+                let _ = tx.send(snap);
+            }))
+            .expect("engine start");
+
+        let rtss_snap = wait_for_snapshot(&rx, Duration::from_secs(2), |s| {
+            s.provider == FpsProviderKind::Rtss && s.status == FpsState::Running
+        })
+        .expect("expected active RTSS snapshot");
+        assert!(rtss_snap.presentmon_available);
+
+        // `start()` probed once (total = 2); subsequent RTSS ticks must NOT re-probe filesystem.
+        let calls_after_start = find_calls.load(Ordering::SeqCst);
+        assert_eq!(calls_after_start, 2);
+
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            find_calls.load(Ordering::SeqCst),
+            calls_after_start,
+            "RTSS polling loop must reuse cached presentmon_available without probing filesystem"
+        );
+
+        engine.stop();
+    }
+
+    struct CountingFindLauncher {
+        available: bool,
+        find_calls: Arc<AtomicUsize>,
+    }
+
+    impl PresentMonLauncher for CountingFindLauncher {
+        fn find_executable(&self, _resource_dir: Option<&Path>) -> Option<PathBuf> {
+            self.find_calls.fetch_add(1, Ordering::SeqCst);
+            self.available
+                .then(|| PathBuf::from(r"C:\Mock\PresentMon-2.4.1-x64.exe"))
+        }
+
+        fn spawn(&self, _exe_path: &Path) -> Result<Box<dyn ManagedPresentMonChild>, AppError> {
+            Err(AppError::unavailable(
+                "PresentMon spawn not expected while RTSS is active",
+            ))
+        }
     }
 
     struct AlwaysAvailableWaitingLauncher {
