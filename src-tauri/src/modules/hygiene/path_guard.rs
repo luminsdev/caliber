@@ -6,8 +6,11 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf, Prefix};
 
+use crate::core::config::HygieneConfig;
 use crate::core::error::{AppError, ErrorCode};
+use crate::core::platform::hygiene::{KnownCacheSpec, RadarEnvRoots};
 use crate::core::platform::{is_unc_or_device_path, strip_verbatim_prefix};
+use crate::modules::hygiene::radar::{ZONE1_LOCAL_APPDATA_SKIP, ZONE2_APPDATA_SKIP};
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -801,6 +804,232 @@ pub fn validate_reveal_path_in_scope(
         ErrorCode::PathNotAllowed,
         format!(
             "Refused reveal target '{}': path is outside allowed hygiene roots or traverses a symlink/junction.",
+            candidate.display()
+        ),
+    ))
+}
+
+fn has_parent_traversal(path: &Path) -> bool {
+    path.components()
+        .any(|component| matches!(component, Component::ParentDir))
+}
+
+fn non_reparse_existing_dir(path: &Path) -> Option<PathBuf> {
+    if path.as_os_str().is_empty() || is_unc_path(path) || is_drive_relative(path) {
+        return None;
+    }
+    let clean: PathBuf = path.components().collect();
+    let meta = fs::symlink_metadata(&clean).ok()?;
+    if metadata_is_cloud_or_reparse(&meta) || !meta.is_dir() {
+        return None;
+    }
+    let canon = fs::canonicalize(&clean).ok()?;
+    if is_unc_path(&canon) || !canon.is_dir() {
+        return None;
+    }
+    Some(canon)
+}
+
+fn canonicalize_non_reparse_candidate(candidate: &Path) -> Option<PathBuf> {
+    if candidate.as_os_str().is_empty()
+        || is_unc_path(candidate)
+        || is_drive_relative(candidate)
+        || has_parent_traversal(candidate)
+    {
+        return None;
+    }
+    let clean: PathBuf = candidate.components().collect();
+    let meta = fs::symlink_metadata(&clean).ok()?;
+    if metadata_is_cloud_or_reparse(&meta) {
+        return None;
+    }
+    let canon = fs::canonicalize(&clean).ok()?;
+    if is_unc_path(&canon) {
+        return None;
+    }
+    Some(canon)
+}
+
+fn relative_normal_components_under(
+    canon_candidate: &Path,
+    canon_base: &Path,
+) -> Option<Vec<std::ffi::OsString>> {
+    if !path_is_same_or_under_comparable(canon_candidate, canon_base)
+        || paths_equal_comparable(canon_candidate, canon_base)
+    {
+        return None;
+    }
+
+    let base_count = canon_base
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .count();
+    let mut rel = Vec::new();
+    for comp in canon_candidate
+        .components()
+        .filter(|c| !matches!(c, Component::CurDir))
+        .skip(base_count)
+    {
+        match comp {
+            Component::Normal(seg) => rel.push(seg.to_os_string()),
+            _ => return None,
+        }
+    }
+
+    if rel.is_empty() { None } else { Some(rel) }
+}
+
+fn validate_lazy_zone3_dotfile(
+    candidate: &Path,
+    canon_candidate: &Path,
+    user_profile: &Path,
+) -> Option<PathBuf> {
+    let canon_profile = non_reparse_existing_dir(user_profile)?;
+    let rel = relative_normal_components_under(canon_candidate, &canon_profile)?;
+    let first = rel.first()?;
+    let first_str = first.to_string_lossy();
+    if !first_str.starts_with('.') || first_str == "." || first_str == ".." {
+        return None;
+    }
+
+    let dot_dir = canon_profile.join(first);
+    let canon_dot_dir = non_reparse_existing_dir(&dot_dir)?;
+
+    let validated = validate_reveal_path_in_scope(candidate, &[canon_dot_dir], &[]).ok()?;
+    let _ = validate_reveal_path_in_scope(candidate, &[canon_profile], &[]).ok()?;
+    Some(validated)
+}
+
+fn validate_lazy_wsl_local_state(
+    candidate: &Path,
+    canon_candidate: &Path,
+    packages_dir: &Path,
+) -> Option<PathBuf> {
+    let canon_packages = non_reparse_existing_dir(packages_dir)?;
+    let rel = relative_normal_components_under(canon_candidate, &canon_packages)?;
+    if rel.len() < 2 {
+        return None;
+    }
+    if !rel[1].to_string_lossy().eq_ignore_ascii_case("LocalState") {
+        return None;
+    }
+
+    let pkg_dir = canon_packages.join(&rel[0]);
+    let canon_pkg_dir = non_reparse_existing_dir(&pkg_dir)?;
+    let local_state_dir = canon_pkg_dir.join(&rel[1]);
+    let canon_local_state = non_reparse_existing_dir(&local_state_dir)?;
+
+    let validated = validate_reveal_path_in_scope(candidate, &[canon_local_state], &[]).ok()?;
+    let _ = validate_reveal_path_in_scope(candidate, &[canon_packages], &[]).ok()?;
+    Some(validated)
+}
+
+/// Resolves and validates a Hygiene Explorer-reveal target across Tier A (explicit cache,
+/// project, and Space Radar roots) and Tier B (user-scoped Space Radar zones).
+pub fn resolve_hygiene_reveal_path(
+    raw_path: &str,
+    cfg: &HygieneConfig,
+    all_specs: &[KnownCacheSpec],
+    env: &RadarEnvRoots,
+) -> Result<PathBuf, AppError> {
+    if raw_path.trim().is_empty() {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            "Refused reveal target: path is empty.",
+        ));
+    }
+
+    let candidate = Path::new(raw_path);
+
+    // Tier A: explicit Hygiene roots (`denied_subtrees = &[]`).
+    let mut tier_a_roots: Vec<PathBuf> = Vec::new();
+    for spec in all_specs {
+        tier_a_roots.push(spec.display_path.clone());
+        tier_a_roots.extend(spec.roots.iter().cloned());
+    }
+
+    for raw_root in cfg
+        .project_scan_roots
+        .iter()
+        .chain(cfg.radar_extra_roots.iter())
+    {
+        let trimmed = raw_root.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let root_path = Path::new(trimmed);
+        if is_unc_path(root_path) || has_parent_traversal(root_path) {
+            continue;
+        }
+        if let Ok(canon_root) = validate_allowlisted_root(root_path) {
+            tier_a_roots.push(canon_root);
+        }
+    }
+
+    for extra_root in [
+        env.pnpm_store.as_ref(),
+        env.local_pnpm_store_fallback.as_ref(),
+        env.docker_wsl.as_ref(),
+        env.downloads.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        tier_a_roots.push(extra_root.clone());
+    }
+
+    if let Ok(canonical) = validate_reveal_path_in_scope(candidate, &tier_a_roots, &[]) {
+        return Ok(canonical);
+    }
+
+    // Tier B, Zone 1: `%LOCALAPPDATA%` outside Space Radar's skipped system subdirs.
+    if let Some(ref local_appdata) = env.local_appdata {
+        let denied: Vec<PathBuf> = ZONE1_LOCAL_APPDATA_SKIP
+            .iter()
+            .map(|child| local_appdata.join(child))
+            .collect();
+        if let Ok(canonical) =
+            validate_reveal_path_in_scope(candidate, std::slice::from_ref(local_appdata), &denied)
+        {
+            return Ok(canonical);
+        }
+    }
+
+    // Tier B, Zone 2: `%APPDATA%` outside Space Radar's skipped system subdirs.
+    if let Some(ref appdata) = env.appdata {
+        let denied: Vec<PathBuf> = ZONE2_APPDATA_SKIP
+            .iter()
+            .map(|child| appdata.join(child))
+            .collect();
+        if let Ok(canonical) =
+            validate_reveal_path_in_scope(candidate, std::slice::from_ref(appdata), &denied)
+        {
+            return Ok(canonical);
+        }
+    }
+
+    // Tier B, Lazy Zone 3 (`%USERPROFILE%\.<dotfile>`) & Lazy WSL (`Packages\<pkg>\LocalState`),
+    // without enumerating `%USERPROFILE%` or `Packages`.
+    if let Some(canon_candidate) = canonicalize_non_reparse_candidate(candidate) {
+        if let Some(ref user_profile) = env.user_profile
+            && let Some(canonical) =
+                validate_lazy_zone3_dotfile(candidate, &canon_candidate, user_profile)
+        {
+            return Ok(canonical);
+        }
+
+        if let Some(ref packages_dir) = env.packages_dir
+            && let Some(canonical) =
+                validate_lazy_wsl_local_state(candidate, &canon_candidate, packages_dir)
+        {
+            return Ok(canonical);
+        }
+    }
+
+    Err(AppError::user(
+        ErrorCode::PathNotAllowed,
+        format!(
+            "Refused reveal target '{}': path is outside allowed Hygiene scope.",
             candidate.display()
         ),
     ))

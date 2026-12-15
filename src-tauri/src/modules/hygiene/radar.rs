@@ -27,19 +27,19 @@ pub const LARGE_INSTALLER_THRESHOLD_BYTES: u64 = 100 * 1024 * 1024;
 const DOCKER_WSL_MAX_DEPTH: usize = 4;
 const DOWNLOADS_MAX_DEPTH: usize = 2;
 
-const ZONE1_LOCAL_APPDATA_SKIP: &[&str] = &[
-    "programs",
-    "packages",
-    "microsoft",
-    "temp",
-    "elevateddiagnostics",
-    "placeholdertilelogofolder",
-    "connecteddevicesplatform",
-    "comms",
-    "publishers",
+pub(crate) const ZONE1_LOCAL_APPDATA_SKIP: &[&str] = &[
+    "Programs",
+    "Packages",
+    "Microsoft",
+    "Temp",
+    "ElevatedDiagnostics",
+    "PlaceholderTileLogoFolder",
+    "ConnectedDevicesPlatform",
+    "Comms",
+    "Publishers",
 ];
 
-const ZONE2_APPDATA_SKIP: &[&str] = &["microsoft"];
+pub(crate) const ZONE2_APPDATA_SKIP: &[&str] = &["Microsoft"];
 
 const ZONE3_CONTAINER_DOTFILES: &[&str] = &[".config", ".cache", ".local"];
 
