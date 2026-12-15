@@ -22,7 +22,6 @@ use crate::modules::power::types::{PowerSnapshot, PowerTelemetry, SmartIdleDryRu
 use crate::modules::processes::types::{
     FileLockReport, PortBinding, ProcessPriority, ProcessesSnapshot, TameResult, TerminateResult,
 };
-use crate::runtime::hotkeys::{rollback_registered_hotkey, update_registered_hotkey};
 use crate::runtime::state::{AppBootstrap, AppRuntime};
 use crate::runtime::undo::UndoAuditResult;
 use crate::runtime::windows::{
@@ -157,29 +156,7 @@ pub async fn update_palette_shortcut(
 ) -> Result<HotkeyStatus, AppError> {
     let runtime = state.inner().clone();
     run_blocking("Hotkey update", move || {
-        let _hotkey_guard = runtime.hotkey_update_lock();
-        let previous = runtime.palette_shortcut();
-        match update_registered_hotkey(&app, &previous, &shortcut) {
-            Ok((canonical, status)) => {
-                match runtime.persist_palette_shortcut(&previous, canonical.clone(), status) {
-                    Ok(saved_status) => Ok(saved_status),
-                    Err(save_err) => {
-                        let rolled_back_status =
-                            rollback_registered_hotkey(&app, &canonical, &previous);
-                        runtime.set_hotkey_status(rolled_back_status);
-                        runtime.record_hotkey_failure(&shortcut, save_err.code);
-                        Err(save_err)
-                    }
-                }
-            }
-            Err(update_err) => {
-                if let Some(status) = update_err.updated_status {
-                    runtime.set_hotkey_status(status);
-                }
-                runtime.record_hotkey_failure(&shortcut, update_err.error.code);
-                Err(update_err.error)
-            }
-        }
+        runtime.update_palette_shortcut(&app, &shortcut)
     })
     .await
 }
@@ -640,107 +617,4 @@ pub async fn get_self_diagnostics(
 ) -> Result<SelfDiagnosticsSnapshot, AppError> {
     let gate = state.diagnostics_gate();
     run_blocking_bounded("Self diagnostics", gate, || Ok(collect_self_diagnostics())).await
-}
-
-#[cfg(test)]
-mod tests {
-    use std::fs;
-
-    use tempfile::TempDir;
-
-    use crate::core::audit::AuditOutcome;
-    use crate::core::config::{ConfigStore, SmartIdleAction};
-
-    use super::*;
-
-    #[test]
-    fn start_keep_awake_does_not_mutate_config_when_disabled_or_invalid() {
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::initialize(dir.path()).unwrap();
-
-        // Invalid duration must not persist keep_display_on = false.
-        let invalid_err = runtime.start_keep_awake(Some(0), false).unwrap_err();
-        assert_eq!(invalid_err.code, ErrorCode::InvalidInput);
-        assert!(runtime.bootstrap().unwrap().config.power.keep_display_on);
-
-        // Disabled Power module must not persist keep_display_on = false.
-        runtime.set_module_enabled(ModuleId::Power, false).unwrap();
-        let disabled_err = runtime.start_keep_awake(Some(30), false).unwrap_err();
-        assert_eq!(disabled_err.code, ErrorCode::ModuleDisabled);
-        assert!(runtime.bootstrap().unwrap().config.power.keep_display_on);
-        runtime.shutdown();
-    }
-
-    #[test]
-    fn start_keep_awake_stops_session_when_disk_persistence_fails() {
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::initialize(dir.path()).unwrap();
-
-        // Replace config.json with a directory so saving keep_display_on = false fails.
-        let config_path = dir.path().join("config.json");
-        fs::remove_file(&config_path).unwrap();
-        fs::create_dir(&config_path).unwrap();
-
-        let err = runtime.start_keep_awake(Some(30), false).unwrap_err();
-        assert_eq!(err.code, ErrorCode::ConfigIo);
-        assert!(
-            !runtime.power().snapshot().unwrap().keep_awake.active,
-            "Keep Awake must be rolled back and stopped when disk persistence fails"
-        );
-        assert!(runtime.bootstrap().unwrap().config.power.keep_display_on);
-        runtime.shutdown();
-    }
-
-    #[test]
-    fn update_smart_idle_blocking_writes_single_audit_and_rejects_disabled_without_config_mutation()
-    {
-        let dir = TempDir::new().unwrap();
-        let runtime = AppRuntime::initialize(dir.path()).unwrap();
-        let config_path = dir.path().join("config.json");
-
-        // Active update persists sanitized config and writes exactly one AuditEntry.
-        let snapshot = runtime
-            .update_smart_idle(SmartIdleConfig {
-                enabled: false,
-                idle_minutes: 25,
-                max_cpu_percent: 15,
-                max_net_kbps: 100,
-                action: SmartIdleAction::Sleep,
-            })
-            .unwrap();
-        assert_eq!(snapshot.smart_idle.config.idle_minutes, 25);
-        let on_disk = ConfigStore::new(config_path).load_or_init().unwrap().config;
-        assert_eq!(on_disk.power.smart_idle.idle_minutes, 25);
-
-        let entries = runtime.list_audit_entries(10).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].action, "smart_idle.update");
-        assert_eq!(entries[0].outcome, AuditOutcome::Success);
-
-        // Disabled Power module rejects Smart Idle update without mutating config.
-        runtime.set_module_enabled(ModuleId::Power, false).unwrap();
-        let before_count = runtime.list_audit_entries(10).unwrap().len();
-        let err = runtime
-            .update_smart_idle(SmartIdleConfig {
-                enabled: true,
-                idle_minutes: 45,
-                max_cpu_percent: 5,
-                max_net_kbps: 20,
-                action: SmartIdleAction::DisplayOff,
-            })
-            .unwrap_err();
-        assert_eq!(err.code, ErrorCode::ModuleDisabled);
-        assert_eq!(
-            runtime
-                .bootstrap()
-                .unwrap()
-                .config
-                .power
-                .smart_idle
-                .idle_minutes,
-            25
-        );
-        assert_eq!(runtime.list_audit_entries(10).unwrap().len(), before_count);
-        runtime.shutdown();
-    }
 }
