@@ -242,7 +242,7 @@ pub fn build_battery_telemetry(raw: &RawBatterySnapshot) -> BatteryTelemetry {
         (None, None)
     };
 
-    let power_mw = if !capacity_relative && rate_count > 0 {
+    let power_mw = if !capacity_relative && all_rates_known {
         let clamped = sum_rate.clamp(i64::from(i32::MIN + 1), i64::from(i32::MAX));
         i32::try_from(clamped).ok()
     } else {
@@ -294,27 +294,6 @@ pub fn build_battery_telemetry(raw: &RawBatterySnapshot) -> BatteryTelemetry {
         charge_state,
         BatteryChargeState::Discharging | BatteryChargeState::Critical
     ) {
-        let device_est_time = if raw.devices.len() == 1 {
-            raw.devices[0]
-                .estimated_time_secs
-                .filter(|&t| t != BATTERY_UNKNOWN_TIME && t > 0)
-        } else {
-            let valid_times: Vec<u64> = raw
-                .devices
-                .iter()
-                .filter_map(|d| {
-                    d.estimated_time_secs
-                        .filter(|&t| t != BATTERY_UNKNOWN_TIME && t > 0)
-                        .map(u64::from)
-                })
-                .collect();
-            if valid_times.len() == raw.devices.len() {
-                u32::try_from(valid_times.into_iter().fold(0u64, u64::saturating_add)).ok()
-            } else {
-                None
-            }
-        };
-
         let computed_fallback =
             if !capacity_relative && all_current_known && all_rates_known && sum_current > 0 {
                 power_mw.and_then(|rate| {
@@ -334,7 +313,17 @@ pub fn build_battery_telemetry(raw: &RawBatterySnapshot) -> BatteryTelemetry {
                 None
             };
 
-        device_est_time.or(sps_runtime).or(computed_fallback)
+        if raw.devices.len() == 1 {
+            let device_est_time = raw.devices[0]
+                .estimated_time_secs
+                .filter(|&t| t != BATTERY_UNKNOWN_TIME && t > 0);
+            device_est_time.or(sps_runtime).or(computed_fallback)
+        } else {
+            // Multiple battery packs may discharge in parallel, so summing per-pack
+            // `estimated_time_secs` can double-count runtime; rely on Windows aggregate
+            // `GetSystemPowerStatus` runtime or the summed-capacity / summed-rate ratio.
+            sps_runtime.or(computed_fallback)
+        }
     } else {
         None
     };
@@ -960,8 +949,105 @@ mod tests {
             ioctl_error: None,
         });
 
-        assert_eq!(result.power_mw, Some(-6_000));
+        assert_eq!(result.power_mw, None);
         assert_eq!(result.estimated_runtime_seconds, None);
+    }
+
+    #[test]
+    fn multi_battery_partial_unknown_rate_with_idle_pack_reports_none_not_zero_watts() {
+        let result = build_battery_telemetry(&RawBatterySnapshot {
+            system_power: Some(RawSystemPowerStatus {
+                ac_line_status: 0,
+                battery_flag: 1,
+                battery_life_percent: 50,
+                battery_life_time_secs: u32::MAX,
+            }),
+            devices: vec![
+                RawBatteryDeviceSample {
+                    capabilities: SYSTEM_BATTERY,
+                    designed_capacity: 24_000,
+                    full_charged_capacity: 20_000,
+                    cycle_count: 80,
+                    power_state: DISCHARGING,
+                    current_capacity: 10_000,
+                    voltage_mv: 11_400,
+                    rate_mw: i32::MIN,
+                    estimated_time_secs: None,
+                },
+                RawBatteryDeviceSample {
+                    capabilities: SYSTEM_BATTERY,
+                    designed_capacity: 24_000,
+                    full_charged_capacity: 20_000,
+                    cycle_count: 80,
+                    power_state: 0,
+                    current_capacity: 10_000,
+                    voltage_mv: 11_600,
+                    rate_mw: 0,
+                    estimated_time_secs: None,
+                },
+            ],
+            device_interfaces_found: 2,
+            ioctl_error: None,
+        });
+
+        assert_eq!(result.power_mw, None);
+        assert_eq!(result.estimated_runtime_seconds, None);
+    }
+
+    #[test]
+    fn multi_battery_parallel_discharge_prefers_sps_or_computed_runtime_over_summing_packs() {
+        let parallel_devices = vec![
+            RawBatteryDeviceSample {
+                capabilities: SYSTEM_BATTERY,
+                designed_capacity: 20_000,
+                full_charged_capacity: 20_000,
+                cycle_count: 20,
+                power_state: DISCHARGING,
+                current_capacity: 10_000,
+                voltage_mv: 11_400,
+                rate_mw: -5_000,
+                estimated_time_secs: Some(7_200),
+            },
+            RawBatteryDeviceSample {
+                capabilities: SYSTEM_BATTERY,
+                designed_capacity: 20_000,
+                full_charged_capacity: 20_000,
+                cycle_count: 30,
+                power_state: DISCHARGING,
+                current_capacity: 10_000,
+                voltage_mv: 11_400,
+                rate_mw: -5_000,
+                estimated_time_secs: Some(7_200),
+            },
+        ];
+
+        // With Windows aggregate SPS runtime: must report 7_200s, never 14_400s.
+        let with_sps = build_battery_telemetry(&RawBatterySnapshot {
+            system_power: Some(RawSystemPowerStatus {
+                ac_line_status: 0,
+                battery_flag: 1,
+                battery_life_percent: 50,
+                battery_life_time_secs: 7_200,
+            }),
+            devices: parallel_devices.clone(),
+            device_interfaces_found: 2,
+            ioctl_error: None,
+        });
+        assert_eq!(with_sps.estimated_runtime_seconds, Some(7_200));
+
+        // Without Windows aggregate SPS runtime: must compute sum_current * 3600 / |sum_rate| = 7_200s.
+        let without_sps = build_battery_telemetry(&RawBatterySnapshot {
+            system_power: Some(RawSystemPowerStatus {
+                ac_line_status: 0,
+                battery_flag: 1,
+                battery_life_percent: 50,
+                battery_life_time_secs: u32::MAX,
+            }),
+            devices: parallel_devices,
+            device_interfaces_found: 2,
+            ioctl_error: None,
+        });
+        assert_eq!(without_sps.estimated_runtime_seconds, Some(7_200));
     }
 
     #[test]
@@ -1153,6 +1239,9 @@ mod tests {
                 prop_assert_eq!(result.designed_capacity_mwh, None);
                 prop_assert_eq!(result.full_charged_capacity_mwh, None);
                 prop_assert_eq!(result.current_capacity_mwh, None);
+            }
+            if raw.devices.iter().any(|d| d.rate_mw == BATTERY_UNKNOWN_RATE) {
+                prop_assert_eq!(result.power_mw, None);
             }
             let has_paired_health = raw.devices.iter().any(|d| {
                 d.designed_capacity != BATTERY_UNKNOWN_CAPACITY
