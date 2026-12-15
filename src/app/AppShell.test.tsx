@@ -282,6 +282,40 @@ describe("AppShell", () => {
     mockEvents.monitorIncidentsEvent.listen.mockResolvedValue(() => {});
     mockEvents.powerStateEvent.listen.mockResolvedValue(() => {});
     mockEvents.sessionStateEvent.listen.mockResolvedValue(() => {});
+    mockCommands.getCalibrationSnapshot.mockResolvedValue({
+      status: "ok",
+      data: {
+        capturedAt: "2026-12-15T14:00:00Z",
+        isElevated: false,
+        hotkeyStatus: { state: "registered", shortcut: "Alt+Space" },
+        monitorEnabled: true,
+        sensorsEnabled: true,
+        nvmlDetected: false,
+        hwinfoShm: "not_running",
+        fpsEnabled: false,
+        rtssShm: "not_running",
+        inPerfLogUsers: false,
+        presentmonAvailable: true,
+        hygieneEnabled: true,
+        projectScanRoots: [],
+        powerEnabled: true,
+      },
+    });
+    mockCommands.setCalibrationDismissed.mockResolvedValue({
+      status: "ok",
+      data: {
+        ...baseBootstrap.config,
+        calibration: { dismissed: true },
+      },
+    });
+    mockCommands.pickHygieneProjectRoot.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
+    mockCommands.updateHygieneConfig.mockResolvedValue({
+      status: "ok",
+      data: baseBootstrap.config,
+    });
     const samplePowerSnapshot: PowerSnapshot = {
       keepAwake: {
         active: false,
@@ -2256,5 +2290,136 @@ describe("AppShell", () => {
       expect(mockCommands.dismissRecoveredSession).toHaveBeenCalledTimes(1);
       expect(screen.queryByText("Session Recovered")).not.toBeInTheDocument();
     });
+  });
+
+  it("shows_first_run_calibration_strip_when_not_dismissed_and_hides_after_dismiss", async () => {
+    mockCommands.getAppBootstrap.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...baseBootstrap,
+        configNotice: null,
+        config: {
+          ...baseBootstrap.config,
+          calibration: { dismissed: false },
+        },
+      },
+    });
+
+    render(<AppShell />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Open Checklist" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+
+    await waitFor(() => {
+      expect(mockCommands.setCalibrationDismissed).toHaveBeenCalledWith(true);
+      expect(
+        screen.queryByRole("button", { name: "Open Checklist" }),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("opens_calibration_from_first_run_strip_trust_footer_and_main_navigate_event", async () => {
+    let emitNav: ((event: { payload: MainNavigateEvent }) => void) | undefined;
+    mockEvents.mainNavigateEvent.listen.mockImplementationOnce(
+      async (cb: (event: { payload: MainNavigateEvent }) => void) => {
+        emitNav = cb;
+        return () => {};
+      },
+    );
+
+    mockCommands.getAppBootstrap.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...baseBootstrap,
+        configNotice: null,
+        config: {
+          ...baseBootstrap.config,
+          calibration: { dismissed: false },
+        },
+      },
+    });
+
+    render(<AppShell />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Open Checklist" }),
+      ).toBeInTheDocument();
+    });
+
+    // 1. Open from first-run strip
+    fireEvent.click(screen.getByRole("button", { name: "Open Checklist" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "System Calibration" }),
+      ).toBeInTheDocument();
+    });
+    expect(document.title).toBe("System Calibration | Caliber");
+
+    // Navigate back to Monitor
+    fireEvent.click(screen.getByRole("button", { name: "Back to Workbench" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: /Monitor/i }),
+      ).toBeInTheDocument();
+    });
+
+    // 2. Open from sidebar trust footer button
+    fireEvent.click(
+      screen.getByRole("button", { name: /Standard User · 0 Drivers/i }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "System Calibration" }),
+      ).toBeInTheDocument();
+    });
+
+    // Navigate back to Monitor, then open via mainNavigateEvent("calibration")
+    fireEvent.click(screen.getByRole("button", { name: "Back to Workbench" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: /Monitor/i }),
+      ).toBeInTheDocument();
+    });
+
+    act(() => {
+      emitNav?.({ payload: { section: "calibration", query: null } });
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: "System Calibration" }),
+      ).toBeInTheDocument();
+    });
+    expect(document.title).toBe("System Calibration | Caliber");
+  });
+
+  it("hides_first_run_strip_when_already_dismissed", async () => {
+    mockCommands.getAppBootstrap.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...baseBootstrap,
+        configNotice: null,
+        config: {
+          ...baseBootstrap.config,
+          calibration: { dismissed: true },
+        },
+      },
+    });
+
+    render(<AppShell />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { level: 1, name: /Monitor/i }),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.queryByRole("button", { name: "Open Checklist" }),
+    ).not.toBeInTheDocument();
   });
 });

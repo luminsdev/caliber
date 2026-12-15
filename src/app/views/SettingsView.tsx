@@ -7,6 +7,7 @@ import {
   PictureInPicture2,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Sparkles,
   X,
   Zap,
@@ -52,6 +53,7 @@ export interface SettingsViewProps {
   onUpdatePaletteShortcut: (shortcut: string) => Promise<boolean>;
   onUpdateSessionProfiles: (profiles: SessionProfilesConfig) => Promise<void>;
   onToggleWindow: (label: WindowLabel) => void;
+  onOpenCalibration: () => void;
 }
 
 const MAX_SESSION_TAME_APPS = 16;
@@ -179,6 +181,7 @@ export function SettingsView({
   onUpdatePaletteShortcut,
   onUpdateSessionProfiles,
   onToggleWindow,
+  onOpenCalibration,
 }: SettingsViewProps) {
   const [selectedSessionMode, setSelectedSessionMode] =
     useState<SessionModeId>("focus");
@@ -985,6 +988,30 @@ export function SettingsView({
                 onUpdateShellSettings(config.theme, checked)
               }
             />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+            <div className="flex items-center gap-3">
+              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--signal-ok)]">
+                <ShieldCheck aria-hidden="true" className="h-4 w-4" />
+              </div>
+              <div className="space-y-0.5">
+                <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                  System Calibration
+                </p>
+                <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                  Verify standard-user posture, optional HWiNFO64 sensors, FPS
+                  permissions, and reversible controls.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenCalibration}
+              className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+            >
+              Open Calibration
+            </button>
           </div>
         </div>
       </section>

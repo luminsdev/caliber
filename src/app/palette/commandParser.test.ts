@@ -992,4 +992,32 @@ describe("commandParser (fast-check properties)", () => {
     expect(recoveredOff?.description).toContain("baseline");
     expect(recoveredOff?.action).toEqual({ type: "session_end" });
   });
+
+  it("matches_calibrate_and_setup_commands_to_calibration_view", () => {
+    const ctx = {
+      monitorEnabled: true,
+      fpsEnabled: false,
+      prometheusEnabled: false,
+      powerEnabled: true,
+      processesEnabled: true,
+      hygieneEnabled: true,
+      powerSnapshot: sampleSnapshot,
+    };
+
+    const calibrateMatch = buildPaletteCommands("calibrate", ctx)[0];
+    expect(calibrateMatch?.label).toBe("System Calibration");
+    expect(calibrateMatch?.action).toEqual({
+      type: "navigate",
+      section: "calibration",
+    });
+
+    const setupMatch = buildPaletteCommands("setup", ctx).find(
+      (item) => item.id === "open-calibration",
+    );
+    expect(setupMatch?.label).toBe("System Calibration");
+    expect(setupMatch?.action).toEqual({
+      type: "navigate",
+      section: "calibration",
+    });
+  });
 });
