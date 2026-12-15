@@ -566,6 +566,48 @@ impl AppRuntime {
                     );
                 }
             }
+            if !is_switch {
+                if let Err(err) = remove_active_session_file(self.active_session_path()) {
+                    tracing::warn!(
+                        error = %err,
+                        "Failed to remove partial active-session.json after rollback"
+                    );
+                }
+            } else if let (Some(prev_mode), Some(prev_started_at)) =
+                (current.mode, current.started_at.as_ref())
+            {
+                let remaining_knobs: Vec<SessionKnobRecord> = current
+                    .knobs
+                    .iter()
+                    .filter(|k| {
+                        target_managed_ids.contains(&k.id)
+                            || k.status == SessionKnobStatus::Overridden
+                            || k.undo_action.is_none()
+                    })
+                    .cloned()
+                    .collect();
+                if has_restorable_knobs(&remaining_knobs) {
+                    let restored_prev = PersistedActiveSession {
+                        schema_version: ACTIVE_SESSION_SCHEMA_VERSION,
+                        mode: prev_mode,
+                        started_at: prev_started_at.clone(),
+                        knobs: remaining_knobs,
+                    };
+                    if let Err(err) =
+                        persist_active_session(self.active_session_path(), &restored_prev)
+                    {
+                        tracing::warn!(
+                            error = %err,
+                            "Failed to restore previous active-session.json after switch rollback"
+                        );
+                    }
+                } else if let Err(err) = remove_active_session_file(self.active_session_path()) {
+                    tracing::warn!(
+                        error = %err,
+                        "Failed to remove active-session.json after switch rollback"
+                    );
+                }
+            }
         };
 
         let checkpoint = |knobs: &[SessionKnobRecord]| -> Result<(), AppError> {
@@ -2227,6 +2269,19 @@ mod tests {
             fps_knob.undo_action,
             Some(UndoAction::SetFpsTracking { enabled: false })
         );
+
+        // Updating Smart Idle must NOT override KeepAwake.
+        let mut smart_idle_cfg = h.rt().bootstrap().unwrap().config.power.smart_idle;
+        smart_idle_cfg.enabled = !smart_idle_cfg.enabled;
+        h.rt().update_smart_idle(smart_idle_cfg).unwrap();
+        let after_smart_idle = h.rt().session_state();
+        let ka_knob = after_smart_idle
+            .knobs
+            .iter()
+            .find(|k| k.kind == SessionKnobKind::KeepAwake)
+            .unwrap();
+        assert_eq!(ka_knob.status, SessionKnobStatus::Applied);
+        assert_eq!(ka_knob.undo_action, Some(UndoAction::StopKeepAwake));
 
         // Manually switch PowerPlan -> Power Saver (marks PowerPlan Overridden).
         h.rt().switch_power_plan(GUID_POWER_SAVER).unwrap();

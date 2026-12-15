@@ -20,6 +20,7 @@ export interface UseShellSessionOptions {
   bootstrapSession: SessionState | null;
   onActionError: (error: AppError | null) => void;
   onConfigUpdated: (config: AppConfig) => void;
+  onNoticePushed?: () => void;
 }
 
 export interface UseShellSessionResult {
@@ -46,6 +47,7 @@ export function useShellSession({
   bootstrapSession,
   onActionError,
   onConfigUpdated,
+  onNoticePushed,
 }: UseShellSessionOptions): UseShellSessionResult {
   const [liveSession, setLiveSession] = useState<SessionState | null>(null);
   const [busySession, setBusySession] = useState(false);
@@ -60,6 +62,7 @@ export function useShellSession({
   const noticeKeyRef = useRef(0);
   const onActionErrorRef = useRef(onActionError);
   const onConfigUpdatedRef = useRef(onConfigUpdated);
+  const onNoticePushedRef = useRef(onNoticePushed);
 
   useEffect(() => {
     onActionErrorRef.current = onActionError;
@@ -68,6 +71,10 @@ export function useShellSession({
   useEffect(() => {
     onConfigUpdatedRef.current = onConfigUpdated;
   }, [onConfigUpdated]);
+
+  useEffect(() => {
+    onNoticePushedRef.current = onNoticePushed;
+  }, [onNoticePushed]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -83,6 +90,7 @@ export function useShellSession({
   const session = liveSession ?? bootstrapSession ?? IDLE_SESSION;
 
   const pushNotice = (message: string, tone: "ok" | "info" = "ok") => {
+    onNoticePushedRef.current?.();
     noticeKeyRef.current += 1;
     setSessionNotice({
       message,
