@@ -1,6 +1,12 @@
-import { useState } from "react";
-import { ChevronDown, ChevronRight, FolderPlus, X } from "lucide-react";
-import type { HygieneConfig } from "@/shared/ipc";
+import { useEffect, useRef, useState } from "react";
+import {
+  ChevronDown,
+  ChevronRight,
+  FolderOpen,
+  FolderPlus,
+  X,
+} from "lucide-react";
+import { commands, type HygieneConfig } from "@/shared/ipc";
 
 const STALE_DAYS_MIN = 1;
 const STALE_DAYS_MAX = 365;
@@ -8,6 +14,7 @@ const TEMP_AGE_MIN = 0;
 const TEMP_AGE_MAX = 168;
 const RADAR_THRESHOLD_MIN = 50;
 const RADAR_THRESHOLD_MAX = 10_000;
+const PROJECT_SCAN_ROOTS_MAX = 20;
 const RADAR_EXTRA_ROOTS_MAX = 10;
 
 function normalizeScanRootKey(raw: string): string {
@@ -57,6 +64,17 @@ export function ScannerSettingsPanel({
 
   const [newRadarRoot, setNewRadarRoot] = useState("");
   const [radarRootNotice, setRadarRootNotice] = useState<string | null>(null);
+  const [pickingTarget, setPickingTarget] = useState<"project" | "radar" | null>(
+    null,
+  );
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const [staleDaysDraft, setStaleDaysDraft] = useState<string | null>(null);
   const [tempMinAgeDraft, setTempMinAgeDraft] = useState<string | null>(null);
@@ -113,11 +131,17 @@ export function ScannerSettingsPanel({
     setRadarThresholdDraft(null);
   };
 
-  const handleAddProjectRoot = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (savingConfig) return;
-    const trimmed = newProjectRoot.trim();
-    if (!trimmed) return;
+  const commitProjectRoot = async (raw: string): Promise<boolean> => {
+    if (savingConfig) return false;
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+
+    if (config.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX) {
+      setProjectRootNotice(
+        `You can configure up to ${PROJECT_SCAN_ROOTS_MAX} project scan directories.`,
+      );
+      return false;
+    }
 
     const normalizedCandidate = normalizeScanRootKey(trimmed);
     const isDuplicate = config.projectScanRoots.some(
@@ -127,7 +151,7 @@ export function ScannerSettingsPanel({
       setProjectRootNotice(
         "This directory is already included in your project scan roots.",
       );
-      return;
+      return false;
     }
 
     setProjectRootNotice(null);
@@ -136,10 +160,46 @@ export function ScannerSettingsPanel({
         projectScanRoots: [...config.projectScanRoots, trimmed],
       }),
     );
-    if (saved) {
-      setNewProjectRoot("");
+    if (saved && mountedRef.current) {
       clearNumericDrafts();
       onProjectRootAdded?.();
+    }
+    return saved;
+  };
+
+  const handleAddProjectRoot = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const saved = await commitProjectRoot(newProjectRoot);
+    if (saved && mountedRef.current) {
+      setNewProjectRoot("");
+    }
+  };
+
+  const handleBrowseProjectRoot = async () => {
+    if (
+      savingConfig ||
+      pickingTarget !== null ||
+      config.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX
+    ) {
+      return;
+    }
+    setProjectRootNotice(null);
+    setPickingTarget("project");
+    try {
+      const result = await commands.pickHygieneProjectRoot();
+      if (!mountedRef.current) return;
+      if (result.status === "error") {
+        setProjectRootNotice(result.error.message);
+        return;
+      }
+      if (result.data === null) {
+        return;
+      }
+      await commitProjectRoot(result.data);
+    } finally {
+      if (mountedRef.current) {
+        setPickingTarget(null);
+      }
     }
   };
 
@@ -158,17 +218,16 @@ export function ScannerSettingsPanel({
     }
   };
 
-  const handleAddRadarRoot = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (savingConfig) return;
-    const trimmed = newRadarRoot.trim();
-    if (!trimmed) return;
+  const commitRadarRoot = async (raw: string): Promise<boolean> => {
+    if (savingConfig) return false;
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
 
     if (config.radarExtraRoots.length >= RADAR_EXTRA_ROOTS_MAX) {
       setRadarRootNotice(
         `You can configure up to ${RADAR_EXTRA_ROOTS_MAX} custom Space Radar directories.`,
       );
-      return;
+      return false;
     }
 
     const normalizedCandidate = normalizeScanRootKey(trimmed);
@@ -179,7 +238,7 @@ export function ScannerSettingsPanel({
       setRadarRootNotice(
         "This directory is already included in your Space Radar roots.",
       );
-      return;
+      return false;
     }
 
     setRadarRootNotice(null);
@@ -188,9 +247,45 @@ export function ScannerSettingsPanel({
         radarExtraRoots: [...config.radarExtraRoots, trimmed],
       }),
     );
-    if (saved) {
-      setNewRadarRoot("");
+    if (saved && mountedRef.current) {
       clearNumericDrafts();
+    }
+    return saved;
+  };
+
+  const handleAddRadarRoot = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const saved = await commitRadarRoot(newRadarRoot);
+    if (saved && mountedRef.current) {
+      setNewRadarRoot("");
+    }
+  };
+
+  const handleBrowseRadarRoot = async () => {
+    if (
+      savingConfig ||
+      pickingTarget !== null ||
+      config.radarExtraRoots.length >= RADAR_EXTRA_ROOTS_MAX
+    ) {
+      return;
+    }
+    setRadarRootNotice(null);
+    setPickingTarget("radar");
+    try {
+      const result = await commands.pickHygieneProjectRoot();
+      if (!mountedRef.current) return;
+      if (result.status === "error") {
+        setRadarRootNotice(result.error.message);
+        return;
+      }
+      if (result.data === null) {
+        return;
+      }
+      await commitRadarRoot(result.data);
+    } finally {
+      if (mountedRef.current) {
+        setPickingTarget(null);
+      }
     }
   };
 
@@ -346,17 +441,39 @@ export function ScannerSettingsPanel({
                   type="text"
                   aria-label="Add project scan directory"
                   value={newProjectRoot}
+                  disabled={
+                    savingConfig ||
+                    config.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX
+                  }
                   onChange={(event) => {
                     setNewProjectRoot(event.target.value);
                     if (projectRootNotice) setProjectRootNotice(null);
                   }}
                   placeholder="e.g. C:\Dev\Projects"
-                  className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
+                  className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] disabled:opacity-50"
                 />
                 <button
+                  type="button"
+                  aria-label="Browse project scan directory"
+                  disabled={
+                    savingConfig ||
+                    pickingTarget !== null ||
+                    config.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX
+                  }
+                  onClick={() => void handleBrowseProjectRoot()}
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
+                  Browse
+                </button>
+                <button
                   type="submit"
-                  disabled={savingConfig || !newProjectRoot.trim()}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-45"
+                  disabled={
+                    savingConfig ||
+                    !newProjectRoot.trim() ||
+                    config.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX
+                  }
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />
                   Add Folder
@@ -429,13 +546,27 @@ export function ScannerSettingsPanel({
                   className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] disabled:opacity-50"
                 />
                 <button
+                  type="button"
+                  aria-label="Browse Space Radar directory"
+                  disabled={
+                    savingConfig ||
+                    pickingTarget !== null ||
+                    config.radarExtraRoots.length >= RADAR_EXTRA_ROOTS_MAX
+                  }
+                  onClick={() => void handleBrowseRadarRoot()}
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
+                  Browse
+                </button>
+                <button
                   type="submit"
                   disabled={
                     savingConfig ||
                     !newRadarRoot.trim() ||
                     config.radarExtraRoots.length >= RADAR_EXTRA_ROOTS_MAX
                   }
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-45"
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />
                   Add Radar Folder
