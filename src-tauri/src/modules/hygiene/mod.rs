@@ -808,7 +808,7 @@ mod tests {
             &self,
             scope: StartupApprovedScope,
             value_name: &str,
-            bytes: &[u8; 12],
+            bytes: &[u8],
         ) -> Result<(), AppError> {
             self.approved
                 .lock()
@@ -1175,7 +1175,7 @@ mod tests {
                 &self,
                 scope: StartupApprovedScope,
                 value_name: &str,
-                bytes: &[u8; 12],
+                bytes: &[u8],
             ) -> Result<(), AppError> {
                 self.mutation_calls.fetch_add(1, Ordering::SeqCst);
                 if let Some(tx) = self.entered_tx.lock().unwrap().take() {
