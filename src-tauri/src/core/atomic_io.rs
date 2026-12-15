@@ -60,7 +60,11 @@ pub(crate) fn ensure_not_reparse_metadata(
     Ok(())
 }
 
-fn ensure_destination_not_reparse(path: &Path, reject_dir: bool) -> Result<(), AppError> {
+pub(crate) fn ensure_path_not_reparse(
+    path: &Path,
+    reject_dir: bool,
+    io_err_code: ErrorCode,
+) -> Result<(), AppError> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             #[cfg(windows)]
@@ -85,11 +89,15 @@ fn ensure_destination_not_reparse(path: &Path, reject_dir: bool) -> Result<(), A
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(AppError::internal(
-            ErrorCode::Internal,
-            format!("Failed to inspect destination path {}", path.display()),
+            io_err_code,
+            format!("Failed to inspect path {}", path.display()),
         )
         .with_detail(err.to_string())),
     }
+}
+
+fn ensure_destination_not_reparse(path: &Path, reject_dir: bool) -> Result<(), AppError> {
+    ensure_path_not_reparse(path, reject_dir, ErrorCode::Internal)
 }
 
 pub fn atomic_write_bytes(path: &Path, bytes: &[u8], err_code: ErrorCode) -> Result<(), AppError> {
