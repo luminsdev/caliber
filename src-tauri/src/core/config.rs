@@ -12,7 +12,7 @@ use crate::core::atomic_io::atomic_write_json;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::ModuleId;
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 5;
+pub const CONFIG_SCHEMA_VERSION: u32 = 6;
 pub const DEFAULT_PALETTE_SHORTCUT: &str = "Alt+Space";
 pub const DEFAULT_HYGIENE_STALE_DAYS: u32 = 14;
 pub const MAX_PROJECT_SCAN_ROOTS: usize = 20;
@@ -24,6 +24,8 @@ pub const MIN_MONITOR_INTERVAL_MS: u32 = 500;
 pub const MAX_MONITOR_INTERVAL_MS: u32 = 5_000;
 pub const DEFAULT_PROMETHEUS_PORT: u16 = 9464;
 pub const MIN_PROMETHEUS_PORT: u16 = 1024;
+pub const MAX_SESSION_TAME_APPS: usize = 16;
+pub const MAX_SESSION_TAME_APP_LEN: usize = 128;
 
 static CORRUPT_BACKUP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 const MAX_BACKUP_CREATE_ATTEMPTS: usize = 64;
@@ -233,6 +235,74 @@ impl ModulesConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionModeProfileConfig {
+    pub tame_apps: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionProfilesConfig {
+    pub focus: SessionModeProfileConfig,
+    pub game: SessionModeProfileConfig,
+    pub battery: SessionModeProfileConfig,
+    pub present: SessionModeProfileConfig,
+}
+
+pub(crate) fn normalize_tame_app_key(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_SESSION_TAME_APP_LEN
+        || trimmed.contains(['\\', '/'])
+        || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    let stem = lowered.strip_suffix(".exe").unwrap_or(&lowered);
+    if stem.is_empty() {
+        return None;
+    }
+    Some(stem.to_string())
+}
+
+fn sanitize_tame_app_list(raw_apps: &[String]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut apps = Vec::new();
+    for raw in raw_apps {
+        let Some(key) = normalize_tame_app_key(raw) else {
+            continue;
+        };
+        if seen.insert(key) {
+            apps.push(raw.trim().to_string());
+            if apps.len() >= MAX_SESSION_TAME_APPS {
+                break;
+            }
+        }
+    }
+    apps
+}
+
+impl SessionModeProfileConfig {
+    pub fn sanitized(&self) -> Self {
+        Self {
+            tame_apps: sanitize_tame_app_list(&self.tame_apps),
+        }
+    }
+}
+
+impl SessionProfilesConfig {
+    pub fn sanitized(&self) -> Self {
+        Self {
+            focus: self.focus.sanitized(),
+            game: self.game.sanitized(),
+            battery: self.battery.sanitized(),
+            present: self.present.sanitized(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -244,6 +314,7 @@ pub struct AppConfig {
     pub power: PowerConfig,
     pub hygiene: HygieneConfig,
     pub monitor: MonitorConfig,
+    pub sessions: SessionProfilesConfig,
 }
 
 impl Default for AppConfig {
@@ -257,6 +328,7 @@ impl Default for AppConfig {
             power: PowerConfig::default(),
             hygiene: HygieneConfig::default(),
             monitor: MonitorConfig::default(),
+            sessions: SessionProfilesConfig::default(),
         }
     }
 }
@@ -395,6 +467,7 @@ fn sanitize_app_config(config: &mut AppConfig) {
     config.power.smart_idle = config.power.smart_idle.sanitized();
     config.hygiene = config.hygiene.sanitized();
     config.monitor = config.monitor.sanitized();
+    config.sessions = config.sessions.sanitized();
 }
 
 fn write_corrupt_backup(config_path: &Path, raw_bytes: &[u8]) -> Result<PathBuf, AppError> {
@@ -551,6 +624,25 @@ fn migrate_value(mut value: Value, from_version: u32) -> Result<Value, AppError>
                     obj.insert("schemaVersion".to_string(), Value::from(5_u32));
                 }
                 current = 5;
+            }
+            5 => {
+                if let Some(obj) = value.as_object_mut() {
+                    if obj.get("sessions").is_none_or(Value::is_null) {
+                        let default_sessions =
+                            serde_json::to_value(SessionProfilesConfig::default()).map_err(
+                                |err| {
+                                    AppError::internal(
+                                        ErrorCode::ConfigIo,
+                                        "Failed to serialize default session profiles during migration",
+                                    )
+                                    .with_detail(err.to_string())
+                                },
+                            )?;
+                        obj.insert("sessions".to_string(), default_sessions);
+                    }
+                    obj.insert("schemaVersion".to_string(), Value::from(6_u32));
+                }
+                current = 6;
             }
             other => {
                 return Err(AppError::user(
@@ -1123,7 +1215,6 @@ mod tests {
         let loaded = store.load_or_init().unwrap();
 
         assert!(loaded.notice.is_none());
-        assert_eq!(loaded.config.schema_version, 5);
         assert_eq!(loaded.config.schema_version, CONFIG_SCHEMA_VERSION);
         assert_eq!(loaded.config.theme, ThemeMode::Light);
         assert!(loaded.config.start_minimized);
@@ -1203,6 +1294,116 @@ mod tests {
         assert_eq!(max_port.prometheus_port, 65_535);
     }
 
+    #[test]
+    fn migrates_v5_config_to_v6_with_empty_session_profiles() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let v5_json = r#"{
+            "schemaVersion": 5,
+            "theme": "system",
+            "startMinimized": true,
+            "paletteShortcut": "Ctrl+Shift+Space",
+            "modules": {
+                "monitor": true,
+                "power": true,
+                "processes": false,
+                "hygiene": true
+            },
+            "power": {
+                "keepDisplayOn": false,
+                "smartIdle": {
+                    "enabled": true,
+                    "idleMinutes": 30,
+                    "maxCpuPercent": 15,
+                    "maxNetKbps": 90,
+                    "action": "sleep"
+                }
+            },
+            "hygiene": {
+                "projectScanRoots": ["C:\\Dev"],
+                "staleDays": 10,
+                "tempMinAgeHours": 12,
+                "radarThresholdMb": 300,
+                "radarExtraRoots": ["D:\\Logs"]
+            },
+            "monitor": {
+                "sampleIntervalMs": 1500,
+                "sensorsEnabled": false,
+                "acpiThermalFallback": false,
+                "fpsEnabled": true,
+                "prometheusEnabled": true,
+                "prometheusPort": 9500
+            }
+        }"#;
+        fs::write(&path, v5_json).unwrap();
+
+        let store = ConfigStore::new(path);
+        let loaded = store.load_or_init().unwrap();
+
+        assert!(loaded.notice.is_none());
+        assert_eq!(loaded.config.schema_version, 6);
+        assert_eq!(loaded.config.schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(loaded.config.theme, ThemeMode::System);
+        assert!(loaded.config.start_minimized);
+        assert_eq!(loaded.config.palette_shortcut, "Ctrl+Shift+Space");
+        assert!(!loaded.config.modules.processes);
+        assert!(!loaded.config.power.keep_display_on);
+        assert_eq!(loaded.config.monitor.sample_interval_ms, 1500);
+        assert!(loaded.config.monitor.fps_enabled);
+        assert_eq!(loaded.config.sessions, SessionProfilesConfig::default());
+        assert!(loaded.config.sessions.focus.tame_apps.is_empty());
+        assert!(loaded.config.sessions.game.tame_apps.is_empty());
+        assert!(loaded.config.sessions.battery.tame_apps.is_empty());
+        assert!(loaded.config.sessions.present.tame_apps.is_empty());
+
+        let reloaded = store.load_or_init().unwrap();
+        assert!(reloaded.notice.is_none());
+        assert_eq!(reloaded.config, loaded.config);
+    }
+
+    #[test]
+    fn session_profiles_sanitized_dedups_case_and_exe_rejects_paths_and_caps_at_16() {
+        let too_long = "a".repeat(129);
+        let mut focus_apps = vec![
+            "  Discord  ".to_string(),
+            "discord.exe".to_string(),
+            "DISCORD.EXE".to_string(),
+            "".to_string(),
+            "   ".to_string(),
+            "C:\\evil\\app.exe".to_string(),
+            "foo/bar".to_string(),
+            ".exe".to_string(),
+            too_long,
+            "Slack.exe".to_string(),
+            "slack".to_string(),
+        ];
+        for i in 1..=20 {
+            focus_apps.push(format!("bgapp{i:02}"));
+        }
+
+        let sanitized = SessionProfilesConfig {
+            focus: SessionModeProfileConfig {
+                tame_apps: focus_apps,
+            },
+            game: SessionModeProfileConfig {
+                tame_apps: vec!["  Teams.exe ".to_string(), "teams".to_string()],
+            },
+            battery: SessionModeProfileConfig::default(),
+            present: SessionModeProfileConfig {
+                tame_apps: vec!["Spotify".to_string()],
+            },
+        }
+        .sanitized();
+
+        assert_eq!(sanitized.focus.tame_apps.len(), MAX_SESSION_TAME_APPS);
+        assert_eq!(sanitized.focus.tame_apps[0], "Discord");
+        assert_eq!(sanitized.focus.tame_apps[1], "Slack.exe");
+        assert_eq!(sanitized.focus.tame_apps[2], "bgapp01");
+        assert_eq!(sanitized.game.tame_apps, vec!["Teams.exe".to_string()]);
+        assert!(sanitized.battery.tame_apps.is_empty());
+        assert_eq!(sanitized.present.tame_apps, vec!["Spotify".to_string()]);
+    }
+
     mod prop_tests {
         use std::collections::HashSet;
 
@@ -1225,10 +1426,11 @@ mod tests {
                 2 => Just(json!(2)),
                 2 => Just(json!(3)),
                 2 => Just(json!(4)),
-                3 => Just(json!(5)),
-                2 => (6_u32..=100).prop_map(|v| json!(v)),
+                2 => Just(json!(5)),
+                3 => Just(json!(6)),
+                2 => (7_u32..=100).prop_map(|v| json!(v)),
                 1 => Just(Value::Null),
-                1 => Just(json!("5")),
+                1 => Just(json!("6")),
                 1 => Just(json!(-1)),
             ]
         }
@@ -1253,18 +1455,20 @@ mod tests {
             ]
         }
 
-        fn json_config_strategy() -> impl Strategy<Value = Value> {
+        fn json_config_strategy() -> BoxedStrategy<Value> {
             let theme_strat = prop_oneof![
                 3 => Just(json!("dark")),
                 3 => Just(json!("light")),
                 3 => Just(json!("system")),
                 1 => Just(json!("invalid_theme")),
-            ];
+            ]
+            .boxed();
             let shortcut_strat = prop_oneof![
                 3 => Just(Some(json!("Alt+Space"))),
                 1 => Just(Some(Value::Null)),
                 1 => Just(None),
-            ];
+            ]
+            .boxed();
             let power_strat = prop_oneof![
                 4 => (
                     any::<bool>(),
@@ -1288,7 +1492,8 @@ mod tests {
                     }),
                 1 => Just(Some(Value::Null)),
                 1 => Just(None),
-            ];
+            ]
+            .boxed();
             let temp_age_strat = prop_oneof![
                 Just(json!(0_u32)),
                 Just(json!(24_u32)),
@@ -1297,7 +1502,8 @@ mod tests {
                 Just(json!(u32::MAX)),
                 (0_u32..=500).prop_map(|v| json!(v)),
                 Just(Value::Null),
-            ];
+            ]
+            .boxed();
             let radar_threshold_strat = prop_oneof![
                 Just(json!(0_u32)),
                 Just(json!(49_u32)),
@@ -1308,11 +1514,13 @@ mod tests {
                 Just(json!(u32::MAX)),
                 (0_u32..=20_000).prop_map(|v| json!(v)),
                 Just(Value::Null),
-            ];
+            ]
+            .boxed();
             let radar_roots_strat = prop_oneof![
                 4 => prop::collection::vec(scan_root_entry_strategy(), 0..=20).prop_map(|v| json!(v)),
                 1 => Just(Value::Null),
-            ];
+            ]
+            .boxed();
             let hygiene_strat = prop_oneof![
                 3 => (
                     prop::collection::vec(scan_root_entry_strategy(), 0..=35),
@@ -1342,7 +1550,8 @@ mod tests {
                     }),
                 1 => Just(Some(Value::Null)),
                 1 => Just(None),
-            ];
+            ]
+            .boxed();
 
             let monitor_strat = prop_oneof![
                 4 => (
@@ -1391,7 +1600,37 @@ mod tests {
                     ),
                 1 => Just(Some(Value::Null)),
                 1 => Just(None),
-            ];
+            ]
+            .boxed();
+
+            let session_app_entry_strat = prop_oneof![
+                2 => Just("".to_string()),
+                2 => Just("  Discord  ".to_string()),
+                2 => Just("discord.exe".to_string()),
+                2 => Just("C:\\bad\\app.exe".to_string()),
+                2 => Just("foo/bar".to_string()),
+                4 => (0_u32..25).prop_map(|i| format!("app{i:02}")),
+            ]
+            .boxed();
+            let sessions_strat = prop_oneof![
+                4 => (
+                    prop::collection::vec(session_app_entry_strat.clone(), 0..=20),
+                    prop::collection::vec(session_app_entry_strat.clone(), 0..=6),
+                    prop::collection::vec(session_app_entry_strat.clone(), 0..=6),
+                    prop::collection::vec(session_app_entry_strat, 0..=6),
+                )
+                    .prop_map(|(focus, game, battery, present)| {
+                        Some(json!({
+                            "focus": { "tameApps": focus },
+                            "game": { "tameApps": game },
+                            "battery": { "tameApps": battery },
+                            "present": { "tameApps": present },
+                        }))
+                    }),
+                1 => Just(Some(Value::Null)),
+                1 => Just(None),
+            ]
+            .boxed();
 
             (
                 schema_version_value_strategy(),
@@ -1408,6 +1647,7 @@ mod tests {
                 power_strat,
                 hygiene_strat,
                 monitor_strat,
+                sessions_strat,
             )
                 .prop_map(
                     |(
@@ -1419,6 +1659,7 @@ mod tests {
                         power,
                         hygiene,
                         monitor,
+                        sessions,
                     )| {
                         let mut obj = Map::new();
                         obj.insert("schemaVersion".to_string(), schema_version);
@@ -1447,9 +1688,13 @@ mod tests {
                         if let Some(m) = monitor {
                             obj.insert("monitor".to_string(), m);
                         }
+                        if let Some(s) = sessions {
+                            obj.insert("sessions".to_string(), s);
+                        }
                         Value::Object(obj)
                     },
                 )
+                .boxed()
         }
 
         fn config_case_strategy() -> impl Strategy<Value = ConfigCase> {
@@ -1476,6 +1721,7 @@ mod tests {
             expect_default_power: bool,
             expect_default_hygiene: bool,
             expect_default_monitor: bool,
+            expect_default_sessions: bool,
         }
 
         fn is_valid_power_json(val: &Value) -> bool {
@@ -1558,6 +1804,21 @@ mod tests {
                 && obj.get("prometheusPort").is_some_and(is_valid_u16_json)
         }
 
+        fn is_valid_session_profile_json(val: &Value) -> bool {
+            val.as_object()
+                .and_then(|obj| obj.get("tameApps"))
+                .is_some_and(is_valid_string_array_json)
+        }
+
+        fn is_valid_sessions_json(val: &Value) -> bool {
+            let Some(obj) = val.as_object() else {
+                return false;
+            };
+            ["focus", "game", "battery", "present"]
+                .iter()
+                .all(|key| obj.get(*key).is_some_and(is_valid_session_profile_json))
+        }
+
         fn expected_valid_config_fields(value: &Value, ver: u32) -> Option<ExpectedValidFields> {
             let obj = value.as_object()?;
 
@@ -1601,6 +1862,12 @@ mod tests {
                 _ => return None,
             };
 
+            let expect_default_sessions = match obj.get("sessions") {
+                None | Some(Value::Null) if ver <= 5 => true,
+                Some(s) if is_valid_sessions_json(s) => false,
+                _ => return None,
+            };
+
             Some(ExpectedValidFields {
                 theme,
                 start_minimized,
@@ -1609,7 +1876,20 @@ mod tests {
                 expect_default_power,
                 expect_default_hygiene,
                 expect_default_monitor,
+                expect_default_sessions,
             })
+        }
+
+        fn assert_tame_apps_sanitized(apps: &[String]) -> Result<(), TestCaseError> {
+            prop_assert!(apps.len() <= MAX_SESSION_TAME_APPS);
+            let mut seen = HashSet::new();
+            for app in apps {
+                prop_assert_eq!(app.trim(), app.as_str());
+                let key = normalize_tame_app_key(app);
+                prop_assert!(key.is_some());
+                prop_assert!(seen.insert(key.unwrap()), "duplicate tame app survived sanitization");
+            }
+            Ok(())
         }
 
         fn assert_roots_sanitized(
@@ -1651,6 +1931,10 @@ mod tests {
                     .contains(&config.monitor.sample_interval_ms)
             );
             prop_assert!(config.monitor.prometheus_port >= MIN_PROMETHEUS_PORT);
+            assert_tame_apps_sanitized(&config.sessions.focus.tame_apps)?;
+            assert_tame_apps_sanitized(&config.sessions.game.tame_apps)?;
+            assert_tame_apps_sanitized(&config.sessions.battery.tame_apps)?;
+            assert_tame_apps_sanitized(&config.sessions.present.tame_apps)?;
             Ok(())
         }
 
@@ -1733,6 +2017,12 @@ mod tests {
                         }
                         if expected.expect_default_monitor {
                             prop_assert_eq!(&loaded.config.monitor, &MonitorConfig::default());
+                        }
+                        if expected.expect_default_sessions {
+                            prop_assert_eq!(
+                                &loaded.config.sessions,
+                                &SessionProfilesConfig::default()
+                            );
                         }
                     } else {
                         prop_assert!(
