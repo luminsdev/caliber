@@ -12,7 +12,7 @@ use crate::core::atomic_io::atomic_write_json;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::ModuleId;
 
-pub const CONFIG_SCHEMA_VERSION: u32 = 6;
+pub const CONFIG_SCHEMA_VERSION: u32 = 7;
 pub const DEFAULT_PALETTE_SHORTCUT: &str = "Alt+Space";
 pub const DEFAULT_HYGIENE_STALE_DAYS: u32 = 14;
 pub const MAX_PROJECT_SCAN_ROOTS: usize = 20;
@@ -303,6 +303,12 @@ impl SessionProfilesConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CalibrationConfig {
+    pub dismissed: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
@@ -315,6 +321,7 @@ pub struct AppConfig {
     pub hygiene: HygieneConfig,
     pub monitor: MonitorConfig,
     pub sessions: SessionProfilesConfig,
+    pub calibration: CalibrationConfig,
 }
 
 impl Default for AppConfig {
@@ -329,6 +336,7 @@ impl Default for AppConfig {
             hygiene: HygieneConfig::default(),
             monitor: MonitorConfig::default(),
             sessions: SessionProfilesConfig::default(),
+            calibration: CalibrationConfig::default(),
         }
     }
 }
@@ -643,6 +651,25 @@ fn migrate_value(mut value: Value, from_version: u32) -> Result<Value, AppError>
                     obj.insert("schemaVersion".to_string(), Value::from(6_u32));
                 }
                 current = 6;
+            }
+            6 => {
+                if let Some(obj) = value.as_object_mut() {
+                    if obj.get("calibration").is_none_or(Value::is_null) {
+                        let migrated_calibration =
+                            serde_json::to_value(CalibrationConfig { dismissed: true }).map_err(
+                                |err| {
+                                    AppError::internal(
+                                        ErrorCode::ConfigIo,
+                                        "Failed to serialize calibration config during migration",
+                                    )
+                                    .with_detail(err.to_string())
+                                },
+                            )?;
+                        obj.insert("calibration".to_string(), migrated_calibration);
+                    }
+                    obj.insert("schemaVersion".to_string(), Value::from(7_u32));
+                }
+                current = 7;
             }
             other => {
                 return Err(AppError::user(
@@ -1341,8 +1368,8 @@ mod tests {
         let loaded = store.load_or_init().unwrap();
 
         assert!(loaded.notice.is_none());
-        assert_eq!(loaded.config.schema_version, 6);
         assert_eq!(loaded.config.schema_version, CONFIG_SCHEMA_VERSION);
+        assert!(loaded.config.calibration.dismissed);
         assert_eq!(loaded.config.theme, ThemeMode::System);
         assert!(loaded.config.start_minimized);
         assert_eq!(loaded.config.palette_shortcut, "Ctrl+Shift+Space");
@@ -1404,6 +1431,106 @@ mod tests {
         assert_eq!(sanitized.present.tame_apps, vec!["Spotify".to_string()]);
     }
 
+    #[test]
+    fn fresh_install_defaults_calibration_to_not_dismissed() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let store = ConfigStore::new(path);
+
+        let loaded = store.load_or_init().unwrap();
+        assert!(loaded.notice.is_none());
+        assert_eq!(loaded.config.schema_version, 7);
+        assert_eq!(
+            loaded.config.calibration,
+            CalibrationConfig { dismissed: false }
+        );
+    }
+
+    #[test]
+    fn migrates_v6_config_to_v7_with_calibration_dismissed_true() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let v6_json = r#"{
+            "schemaVersion": 6,
+            "theme": "light",
+            "startMinimized": true,
+            "paletteShortcut": "Ctrl+Alt+Space",
+            "modules": {
+                "monitor": true,
+                "power": false,
+                "processes": true,
+                "hygiene": true
+            },
+            "power": {
+                "keepDisplayOn": false,
+                "smartIdle": {
+                    "enabled": true,
+                    "idleMinutes": 25,
+                    "maxCpuPercent": 12,
+                    "maxNetKbps": 80,
+                    "action": "sleep"
+                }
+            },
+            "hygiene": {
+                "projectScanRoots": ["D:\\Projects"],
+                "staleDays": 21,
+                "tempMinAgeHours": 48,
+                "radarThresholdMb": 500,
+                "radarExtraRoots": ["E:\\Cache"]
+            },
+            "monitor": {
+                "sampleIntervalMs": 2000,
+                "sensorsEnabled": true,
+                "acpiThermalFallback": false,
+                "fpsEnabled": true,
+                "prometheusEnabled": false,
+                "prometheusPort": 9464
+            },
+            "sessions": {
+                "focus": { "tameApps": ["Discord"] },
+                "game": { "tameApps": ["Slack"] },
+                "battery": { "tameApps": [] },
+                "present": { "tameApps": ["Spotify"] }
+            }
+        }"#;
+        fs::write(&path, v6_json).unwrap();
+
+        let store = ConfigStore::new(path);
+        let loaded = store.load_or_init().unwrap();
+
+        assert!(loaded.notice.is_none());
+        assert_eq!(loaded.config.schema_version, 7);
+        assert_eq!(loaded.config.schema_version, CONFIG_SCHEMA_VERSION);
+        assert_eq!(
+            loaded.config.calibration,
+            CalibrationConfig { dismissed: true }
+        );
+        assert_eq!(loaded.config.theme, ThemeMode::Light);
+        assert!(loaded.config.start_minimized);
+        assert_eq!(loaded.config.palette_shortcut, "Ctrl+Alt+Space");
+        assert!(!loaded.config.modules.power);
+        assert_eq!(loaded.config.hygiene.project_scan_roots, vec!["D:\\Projects"]);
+        assert_eq!(loaded.config.monitor.sample_interval_ms, 2000);
+        assert_eq!(loaded.config.sessions.focus.tame_apps, vec!["Discord"]);
+
+        let reloaded = store.load_or_init().unwrap();
+        assert!(reloaded.notice.is_none());
+        assert_eq!(reloaded.config, loaded.config);
+    }
+
+    #[test]
+    fn rejects_future_v8_schema_version_without_overwriting() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("config.json");
+        let v8_json = r#"{"schemaVersion":8,"theme":"dark","startMinimized":false,"modules":{"monitor":true,"power":true,"processes":true,"hygiene":true}}"#;
+        fs::write(&path, v8_json).unwrap();
+
+        let store = ConfigStore::new(path.clone());
+        let err = store.load_or_init().unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigUnsupportedVersion);
+        assert_eq!(fs::read_to_string(&path).unwrap(), v8_json);
+    }
+
     mod prop_tests {
         use std::collections::HashSet;
 
@@ -1427,10 +1554,11 @@ mod tests {
                 2 => Just(json!(3)),
                 2 => Just(json!(4)),
                 2 => Just(json!(5)),
-                3 => Just(json!(6)),
-                2 => (7_u32..=100).prop_map(|v| json!(v)),
+                2 => Just(json!(6)),
+                3 => Just(json!(7)),
+                2 => (8_u32..=100).prop_map(|v| json!(v)),
                 1 => Just(Value::Null),
-                1 => Just(json!("6")),
+                1 => Just(json!("7")),
                 1 => Just(json!(-1)),
             ]
         }
@@ -1632,6 +1760,13 @@ mod tests {
             ]
             .boxed();
 
+            let calibration_strat = prop_oneof![
+                4 => any::<bool>().prop_map(|dismissed| Some(json!({ "dismissed": dismissed }))),
+                1 => Just(Some(Value::Null)),
+                1 => Just(None),
+            ]
+            .boxed();
+
             (
                 schema_version_value_strategy(),
                 theme_strat,
@@ -1648,6 +1783,7 @@ mod tests {
                 hygiene_strat,
                 monitor_strat,
                 sessions_strat,
+                calibration_strat,
             )
                 .prop_map(
                     |(
@@ -1660,6 +1796,7 @@ mod tests {
                         hygiene,
                         monitor,
                         sessions,
+                        calibration,
                     )| {
                         let mut obj = Map::new();
                         obj.insert("schemaVersion".to_string(), schema_version);
@@ -1690,6 +1827,9 @@ mod tests {
                         }
                         if let Some(s) = sessions {
                             obj.insert("sessions".to_string(), s);
+                        }
+                        if let Some(c) = calibration {
+                            obj.insert("calibration".to_string(), c);
                         }
                         Value::Object(obj)
                     },
@@ -1722,6 +1862,7 @@ mod tests {
             expect_default_hygiene: bool,
             expect_default_monitor: bool,
             expect_default_sessions: bool,
+            expect_migrated_calibration: bool,
         }
 
         fn is_valid_power_json(val: &Value) -> bool {
@@ -1819,6 +1960,12 @@ mod tests {
                 .all(|key| obj.get(*key).is_some_and(is_valid_session_profile_json))
         }
 
+        fn is_valid_calibration_json(val: &Value) -> bool {
+            val.as_object()
+                .and_then(|obj| obj.get("dismissed"))
+                .is_some_and(Value::is_boolean)
+        }
+
         fn expected_valid_config_fields(value: &Value, ver: u32) -> Option<ExpectedValidFields> {
             let obj = value.as_object()?;
 
@@ -1868,6 +2015,12 @@ mod tests {
                 _ => return None,
             };
 
+            let expect_migrated_calibration = match obj.get("calibration") {
+                None | Some(Value::Null) if ver <= 6 => true,
+                Some(c) if is_valid_calibration_json(c) => false,
+                _ => return None,
+            };
+
             Some(ExpectedValidFields {
                 theme,
                 start_minimized,
@@ -1877,6 +2030,7 @@ mod tests {
                 expect_default_hygiene,
                 expect_default_monitor,
                 expect_default_sessions,
+                expect_migrated_calibration,
             })
         }
 
@@ -2025,6 +2179,12 @@ mod tests {
                             prop_assert_eq!(
                                 &loaded.config.sessions,
                                 &SessionProfilesConfig::default()
+                            );
+                        }
+                        if expected.expect_migrated_calibration {
+                            prop_assert_eq!(
+                                &loaded.config.calibration,
+                                &CalibrationConfig { dismissed: true }
                             );
                         }
                     } else {
