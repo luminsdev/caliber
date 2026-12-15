@@ -5,8 +5,10 @@ import {
   Command,
   Cpu,
   PictureInPicture2,
+  Plus,
   RefreshCw,
   Sparkles,
+  X,
   Zap,
 } from "lucide-react";
 import {
@@ -19,6 +21,8 @@ import {
   type ModuleStatus,
   type MonitorConfig,
   type SelfDiagnosticsSnapshot,
+  type SessionModeId,
+  type SessionProfilesConfig,
   type ThemeMode,
   type WindowLabel,
 } from "@/shared/ipc";
@@ -41,11 +45,35 @@ export interface SettingsViewProps {
   savingSettings: boolean;
   savingMonitorSettings: boolean;
   savingHotkey: boolean;
+  savingSessionProfiles: boolean;
   onToggleModule: (module: ModuleId, enabled: boolean) => void;
   onUpdateShellSettings: (theme: ThemeMode, startMinimized: boolean) => void;
   onUpdateMonitorConfig: (next: MonitorConfig) => Promise<void>;
   onUpdatePaletteShortcut: (shortcut: string) => Promise<boolean>;
+  onUpdateSessionProfiles: (profiles: SessionProfilesConfig) => Promise<void>;
   onToggleWindow: (label: WindowLabel) => void;
+}
+
+const MAX_SESSION_TAME_APPS = 16;
+const MAX_SESSION_TAME_APP_LEN = 128;
+
+const SESSION_MODE_OPTIONS: readonly SegmentedOption<SessionModeId>[] = [
+  { value: "focus", label: "Focus" },
+  { value: "game", label: "Game" },
+  { value: "battery", label: "Battery" },
+  { value: "present", label: "Presentation" },
+];
+
+const SESSION_MODE_DISPLAY: Record<SessionModeId, string> = {
+  focus: "Focus",
+  game: "Game",
+  battery: "Battery",
+  present: "Presentation",
+};
+
+function normalizeAppStem(raw: string): string {
+  const lowered = raw.trim().toLowerCase();
+  return lowered.endsWith(".exe") ? lowered.slice(0, -4) : lowered;
 }
 
 const HOTKEY_PRESETS = [
@@ -144,12 +172,18 @@ export function SettingsView({
   savingSettings,
   savingMonitorSettings,
   savingHotkey,
+  savingSessionProfiles,
   onToggleModule,
   onUpdateShellSettings,
   onUpdateMonitorConfig,
   onUpdatePaletteShortcut,
+  onUpdateSessionProfiles,
   onToggleWindow,
 }: SettingsViewProps) {
+  const [selectedSessionMode, setSelectedSessionMode] =
+    useState<SessionModeId>("focus");
+  const [sessionAppDraft, setSessionAppDraft] = useState("");
+  const [sessionAppError, setSessionAppError] = useState<string | null>(null);
   const [shortcutOverride, setShortcutOverride] = useState<string | null>(null);
   const shortcutDraft = shortcutOverride ?? config.paletteShortcut;
 
@@ -224,6 +258,67 @@ export function SettingsView({
       ...config.monitor,
       prometheusPort: parsedPort,
     });
+  };
+
+  const selectedModeLabel = SESSION_MODE_DISPLAY[selectedSessionMode];
+  const currentModeApps = config.sessions[selectedSessionMode].tameApps;
+  const processesDisabled = !config.modules.processes;
+
+  const handleAddSessionApp = (event: React.FormEvent) => {
+    event.preventDefault();
+    const trimmed = sessionAppDraft.trim();
+    if (!trimmed) {
+      setSessionAppError("Enter a process name such as discord or slack.");
+      return;
+    }
+    if (trimmed.includes("\\") || trimmed.includes("/")) {
+      setSessionAppError(
+        "Enter a process name only (for example discord or discord.exe), without folder paths.",
+      );
+      return;
+    }
+    if (trimmed.length > MAX_SESSION_TAME_APP_LEN) {
+      setSessionAppError(
+        `Process names must be ${MAX_SESSION_TAME_APP_LEN} characters or fewer.`,
+      );
+      return;
+    }
+    const stem = normalizeAppStem(trimmed);
+    if (!stem) {
+      setSessionAppError("Enter a valid process name before .exe.");
+      return;
+    }
+    if (currentModeApps.length >= MAX_SESSION_TAME_APPS) {
+      setSessionAppError(
+        `Each session mode supports up to ${MAX_SESSION_TAME_APPS} background apps.`,
+      );
+      return;
+    }
+    if (currentModeApps.some((existing) => normalizeAppStem(existing) === stem)) {
+      setSessionAppError(`"${trimmed}" is already in ${selectedModeLabel} mode.`);
+      return;
+    }
+
+    setSessionAppError(null);
+    setSessionAppDraft("");
+    const nextProfiles: SessionProfilesConfig = {
+      ...config.sessions,
+      [selectedSessionMode]: {
+        tameApps: [...currentModeApps, trimmed],
+      },
+    };
+    void onUpdateSessionProfiles(nextProfiles);
+  };
+
+  const handleRemoveSessionApp = (appToRemove: string) => {
+    setSessionAppError(null);
+    const nextProfiles: SessionProfilesConfig = {
+      ...config.sessions,
+      [selectedSessionMode]: {
+        tameApps: currentModeApps.filter((app) => app !== appToRemove),
+      },
+    };
+    void onUpdateSessionProfiles(nextProfiles);
   };
 
   const handleRefreshDiagnostics = async () => {
@@ -534,6 +629,137 @@ export function SettingsView({
               </button>
             </div>
           </form>
+        </div>
+      </section>
+
+      {/* Session Modes Group */}
+      <section className="space-y-2.5">
+        <div className="space-y-0.5">
+          <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+            Session Modes
+          </h2>
+          <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-muted)]">
+            Optionally apply Windows Efficiency mode to background apps while a
+            session is active. Lists are empty by default and restore
+            automatically when the session ends.
+          </p>
+        </div>
+
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                Mode Profile
+              </p>
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                Choose a mode to view or edit its Efficiency mode app list (
+                <span className="font-mono tabular-nums">
+                  {currentModeApps.length}/{MAX_SESSION_TAME_APPS}
+                </span>
+                ).
+              </p>
+            </div>
+            <SegmentedControl
+              options={SESSION_MODE_OPTIONS}
+              value={selectedSessionMode}
+              disabled={savingSessionProfiles}
+              ariaLabel="Session mode profile"
+              onChange={(mode) => {
+                setSelectedSessionMode(mode);
+                setSessionAppError(null);
+              }}
+            />
+          </div>
+
+          <div className="space-y-3 px-4 py-3.5">
+            {processesDisabled ? (
+              <p className="text-[0.8125rem] text-[var(--signal-warn)]">
+                Processes module is disabled — Efficiency mode rules will be
+                skipped until enabled.
+              </p>
+            ) : null}
+
+            {currentModeApps.length === 0 ? (
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                No background apps configured for {selectedModeLabel} mode.
+              </p>
+            ) : (
+              <ul className="flex flex-wrap gap-1.5">
+                {currentModeApps.map((app) => (
+                  <li
+                    key={app}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] py-1 pr-1.5 pl-2.5 font-mono text-xs text-[var(--ink-primary)]"
+                  >
+                    <span>{app}</span>
+                    <button
+                      type="button"
+                      disabled={savingSessionProfiles}
+                      aria-label={`Remove ${app} from ${selectedModeLabel} mode`}
+                      onClick={() => handleRemoveSessionApp(app)}
+                      className="flex h-4 w-4 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <X aria-hidden="true" className="h-3 w-3" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <form
+              onSubmit={handleAddSessionApp}
+              noValidate
+              className="flex flex-wrap items-center gap-2"
+            >
+              <label htmlFor="session-mode-app-input" className="sr-only">
+                Add background app for {selectedModeLabel} mode
+              </label>
+              <input
+                id="session-mode-app-input"
+                type="text"
+                value={sessionAppDraft}
+                disabled={
+                  savingSessionProfiles ||
+                  currentModeApps.length >= MAX_SESSION_TAME_APPS
+                }
+                aria-invalid={sessionAppError ? "true" : undefined}
+                aria-describedby={
+                  sessionAppError ? "session-mode-app-error" : undefined
+                }
+                onChange={(event) => {
+                  setSessionAppDraft(event.target.value);
+                  if (sessionAppError) setSessionAppError(null);
+                }}
+                placeholder="e.g. discord, slack, teams"
+                className={cn(
+                  "min-w-[200px] flex-1 rounded-lg border bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:font-sans placeholder:text-[var(--ink-muted)] sm:max-w-xs",
+                  sessionAppError
+                    ? "border-[var(--signal-danger)] focus:border-[var(--signal-danger)]"
+                    : "border-[var(--border-default)] focus:border-[var(--accent)]",
+                )}
+              />
+              <button
+                type="submit"
+                disabled={
+                  savingSessionProfiles ||
+                  currentModeApps.length >= MAX_SESSION_TAME_APPS
+                }
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                Add App
+              </button>
+            </form>
+
+            {sessionAppError ? (
+              <p
+                id="session-mode-app-error"
+                role="alert"
+                className="text-[0.8125rem] font-medium text-[var(--signal-danger)]"
+              >
+                {sessionAppError}
+              </p>
+            ) : null}
+          </div>
         </div>
       </section>
 

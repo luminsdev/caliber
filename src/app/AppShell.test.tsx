@@ -8,6 +8,7 @@ import type {
   MonitorSnapshot,
   PowerSnapshot,
   ProcessesSnapshot,
+  SessionStateEvent,
 } from "@/shared/ipc";
 
 const mockCommands = vi.hoisted(() => ({
@@ -39,6 +40,10 @@ const mockCommands = vi.hoisted(() => ({
   getPowerState: vi.fn(),
   getPowerTelemetry: vi.fn(),
   getSelfDiagnostics: vi.fn(),
+  startSessionMode: vi.fn(),
+  endSessionMode: vi.fn(),
+  dismissRecoveredSession: vi.fn(),
+  updateSessionProfiles: vi.fn(),
 }));
 
 const mockEvents = vi.hoisted(() => ({
@@ -53,6 +58,7 @@ const mockEvents = vi.hoisted(() => ({
   monitorFpsEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   monitorIncidentsEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   powerStateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  sessionStateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -268,6 +274,7 @@ describe("AppShell", () => {
     mockEvents.monitorFpsEvent.listen.mockResolvedValue(() => {});
     mockEvents.monitorIncidentsEvent.listen.mockResolvedValue(() => {});
     mockEvents.powerStateEvent.listen.mockResolvedValue(() => {});
+    mockEvents.sessionStateEvent.listen.mockResolvedValue(() => {});
     const samplePowerSnapshot: PowerSnapshot = {
       keepAwake: {
         active: false,
@@ -2084,5 +2091,152 @@ describe("AppShell", () => {
       });
     });
     expect(screen.getByText("3/4")).toBeInTheDocument();
+  });
+
+  it("controls Session Modes from the titlebar popover, syncs sessionStateEvent, and handles Recovered banner actions", async () => {
+    let emitSession:
+      | ((event: { payload: SessionStateEvent }) => void)
+      | undefined;
+    mockEvents.sessionStateEvent.listen.mockImplementation((cb) => {
+      emitSession = cb;
+      return Promise.resolve(() => {});
+    });
+
+    const activeFocusState = {
+      status: "active" as const,
+      mode: "focus" as const,
+      startedAt: "2026-12-15T12:00:00Z",
+      knobs: [
+        {
+          id: "power_plan",
+          kind: "power_plan" as const,
+          label: "Power plan",
+          targetSummary: "High Performance",
+          status: "applied" as const,
+          detail: null,
+          undoAction: {
+            kind: "switch_power_plan" as const,
+            planGuid: "381b4222-f694-41f0-9685-ff5bb260df2e",
+            planName: "Balanced",
+          },
+        },
+        {
+          id: "keep_awake",
+          kind: "keep_awake" as const,
+          label: "Keep Awake",
+          targetSummary: "On (display awake)",
+          status: "overridden" as const,
+          detail: "Keep Awake stopped manually.",
+          undoAction: null,
+        },
+      ],
+      notice: null,
+    };
+
+    const idleState = {
+      status: "idle" as const,
+      mode: null,
+      startedAt: null,
+      knobs: [],
+      notice: null,
+    };
+
+    mockCommands.startSessionMode.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        session: activeFocusState,
+        summary: "Started Focus mode (Power plan -> High Performance).",
+        restoredCount: 0,
+        preservedOverrideCount: 0,
+        skippedCount: 0,
+        warnings: [],
+      },
+    });
+    mockCommands.endSessionMode.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        session: idleState,
+        summary: "Ended Focus mode (1 restored, 1 manual kept).",
+        restoredCount: 1,
+        preservedOverrideCount: 1,
+        skippedCount: 0,
+        warnings: [],
+      },
+    });
+
+    render(<AppShell />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+      expect(emitSession).toBeDefined();
+    });
+
+    // Idle titlebar trigger renders "Mode" and opens popover listing all 4 modes.
+    const modeTrigger = screen.getByRole("button", { name: /Session mode/i });
+    expect(modeTrigger).toHaveTextContent("Mode");
+    fireEvent.click(modeTrigger);
+
+    expect(screen.getByRole("button", { name: /Focus/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Game/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Battery/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Presentation/i }),
+    ).toBeInTheDocument();
+
+    // Start Focus mode -> active titlebar pill updates and shows knobs + End Session.
+    fireEvent.click(screen.getByRole("button", { name: /Focus/i }));
+    await waitFor(() => {
+      expect(mockCommands.startSessionMode).toHaveBeenCalledWith("focus");
+      expect(modeTrigger).toHaveTextContent("Focus");
+    });
+
+    expect(screen.getByText("Power plan")).toBeInTheDocument();
+    expect(screen.getByText("Applied")).toBeInTheDocument();
+    expect(screen.getByText("Overridden")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "End Session" }));
+    await waitFor(() => {
+      expect(mockCommands.endSessionMode).toHaveBeenCalledTimes(1);
+      expect(modeTrigger).toHaveTextContent("Mode");
+    });
+
+    // Live sessionStateEvent switches to Recovered -> inline recovery banner appears with Restore & Keep actions.
+    act(() => {
+      emitSession?.({
+        payload: {
+          session: {
+            status: "recovered",
+            mode: "game",
+            startedAt: "2026-12-15T11:00:00Z",
+            knobs: [
+              {
+                id: "fps_tracking",
+                kind: "fps_tracking",
+                label: "FPS tracking",
+                targetSummary: "On",
+                status: "applied",
+                detail: null,
+                undoAction: { kind: "set_fps_tracking", enabled: false },
+              },
+            ],
+            notice: null,
+          },
+        },
+      });
+    });
+
+    expect(screen.getByText("Session Recovered")).toBeInTheDocument();
+    expect(modeTrigger).toHaveTextContent("Recovered");
+
+    mockCommands.dismissRecoveredSession.mockResolvedValueOnce({
+      status: "ok",
+      data: idleState,
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Keep Current State" }));
+    await waitFor(() => {
+      expect(mockCommands.dismissRecoveredSession).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("Session Recovered")).not.toBeInTheDocument();
+    });
   });
 });

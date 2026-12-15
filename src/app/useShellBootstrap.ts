@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   commands,
   events,
   type AppBootstrap,
+  type AppConfig,
   type AppError,
   type ModuleId,
   type ModuleStatus,
@@ -33,6 +34,7 @@ export interface UseShellBootstrapResult {
   updateMonitorConfig: (next: MonitorConfig) => Promise<void>;
   toggleWindow: (label: WindowLabel) => Promise<void>;
   updatePaletteShortcut: (shortcut: string) => Promise<boolean>;
+  applyConfigUpdate: (config: AppConfig) => void;
 }
 
 interface PendingBootOverlay {
@@ -332,6 +334,21 @@ export function useShellBootstrap({
     }
   };
 
+  const applyConfigUpdate = useCallback((config: AppConfig) => {
+    setBootstrap((prev) =>
+      prev
+        ? {
+            ...prev,
+            config,
+            modules: prev.modules.map((mod) => ({
+              ...mod,
+              enabled: config.modules[mod.id],
+            })),
+          }
+        : prev,
+    );
+  }, []);
+
   return {
     bootstrap,
     bootError,
@@ -346,5 +363,6 @@ export function useShellBootstrap({
     updateMonitorConfig,
     toggleWindow,
     updatePaletteShortcut,
+    applyConfigUpdate,
   };
 }

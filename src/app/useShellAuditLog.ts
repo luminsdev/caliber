@@ -77,6 +77,20 @@ function formatShellAuditToast(entry: AuditEntry): string {
       return `Enabled Efficiency mode for ${entry.target}.`;
     case "process.priority":
       return `Updated priority for ${entry.target}.`;
+    case "session.start":
+      return `Started ${entry.target}.`;
+    case "session.switch":
+      return `Switched session to ${entry.target}.`;
+    case "session.end":
+      return `Ended ${entry.target}.`;
+    case "session.recover_restore":
+      return `Restored baseline from ${entry.target}.`;
+    case "session.recover_dismiss":
+      return `Dismissed recovered session (${entry.target}).`;
+    case "session.recover_resolved":
+      return `Resolved recovered session (${entry.target}).`;
+    case "session.profiles_update":
+      return "Saved Session Mode app rules.";
     default:
       return `Applied ${entry.target}.`;
   }

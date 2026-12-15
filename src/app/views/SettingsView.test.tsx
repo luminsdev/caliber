@@ -1,0 +1,191 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { AppConfig, ModuleStatus } from "@/shared/ipc";
+
+const mockCommands = vi.hoisted(() => ({
+  getSelfDiagnostics: vi.fn(),
+}));
+
+vi.mock("@/shared/ipc", () => ({
+  commands: mockCommands,
+}));
+
+import { SettingsView, type SettingsViewProps } from "./SettingsView";
+
+const baseConfig: AppConfig = {
+  schemaVersion: 6,
+  theme: "dark",
+  startMinimized: false,
+  paletteShortcut: "Alt+Space",
+  modules: {
+    monitor: true,
+    power: true,
+    processes: true,
+    hygiene: true,
+  },
+  power: {
+    keepDisplayOn: true,
+    smartIdle: {
+      enabled: false,
+      idleMinutes: 15,
+      maxCpuPercent: 10,
+      maxNetKbps: 50,
+      action: "display_off",
+    },
+  },
+  hygiene: {
+    projectScanRoots: [],
+    staleDays: 14,
+    tempMinAgeHours: 24,
+    radarThresholdMb: 250,
+    radarExtraRoots: [],
+  },
+  monitor: {
+    sampleIntervalMs: 1000,
+    sensorsEnabled: true,
+    acpiThermalFallback: true,
+    fpsEnabled: false,
+    prometheusEnabled: false,
+    prometheusPort: 9464,
+  },
+  sessions: {
+    focus: { tameApps: [] },
+    game: { tameApps: [] },
+    battery: { tameApps: [] },
+    present: { tameApps: [] },
+  },
+};
+
+const baseModules: ModuleStatus[] = [
+  { id: "monitor", name: "Monitor", enabled: true, health: { state: "running" } },
+  { id: "power", name: "Power", enabled: true, health: { state: "running" } },
+  {
+    id: "processes",
+    name: "Processes",
+    enabled: true,
+    health: { state: "running" },
+  },
+  { id: "hygiene", name: "Hygiene", enabled: true, health: { state: "running" } },
+];
+
+function renderSettings(overrides: Partial<SettingsViewProps> = {}) {
+  const onUpdateSessionProfiles = vi.fn().mockResolvedValue(undefined);
+  const props: SettingsViewProps = {
+    config: baseConfig,
+    modules: baseModules,
+    hotkeyStatus: { state: "registered", shortcut: "Alt+Space" },
+    systemScheme: "dark",
+    busyModules: new Set(),
+    savingSettings: false,
+    savingMonitorSettings: false,
+    savingHotkey: false,
+    savingSessionProfiles: false,
+    onToggleModule: vi.fn(),
+    onUpdateShellSettings: vi.fn(),
+    onUpdateMonitorConfig: vi.fn().mockResolvedValue(undefined),
+    onUpdatePaletteShortcut: vi.fn().mockResolvedValue(true),
+    onUpdateSessionProfiles,
+    onToggleWindow: vi.fn(),
+    ...overrides,
+  };
+  return {
+    ...render(<SettingsView {...props} />),
+    onUpdateSessionProfiles: props.onUpdateSessionProfiles,
+  };
+}
+
+describe("SettingsView Session Modes", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("adds and removes per-mode Efficiency mode apps and validates invalid path input", async () => {
+    const { onUpdateSessionProfiles, rerender } = renderSettings();
+
+    expect(
+      screen.getByRole("heading", { name: "Session Modes" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/No background apps configured for Focus mode/i),
+    ).toBeInTheDocument();
+
+    const input = screen.getByLabelText("Add background app for Focus mode");
+
+    // Path separators must be rejected with inline guidance and zero IPC call.
+    fireEvent.change(input, { target: { value: "C:\\bad.exe" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add App" }));
+    expect(screen.getByRole("alert")).toHaveTextContent(/process name only/i);
+    expect(onUpdateSessionProfiles).not.toHaveBeenCalled();
+
+    // Valid app name saves cleanly.
+    fireEvent.change(input, { target: { value: "discord" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add App" }));
+    await waitFor(() => {
+      expect(onUpdateSessionProfiles).toHaveBeenCalledWith({
+        focus: { tameApps: ["discord"] },
+        game: { tameApps: [] },
+        battery: { tameApps: [] },
+        present: { tameApps: [] },
+      });
+    });
+
+    // Re-render with saved discord chip and remove it.
+    rerender(
+      <SettingsView
+        config={{
+          ...baseConfig,
+          sessions: {
+            ...baseConfig.sessions,
+            focus: { tameApps: ["discord"] },
+          },
+        }}
+        modules={baseModules}
+        hotkeyStatus={{ state: "registered", shortcut: "Alt+Space" }}
+        systemScheme="dark"
+        busyModules={new Set()}
+        savingSettings={false}
+        savingMonitorSettings={false}
+        savingHotkey={false}
+        savingSessionProfiles={false}
+        onToggleModule={vi.fn()}
+        onUpdateShellSettings={vi.fn()}
+        onUpdateMonitorConfig={vi.fn().mockResolvedValue(undefined)}
+        onUpdatePaletteShortcut={vi.fn().mockResolvedValue(true)}
+        onUpdateSessionProfiles={onUpdateSessionProfiles}
+        onToggleWindow={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove discord from Focus mode" }),
+    );
+    await waitFor(() => {
+      expect(onUpdateSessionProfiles).toHaveBeenLastCalledWith({
+        focus: { tameApps: [] },
+        game: { tameApps: [] },
+        battery: { tameApps: [] },
+        present: { tameApps: [] },
+      });
+    });
+  });
+
+  it("displays a calm inline note when Processes module is disabled", () => {
+    renderSettings({
+      config: {
+        ...baseConfig,
+        modules: { ...baseConfig.modules, processes: false },
+      },
+      modules: baseModules.map((m) =>
+        m.id === "processes"
+          ? { ...m, enabled: false, health: { state: "disabled" } }
+          : m,
+      ),
+    });
+
+    expect(
+      screen.getByText(
+        /Processes module is disabled — Efficiency mode rules will be skipped until enabled\./i,
+      ),
+    ).toBeInTheDocument();
+  });
+});
