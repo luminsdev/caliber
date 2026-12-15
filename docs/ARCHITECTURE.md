@@ -23,11 +23,11 @@ flowchart TB
 
     subgraph Backend["Backend (Tauri v2 + Rust)"]
         IPC["ipc/ (Thin Command Handlers)"]
-        Runtime["runtime/ (Windows, Tray, Single-Instance, Lifecycle)"]
+        Runtime["runtime/ (Windows, Tray, Single-Instance, Undo, Sessions)"]
         subgraph Core["core/ (Shared Kernel)"]
             Reg["ModuleRegistry"]
             Bus["EventBus (broadcast)"]
-            Cfg["AppConfig (Atomic + Versioned v5)"]
+            Cfg["AppConfig (Atomic + Versioned v6)"]
             Audit["AuditLog"]
             Diag["diagnostics (Self-Footprint)"]
             Err["AppError"]
@@ -95,7 +95,7 @@ caliber/
 │       │   ├── processes/
 │       │   └── hygiene/
 │       ├── ipc/                      # Thin Tauri commands + specta export
-│       └── runtime/                  # Tray, windows, global shortcuts, visibility sync, shutdown
+│       └── runtime/                  # Tray, windows, global shortcuts, undo, transactional sessions, shutdown
 ├── scripts/                          # PowerShell safe-bundle & build verification helpers
 └── .github/workflows/                # CI quality gates & release packaging
 ```
@@ -158,7 +158,13 @@ Caliber manages three distinct Tauri windows, each with minimal capabilities in 
 ### Process Containment & Shutdown
 - **Single Instance:** `tauri-plugin-single-instance` focuses the existing `main` window if Caliber is launched twice.
 - **Native Rust FPS Engine & Win32 Job Objects:** Caliber contains **zero `.NET` runtime or `fps-sidecar` binary**. The FPS engine lives natively in `src-tauri/src/modules/monitor/fps/` (`mod.rs`, `rtss.rs`, `presentmon.rs`): it prefers read-only RTSS shared memory and, when PresentMon fallback is active, spawns the vendored MIT Intel `PresentMon-2.4.1-x64.exe` (`src-tauri/vendor/presentmon/`, staged via Tauri `bundle.resources`). Every spawned `PresentMon` process is immediately assigned to a Win32 Job Object (`core/platform/job_object.rs`) configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Even an abrupt host crash guarantees zero orphaned `PresentMon` processes.
-- **Graceful Shutdown:** Tray "Quit" or OS shutdown stops modules in reverse dependency order with bounded timeouts, restores `Keep Awake` execution state (`ES_CONTINUOUS`), stops the localhost Prometheus exporter, and terminates/closes the `PresentMon` Job Object cleanly.
+- **Graceful Shutdown:** Tray "Quit" or OS shutdown stops modules in reverse dependency order with bounded timeouts, restores `Keep Awake` execution state (`ES_CONTINUOUS`), stops the localhost Prometheus exporter, and terminates/closes the `PresentMon` Job Object cleanly. An active session's `active-session.json` is intentionally left intact on shutdown so the next launch can offer explicit baseline restoration or keeping current state.
+
+### 5.1 Transactional Session Modes (`runtime/session.rs`)
+- **Orchestration & Lock Hierarchy:** `SessionEngine` runs synchronously inside `AppRuntime` under the top-level `session_lock` (`session_lock -> hotkey_update_lock -> config_write_lock -> ModuleRegistry.transition_lock -> module locks`), coordinating `power`, `monitor`, and `processes` without breaking sibling module isolation or auto-starting disabled modules (disabled modules record `Skipped` knobs, preserving Zero-Cost).
+- **Atomic Baseline Journal & Rollback:** Starting a mode (`focus`, `game`, `battery`, `present`) captures the pre-session baseline as typed `UndoAction` entries and persists `%APPDATA%\Caliber\active-session.json` atomically via `core/atomic_io.rs` (rolling back live OS mutations immediately if persistence fails). Ending a session or restoring a recovered baseline delegates to `AppRuntime::execute_undo_action` (`SwitchPowerPlan`, `StopKeepAwake`, `StartKeepAwake`, `SetFpsTracking`, `UntameProcesses`).
+- **Manual Override Wins:** Mutating power plans, Keep Awake, FPS tracking, or Efficiency mode while a session is `Active` or `Recovered` routes through thin `AppRuntime` facades that synchronously mark overlapping session knobs `Overridden`, ensuring session teardown never reverts explicit user overrides.
+- **Crash Recovery:** On startup, `active-session.json` is validated (rejecting reparse points and quarantining corrupt files to `active-session.json.corrupt.<timestamp>`), reconciled against ephemeral `Keep Awake` state and living pinned PIDs, and surfaced as `Recovered` only when persistent restorable knobs remain. Per-mode Efficiency mode app lists (`tameApps`, empty by default, capped at 16 per mode) are stored in `AppConfig` v6.
 
 ## 6. Security & Privilege Model
 
