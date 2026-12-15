@@ -160,6 +160,7 @@ fn validate_lazy_wsl_local_state(
 pub struct HygieneModule {
     lifecycle: ModuleLifecycle,
     op_gate: RwLock<()>,
+    scan_lock: Mutex<()>,
     platform: Arc<dyn HygienePlatform>,
     process_reader: Arc<dyn StartupProcessReader>,
     config: RwLock<HygieneConfig>,
@@ -194,6 +195,7 @@ impl HygieneModule {
         Self {
             lifecycle: ModuleLifecycle::new(),
             op_gate: RwLock::new(()),
+            scan_lock: Mutex::new(()),
             platform,
             process_reader,
             config: RwLock::new(config.sanitized()),
@@ -224,6 +226,7 @@ impl HygieneModule {
     }
 
     pub fn scan_caches(&self, options: CacheScanOptions) -> Result<CacheScanReport, AppError> {
+        let _scan = self.lock_scan();
         let _op = self.read_op_gate();
         self.lifecycle.ensure_active("Hygiene")?;
         let cfg = self.current_config()?;
@@ -563,6 +566,13 @@ impl HygieneModule {
         })
     }
 
+    fn lock_scan(&self) -> MutexGuard<'_, ()> {
+        self.scan_lock.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("Hygiene scan lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
     fn lock_startup(&self) -> MutexGuard<'_, ()> {
         self.startup_lock.lock().unwrap_or_else(|poisoned| {
             tracing::error!("Hygiene startup lock poisoned; recovering");
@@ -634,6 +644,9 @@ mod tests {
         storage_overview_result: Option<Result<DriveStorageOverview, AppError>>,
         radar_env_roots: RadarEnvRoots,
         resolve_target_calls: AtomicUsize,
+        resolve_delay_ms: u64,
+        active_resolve_scans: AtomicUsize,
+        peak_resolve_scans: AtomicUsize,
         revealed_paths: Mutex<Vec<PathBuf>>,
         open_recycle_bin_calls: AtomicUsize,
         open_startup_settings_calls: AtomicUsize,
@@ -654,6 +667,9 @@ mod tests {
                 storage_overview_result: None,
                 radar_env_roots: RadarEnvRoots::default(),
                 resolve_target_calls: AtomicUsize::new(0),
+                resolve_delay_ms: 0,
+                active_resolve_scans: AtomicUsize::new(0),
+                peak_resolve_scans: AtomicUsize::new(0),
                 revealed_paths: Mutex::new(Vec::new()),
                 open_recycle_bin_calls: AtomicUsize::new(0),
                 open_startup_settings_calls: AtomicUsize::new(0),
@@ -665,6 +681,12 @@ mod tests {
     impl HygienePlatform for MockHygienePlatform {
         fn resolve_known_cache_targets(&self, _temp_min_age_hours: u32) -> Vec<KnownCacheSpec> {
             self.resolve_target_calls.fetch_add(1, Ordering::SeqCst);
+            let active = self.active_resolve_scans.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak_resolve_scans.fetch_max(active, Ordering::SeqCst);
+            if self.resolve_delay_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(self.resolve_delay_ms));
+            }
+            self.active_resolve_scans.fetch_sub(1, Ordering::SeqCst);
             self.caches.clone()
         }
 
@@ -1823,5 +1845,50 @@ mod tests {
 
         assert!(!reader.reset_while_sampling.load(Ordering::SeqCst));
         assert_eq!(reader.reset_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn concurrent_cache_scans_are_serialized_single_flight() {
+        let dir = TempDir::new().unwrap();
+        let mut mock = MockHygienePlatform::empty();
+        mock.resolve_delay_ms = 25;
+        let platform = Arc::new(mock);
+        let module = Arc::new(HygieneModule::with_platform(
+            Arc::clone(&platform) as Arc<dyn HygienePlatform>,
+            HygieneConfig::default(),
+            dir.path().to_path_buf(),
+        ));
+        let ctx = ModuleContext {
+            event_bus: EventBus::new(16),
+            audit_log: Arc::new(AuditLog::new(dir.path().join("audit.jsonl"))),
+        };
+        module.start(&ctx).unwrap();
+
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let m = Arc::clone(&module);
+                let b = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    b.wait();
+                    m.scan_caches(CacheScanOptions {
+                        target_ids: None,
+                        include_project_artifacts: false,
+                        include_space_radar: false,
+                    })
+                })
+            })
+            .collect();
+
+        for handle in handles {
+            handle.join().unwrap().unwrap();
+        }
+
+        assert_eq!(platform.resolve_target_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            platform.peak_resolve_scans.load(Ordering::SeqCst),
+            1,
+            "concurrent cache scans must never overlap"
+        );
     }
 }

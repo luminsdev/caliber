@@ -47,6 +47,8 @@ struct AppRuntimeInner {
     config: RwLock<AppConfig>,
     config_write_lock: Mutex<()>,
     hotkey_update_lock: Mutex<()>,
+    hygiene_scan_gate: Arc<tokio::sync::Semaphore>,
+    diagnostics_gate: Arc<tokio::sync::Semaphore>,
     config_notice: Option<ConfigNotice>,
     hotkey_status: RwLock<HotkeyStatus>,
     registry: ModuleRegistry,
@@ -87,6 +89,8 @@ impl AppRuntime {
             config: RwLock::new(loaded.config),
             config_write_lock: Mutex::new(()),
             hotkey_update_lock: Mutex::new(()),
+            hygiene_scan_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            diagnostics_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             config_notice: loaded.notice,
             hotkey_status: RwLock::new(HotkeyStatus::Disabled),
             registry,
@@ -117,6 +121,14 @@ impl AppRuntime {
 
     pub fn hygiene(&self) -> Arc<HygieneModule> {
         Arc::clone(&self.0.hygiene)
+    }
+
+    pub fn hygiene_scan_gate(&self) -> Arc<tokio::sync::Semaphore> {
+        Arc::clone(&self.0.hygiene_scan_gate)
+    }
+
+    pub fn diagnostics_gate(&self) -> Arc<tokio::sync::Semaphore> {
+        Arc::clone(&self.0.diagnostics_gate)
     }
 
     pub fn cached_power_snapshot(&self) -> Option<PowerSnapshot> {

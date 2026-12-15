@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
 #[cfg(windows)]
 use tauri::Manager;
@@ -39,6 +40,22 @@ where
             AppError::internal(ErrorCode::Internal, format!("{label} task failed"))
                 .with_detail(err.to_string())
         })?
+}
+
+async fn run_blocking_bounded<T, F>(
+    label: &'static str,
+    gate: Arc<tokio::sync::Semaphore>,
+    f: F,
+) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    let _permit = gate.acquire_owned().await.map_err(|err| {
+        AppError::internal(ErrorCode::Internal, format!("{label} gate closed"))
+            .with_detail(err.to_string())
+    })?;
+    run_blocking(label, f).await
 }
 
 #[tauri::command]
@@ -407,7 +424,11 @@ pub async fn scan_hygiene_caches(
     state: State<'_, AppRuntime>,
 ) -> Result<CacheScanReport, AppError> {
     let hygiene = state.hygiene();
-    run_blocking("Cache scan", move || hygiene.scan_caches(scan_options)).await
+    let gate = state.hygiene_scan_gate();
+    run_blocking_bounded("Cache scan", gate, move || {
+        hygiene.scan_caches(scan_options)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -600,8 +621,11 @@ pub async fn save_monitor_incidents_report(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_self_diagnostics() -> Result<SelfDiagnosticsSnapshot, AppError> {
-    run_blocking("Self diagnostics", || Ok(collect_self_diagnostics())).await
+pub async fn get_self_diagnostics(
+    state: State<'_, AppRuntime>,
+) -> Result<SelfDiagnosticsSnapshot, AppError> {
+    let gate = state.diagnostics_gate();
+    run_blocking_bounded("Self diagnostics", gate, || Ok(collect_self_diagnostics())).await
 }
 
 #[cfg(test)]

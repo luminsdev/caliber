@@ -99,6 +99,7 @@ export function PaletteShell() {
   const hydratedRef = useRef(false);
   const hydratingRef = useRef(false);
   const hydrateSeqRef = useRef(0);
+  const openSeqRef = useRef(0);
 
   useThemeSync(config?.theme);
 
@@ -146,6 +147,8 @@ export function PaletteShell() {
   }, []);
 
   useTauriEvent(events.paletteOpenedEvent, () => {
+    openSeqRef.current += 1;
+    setExecuting(false);
     setQuery("");
     setSelectedIndex(0);
     setError(null);
@@ -286,6 +289,10 @@ export function PaletteShell() {
   const runItem = async (item: PaletteCommandItem | undefined) => {
     if (!item || item.disabled || !item.action || executing) return;
 
+    const sessionSeq = openSeqRef.current;
+    const isCurrentSession = () =>
+      mountedRef.current && openSeqRef.current === sessionSeq;
+
     setExecuting(true);
     setError(null);
     setFeedback(null);
@@ -296,6 +303,7 @@ export function PaletteShell() {
 
       if (action.type === "fps_toggle") {
         const res = await commands.setFpsTracking(action.enabled);
+        if (!isCurrentSession()) return;
         if (res.status === "error") {
           setError(res.error);
           return;
@@ -321,6 +329,7 @@ export function PaletteShell() {
           ...baseMonitor,
           prometheusEnabled: action.enabled,
         });
+        if (!isCurrentSession()) return;
         if (res.status === "error") {
           setError(res.error);
           return;
@@ -332,6 +341,7 @@ export function PaletteShell() {
           action.durationMinutes,
           keepDisplay,
         );
+        if (!isCurrentSession()) return;
         if (res.status === "error") {
           setError(res.error);
           return;
@@ -339,6 +349,7 @@ export function PaletteShell() {
         setPowerSnapshot(res.data);
       } else if (action.type === "awake_stop") {
         const res = await commands.stopKeepAwake();
+        if (!isCurrentSession()) return;
         if (res.status === "error") {
           setError(res.error);
           return;
@@ -346,6 +357,7 @@ export function PaletteShell() {
         setPowerSnapshot(res.data);
       } else if (action.type === "power_plan") {
         const res = await commands.switchPowerPlan(action.guid);
+        if (!isCurrentSession()) return;
         if (res.status === "error") {
           setError(res.error);
           return;
@@ -364,6 +376,7 @@ export function PaletteShell() {
           ...base,
           enabled: action.enabled,
         });
+        if (!isCurrentSession()) return;
         if (res.status === "error") {
           setError(res.error);
           return;
@@ -372,6 +385,7 @@ export function PaletteShell() {
       } else if (action.type === "smart_idle_dry_run") {
         hideAfter = false;
         const res = await commands.runSmartIdleDryRun();
+        if (!isCurrentSession()) return;
         if (res.status === "error") {
           setError(res.error);
           return;
@@ -379,6 +393,7 @@ export function PaletteShell() {
         setFeedback(res.data.summary);
       } else if (action.type === "inspect_port") {
         const res = await commands.findPortBindings(action.port);
+        if (!isCurrentSession()) return;
         if (res.status === "error") {
           setError(res.error);
           return;
@@ -391,6 +406,7 @@ export function PaletteShell() {
             "processes",
             `port:${action.port}`,
           );
+          if (!isCurrentSession()) return;
           if (navRes.status === "error") {
             setError(navRes.error);
             return;
@@ -402,6 +418,7 @@ export function PaletteShell() {
           action.query,
           action.tamed,
         );
+        if (!isCurrentSession()) return;
         if (res.status === "error") {
           setError(res.error);
           return;
@@ -412,6 +429,7 @@ export function PaletteShell() {
           "processes",
           encodeProcessesLockLink([action.path]),
         );
+        if (!isCurrentSession()) return;
         if (navRes.status === "error") {
           setError(navRes.error);
           return;
@@ -419,6 +437,7 @@ export function PaletteShell() {
       } else if (action.type === "clean_preview") {
         const queryArg = `clean:${action.targetId ?? "all"}`;
         const navRes = await commands.navigateMainView("hygiene", queryArg);
+        if (!isCurrentSession()) return;
         if (navRes.status === "error") {
           setError(navRes.error);
           return;
@@ -426,14 +445,17 @@ export function PaletteShell() {
       } else if (action.type === "enable_module") {
         hideAfter = false;
         const res = await commands.setModuleEnabled(action.module, true);
+        if (!isCurrentSession()) return;
         if (res.status === "error") {
           setError(res.error);
           return;
         }
         await hydrate();
+        if (!isCurrentSession()) return;
         setFeedback(`${res.data.name} module enabled.`);
       } else if (action.type === "toggle_window") {
         const res = await commands.toggleWindow(action.label);
+        if (!isCurrentSession()) return;
         if (res.status === "error") {
           setError(res.error);
           return;
@@ -443,6 +465,7 @@ export function PaletteShell() {
           action.section,
           action.query ?? null,
         );
+        if (!isCurrentSession()) return;
         if (res.status === "error") {
           setError(res.error);
           return;
@@ -452,6 +475,7 @@ export function PaletteShell() {
           action.theme,
           config?.startMinimized ?? false,
         );
+        if (!isCurrentSession()) return;
         if (res.status === "error") {
           setError(res.error);
           return;
@@ -459,17 +483,21 @@ export function PaletteShell() {
         setConfig(res.data);
       }
 
-      if (hideAfter) {
+      if (hideAfter && isCurrentSession()) {
         await commands.hideWindow("palette");
       }
     } finally {
-      setExecuting(false);
+      if (isCurrentSession()) {
+        setExecuting(false);
+      }
     }
   };
 
   const handleKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === "Escape") {
       event.preventDefault();
+      openSeqRef.current += 1;
+      setExecuting(false);
       void commands.hideWindow("palette");
       return;
     }

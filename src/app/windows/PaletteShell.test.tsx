@@ -643,4 +643,81 @@ describe("PaletteShell", () => {
       expect(mockCommands.hideWindow).toHaveBeenCalledWith("palette");
     });
   });
+
+  it("does not hide a newly opened Palette session when an older session's slow command resolves", async () => {
+    let resolveSlowFps:
+      | ((value: {
+          status: "ok";
+          data: {
+            enabled: boolean;
+            status: "waiting_for_game";
+            provider: "none";
+            presentmonAvailable: boolean;
+            sample: null;
+          };
+        }) => void)
+      | null = null;
+    mockCommands.setFpsTracking.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSlowFps = resolve;
+        }),
+    );
+
+    render(<PaletteShell />);
+    await waitFor(() => {
+      expect(emitOpened).toBeDefined();
+    });
+
+    // Session 1 opens and starts a slow `fps on` action
+    act(() => {
+      emitOpened?.({ payload: { seq: 1 } });
+    });
+    await waitFor(() => {
+      expect(mockCommands.getAppBootstrap).toHaveBeenCalledTimes(1);
+    });
+
+    const combobox = screen.getByRole("combobox", {
+      name: "Command Palette query",
+    });
+    fireEvent.change(combobox, { target: { value: "fps on" } });
+    fireEvent.keyDown(combobox, { key: "Enter" });
+    await waitFor(() => {
+      expect(mockCommands.setFpsTracking).toHaveBeenCalledTimes(1);
+    });
+
+    // Before session 1 finishes, user reopens Palette (Session 2)
+    act(() => {
+      emitOpened?.({ payload: { seq: 2 } });
+    });
+
+    // Session 1's slow command now settles
+    await act(async () => {
+      resolveSlowFps?.({
+        status: "ok",
+        data: {
+          enabled: true,
+          status: "waiting_for_game",
+          provider: "none",
+          presentmonAvailable: true,
+          sample: null,
+        },
+      });
+      await Promise.resolve();
+    });
+
+    // Must NOT close Session 2
+    expect(mockCommands.hideWindow).not.toHaveBeenCalled();
+
+    // Session 2 must remain immediately interactive (not stuck in executing state)
+    fireEvent.change(combobox, { target: { value: "open processes" } });
+    fireEvent.keyDown(combobox, { key: "Enter" });
+    await waitFor(() => {
+      expect(mockCommands.navigateMainView).toHaveBeenCalledWith(
+        "processes",
+        null,
+      );
+      expect(mockCommands.hideWindow).toHaveBeenCalledTimes(1);
+    });
+  });
 });
