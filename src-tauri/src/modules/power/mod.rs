@@ -19,7 +19,8 @@ use crate::modules::power::keep_awake::KeepAwakeController;
 use crate::modules::power::smart_idle::SmartIdleController;
 use crate::modules::power::telemetry::{build_battery_telemetry, resolve_sleep_lock_status};
 use crate::modules::power::types::{
-    BatteryTelemetry, PowerPlan, PowerSnapshot, PowerTelemetry, SmartIdleDryRunResult,
+    BatteryTelemetry, KeepAwakeState, PowerPlan, PowerSnapshot, PowerTelemetry,
+    SmartIdleDryRunResult,
 };
 
 const TELEMETRY_CACHE_TTL: Duration = Duration::from_millis(800);
@@ -255,6 +256,13 @@ impl PowerModule {
             );
         }
         Some(snap)
+    }
+
+    pub fn keep_awake_state(&self) -> Option<KeepAwakeState> {
+        if !self.lifecycle.is_active() {
+            return None;
+        }
+        Some(self.keep_awake.state())
     }
 
     pub fn start_keep_awake(
@@ -886,7 +894,8 @@ mod tests {
         RawSystemPowerStatus,
     };
     use crate::modules::power::types::{
-        BatteryAvailability, GUID_BALANCED, GUID_HIGH_PERFORMANCE, PowerPlanKind, SleepLockState,
+        BatteryAvailability, GUID_BALANCED, GUID_HIGH_PERFORMANCE, KeepAwakeMode, PowerPlanKind,
+        SleepLockState,
     };
 
     use super::*;
@@ -1725,5 +1734,30 @@ mod tests {
             SleepLockState::Clear
         );
         assert!(!after_telemetry.sleep_lock.has_external_lock);
+    }
+
+    #[test]
+    fn keep_awake_state_reflects_lifecycle_and_live_state_without_prior_snapshot() {
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        let module = PowerModule::with_platform_and_config(platform, PowerConfig::default());
+
+        assert!(module.keep_awake_state().is_none());
+
+        module.start(&ctx).unwrap();
+        let initial = module.keep_awake_state().unwrap();
+        assert!(!initial.active);
+        assert_eq!(initial.mode, KeepAwakeMode::Off);
+
+        module.start_keep_awake(Some(30), true).unwrap();
+        let active = module.keep_awake_state().unwrap();
+        assert!(active.active);
+        assert_eq!(active.mode, KeepAwakeMode::Timed);
+        assert!(active.keep_display_on);
+        assert!(active.expires_at.is_some());
+
+        module.stop().unwrap();
+        assert!(module.keep_awake_state().is_none());
     }
 }
