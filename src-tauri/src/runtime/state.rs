@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
@@ -8,7 +8,8 @@ use specta::Type;
 
 use crate::core::audit::{AuditEntry, AuditLog, AuditOutcome, UndoAction};
 use crate::core::config::{
-    AppConfig, ConfigNotice, ConfigStore, HygieneConfig, MonitorConfig, SmartIdleConfig, ThemeMode,
+    AppConfig, ConfigNotice, ConfigStore, HygieneConfig, MonitorConfig, SessionProfilesConfig,
+    SmartIdleConfig, ThemeMode,
 };
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::event_bus::{CoreEvent, EventBus, HotkeyStatus};
@@ -19,7 +20,11 @@ use crate::modules::monitor::types::{FlightIncident, FpsSnapshot, MonitorTelemet
 use crate::modules::power::PowerModule;
 use crate::modules::power::types::PowerSnapshot;
 use crate::modules::processes::ProcessesModule;
+use crate::modules::processes::types::TameResult;
 use crate::modules::register_default_modules;
+use crate::runtime::session::{
+    SessionKnobKind, SessionState, load_and_reconcile_recovered_session,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -29,25 +34,31 @@ pub struct AppBootstrap {
     pub config_notice: Option<ConfigNotice>,
     pub modules: Vec<ModuleStatus>,
     pub hotkey_status: HotkeyStatus,
+    pub session: SessionState,
 }
 
 /// Internal shared runtime state.
 ///
 /// Lock acquisition order is strictly acyclic across the entire runtime:
-/// `hotkey_update_lock` -> `config_write_lock` -> `ModuleRegistry.transition_lock`
+/// `session_lock` -> `hotkey_update_lock` -> `config_write_lock` -> `ModuleRegistry.transition_lock`
 /// -> `PowerModule.smart_idle_update_lock` / `MonitorModule.config_update_lock`
 /// -> `PowerModule.op_gate` / `MonitorModule.op_gate` / `HygieneModule.startup_lock`
-/// -> `{states, config, hotkey_status, module inner locks}` -> `AuditLog` / `EventBus`.
+/// -> `{states, config, hotkey_status, session_state, module inner locks}` -> `AuditLog` / `EventBus`.
 ///
 /// Note: `PowerModule::stop()` never acquires `smart_idle_update_lock` and
 /// `MonitorModule::stop()` never acquires `config_update_lock` (only `op_gate.write()`),
 /// keeping `shutdown()` (`transition_lock -> op_gate.write()`) strictly acyclic with
 /// `AppRuntime::update_smart_idle()`, `persist_monitor_config()`, and `set_fps_tracking()`.
+/// Session manual-override hooks always acquire `session_lock` strictly *after* lower
+/// module/config locks have been released.
 struct AppRuntimeInner {
     config_store: ConfigStore,
     config: RwLock<AppConfig>,
     config_write_lock: Mutex<()>,
     hotkey_update_lock: Mutex<()>,
+    session_lock: Mutex<()>,
+    active_session_path: PathBuf,
+    session_state: RwLock<SessionState>,
     in_flight_undos: Mutex<HashSet<String>>,
     hygiene_scan_gate: Arc<tokio::sync::Semaphore>,
     diagnostics_gate: Arc<tokio::sync::Semaphore>,
@@ -109,11 +120,22 @@ impl AppRuntime {
         let (monitor, power, processes, hygiene) = register(&loaded.config, &mut registry);
         let _ = registry.sync_with_config(&loaded.config.modules, &context);
 
+        let active_session_path = data_dir.join("active-session.json");
+        let initial_session = load_and_reconcile_recovered_session(
+            &active_session_path,
+            &loaded.config,
+            power.as_ref(),
+            processes.as_ref(),
+        );
+
         Ok(Self(Arc::new(AppRuntimeInner {
             config_store,
             config: RwLock::new(loaded.config),
             config_write_lock: Mutex::new(()),
             hotkey_update_lock: Mutex::new(()),
+            session_lock: Mutex::new(()),
+            active_session_path,
+            session_state: RwLock::new(initial_session),
             in_flight_undos: Mutex::new(HashSet::new()),
             hygiene_scan_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             diagnostics_gate: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -233,13 +255,140 @@ impl AppRuntime {
             .map_err(|_| AppError::internal(ErrorCode::Internal, "Hotkey status lock poisoned"))?
             .clone();
 
+        let session = self.session_state();
+
         Ok(AppBootstrap {
             app_version: env!("CARGO_PKG_VERSION").to_string(),
             config,
             config_notice: self.0.config_notice.clone(),
             modules: self.0.registry.statuses(),
             hotkey_status,
+            session,
         })
+    }
+
+    pub fn session_state(&self) -> SessionState {
+        self.0
+            .session_state
+            .read()
+            .unwrap_or_else(|poisoned| {
+                tracing::error!("AppRuntime session_state read lock poisoned; recovering");
+                poisoned.into_inner()
+            })
+            .clone()
+    }
+
+    pub(crate) fn lock_session(&self) -> MutexGuard<'_, ()> {
+        self.0.session_lock.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("AppRuntime session_lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    pub(crate) fn active_session_path(&self) -> &Path {
+        &self.0.active_session_path
+    }
+
+    pub(crate) fn store_session_state(&self, next: SessionState) {
+        let mut guard = self.0.session_state.write().unwrap_or_else(|poisoned| {
+            tracing::error!("AppRuntime session_state write lock poisoned; recovering");
+            poisoned.into_inner()
+        });
+        *guard = next;
+    }
+
+    pub(crate) fn current_config(&self) -> Result<AppConfig, AppError> {
+        self.0
+            .config
+            .read()
+            .map_err(|_| AppError::internal(ErrorCode::Internal, "Config lock poisoned"))
+            .map(|cfg| cfg.clone())
+    }
+
+    pub fn persist_session_profiles(
+        &self,
+        profiles: SessionProfilesConfig,
+    ) -> Result<AppConfig, AppError> {
+        let sanitized = profiles.sanitized();
+        let updated_config = self.mutate_config(|cfg| {
+            cfg.sessions = sanitized.clone();
+        })?;
+
+        self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
+            config: updated_config.clone(),
+        });
+        self.0.context.record_audit(AuditEntry::new(
+            "session",
+            "session.profiles_update",
+            format!(
+                "focus={}, game={}, battery={}, present={}",
+                sanitized.focus.tame_apps.len(),
+                sanitized.game.tame_apps.len(),
+                sanitized.battery.tame_apps.len(),
+                sanitized.present.tame_apps.len(),
+            ),
+            false,
+            AuditOutcome::Success,
+        ));
+        Ok(updated_config)
+    }
+
+    pub fn switch_power_plan(&self, plan_guid: &str) -> Result<PowerSnapshot, AppError> {
+        let snapshot = self.0.power.switch_power_plan(plan_guid)?;
+        let active_name = snapshot
+            .plans
+            .iter()
+            .find(|p| p.is_active)
+            .map(|p| p.name.as_str())
+            .unwrap_or(plan_guid);
+        self.mark_session_knob_overridden(
+            SessionKnobKind::PowerPlan,
+            format!("Changed manually to {active_name}."),
+        );
+        Ok(snapshot)
+    }
+
+    pub fn stop_keep_awake(&self) -> Result<PowerSnapshot, AppError> {
+        let snapshot = self.0.power.stop_keep_awake()?;
+        self.mark_session_knob_overridden(
+            SessionKnobKind::KeepAwake,
+            "Keep Awake stopped manually.".to_string(),
+        );
+        Ok(snapshot)
+    }
+
+    pub fn set_process_tamed(
+        &self,
+        pid: u32,
+        expected_name: &str,
+        expected_creation_time: Option<&str>,
+        tamed: bool,
+        include_children: bool,
+    ) -> Result<TameResult, AppError> {
+        let (result, affected_targets) = self.0.processes.set_process_tamed_with_targets(
+            pid,
+            expected_name,
+            expected_creation_time,
+            tamed,
+            include_children,
+        )?;
+        if !tamed && !affected_targets.is_empty() {
+            self.mark_session_processes_overridden(&affected_targets);
+        }
+        Ok(result)
+    }
+
+    pub fn tame_processes_by_name(
+        &self,
+        query: &str,
+        tamed: bool,
+    ) -> Result<TameResult, AppError> {
+        let (result, affected_targets) =
+            self.0.processes.tame_processes_by_name_with_targets(query, tamed)?;
+        if !tamed && !affected_targets.is_empty() {
+            self.mark_session_processes_overridden(&affected_targets);
+        }
+        Ok(result)
     }
 
     pub fn set_module_enabled(
@@ -410,6 +559,10 @@ impl AppRuntime {
                 config: updated_config,
             });
         }
+        self.mark_session_knob_overridden(
+            SessionKnobKind::KeepAwake,
+            "Keep Awake updated manually.".to_string(),
+        );
         Ok(snapshot)
     }
 
@@ -433,6 +586,10 @@ impl AppRuntime {
                 config: updated_config,
             });
         }
+        self.mark_session_knob_overridden(
+            SessionKnobKind::KeepAwake,
+            "Keep Awake updated manually.".to_string(),
+        );
         Ok(snapshot)
     }
 
@@ -475,15 +632,24 @@ impl AppRuntime {
         monitor_config: MonitorConfig,
     ) -> Result<AppConfig, AppError> {
         let sanitized = monitor_config.sanitized();
-        let updated_config = {
+        let (previous_fps_enabled, updated_config) = {
             let config_guard = self.lock_config_write();
-            self.0
+            let previous_fps_enabled = self
+                .0
+                .config
+                .read()
+                .map_err(|_| AppError::internal(ErrorCode::Internal, "Config lock poisoned"))?
+                .monitor
+                .fps_enabled;
+            let updated = self
+                .0
                 .monitor
                 .update_config_with_persist(sanitized.clone(), |next| {
                     self.mutate_config_locked(&config_guard, |cfg| {
                         cfg.monitor = next.clone();
                     })
-                })?
+                })?;
+            (previous_fps_enabled, updated)
         };
 
         self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
@@ -504,6 +670,19 @@ impl AppRuntime {
             false,
             AuditOutcome::Success,
         ));
+        if previous_fps_enabled != updated_config.monitor.fps_enabled {
+            self.mark_session_knob_overridden(
+                SessionKnobKind::FpsTracking,
+                format!(
+                    "FPS tracking {} manually.",
+                    if updated_config.monitor.fps_enabled {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    }
+                ),
+            );
+        }
         Ok(updated_config)
     }
 
@@ -553,6 +732,13 @@ impl AppRuntime {
                 )
                 .with_undo_hint(undo_hint)
                 .with_undo_action(UndoAction::SetFpsTracking { enabled: !enabled }),
+            );
+            self.mark_session_knob_overridden(
+                SessionKnobKind::FpsTracking,
+                format!(
+                    "FPS tracking {} manually.",
+                    if enabled { "enabled" } else { "disabled" }
+                ),
             );
         }
         Ok(snapshot)
