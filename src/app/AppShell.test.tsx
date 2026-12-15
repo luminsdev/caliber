@@ -1617,6 +1617,10 @@ describe("AppShell", () => {
     await waitFor(() => {
       expect(document.querySelector('tr[data-spotlight="true"]')).not.toBeNull();
     });
+    expect(screen.getByRole("columnheader", { name: "Memory" })).toHaveAttribute(
+      "aria-sort",
+      "descending",
+    );
   });
 
   it("reconciles missed audit entries when auditLogSnapshotEvent arrives after EventBus lag", async () => {

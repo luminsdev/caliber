@@ -1965,4 +1965,62 @@ describe("MonitorView", () => {
       delete (document as unknown as Record<string, unknown>).visibilityState;
     }
   });
+
+  it("ignores delayed clipboard copy resolution and timers after MonitorView unmounts", async () => {
+    let resolveCopy: (() => void) | null = null;
+    const writeText = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveCopy = resolve;
+        }),
+    );
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+
+    try {
+      const { unmount } = render(
+        <MonitorView
+          status={runningStatus}
+          config={baseMonitorConfig}
+          onEnable={vi.fn()}
+          onOpenMini={vi.fn()}
+          onOpenSettings={vi.fn()}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole("button", { name: "Copy snapshot" }),
+        ).toBeInTheDocument();
+      });
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "Copy snapshot" }),
+      );
+      expect(writeText).toHaveBeenCalledTimes(1);
+
+      // Unmount while navigator.clipboard.writeText is still pending.
+      unmount();
+
+      await act(async () => {
+        resolveCopy?.();
+        await Promise.resolve();
+      });
+
+      expect(consoleErrorSpy).not.toHaveBeenCalled();
+    } finally {
+      consoleErrorSpy.mockRestore();
+      Object.defineProperty(navigator, "clipboard", {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
 });
