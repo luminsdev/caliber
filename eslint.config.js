@@ -12,6 +12,10 @@ const crossModuleBoundaryConfigs = MODULE_IDS.map((moduleId) => {
     `@/modules/${sibling}/*`,
     `../${sibling}`,
     `../${sibling}/*`,
+    `../../${sibling}`,
+    `../../${sibling}/*`,
+    `../../../${sibling}`,
+    `../../../${sibling}/*`,
     `../../modules/${sibling}`,
     `../../modules/${sibling}/*`,
   ]);
