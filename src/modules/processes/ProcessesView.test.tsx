@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  AuditLogUpdatedEvent,
   ModuleStatus,
   ProcessesSnapshot,
   WindowVisibilityEvent,
@@ -16,29 +17,50 @@ const mockCommands = vi.hoisted(() => ({
   inspectFileLocks: vi.fn(),
   pickLockTargetPath: vi.fn(),
   revealProcessFolder: vi.fn(),
+  undoAuditEntry: vi.fn(),
 }));
 
-const { mockEvents, emitWindowVisibility } = vi.hoisted(() => {
-  let visibilityCb: ((event: { payload: WindowVisibilityEvent }) => void) | null =
-    null;
-  return {
-    mockEvents: {
-      windowVisibilityEvent: {
-        listen: vi.fn(
-          async (cb: (event: { payload: WindowVisibilityEvent }) => void) => {
-            visibilityCb = cb;
-            return () => {
-              visibilityCb = null;
-            };
-          },
-        ),
+const { mockEvents, emitWindowVisibility, emitAuditLogUpdated } = vi.hoisted(
+  () => {
+    let visibilityCb:
+      | ((event: { payload: WindowVisibilityEvent }) => void)
+      | null = null;
+    let auditCb: ((event: { payload: AuditLogUpdatedEvent }) => void) | null =
+      null;
+    return {
+      mockEvents: {
+        windowVisibilityEvent: {
+          listen: vi.fn(
+            async (
+              cb: (event: { payload: WindowVisibilityEvent }) => void,
+            ) => {
+              visibilityCb = cb;
+              return () => {
+                visibilityCb = null;
+              };
+            },
+          ),
+        },
+        auditLogUpdatedEvent: {
+          listen: vi.fn(
+            async (cb: (event: { payload: AuditLogUpdatedEvent }) => void) => {
+              auditCb = cb;
+              return () => {
+                auditCb = null;
+              };
+            },
+          ),
+        },
       },
-    },
-    emitWindowVisibility: (visible: boolean) => {
-      visibilityCb?.({ payload: { visible } });
-    },
-  };
-});
+      emitWindowVisibility: (visible: boolean) => {
+        visibilityCb?.({ payload: { visible } });
+      },
+      emitAuditLogUpdated: (payload: AuditLogUpdatedEvent) => {
+        auditCb?.({ payload });
+      },
+    };
+  },
+);
 
 vi.mock("@/shared/ipc", () => ({
   commands: mockCommands,
@@ -2346,5 +2368,117 @@ describe("ProcessesView", () => {
 
     // Priority dropdown remains at the authoritative snapshot value ("normal"), not corrupted.
     expect(prioritySelect.value).toBe("normal");
+  });
+
+  it("rechecks file locks after toast undo when File Locks tab is active in uncontrolled mode", async () => {
+    mockCommands.inspectFileLocks.mockResolvedValue({
+      status: "ok",
+      data: {
+        queriedPaths: ["C:\\Dev\\held.db"],
+        registeredFileCount: 1,
+        discoveredFileCount: 1,
+        truncated: false,
+        reparseSkippedCount: 0,
+        missingPaths: [],
+        hasDirectoryInput: false,
+        holders: [
+          {
+            pid: 3120,
+            processName: "node.exe",
+            displayName: "Node.js",
+            exePath: "C:\\Program Files\\nodejs\\node.exe",
+            commandLine: "node dev-server.js",
+            creationTime: "133800000000000002",
+            appType: "console",
+            serviceName: null,
+            protected: false,
+            protectedReason: null,
+            accessLimited: false,
+            tamed: false,
+          },
+        ],
+        capturedAt: "2026-12-10T12:00:00Z",
+      },
+    });
+    mockCommands.undoAuditEntry.mockResolvedValue({
+      status: "ok",
+      data: {
+        originalEntryId: "audit-tame-1",
+        summary: "Removed Efficiency mode from node.exe (PID 3120).",
+        undoEntry: {
+          id: "audit-undo-1",
+          timestamp: "2026-12-10T12:00:05Z",
+          module: "processes",
+          action: "audit.undo",
+          target: "node.exe (PID 3120)",
+          dryRun: false,
+          outcome: "success",
+          errorCode: null,
+          undoHint: null,
+          undoAction: null,
+          undoesEntryId: "audit-tame-1",
+        },
+      },
+    });
+
+    // Uncontrolled mode (`activeTab` omitted): deep-link activates localTab = "locks".
+    render(
+      <ProcessesView
+        status={runningStatus}
+        onEnable={vi.fn()}
+        initialQuery="lock:C%3A%5CDev%5Cheld.db"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Node.js")).toBeInTheDocument();
+    });
+    expect(mockCommands.inspectFileLocks).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Enable Efficiency mode for node\.exe PID 3120/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(mockCommands.setProcessTamed).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      emitAuditLogUpdated({
+        entry: {
+          id: "audit-tame-1",
+          timestamp: "2026-12-10T12:00:02Z",
+          module: "processes",
+          action: "process.tame",
+          target: "node.exe (PID 3120)",
+          dryRun: false,
+          outcome: "success",
+          errorCode: null,
+          undoHint: "Untame node.exe (PID 3120)",
+          undoAction: {
+            kind: "untame_processes",
+            targetName: "node.exe",
+            targets: [
+              {
+                pid: 3120,
+                processName: "node.exe",
+                creationTime: "133800000000000002",
+              },
+            ],
+          },
+          undoesEntryId: null,
+        },
+      });
+    });
+
+    const undoButton = await screen.findByRole("button", { name: "Undo" });
+    fireEvent.click(undoButton);
+
+    await waitFor(() => {
+      expect(mockCommands.undoAuditEntry).toHaveBeenCalledWith("audit-tame-1");
+      expect(mockCommands.inspectFileLocks).toHaveBeenCalledTimes(2);
+    });
   });
 });
