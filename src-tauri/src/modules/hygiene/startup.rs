@@ -530,6 +530,28 @@ fn validate_stored_backup_file(
     }
 }
 
+fn rollback_startup_approved(
+    platform: &dyn HygienePlatform,
+    scope: StartupApprovedScope,
+    value_name: &str,
+    prior_bytes: Option<&[u8]>,
+    entry_name: &str,
+) {
+    let result = match prior_bytes {
+        Some(prev) => platform.write_hkcu_startup_approved(scope, value_name, prev),
+        None => platform.delete_hkcu_startup_approved(scope, value_name),
+    };
+    if let Err(rb_err) = result {
+        tracing::warn!(
+            entry = %entry_name,
+            scope = ?scope,
+            restored_prior = prior_bytes.is_some(),
+            error = %rb_err,
+            "Failed to roll back StartupApproved value after legacy migration error"
+        );
+    }
+}
+
 /// Atomically migrates any legacy `startup-backup.json` / `disabled-startup/` records
 /// into native Windows `StartupApproved` disabled state.
 ///
@@ -541,8 +563,8 @@ fn migrate_legacy_backup_store(
     data_dir: &Path,
     user_startup_dir: Option<&Path>,
     live_hkcu_names: &mut HashSet<String>,
-    existing_hkcu_approved: &mut HashSet<String>,
-    existing_folder_approved: &mut HashSet<String>,
+    existing_hkcu_approved: &mut HashMap<String, Vec<u8>>,
+    existing_folder_approved: &mut HashMap<String, Vec<u8>>,
 ) -> Result<(u32, Vec<String>), AppError> {
     let store_path = backup_store_path(data_dir);
     if matches!(
@@ -571,7 +593,7 @@ fn migrate_legacy_backup_store(
                     continue;
                 }
 
-                let had_existing_approved = existing_hkcu_approved.contains(&key_lower);
+                let prior_approved = existing_hkcu_approved.get(&key_lower).cloned();
                 if let Err(err) = platform.write_hkcu_startup_approved(
                     StartupApprovedScope::HkcuRun,
                     &entry.name,
@@ -588,18 +610,13 @@ fn migrate_legacy_backup_store(
                 if let Err(err) =
                     platform.set_hkcu_run_value(&entry.name, &entry.command, entry.expand_env)
                 {
-                    if !had_existing_approved
-                        && let Err(rb_err) = platform.delete_hkcu_startup_approved(
-                            StartupApprovedScope::HkcuRun,
-                            &entry.name,
-                        )
-                    {
-                        tracing::warn!(
-                            entry = %entry.name,
-                            error = %rb_err,
-                            "Failed to roll back StartupApproved value after legacy HKCU restore error"
-                        );
-                    }
+                    rollback_startup_approved(
+                        platform,
+                        StartupApprovedScope::HkcuRun,
+                        &entry.name,
+                        prior_approved.as_deref(),
+                        &entry.name,
+                    );
                     warnings.push(format!(
                         "Could not migrate disabled startup entry '{}': {}",
                         entry.name, err.message
@@ -609,7 +626,7 @@ fn migrate_legacy_backup_store(
                 }
 
                 live_hkcu_names.insert(key_lower.clone());
-                existing_hkcu_approved.insert(key_lower);
+                existing_hkcu_approved.insert(key_lower, disabled_bytes.to_vec());
                 migrated_count = migrated_count.saturating_add(1);
             }
             StartupSource::UserStartupFolder => {
@@ -704,7 +721,7 @@ fn migrate_legacy_backup_store(
                     };
 
                 let key_lower = file_name.to_ascii_lowercase();
-                let had_existing_approved = existing_folder_approved.contains(&key_lower);
+                let prior_approved = existing_folder_approved.get(&key_lower).cloned();
                 if let Err(err) = platform.write_hkcu_startup_approved(
                     StartupApprovedScope::HkcuStartupFolder,
                     file_name,
@@ -719,18 +736,13 @@ fn migrate_legacy_backup_store(
                 }
 
                 if let Err(err) = move_file_resilient(&validated_stored, &validated_orig) {
-                    if !had_existing_approved
-                        && let Err(rb_err) = platform.delete_hkcu_startup_approved(
-                            StartupApprovedScope::HkcuStartupFolder,
-                            file_name,
-                        )
-                    {
-                        tracing::warn!(
-                            entry = %entry.name,
-                            error = %rb_err,
-                            "Failed to roll back StartupApproved folder value after shortcut move error"
-                        );
-                    }
+                    rollback_startup_approved(
+                        platform,
+                        StartupApprovedScope::HkcuStartupFolder,
+                        file_name,
+                        prior_approved.as_deref(),
+                        &entry.name,
+                    );
                     warnings.push(format!(
                         "Could not migrate disabled startup shortcut '{}': {}",
                         entry.name, err.message
@@ -739,7 +751,7 @@ fn migrate_legacy_backup_store(
                     continue;
                 }
 
-                existing_folder_approved.insert(key_lower);
+                existing_folder_approved.insert(key_lower, disabled_bytes.to_vec());
                 migrated_count = migrated_count.saturating_add(1);
             }
             _ => {
@@ -1015,14 +1027,10 @@ fn collect_startup_entries(
             .filter(|raw| raw.source == StartupSource::HkcuRun)
             .map(|raw| raw.name.to_ascii_lowercase())
             .collect();
-        let mut existing_hkcu_approved: HashSet<String> = platform
-            .read_startup_approved(StartupApprovedScope::HkcuRun)?
-            .into_keys()
-            .collect();
-        let mut existing_folder_approved: HashSet<String> = platform
-            .read_startup_approved(StartupApprovedScope::HkcuStartupFolder)?
-            .into_keys()
-            .collect();
+        let mut existing_hkcu_approved =
+            platform.read_startup_approved(StartupApprovedScope::HkcuRun)?;
+        let mut existing_folder_approved =
+            platform.read_startup_approved(StartupApprovedScope::HkcuStartupFolder)?;
         let folders = platform.startup_folders();
 
         migrate_legacy_backup_store(
@@ -1287,7 +1295,7 @@ mod tests {
         user_startup_dir: Option<PathBuf>,
         common_startup_dir: Option<PathBuf>,
         approved: Mutex<HashMap<StartupApprovedScope, HashMap<String, Vec<u8>>>>,
-        approved_exact_names: Mutex<Vec<(StartupApprovedScope, String, [u8; 12])>>,
+        approved_exact_names: Mutex<Vec<(StartupApprovedScope, String, Vec<u8>)>>,
         deleted_approved: Mutex<Vec<(StartupApprovedScope, String)>>,
         op_log: Mutex<Vec<String>>,
         fail_set_hkcu: AtomicBool,
@@ -1431,16 +1439,17 @@ mod tests {
             &self,
             scope: StartupApprovedScope,
             value_name: &str,
-            bytes: &[u8; 12],
+            bytes: &[u8],
         ) -> Result<(), AppError> {
             self.op_log
                 .lock()
                 .unwrap()
                 .push(format!("write_approved:{scope:?}:{value_name}"));
-            self.approved_exact_names
-                .lock()
-                .unwrap()
-                .push((scope, value_name.to_string(), *bytes));
+            self.approved_exact_names.lock().unwrap().push((
+                scope,
+                value_name.to_string(),
+                bytes.to_vec(),
+            ));
             self.approved
                 .lock()
                 .unwrap()
@@ -1623,8 +1632,8 @@ mod tests {
 
         {
             let writes = platform.approved_exact_names.lock().unwrap();
-            assert_eq!(writes[2].2, encode_startup_approved_enabled());
-            assert_eq!(writes[3].2, encode_startup_approved_enabled());
+            assert_eq!(writes[2].2.as_slice(), &encode_startup_approved_enabled());
+            assert_eq!(writes[3].2.as_slice(), &encode_startup_approved_enabled());
         }
     }
 
@@ -1963,6 +1972,100 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(load_backup_store(&data_dir).unwrap().entries.len(), 1);
+    }
+
+    #[test]
+    fn legacy_migration_restores_preexisting_startup_approved_bytes_on_rollback() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let legacy_store = StartupBackupStore {
+            entries: vec![DisabledStartupBackup {
+                id: make_entry_id(StartupSource::HkcuRun, "FailingApp"),
+                name: "FailingApp".to_string(),
+                command: r"C:\Apps\FailingApp.exe".to_string(),
+                location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
+                source: StartupSource::HkcuRun,
+                disabled_at: Timestamp::now().to_string(),
+                expand_env: false,
+                original_file_path: None,
+                backup_file_path: None,
+            }],
+        };
+        fs::write(
+            backup_store_path(&data_dir),
+            serde_json::to_string_pretty(&legacy_store).unwrap(),
+        )
+        .unwrap();
+
+        let original_bytes = vec![
+            0x02, 0x00, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+        ];
+        let platform = MockStartupPlatform::empty();
+        platform
+            .approved
+            .lock()
+            .unwrap()
+            .entry(StartupApprovedScope::HkcuRun)
+            .or_default()
+            .insert("failingapp".to_string(), original_bytes.clone());
+        platform.fail_set_hkcu.store(true, AtomicOrdering::SeqCst);
+
+        let snapshot = list_startup_entries(&platform, &data_dir).unwrap();
+        assert_eq!(snapshot.migrated_legacy_count, 0);
+        assert_eq!(snapshot.warnings.len(), 1);
+        assert!(
+            platform.deleted_approved.lock().unwrap().is_empty(),
+            "rollback must restore pre-existing bytes instead of deleting the value"
+        );
+        assert_eq!(
+            platform
+                .read_startup_approved(StartupApprovedScope::HkcuRun)
+                .unwrap()
+                .get("failingapp"),
+            Some(&original_bytes),
+            "pre-existing StartupApproved bytes must be restored verbatim on rollback"
+        );
+
+        // Also verify rollback helper restores pre-existing bytes or deletes when absent for StartupFolder.
+        let folder_bytes = vec![
+            0x02, 0x00, 0x00, 0x00, 0xAA, 0xBB, 0xCC, 0xDD, 0x01, 0x02, 0x03, 0x04,
+        ];
+        platform
+            .write_hkcu_startup_approved(
+                StartupApprovedScope::HkcuStartupFolder,
+                "App.lnk",
+                &encode_startup_approved_disabled(1234),
+            )
+            .unwrap();
+        rollback_startup_approved(
+            &platform,
+            StartupApprovedScope::HkcuStartupFolder,
+            "App.lnk",
+            Some(&folder_bytes),
+            "App",
+        );
+        assert_eq!(
+            platform
+                .read_startup_approved(StartupApprovedScope::HkcuStartupFolder)
+                .unwrap()
+                .get("app.lnk"),
+            Some(&folder_bytes)
+        );
+        rollback_startup_approved(
+            &platform,
+            StartupApprovedScope::HkcuStartupFolder,
+            "App.lnk",
+            None,
+            "App",
+        );
+        assert!(
+            platform
+                .read_startup_approved(StartupApprovedScope::HkcuStartupFolder)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

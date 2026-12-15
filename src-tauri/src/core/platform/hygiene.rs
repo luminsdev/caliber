@@ -306,6 +306,36 @@ pub(crate) fn package_family_from_full_name(full_name: &str) -> Option<String> {
 }
 
 #[cfg(any(windows, test))]
+pub(crate) fn parse_msix_package_version(full_name: &str) -> Option<(u16, u16, u16, u16)> {
+    let mut parts = full_name.split('_');
+    let name = parts.next()?;
+    let version_str = parts.next()?;
+    let _arch = parts.next()?;
+    let _resource = parts.next()?;
+    let publisher = parts.next()?;
+    if parts.next().is_some() || name.is_empty() || publisher.is_empty() {
+        return None;
+    }
+
+    let mut nums = version_str.split('.');
+    let major = nums.next()?.parse::<u16>().ok()?;
+    let minor = nums.next()?.parse::<u16>().ok()?;
+    let build = nums.next()?.parse::<u16>().ok()?;
+    let revision = nums.next()?.parse::<u16>().ok()?;
+    if nums.next().is_some() {
+        return None;
+    }
+    Some((major, minor, build, revision))
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn compare_msix_package_full_names(a: &str, b: &str) -> std::cmp::Ordering {
+    parse_msix_package_version(a)
+        .cmp(&parse_msix_package_version(b))
+        .then_with(|| a.cmp(b))
+}
+
+#[cfg(any(windows, test))]
 pub(crate) fn indirect_resource_spec(package_full_name: &str, raw_display_name: &str) -> String {
     if raw_display_name.starts_with("@{") {
         raw_display_name.to_string()
@@ -340,7 +370,7 @@ pub trait HygienePlatform: Send + Sync {
         &self,
         _scope: StartupApprovedScope,
         _value_name: &str,
-        _bytes: &[u8; 12],
+        _bytes: &[u8],
     ) -> Result<(), AppError> {
         Err(AppError::unavailable(
             "Startup approval state requires Windows.",
@@ -2976,7 +3006,7 @@ mod win32_impl {
             &self,
             scope: StartupApprovedScope,
             value_name: &str,
-            bytes: &[u8; 12],
+            bytes: &[u8],
         ) -> Result<(), AppError> {
             let subkey = match scope {
                 StartupApprovedScope::HkcuRun => STARTUP_APPROVED_RUN_SUBKEY,
@@ -3018,14 +3048,14 @@ mod win32_impl {
 
             let wide_name = to_wide_null(value_name);
             // SAFETY: `guard.0` is an open HKCU key; `wide_name` is NUL-terminated UTF-16 and
-            // `bytes` is a 12-byte `REG_BINARY` slice.
+            // `bytes` is a valid `REG_BINARY` slice.
             let set_res = unsafe {
                 RegSetValueExW(
                     guard.0,
                     PCWSTR(wide_name.as_ptr()),
                     Some(0),
                     REG_BINARY,
-                    Some(bytes.as_slice()),
+                    Some(bytes),
                 )
             };
             if set_res != ERROR_SUCCESS {
@@ -3107,7 +3137,8 @@ mod win32_impl {
                 };
                 let family_key = family.to_ascii_lowercase();
                 if let Some(existing) = installed.get(&family_key)
-                    && existing.package_full_name >= full_name
+                    && compare_msix_package_full_names(&existing.package_full_name, &full_name)
+                        != std::cmp::Ordering::Less
                 {
                     continue;
                 }
@@ -4542,5 +4573,54 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn compare_msix_package_full_names_uses_numeric_four_part_version() {
+        use std::cmp::Ordering;
+
+        assert_eq!(
+            parse_msix_package_version("Contoso.App_1.10.2.30_x64__8wekyb3d8bbwe"),
+            Some((1, 10, 2, 30))
+        );
+        assert_eq!(
+            parse_msix_package_version("Contoso.App_1.10.2_x64__8wekyb3d8bbwe"),
+            None
+        );
+        assert_eq!(
+            parse_msix_package_version("Contoso.App_70000.0.0.0_x64__8wekyb3d8bbwe"),
+            None
+        );
+
+        // Numeric 1.10.0.0 must beat 1.9.0.0 (lexicographic comparison gets this backwards).
+        assert_eq!(
+            compare_msix_package_full_names(
+                "Contoso.App_1.10.0.0_x64__8wekyb3d8bbwe",
+                "Contoso.App_1.9.0.0_x64__8wekyb3d8bbwe",
+            ),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_msix_package_full_names(
+                "Contoso.App_1.2.3.10_x64__8wekyb3d8bbwe",
+                "Contoso.App_1.2.3.2_x64__8wekyb3d8bbwe",
+            ),
+            Ordering::Greater
+        );
+        assert_eq!(
+            compare_msix_package_full_names(
+                "Contoso.App_2.0.0.0_x64__8wekyb3d8bbwe",
+                "Contoso.App_1.65535.65535.65535_x64__8wekyb3d8bbwe",
+            ),
+            Ordering::Greater
+        );
+        // Valid 4-part version beats malformed version string.
+        assert_eq!(
+            compare_msix_package_full_names(
+                "Contoso.App_1.0.0.0_x64__8wekyb3d8bbwe",
+                "Contoso.App_badver_x64__8wekyb3d8bbwe",
+            ),
+            Ordering::Greater
+        );
     }
 }
