@@ -13,7 +13,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::platform::restart_manager::RawLockHolder;
-use crate::core::platform::strip_verbatim_prefix;
+use crate::core::platform::{is_unc_or_device_path, strip_verbatim_prefix};
 use crate::modules::processes::types::{FileLockHolder, LockAppType};
 
 pub const MAX_INPUT_PATHS: usize = 64;
@@ -111,6 +111,12 @@ fn normalize_input_path(raw: &str) -> Result<Option<String>, AppError> {
     }
     if s.is_empty() {
         return Ok(None);
+    }
+    if is_unc_or_device_path(Path::new(s)) {
+        return Err(AppError::user(
+            ErrorCode::InvalidInput,
+            "Network (UNC) and Windows device paths cannot be inspected for file locks.",
+        ));
     }
     Ok(Some(s.to_string()))
 }
@@ -572,5 +578,22 @@ mod tests {
         assert_eq!(holders[0].pid, 200);
         assert_eq!(holders[1].pid, 300);
         assert_eq!(holders[2].pid, 90);
+    }
+
+    #[test]
+    fn rejects_unc_and_win32_device_paths_up_front() {
+        for forbidden in [
+            r"\\.\NUL",
+            r"\\.\C:\Windows\System32\notepad.exe",
+            r"\??\C:\Windows\System32\notepad.exe",
+            r"\??\NUL",
+            r"\\127.0.0.1\nonexistent_caliber_share\file.txt",
+            "//server/share/file.txt",
+            r"\\?\UNC\server\share\file.txt",
+        ] {
+            let err = collect_lock_candidates(&[forbidden.to_string()])
+                .expect_err(&format!("expected path '{forbidden}' to be rejected"));
+            assert_eq!(err.code, ErrorCode::InvalidInput, "path={forbidden}");
+        }
     }
 }

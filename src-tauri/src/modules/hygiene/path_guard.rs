@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use crate::core::error::{AppError, ErrorCode};
-use crate::core::platform::strip_verbatim_prefix;
+use crate::core::platform::{is_unc_or_device_path, strip_verbatim_prefix};
 
 #[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
@@ -60,34 +60,11 @@ pub fn metadata_is_cloud_or_reparse(meta: &fs::Metadata) -> bool {
     false
 }
 
-fn is_verbatim_drive_prefix(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    bytes.len() >= 6
-        && &bytes[..4] == br"\\?\"
-        && bytes[4].is_ascii_alphabetic()
-        && bytes[5] == b':'
-        && (bytes.len() == 6 || bytes[6] == b'\\' || bytes[6] == b'/')
-}
-
-/// Returns `true` if `path` is a UNC, verbatim-UNC, device namespace, or raw `\\`/`//`
-/// network/special path (excluding local verbatim drive paths `\\?\<Drive>:\...`).
+/// Returns `true` if `path` is a UNC, verbatim-UNC, device namespace, NT object
+/// namespace (`\??\`), or raw `\\`/`//` network/special path (excluding local verbatim
+/// drive paths `\\?\<Drive>:\...`).
 pub fn is_unc_path(path: &Path) -> bool {
-    if let Some(Component::Prefix(prefix)) = path.components().next() {
-        match prefix.kind() {
-            Prefix::UNC(..)
-            | Prefix::VerbatimUNC(..)
-            | Prefix::DeviceNS(..)
-            | Prefix::Verbatim(_) => return true,
-            Prefix::Disk(_) | Prefix::VerbatimDisk(_) => {}
-        }
-    }
-
-    let raw = path.to_string_lossy();
-    let bytes = raw.as_bytes();
-    bytes.len() >= 2
-        && matches!(bytes[0], b'\\' | b'/')
-        && matches!(bytes[1], b'\\' | b'/')
-        && !is_verbatim_drive_prefix(&raw)
+    is_unc_or_device_path(path)
 }
 
 /// Normalizes away trailing separators and trailing `.` components without
@@ -239,6 +216,16 @@ pub fn is_forbidden_root(canonical: &Path) -> bool {
 
 /// Validates and canonicalizes an allowlisted root directory before scanning or cleaning inside it.
 pub fn validate_allowlisted_root(root: &Path) -> Result<PathBuf, AppError> {
+    if is_unc_path(root) {
+        return Err(AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!(
+                "Refused allowlisted root '{}': UNC and Windows device paths are not allowed.",
+                root.display()
+            ),
+        ));
+    }
+
     if is_drive_relative(root) {
         return Err(AppError::user(
             ErrorCode::PathNotAllowed,
@@ -258,6 +245,27 @@ pub fn validate_allowlisted_root(root: &Path) -> Result<PathBuf, AppError> {
                 root.display()
             ),
         ));
+    }
+
+    // Also inspect every ancestor directory of the configured root so a path nested inside
+    // a junction or symlink cannot bypass root validation.
+    let clean_root = path_for_symlink_metadata(root);
+    let mut cursor = clean_root.parent();
+    while let Some(ancestor) = cursor {
+        if ancestor.as_os_str().is_empty() || is_filesystem_or_share_root(ancestor) {
+            break;
+        }
+        if is_reparse_or_symlink(ancestor)? {
+            return Err(AppError::user(
+                ErrorCode::PathNotAllowed,
+                format!(
+                    "Refused allowlisted root '{}': ancestor directory '{}' is a symlink or junction.",
+                    root.display(),
+                    ancestor.display()
+                ),
+            ));
+        }
+        cursor = ancestor.parent();
     }
 
     if !root.exists() {
@@ -1262,6 +1270,55 @@ mod tests {
 
         let _ = fs::remove_dir(&junction);
         let _ = fs::remove_dir(&broken_junction);
+    }
+
+    #[test]
+    fn validate_allowlisted_root_rejects_unc_device_and_ancestor_junctions_up_front() {
+        for forbidden in [
+            r"\\127.0.0.1\nonexistent_caliber_share\sub",
+            "//server/share/sub",
+            r"\\.\NUL",
+            r"\??\C:\Temp",
+            r"\\?\UNC\server\share\sub",
+        ] {
+            let err = validate_allowlisted_root(Path::new(forbidden))
+                .expect_err(&format!("expected '{forbidden}' to be rejected"));
+            assert_eq!(err.code, ErrorCode::PathNotAllowed, "path={forbidden}");
+            assert!(
+                err.message.to_ascii_lowercase().contains("unc")
+                    || err.message.to_ascii_lowercase().contains("device"),
+                "expected upfront UNC/device rejection without SMB stat for '{forbidden}', got: {}",
+                err.message
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            let dir = TempDir::new().unwrap();
+            let real_parent = dir.path().join("real-parent");
+            let nested = real_parent.join("nested-root");
+            fs::create_dir_all(&nested).unwrap();
+
+            let junc_parent = dir.path().join("junc-parent");
+            let status = std::process::Command::new("cmd")
+                .args([
+                    "/C",
+                    "mklink",
+                    "/J",
+                    &junc_parent.to_string_lossy(),
+                    &real_parent.to_string_lossy(),
+                ])
+                .status()
+                .unwrap();
+            assert!(status.success(), "mklink /J should succeed");
+
+            let through_junction = junc_parent.join("nested-root");
+            let err = validate_allowlisted_root(&through_junction)
+                .expect_err("root beneath a junction ancestor must be rejected");
+            assert_eq!(err.code, ErrorCode::PathNotAllowed);
+
+            let _ = fs::remove_dir(&junc_parent);
+        }
     }
 
     #[test]

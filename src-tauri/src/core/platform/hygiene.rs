@@ -1267,6 +1267,13 @@ mod win32_impl {
     }
 
     fn delete_permanently_safe(path: &Path) -> DeleteStatus {
+        delete_permanently_safe_with_pre_readdir_hook(path, |_| {})
+    }
+
+    pub(super) fn delete_permanently_safe_with_pre_readdir_hook(
+        path: &Path,
+        mut before_read_dir: impl FnMut(&Path),
+    ) -> DeleteStatus {
         // Strip trailing separators / `.` so `symlink_metadata` inspects a junction itself
         // rather than traversing through a trailing backslash on Windows.
         let root: PathBuf = path.components().collect();
@@ -1311,6 +1318,49 @@ mod win32_impl {
             if !stack[top_idx].visited {
                 stack[top_idx].visited = true;
                 let dir_path = stack[top_idx].path.clone();
+
+                before_read_dir(&dir_path);
+
+                // Re-verify immediately before `read_dir` to close the TOCTOU window where
+                // a queued subdirectory is replaced by a junction or symlink before traversal.
+                match std::fs::symlink_metadata(&dir_path) {
+                    Ok(dir_meta) => {
+                        if is_reparse_or_symlink_meta(&dir_meta) {
+                            tracing::warn!(
+                                path = %dir_path.display(),
+                                "Refused to descend into symbolic link or reparse point during permanent delete"
+                            );
+                            stack[top_idx].child_other_failure = true;
+                            first_failure.get_or_insert_with(|| {
+                                "Skipped protected link or shortcut for safety.".to_string()
+                            });
+                            continue;
+                        }
+                        if !dir_meta.is_dir() {
+                            stack[top_idx].child_other_failure = true;
+                            first_failure.get_or_insert_with(|| {
+                                "Directory changed unexpectedly during permanent deletion."
+                                    .to_string()
+                            });
+                            continue;
+                        }
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(err) => {
+                        match classify_io_delete_err(&err) {
+                            DeleteStatus::Locked(msg) => {
+                                stack[top_idx].child_locked = true;
+                                first_locked.get_or_insert(msg);
+                            }
+                            DeleteStatus::Failed(msg) => {
+                                stack[top_idx].child_other_failure = true;
+                                first_failure.get_or_insert(msg);
+                            }
+                            DeleteStatus::Deleted => {}
+                        }
+                        continue;
+                    }
+                }
 
                 let entries = match std::fs::read_dir(&dir_path) {
                     Ok(entries) => entries,
@@ -3620,6 +3670,59 @@ mod tests {
             "unlocked nested sibling must be deleted"
         );
         assert!(locked_nested.exists(), "locked child remains intact");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn delete_permanently_rechecks_reparse_immediately_before_read_dir() {
+        use std::fs;
+        use tempfile::TempDir;
+
+        let dir = TempDir::new().unwrap();
+        let outside_dir = dir.path().join("outside");
+        fs::create_dir_all(&outside_dir).unwrap();
+        let keep_file = outside_dir.join("keep.txt");
+        fs::write(&keep_file, b"must survive").unwrap();
+
+        let target_root = dir.path().join("target");
+        let queued_sub = target_root.join("sub");
+        fs::create_dir_all(&queued_sub).unwrap();
+
+        let swapped_sub = queued_sub.clone();
+        let outside_clone = outside_dir.clone();
+        let status =
+            win32_impl::delete_permanently_safe_with_pre_readdir_hook(&target_root, |dir_path| {
+                if dir_path == swapped_sub {
+                    fs::remove_dir(&swapped_sub).expect("remove queued empty subdir");
+                    let mk = std::process::Command::new("cmd")
+                        .args([
+                            "/C",
+                            "mklink",
+                            "/J",
+                            &swapped_sub.to_string_lossy(),
+                            &outside_clone.to_string_lossy(),
+                        ])
+                        .status()
+                        .expect("spawn mklink /J");
+                    assert!(mk.success(), "mklink /J should succeed");
+                }
+            });
+
+        assert!(
+            keep_file.exists(),
+            "outside target file must survive when a queued subdir becomes a junction before read_dir"
+        );
+        match status {
+            DeleteStatus::Failed(reason) => {
+                assert!(
+                    !reason.contains("reparse point") && !reason.contains("os error"),
+                    "unexpected raw error text: {reason}"
+                );
+            }
+            other => panic!("expected DeleteStatus::Failed, got {other:?}"),
+        }
+
+        let _ = fs::remove_dir(&queued_sub);
     }
 
     #[test]
