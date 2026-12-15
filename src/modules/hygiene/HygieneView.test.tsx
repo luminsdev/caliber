@@ -25,6 +25,7 @@ const mockCommands = vi.hoisted(() => ({
   revealHygienePath: vi.fn(),
   openRecycleBin: vi.fn(),
   updateHygieneConfig: vi.fn(),
+  pickHygieneProjectRoot: vi.fn(),
   listStartupEntries: vi.fn(),
   setStartupEntryEnabled: vi.fn(),
   getStartupBootTax: vi.fn(),
@@ -582,6 +583,161 @@ describe("HygieneView", () => {
         tempMinAgeHours: 24,
         radarThresholdMb: 250,
         radarExtraRoots: [],
+      });
+    });
+  });
+
+  it("browses_and_adds_project_and_radar_folders_with_cancel_and_duplicate_guards", async () => {
+    render(<HygieneView status={runningStatus} config={defaultConfig} onEnable={vi.fn()} />);
+
+    const browseProjectBtn = screen.getByRole("button", {
+      name: "Browse project scan directory",
+    });
+    const browseRadarBtn = screen.getByRole("button", {
+      name: "Browse Space Radar directory",
+    });
+
+    // Cancelled picker is a silent no-op.
+    mockCommands.pickHygieneProjectRoot.mockResolvedValueOnce({
+      status: "ok",
+      data: null,
+    });
+    fireEvent.click(browseProjectBtn);
+    await waitFor(() => {
+      expect(mockCommands.pickHygieneProjectRoot).toHaveBeenCalledTimes(1);
+    });
+    expect(mockCommands.updateHygieneConfig).not.toHaveBeenCalled();
+
+    // Picking a duplicate project root warns inline without saving.
+    mockCommands.pickHygieneProjectRoot.mockResolvedValueOnce({
+      status: "ok",
+      data: "c:/dev/",
+    });
+    fireEvent.click(browseProjectBtn);
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "This directory is already included in your project scan roots.",
+        ),
+      ).toBeInTheDocument();
+    });
+    expect(mockCommands.updateHygieneConfig).not.toHaveBeenCalled();
+
+    // Picking a new project root saves immediately.
+    mockCommands.pickHygieneProjectRoot.mockResolvedValueOnce({
+      status: "ok",
+      data: "D:\\Repos",
+    });
+    mockCommands.updateHygieneConfig.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        schemaVersion: 7,
+        theme: "dark",
+        startMinimized: false,
+        paletteShortcut: "Alt+Space",
+        modules: {
+          monitor: true,
+          power: true,
+          processes: true,
+          hygiene: true,
+        },
+        power: {
+          keepDisplayOn: true,
+          smartIdle: {
+            enabled: false,
+            idleMinutes: 15,
+            maxCpuPercent: 10,
+            maxNetKbps: 50,
+            action: "display_off",
+          },
+        },
+        hygiene: {
+          ...defaultConfig,
+          projectScanRoots: ["C:\\Dev", "D:\\Repos"],
+        },
+        monitor: {
+          sampleIntervalMs: 1000,
+          sensorsEnabled: true,
+          acpiThermalFallback: true,
+          fpsEnabled: false,
+          prometheusEnabled: false,
+          prometheusPort: 9464,
+        },
+        sessions: {
+          focus: { tameApps: [] },
+          game: { tameApps: [] },
+          battery: { tameApps: [] },
+          present: { tameApps: [] },
+        },
+        calibration: {
+          dismissed: true,
+        },
+      },
+    });
+    fireEvent.click(browseProjectBtn);
+    await waitFor(() => {
+      expect(mockCommands.updateHygieneConfig).toHaveBeenCalledWith({
+        ...defaultConfig,
+        projectScanRoots: ["C:\\Dev", "D:\\Repos"],
+      });
+    });
+
+    // Picking a new custom Space Radar directory saves cleanly.
+    mockCommands.pickHygieneProjectRoot.mockResolvedValueOnce({
+      status: "ok",
+      data: "E:\\Downloads",
+    });
+    mockCommands.updateHygieneConfig.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        schemaVersion: 7,
+        theme: "dark",
+        startMinimized: false,
+        paletteShortcut: "Alt+Space",
+        modules: {
+          monitor: true,
+          power: true,
+          processes: true,
+          hygiene: true,
+        },
+        power: {
+          keepDisplayOn: true,
+          smartIdle: {
+            enabled: false,
+            idleMinutes: 15,
+            maxCpuPercent: 10,
+            maxNetKbps: 50,
+            action: "display_off",
+          },
+        },
+        hygiene: {
+          ...defaultConfig,
+          radarExtraRoots: ["E:\\Downloads"],
+        },
+        monitor: {
+          sampleIntervalMs: 1000,
+          sensorsEnabled: true,
+          acpiThermalFallback: true,
+          fpsEnabled: false,
+          prometheusEnabled: false,
+          prometheusPort: 9464,
+        },
+        sessions: {
+          focus: { tameApps: [] },
+          game: { tameApps: [] },
+          battery: { tameApps: [] },
+          present: { tameApps: [] },
+        },
+        calibration: {
+          dismissed: true,
+        },
+      },
+    });
+    fireEvent.click(browseRadarBtn);
+    await waitFor(() => {
+      expect(mockCommands.updateHygieneConfig).toHaveBeenLastCalledWith({
+        ...defaultConfig,
+        radarExtraRoots: ["E:\\Downloads"],
       });
     });
   });
