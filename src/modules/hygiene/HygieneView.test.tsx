@@ -742,6 +742,95 @@ describe("HygieneView", () => {
     });
   });
 
+  it("clears_duplicate_notice_on_root_removal_and_notifies_onConfigUpdated", async () => {
+    const onConfigUpdated = vi.fn();
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+        onConfigUpdated={onConfigUpdated}
+      />,
+    );
+
+    // Trigger duplicate notice via Browse.
+    mockCommands.pickHygieneProjectRoot.mockResolvedValueOnce({
+      status: "ok",
+      data: "C:\\Dev",
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Browse project scan directory" }),
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "This directory is already included in your project scan roots.",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    const updatedAppConfig = {
+      schemaVersion: 7,
+      theme: "dark" as const,
+      startMinimized: false,
+      paletteShortcut: "Alt+Space",
+      modules: {
+        monitor: true,
+        power: true,
+        processes: true,
+        hygiene: true,
+      },
+      power: {
+        keepDisplayOn: true,
+        smartIdle: {
+          enabled: false,
+          idleMinutes: 15,
+          maxCpuPercent: 10,
+          maxNetKbps: 50,
+          action: "display_off" as const,
+        },
+      },
+      hygiene: {
+        ...defaultConfig,
+        projectScanRoots: [],
+      },
+      monitor: {
+        sampleIntervalMs: 1000,
+        sensorsEnabled: true,
+        acpiThermalFallback: true,
+        fpsEnabled: false,
+        prometheusEnabled: false,
+        prometheusPort: 9464,
+      },
+      sessions: {
+        focus: { tameApps: [] },
+        game: { tameApps: [] },
+        battery: { tameApps: [] },
+        present: { tameApps: [] },
+      },
+      calibration: {
+        dismissed: true,
+      },
+    };
+    mockCommands.updateHygieneConfig.mockResolvedValueOnce({
+      status: "ok",
+      data: updatedAppConfig,
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Remove scan root C:\\Dev" }),
+    );
+
+    await waitFor(() => {
+      expect(onConfigUpdated).toHaveBeenCalledWith(updatedAppConfig);
+    });
+    expect(
+      screen.queryByText(
+        "This directory is already included in your project scan roots.",
+      ),
+    ).not.toBeInTheDocument();
+  });
+
   it("defers clean deep-link consumption while disabled and avoids StrictMode double-scan once active", async () => {
     const onConsume = vi.fn();
     const { rerender } = render(

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { HygieneConfig, ModuleStatus } from "@/shared/ipc";
+import type { AppConfig, HygieneConfig, ModuleStatus } from "@/shared/ipc";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { ModuleHeader } from "@/shared/ui/ModuleHeader";
 import { ModuleStateView } from "@/shared/ui/ModuleStateView";
@@ -44,6 +44,7 @@ export interface HygieneViewProps {
   onConsumeInitialQuery?: () => void;
   onInspectLockedPaths?: (paths: string[]) => void;
   onInspectProcess?: (pid: number, processName: string) => void;
+  onConfigUpdated?: (config: AppConfig) => void;
 }
 
 export function HygieneView({
@@ -59,6 +60,7 @@ export function HygieneView({
   onConsumeInitialQuery,
   onInspectLockedPaths,
   onInspectProcess,
+  onConfigUpdated,
 }: HygieneViewProps) {
   const isModuleActive = isModuleStatusActive(status);
 
@@ -344,7 +346,11 @@ export function HygieneView({
               onRequestClean={setPendingClean}
               onSaveConfig={async (next) => {
                 const updated = await state.updateHygieneConfig(next);
-                return updated !== null;
+                if (updated !== null) {
+                  onConfigUpdated?.(updated);
+                  return true;
+                }
+                return false;
               }}
               onInspectLockedPaths={onInspectLockedPaths}
             />
