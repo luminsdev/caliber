@@ -142,7 +142,7 @@ Waves are ordered so that each wave reuses architectural primitives delivered by
 
 - **Delivery Progress:**
   - **First-Run System Calibration & Hygiene Folder Picker:** Merged via [PR #34](https://github.com/luminsdev/caliber/pull/34) (`3501029`)
-  - **CI & Tag-Only Release Hardening:** MSRV `1.92` Windows build check, bundled Windows `rust-lld` CI linking, and tag-only (`v*.*.*`) NSIS release pipeline publishing `SHA256SUMS.txt` and unsigned SmartScreen disclosure (`v1.0.0` version cut deferred pending explicit approval).
+  - **CI & Tag-Only Release Hardening:** MSRV `1.93` Windows build check, bundled Windows `rust-lld` CI linking, and tag-only (`v*.*.*`) NSIS release pipeline publishing `SHA256SUMS.txt` and unsigned SmartScreen disclosure (`v1.0.0` version cut deferred pending explicit approval).
 - **User Problem Solved:** New open-source users need immediate confidence in Caliber's `Standard User · Zero Drivers` security posture and clear, jargon-free setup for optional capabilities within the first 60 seconds.
 - **Core Capabilities:**
   - Calm, re-openable calibration checklist verifying `Alt+Space` global hotkey registration, explaining optional read-only HWiNFO64 shared memory and `Performance Log Users` ETW FPS membership without Win32 jargon, configuring `Hygiene` `project_scan_roots`, and letting users experience the complete *Observe -> Act -> Undo* loop firsthand.
