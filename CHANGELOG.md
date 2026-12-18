@@ -28,7 +28,7 @@ Initial `0.1.0` dogfooding baseline with all four v1.0 core modules implemented 
 
 ### Changed
 
-- **CI & Release Hardening:** Added a Windows MSRV (`1.92`) build job to CI, configured Rust's bundled Windows `rust-lld` linker across Windows CI jobs while preserving MSVC linking for release LTO builds, and added a tag-only (`v*.*.*`) Windows NSIS release workflow publishing `SHA256SUMS.txt`, `THIRD_PARTY_NOTICES.md`, and transparent unsigned SmartScreen verification guidance.
+- **CI & Release Hardening:** Added a Windows MSRV (`1.93`) build job to CI, configured Rust's bundled Windows `rust-lld` linker across Windows CI jobs while preserving MSVC linking for release LTO builds, and added a tag-only (`v*.*.*`) Windows NSIS release workflow publishing `SHA256SUMS.txt`, `THIRD_PARTY_NOTICES.md`, and transparent unsigned SmartScreen verification guidance.
 
 ### Security
 
