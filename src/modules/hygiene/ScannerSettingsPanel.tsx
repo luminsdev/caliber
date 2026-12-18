@@ -68,6 +68,11 @@ export function ScannerSettingsPanel({
     null,
   );
   const mountedRef = useRef(true);
+  const configRef = useRef(config);
+
+  useEffect(() => {
+    configRef.current = config;
+  }, [config]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -136,7 +141,8 @@ export function ScannerSettingsPanel({
     const trimmed = raw.trim();
     if (!trimmed) return false;
 
-    if (config.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX) {
+    const latestConfig = configRef.current;
+    if (latestConfig.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX) {
       setProjectRootNotice(
         `You can configure up to ${PROJECT_SCAN_ROOTS_MAX} project scan directories.`,
       );
@@ -144,7 +150,7 @@ export function ScannerSettingsPanel({
     }
 
     const normalizedCandidate = normalizeScanRootKey(trimmed);
-    const isDuplicate = config.projectScanRoots.some(
+    const isDuplicate = latestConfig.projectScanRoots.some(
       (existing) => normalizeScanRootKey(existing) === normalizedCandidate,
     );
     if (isDuplicate) {
@@ -157,7 +163,8 @@ export function ScannerSettingsPanel({
     setProjectRootNotice(null);
     const saved = await onSaveConfig(
       buildMergedConfig({
-        projectScanRoots: [...config.projectScanRoots, trimmed],
+        ...latestConfig,
+        projectScanRoots: [...latestConfig.projectScanRoots, trimmed],
       }),
     );
     if (saved && mountedRef.current) {
@@ -204,13 +211,14 @@ export function ScannerSettingsPanel({
   };
 
   const handleRemoveProjectRoot = async (root: string) => {
+    setProjectRootNotice(null);
     const nextRoots = config.projectScanRoots.filter((r) => r !== root);
     const saved = await onSaveConfig(
       buildMergedConfig({
         projectScanRoots: nextRoots,
       }),
     );
-    if (saved) {
+    if (saved && mountedRef.current) {
       clearNumericDrafts();
       if (nextRoots.length === 0) {
         onProjectRootsEmptied?.();
@@ -223,7 +231,8 @@ export function ScannerSettingsPanel({
     const trimmed = raw.trim();
     if (!trimmed) return false;
 
-    if (config.radarExtraRoots.length >= RADAR_EXTRA_ROOTS_MAX) {
+    const latestConfig = configRef.current;
+    if (latestConfig.radarExtraRoots.length >= RADAR_EXTRA_ROOTS_MAX) {
       setRadarRootNotice(
         `You can configure up to ${RADAR_EXTRA_ROOTS_MAX} custom Space Radar directories.`,
       );
@@ -231,7 +240,7 @@ export function ScannerSettingsPanel({
     }
 
     const normalizedCandidate = normalizeScanRootKey(trimmed);
-    const isDuplicate = config.radarExtraRoots.some(
+    const isDuplicate = latestConfig.radarExtraRoots.some(
       (existing) => normalizeScanRootKey(existing) === normalizedCandidate,
     );
     if (isDuplicate) {
@@ -244,7 +253,8 @@ export function ScannerSettingsPanel({
     setRadarRootNotice(null);
     const saved = await onSaveConfig(
       buildMergedConfig({
-        radarExtraRoots: [...config.radarExtraRoots, trimmed],
+        ...latestConfig,
+        radarExtraRoots: [...latestConfig.radarExtraRoots, trimmed],
       }),
     );
     if (saved && mountedRef.current) {
@@ -290,13 +300,14 @@ export function ScannerSettingsPanel({
   };
 
   const handleRemoveRadarRoot = async (root: string) => {
+    setRadarRootNotice(null);
     const nextRoots = config.radarExtraRoots.filter((r) => r !== root);
     const saved = await onSaveConfig(
       buildMergedConfig({
         radarExtraRoots: nextRoots,
       }),
     );
-    if (saved) {
+    if (saved && mountedRef.current) {
       clearNumericDrafts();
     }
   };

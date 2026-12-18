@@ -969,6 +969,7 @@ export function AppShell() {
                     encodeProcessesFocusLink("memory", pid, processName),
                   )
                 }
+                onConfigUpdated={applyConfigUpdate}
               />
             ) : active === "audit" ? (
               <AuditLogView
