@@ -6,7 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-Initial `0.1.0` dogfooding baseline with all four v1.0 core modules implemented and verified on Windows 10/11 (x64).
+## [1.0.0] - 2026-12-19
+
+First stable release of **Caliber** on Windows 10/11 (x64), delivering all four core modules, causal diagnostics, reversible controls, transactional Session Modes, and First-Run System Calibration.
 
 ### Added
 
@@ -35,3 +37,7 @@ Initial `0.1.0` dogfooding baseline with all four v1.0 core modules implemented 
 - Enforced zero kernel drivers (no `WinRing0`, `PawnIO`, or ring-0 components) with automated `verify:safe-bundle` CI checks.
 - Isolated all Win32 `unsafe` code inside `src-tauri/src/core/platform/` with `// SAFETY:` invariants and crate-wide `unsafe_code = "deny"`.
 - Protected file cleanup with canonical path allowlisting, junction/symlink rejection, and Windows Recycle Bin deletion by default; contained bundled PresentMon inside a Win32 Job Object.
+- Split `src-tauri/src/core/platform/hygiene/` into zero-`unsafe` catalog/deletion modules (`unsafe_code = "deny"`) and Windows-only Win32 FFI adapters, reducing the `#![allow(unsafe_code)]` surface in platform hygiene by 60.6%.
+
+[Unreleased]: https://github.com/luminsdev/caliber/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/luminsdev/caliber/releases/tag/v1.0.0
