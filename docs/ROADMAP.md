@@ -121,8 +121,12 @@ Waves are ordered so that each wave reuses architectural primitives delivered by
 
 ---
 
-### Wave 4 — Executable 1-Click `AuditLog` Undo & Transactional Session Modes
+### Wave 4 — Executable 1-Click `AuditLog` Undo & Transactional Session Modes *(Complete — PR #28, PR #32, PR #33)*
 
+- **Delivery Progress:**
+  - **Executable 1-Click `AuditLog` Undo:** Merged via [PR #28](https://github.com/luminsdev/caliber/pull/28) (`5692ed3`)
+  - **Transactional Session Modes & Crash Recovery:** Merged via [PR #32](https://github.com/luminsdev/caliber/pull/32) (`4135acf`)
+  - **Event-Driven Tray & Actionable `MiniShell`:** Merged via [PR #33](https://github.com/luminsdev/caliber/pull/33) (`06a69ea`)
 - **User Problem Solved:**
   1. `AuditLog` currently displays static human-readable `undoHint` text (`"Switch back to Balanced"`), forcing manual navigation to undo changes.
   2. Users manually toggle 4–5 knobs before gaming, compiling, presenting, or working on laptop battery—and forget to revert them afterward.
@@ -134,8 +138,11 @@ Waves are ordered so that each wave reuses architectural primitives delivered by
 
 ---
 
-### Wave 5 — First-Run System Calibration & `v1.0.0` Release Readiness
+### Wave 5 — First-Run System Calibration & `v1.0.0` Release Readiness *(Complete — First-Run Calibration in PR #34; CI & Release Hardening ready for `v1.0.0`)*
 
+- **Delivery Progress:**
+  - **First-Run System Calibration & Hygiene Folder Picker:** Merged via [PR #34](https://github.com/luminsdev/caliber/pull/34) (`3501029`)
+  - **CI & Tag-Only Release Hardening:** MSRV `1.92` Windows build check, bundled Windows `rust-lld` CI linking, and tag-only (`v*.*.*`) NSIS release pipeline publishing `SHA256SUMS.txt` and unsigned SmartScreen disclosure (`v1.0.0` version cut deferred pending explicit approval).
 - **User Problem Solved:** New open-source users need immediate confidence in Caliber's `Standard User · Zero Drivers` security posture and clear, jargon-free setup for optional capabilities within the first 60 seconds.
 - **Core Capabilities:**
   - Calm, re-openable calibration checklist verifying `Alt+Space` global hotkey registration, explaining optional read-only HWiNFO64 shared memory and `Performance Log Users` ETW FPS membership without Win32 jargon, configuring `Hygiene` `project_scan_roots`, and letting users experience the complete *Observe -> Act -> Undo* loop firsthand.
