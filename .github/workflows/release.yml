@@ -38,7 +38,7 @@ jobs:
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: |
-          if ($env:TAG_NAME -notmatch '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+          if ($env:TAG_NAME -notmatch '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$') {
             throw "Release tag must match vX.Y.Z or vX.Y.Z-prerelease, got: $env:TAG_NAME"
           }
           $tagVersion = $Matches[1]
@@ -47,7 +47,12 @@ jobs:
           $packageJson = Get-Content -Path package.json -Raw | ConvertFrom-Json
           $tauriConf = Get-Content -Path src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
           $cargoToml = Get-Content -Path src-tauri/Cargo.toml -Raw
-          $cargoMatch = [regex]::Match($cargoToml, '(?ms)^\[package\].*?^\s*version\s*=\s*"([^"]+)"')
+          $packageSection = [regex]::Match($cargoToml, '(?ms)^\[package\]\r?\n(.*?)(?=^\[|\z)')
+          $cargoMatch = if ($packageSection.Success) {
+            [regex]::Match($packageSection.Groups[1].Value, '(?m)^\s*version\s*=\s*"([^"]+)"')
+          } else {
+            [System.Text.RegularExpressions.Match]::Empty
+          }
           if (-not $cargoMatch.Success) {
             throw "Could not read [package].version from src-tauri/Cargo.toml"
           }
