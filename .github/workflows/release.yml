@@ -1,0 +1,201 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  RUST_TOOLCHAIN: "1.100.1" # Keep in sync with rust-toolchain.toml
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  build:
+    name: Build Windows NSIS Installer
+    runs-on: windows-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+      installer_name: ${{ steps.stage.outputs.installer_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify release tag and version parity
+        id: meta
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if ($env:TAG_NAME -notmatch '^v(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)$') {
+            throw "Release tag must match vX.Y.Z or vX.Y.Z-prerelease, got: $env:TAG_NAME"
+          }
+          $tagVersion = $Matches[1]
+          $isPrerelease = if ($tagVersion.Contains('-')) { 'true' } else { 'false' }
+
+          $packageJson = Get-Content -Path package.json -Raw | ConvertFrom-Json
+          $tauriConf = Get-Content -Path src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $cargoToml = Get-Content -Path src-tauri/Cargo.toml -Raw
+          $cargoMatch = [regex]::Match($cargoToml, '(?ms)^\[package\].*?^\s*version\s*=\s*"([^"]+)"')
+          if (-not $cargoMatch.Success) {
+            throw "Could not read [package].version from src-tauri/Cargo.toml"
+          }
+          $cargoVersion = $cargoMatch.Groups[1].Value.Trim()
+
+          $versions = [ordered]@{
+            "package.json" = [string]$packageJson.version
+            "src-tauri/tauri.conf.json" = [string]$tauriConf.version
+            "src-tauri/Cargo.toml" = $cargoVersion
+          }
+          foreach ($entry in $versions.GetEnumerator()) {
+            if ($entry.Value -ne $tagVersion) {
+              throw "Version mismatch: $($entry.Key) has '$($entry.Value)', expected '$tagVersion' from tag '$env:TAG_NAME'"
+            }
+          }
+
+          "version=$tagVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+          shared-key: release
+          cache-on-failure: "true"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build NSIS installer
+        run: pnpm tauri build --bundles nsis -- --locked
+
+      - name: Verify safe bundle (zero kernel drivers & PresentMon SHA-256)
+        shell: pwsh
+        run: ./scripts/verify-safe-bundle.ps1
+
+      - name: Stage release artifacts and SHA256SUMS.txt
+        id: stage
+        shell: pwsh
+        run: |
+          $nsisDir = "src-tauri/target/release/bundle/nsis"
+          $installers = @(Get-ChildItem -Path $nsisDir -File -Filter "*.exe")
+          if ($installers.Count -ne 1) {
+            throw "Expected exactly 1 NSIS installer in $nsisDir, found $($installers.Count)."
+          }
+          $installer = $installers[0]
+
+          $stageDir = "release-dist"
+          if (Test-Path -LiteralPath $stageDir) {
+            Remove-Item -LiteralPath $stageDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+          Copy-Item -LiteralPath $installer.FullName -Destination (Join-Path $stageDir $installer.Name)
+          Copy-Item -LiteralPath "THIRD_PARTY_NOTICES.md" -Destination (Join-Path $stageDir "THIRD_PARTY_NOTICES.md")
+
+          $files = Get-ChildItem -LiteralPath $stageDir -File | Sort-Object Name
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          # Write UTF-8 without BOM and LF line endings so `sha256sum -c` verifies cleanly on Linux.
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          $checksumsPath = [System.IO.Path]::GetFullPath((Join-Path $stageDir "SHA256SUMS.txt"))
+          [System.IO.File]::WriteAllText($checksumsPath, (($lines -join "`n") + "`n"), $utf8NoBom)
+
+          "installer_name=$($installer.Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: caliber-windows-release
+          path: release-dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [build]
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: caliber-windows-release
+          path: release-dist
+
+      - name: Verify release checksums
+        run: cd release-dist && sha256sum -c SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG_NAME: ${{ github.ref_name }}
+          INSTALLER_NAME: ${{ needs.build.outputs.installer_name }}
+          IS_PRERELEASE: ${{ needs.build.outputs.prerelease }}
+          REPO: ${{ github.repository }}
+        run: |
+          {
+            echo "## Windows Installer"
+            echo
+            echo "- Per-user NSIS installer (\`currentUser\`, no UAC prompt required): \`$INSTALLER_NAME\`"
+            echo "- Zero kernel drivers verified by \`pnpm verify:safe-bundle\` (includes SHA-256 verification of bundled Intel PresentMon)."
+            echo
+            echo "## Windows SmartScreen Notice (Unsigned Build)"
+            echo
+            echo 'Early open-source releases of Caliber are **unsigned**, so Windows Defender SmartScreen may display *"Windows protected your PC"* when running the installer. Before proceeding, verify the SHA-256 checksum locally in PowerShell:'
+            echo
+            echo '```powershell'
+            echo "Get-FileHash -Algorithm SHA256 \".\\$INSTALLER_NAME\""
+            echo '```'
+            echo
+            echo "Confirm the output matches \`SHA256SUMS.txt\` below, then select **More info → Run anyway**."
+            echo
+            echo "## SHA-256 Checksums"
+            echo
+            echo '```text'
+            cat release-dist/SHA256SUMS.txt
+            echo '```'
+            echo
+            echo "## References"
+            echo
+            echo "- [THIRD_PARTY_NOTICES.md](https://github.com/$REPO/blob/$TAG_NAME/THIRD_PARTY_NOTICES.md)"
+            echo "- [CHANGELOG.md](https://github.com/$REPO/blob/$TAG_NAME/CHANGELOG.md)"
+          } > release-notes.md
+
+          args=(
+            release create "$TAG_NAME"
+            "release-dist/$INSTALLER_NAME"
+            "release-dist/SHA256SUMS.txt"
+            "release-dist/THIRD_PARTY_NOTICES.md"
+            --repo "$REPO"
+            --title "Caliber $TAG_NAME"
+            --notes-file release-notes.md
+            --generate-notes
+          )
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            args+=(--prerelease)
+          fi
+          gh "${args[@]}"
