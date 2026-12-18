@@ -10,7 +10,15 @@ Caliber is a local-first Windows desktop application for developers and power us
 
 ## Install
 
-Caliber builds from source on Windows 10/11 (x64) with the WebView2 Runtime, Node.js `>= 22.0.0`, `pnpm >= 10.0.0`, and Rust `>= 1.92` (MSVC toolchain).
+Download the per-user Windows NSIS installer (`Caliber_<version>_x64-setup.exe`) and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/luminsdev/caliber/releases). No UAC prompt is required (`currentUser` install mode).
+
+> **SmartScreen & Checksum Verification:** Early open-source releases are **unsigned**, so Windows Defender SmartScreen may display *"Windows protected your PC"*. Before clicking **More info → Run anyway**, verify the downloaded installer against `SHA256SUMS.txt` in PowerShell:
+>
+> ```powershell
+> Get-FileHash -Algorithm SHA256 ".\Caliber_<version>_x64-setup.exe"
+> ```
+
+To build from source on Windows 10/11 (x64) with the WebView2 Runtime, Node.js `>= 22.0.0`, `pnpm >= 10.0.0`, and Rust `>= 1.92` (MSVC toolchain):
 
 ```powershell
 git clone https://github.com/luminsdev/caliber.git
@@ -19,10 +27,10 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-To build a local per-user NSIS installer (no UAC prompt required):
+To build a local per-user NSIS installer:
 
 ```powershell
-pnpm tauri build
+pnpm tauri build --bundles nsis
 ```
 
 ## Quick start
@@ -30,15 +38,17 @@ pnpm tauri build
 Once Caliber is running in the tray, press `Alt+Space` from anywhere in Windows to open the Command Palette:
 
 ```text
+top cpu        # Jump straight to the highest-CPU processes
+mode focus     # Start a reversible Focus session (restorable in 1 click)
 port 3000      # Find which process owns TCP/UDP port 3000 and jump to it
+tame chrome    # Apply reversible EcoQoS Efficiency Mode to background processes
+lock C:\path   # Inspect which user-context process is locking a file or folder
 awake 2h       # Keep Windows awake for 2 hours
-power high     # Switch to the High Performance power plan
 clean safe     # Dry-run preview of zero-risk Tier 1 caches
-fps on         # Enable live game FPS tracking (RTSS or bundled PresentMon)
-metrics on     # Start the localhost-only Prometheus endpoint on 127.0.0.1:9464
+calibrate      # Open the System Calibration checklist and posture overview
 ```
 
-Close the main window (`Alt+F4` or titlebar close) to keep Caliber parked quietly in the system tray; use `Exit Caliber` from the tray menu for a full shutdown.
+Close the main window (`Alt+F4` or titlebar close) to keep Caliber parked quietly in the system tray with an event-driven status menu; use `Exit Caliber` from the tray menu for a full shutdown. Mutating actions support 1-click **Undo** from toasts and the Audit Log.
 
 ## Modules
 
@@ -46,10 +56,12 @@ Caliber is organized into four isolated vertical slices. Any module can be toggl
 
 | Module | What it handles |
 | :--- | :--- |
-| **Monitor** | Live CPU/RAM/GPU telemetry, interactive 120-sample oscilloscope, per-core matrix, read-only HWiNFO64 & filtered ACPI thermals, native Rust FPS engine (RTSS first, bundled MIT PresentMon fallback), transparent always-on-top Mini Mode, and opt-in Prometheus exporter (`127.0.0.1:9464`). |
-| **Power** | Timed or indefinite Keep Awake (`SetThreadExecutionState`), Windows Power Plan switching, and Smart Idle actions with dry-run preview. |
-| **Processes** | Native Win32 process explorer with collapsible Process Tree, pinned-handle priority/termination controls, native Explorer reveal, and TCP/UDP Port Finder & Killer. |
-| **Hygiene** | 3-layer Cache Cleaner (Tier 1 safe caches with `%TEMP%` age guard, Tier 2 review caches, manifest-verified 7-kind Project Artifacts), strictly read-only Space Radar, Recycle Bin default deletion, and reversible Startup Manager. |
+| **Monitor** | Live CPU/RAM/GPU telemetry, interactive 120-sample oscilloscope, per-core matrix, on-demand `Top Active` culprits, Commit Charge pressure, zero-write in-memory Flight Recorder (with local Markdown export), read-only HWiNFO64 & filtered ACPI thermals, native Rust FPS engine (RTSS first, bundled MIT PresentMon fallback), transparent always-on-top Mini Mode, and opt-in Prometheus exporter (`127.0.0.1:9464`). |
+| **Power** | Timed or indefinite Keep Awake (`SetThreadExecutionState`), Windows Power Plan switching, Smart Idle actions with dry-run preview, laptop battery wattage/wear/cycles telemetry, and external sleep-lock detection. |
+| **Processes** | Native Win32 process explorer with collapsible Process Tree, live per-process Disk I/O (`MB/s`), reversible `EcoQoS` Efficiency Mode (`Tame`/`Untame`), zero-driver File Lock Inspector (Windows Restart Manager), pinned-handle priority/termination controls, native Explorer reveal, and TCP/UDP Port Finder & Killer. |
+| **Hygiene** | 3-layer Cache Cleaner (Tier 1 safe caches with `%TEMP%` age guard, Tier 2 review caches, manifest-verified 7-kind Project Artifacts), native folder browser for Project Scan & Space Radar roots, strictly read-only Space Radar, Recycle Bin default deletion, Windows 11 `StartupApproved` & MSIX `StartupTask` Startup Manager, and on-demand Live Boot-Tax correlation. |
+
+Across all modules, **Transactional Session Modes** (`focus`, `game`, `battery`, `present`) apply and restore multi-module presets with `active-session.json` crash recovery and *Manual Override Wins*, **executable 1-click Undo** reverses audited actions safely, the **event-driven tray and actionable MiniShell** reflect live status with zero extra polling, and **System Calibration** explains your Standard User posture and optional setup without Win32 jargon.
 
 ## Safety & architecture
 
