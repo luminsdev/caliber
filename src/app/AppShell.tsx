@@ -520,7 +520,7 @@ export function AppShell() {
             Caliber
           </span>
           <span className="hidden rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)] sm:inline-block">
-            v{bootstrap?.appVersion ?? "0.1.0"}
+            v{bootstrap?.appVersion ?? "1.0.0"}
           </span>
           <button
             type="button"
