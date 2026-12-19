@@ -65,6 +65,8 @@ struct AppRuntimeInner {
     diagnostics_gate: Arc<tokio::sync::Semaphore>,
     calibration_gate: Arc<tokio::sync::Semaphore>,
     update_check_gate: Arc<tokio::sync::Semaphore>,
+    update_install_gate: Arc<tokio::sync::Semaphore>,
+    update_cancel_flag: Arc<AtomicBool>,
     config_notice: Option<ConfigNotice>,
     hotkey_status: RwLock<HotkeyStatus>,
     registry: ModuleRegistry,
@@ -146,6 +148,8 @@ impl AppRuntime {
             diagnostics_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             calibration_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             update_check_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            update_install_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            update_cancel_flag: Arc::new(AtomicBool::new(false)),
             config_notice: loaded.notice,
             hotkey_status: RwLock::new(HotkeyStatus::Disabled),
             registry,
@@ -192,6 +196,38 @@ impl AppRuntime {
 
     pub fn update_check_gate(&self) -> Arc<tokio::sync::Semaphore> {
         Arc::clone(&self.0.update_check_gate)
+    }
+
+    pub fn update_install_gate(&self) -> Arc<tokio::sync::Semaphore> {
+        Arc::clone(&self.0.update_install_gate)
+    }
+
+    pub fn update_cancel_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0.update_cancel_flag)
+    }
+
+    pub fn cancel_update_download(&self) {
+        self.0.update_cancel_flag.store(true, Ordering::Release);
+    }
+
+    pub fn record_update_install_audit(
+        &self,
+        version: &str,
+        installer_name: &str,
+        outcome: AuditOutcome,
+        error_code: Option<ErrorCode>,
+    ) {
+        let mut entry = AuditEntry::new(
+            "shell",
+            "update.install",
+            format!("v{version} ({installer_name})"),
+            false,
+            outcome,
+        );
+        if let Some(code) = error_code {
+            entry = entry.with_error_code(code);
+        }
+        self.0.context.record_audit(entry);
     }
 
     pub fn set_calibration_dismissed(&self, dismissed: bool) -> Result<AppConfig, AppError> {
