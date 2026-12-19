@@ -34,23 +34,33 @@ export function CleanConfirmDialog({
 }: CleanConfirmDialogProps) {
   const open = summary !== null;
   const [prevOpen, setPrevOpen] = useState(open);
+  const [lastSummary, setLastSummary] = useState<CleanConfirmSummary | null>(
+    summary,
+  );
   const [permanent, setPermanent] = useState(false);
 
-  // Reset permanent mode only after the dialog closes so UI remains stable while busy.
+  if (summary !== null && summary !== lastSummary) {
+    setLastSummary(summary);
+  }
+
+  // Reset permanent mode on the next open edge so closing a destructive dialog never flashes tones mid-exit.
   if (open !== prevOpen) {
     setPrevOpen(open);
-    if (!open) {
+    if (open) {
       setPermanent(false);
     }
   }
 
-  const activeArtifactCount = summary?.activeArtifactCount ?? 0;
-  const activeArtifactPathSet = new Set(summary?.activeArtifactPaths ?? []);
+  const displaySummary = summary ?? lastSummary;
+  const activeArtifactCount = displaySummary?.activeArtifactCount ?? 0;
+  const activeArtifactPathSet = new Set(
+    displaySummary?.activeArtifactPaths ?? [],
+  );
   const showRecycleBinSpaceNote =
     !permanent &&
-    summary !== null &&
-    (summary.estimatedBytes >= ONE_GIB_BYTES ||
-      summary.artifactPaths.length > 0);
+    displaySummary !== null &&
+    (displaySummary.estimatedBytes >= ONE_GIB_BYTES ||
+      displaySummary.artifactPaths.length > 0);
 
   return (
     <ConfirmDialog
@@ -61,20 +71,20 @@ export function CleanConfirmDialog({
           : "Clean Selected Caches?"
       }
       description={
-        summary ? (
+        displaySummary ? (
           <div className="space-y-1.5">
             <p>
               Estimated reclaimable space:{" "}
               <strong className="font-mono tabular-nums text-[var(--ink-primary)]">
-                {formatBytes(summary.estimatedBytes)}
+                {formatBytes(displaySummary.estimatedBytes)}
               </strong>{" "}
               across{" "}
               <strong className="tabular-nums text-[var(--ink-primary)]">
-                {summary.targetIds.length}
+                {displaySummary.targetIds.length}
               </strong>{" "}
               cache target(s) and{" "}
               <strong className="tabular-nums text-[var(--ink-primary)]">
-                {summary.artifactPaths.length}
+                {displaySummary.artifactPaths.length}
               </strong>{" "}
               project folder(s).
             </p>
@@ -84,9 +94,9 @@ export function CleanConfirmDialog({
                 recently.
               </p>
             ) : null}
-            {summary.targetNames.length > 0 ? (
+            {displaySummary.targetNames.length > 0 ? (
               <p className="text-[var(--ink-muted)]">
-                Targets: {summary.targetNames.join(", ")}
+                Targets: {displaySummary.targetNames.join(", ")}
               </p>
             ) : null}
           </div>
@@ -116,13 +126,13 @@ export function CleanConfirmDialog({
       onCancel={onCancel}
       onConfirm={() => onConfirm(permanent)}
     >
-      {summary && summary.artifactPaths.length > 0 ? (
+      {displaySummary && displaySummary.artifactPaths.length > 0 ? (
         <div className="space-y-1.5">
           <p className="text-xs font-medium text-[var(--ink-secondary)]">
-            Project folders ({summary.artifactPaths.length})
+            Project folders ({displaySummary.artifactPaths.length})
           </p>
           <ul className="caliber-scroll max-h-32 divide-y divide-[var(--border-subtle)] overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-1 font-mono text-xs text-[var(--ink-primary)]">
-            {summary.artifactPaths.map((artifactPath) => {
+            {displaySummary.artifactPaths.map((artifactPath) => {
               const isActive = activeArtifactPathSet.has(artifactPath);
               return (
                 <li

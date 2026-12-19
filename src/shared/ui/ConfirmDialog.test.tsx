@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ConfirmDialog } from "./ConfirmDialog";
 
@@ -418,5 +418,98 @@ describe("ConfirmDialog", () => {
     expect(confirmBtn).toBeEnabled();
     fireEvent.click(confirmBtn);
     expect(onConfirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps body mounted and inert while exiting when top-layer exit transitions are supported", () => {
+    vi.useFakeTimers();
+    const originalCss = globalThis.CSS;
+    const originalGetComputedStyle = window.getComputedStyle;
+    Object.defineProperty(globalThis, "CSS", {
+      configurable: true,
+      value: {
+        supports: (prop: string, val: string) =>
+          (prop === "overlay" && val === "auto") ||
+          (prop === "transition-behavior" && val === "allow-discrete"),
+      },
+    });
+    const styleSpy = vi
+      .spyOn(window, "getComputedStyle")
+      .mockImplementation((el: Element, pseudo?: string | null) => {
+        if (
+          el instanceof HTMLElement &&
+          el.style.cssText.includes("allow-discrete")
+        ) {
+          return { display: "block" } as CSSStyleDeclaration;
+        }
+        return originalGetComputedStyle.call(window, el, pseudo);
+      });
+
+    try {
+      const { rerender } = render(
+        <ConfirmDialog
+          open={true}
+          title="Delete Permanently?"
+          description="Cannot be undone."
+          confirmLabel="Delete"
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+      );
+
+      rerender(
+        <ConfirmDialog
+          open={false}
+          title="Delete Permanently?"
+          description="Cannot be undone."
+          confirmLabel="Delete"
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+      );
+
+      const dialog = document.querySelector("dialog.caliber-dialog")!;
+      const bodyWrapper = dialog.firstElementChild as HTMLElement;
+      expect(bodyWrapper).not.toBeNull();
+      expect(bodyWrapper).toHaveAttribute("inert");
+      expect(screen.getByText("Cannot be undone.")).toBeInTheDocument();
+
+      // Reopening immediately cancels exit state and removes inert.
+      rerender(
+        <ConfirmDialog
+          open={true}
+          title="Delete Permanently?"
+          description="Cannot be undone."
+          confirmLabel="Delete"
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+      );
+      expect(dialog.firstElementChild).not.toHaveAttribute("inert");
+
+      // Closing again clears cleanly after fallback timeout.
+      rerender(
+        <ConfirmDialog
+          open={false}
+          title="Delete Permanently?"
+          description="Cannot be undone."
+          confirmLabel="Delete"
+          onConfirm={vi.fn()}
+          onCancel={vi.fn()}
+        />,
+      );
+      expect(dialog.firstElementChild).toHaveAttribute("inert");
+
+      act(() => {
+        vi.advanceTimersByTime(220);
+      });
+      expect(dialog.firstElementChild).toBeNull();
+    } finally {
+      styleSpy.mockRestore();
+      Object.defineProperty(globalThis, "CSS", {
+        configurable: true,
+        value: originalCss,
+      });
+      vi.useRealTimers();
+    }
   });
 });

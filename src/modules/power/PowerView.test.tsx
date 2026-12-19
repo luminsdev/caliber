@@ -1518,4 +1518,30 @@ describe("PowerView", () => {
     expect(durationGroup.className).toContain("w-full");
     expect(durationGroup.className).toContain("@2xl:w-auto");
   });
+
+  it("renders a layout-matching shimmer skeleton while Power state is loading", async () => {
+    type PowerResult = { status: "ok"; data: PowerSnapshot };
+    let resolvePower!: (value: PowerResult) => void;
+    mockCommands.getPowerState.mockImplementationOnce(
+      () =>
+        new Promise<PowerResult>((resolve) => {
+          resolvePower = resolve;
+        }),
+    );
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+
+    const skeleton = screen.getByLabelText("Loading power settings");
+    expect(skeleton).toHaveAttribute("aria-busy", "true");
+    expect(skeleton.querySelectorAll(".caliber-skeleton").length).toBeGreaterThan(
+      10,
+    );
+
+    await act(async () => {
+      resolvePower({ status: "ok", data: baseSnapshot });
+      await Promise.resolve();
+    });
+    expect(screen.queryByLabelText("Loading power settings")).toBeNull();
+    expect(screen.getByText("High performance")).toBeInTheDocument();
+  });
 });

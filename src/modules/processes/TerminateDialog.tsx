@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { AppError } from "@/shared/ipc";
 import { ConfirmDialog } from "@/shared/ui/ConfirmDialog";
 import { ProcessIcon } from "./ProcessIcon";
@@ -29,16 +30,24 @@ export function TerminateDialog({
   onCancel,
   onConfirm,
 }: TerminateDialogProps) {
+  const [lastTarget, setLastTarget] = useState<TerminateTarget | null>(target);
+  if (target !== null && target !== lastTarget) {
+    setLastTarget(target);
+  }
+  const displayTarget = target ?? lastTarget;
+
   return (
     <ConfirmDialog
       open={target !== null}
-      title={target ? `Terminate ${target.name}?` : "Terminate process?"}
+      title={
+        displayTarget ? `Terminate ${displayTarget.name}?` : "Terminate process?"
+      }
       description={
-        target ? (
+        displayTarget ? (
           <>
             This will immediately end{" "}
             <strong className="font-mono tabular-nums text-[var(--ink-primary)]">
-              PID {target.pid}
+              PID {displayTarget.pid}
             </strong>
             . Any unsaved work in this process will be lost. This action is
             recorded in the Audit Log.
@@ -58,33 +67,33 @@ export function TerminateDialog({
         }
       }}
     >
-      {target ? (
+      {displayTarget ? (
         <div className="space-y-2 pl-8">
           <div className="flex items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-2">
-            <ProcessIcon name={target.name} iconSrc={iconSrc} size="md" />
+            <ProcessIcon name={displayTarget.name} iconSrc={iconSrc} size="md" />
             <div className="min-w-0 flex-1">
               <p className="truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
-                {target.name}{" "}
+                {displayTarget.name}{" "}
                 <span className="font-mono tabular-nums text-[var(--ink-muted)]">
-                  · PID {target.pid}
+                  · PID {displayTarget.pid}
                 </span>
               </p>
-              {target.exePath ? (
+              {displayTarget.exePath ? (
                 <p
                   className="mt-0.5 truncate font-mono text-xs text-[var(--ink-muted)]"
-                  title={target.exePath}
+                  title={displayTarget.exePath}
                 >
-                  {target.exePath}
+                  {displayTarget.exePath}
                 </p>
               ) : null}
             </div>
           </div>
 
-          {target.ports.length > 0 ? (
+          {displayTarget.ports.length > 0 ? (
             <p className="text-[0.8125rem] text-[var(--ink-secondary)]">
               Listening ports:{" "}
               <span className="font-mono tabular-nums text-[var(--ink-primary)]">
-                {target.ports.join(", ")}
+                {displayTarget.ports.join(", ")}
               </span>
             </p>
           ) : null}
