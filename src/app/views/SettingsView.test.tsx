@@ -279,4 +279,98 @@ describe("SettingsView Session Modes", () => {
     fireEvent.change(shortcutInput, { target: { value: "Super+K" } });
     expect(shortcutInput).toHaveValue("Super+K");
   });
+
+  it("orders user-facing sections ahead of modules/diagnostics and discloses Prometheus Port and Self-Footprint panels on demand", async () => {
+    mockCommands.getSelfDiagnostics.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        capturedAt: "2026-12-18T10:15:00Z",
+        rustBudgetBytes: 52_428_800,
+        hostMemoryBytes: 25_165_824,
+        webviewMemoryBytes: 85_983_232,
+        childMemoryBytes: 0,
+        totalMemoryBytes: 111_149_056,
+        processes: [
+          {
+            pid: 4242,
+            name: "caliber.exe",
+            role: "caliber_host",
+            memoryBytes: 25_165_824,
+            cpuUsagePercent: 0.4,
+          },
+        ],
+      },
+    });
+
+    const { rerender } = renderSettings();
+
+    const sectionHeadings = screen
+      .getAllByRole("heading", { level: 2 })
+      .map((el) => el.textContent?.trim());
+    expect(sectionHeadings).toEqual([
+      "Appearance & Startup",
+      "Auxiliary Windows & Global Hotkey",
+      "Modules",
+      "Session Modes",
+      "Monitor & Exporter",
+      "Self-Footprint Diagnostics",
+    ]);
+
+    // Prometheus Port is hidden while Local Prometheus Exporter is disabled.
+    expect(screen.queryByLabelText("Prometheus Port")).not.toBeInTheDocument();
+
+    // Self-Footprint Diagnostics starts collapsed until toggled or Refresh is clicked.
+    const diagToggle = screen.getByRole("button", {
+      name: "Self-Footprint Diagnostics",
+    });
+    expect(diagToggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByText(/Click Refresh to measure Caliber host working set/i),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(diagToggle);
+    expect(diagToggle).toHaveAttribute("aria-expanded", "true");
+    expect(
+      screen.getByText(/Click Refresh to measure Caliber host working set/i),
+    ).toBeInTheDocument();
+
+    // Enabling Prometheus discloses Prometheus Port.
+    rerender(
+      <SettingsView
+        config={{
+          ...baseConfig,
+          monitor: { ...baseConfig.monitor, prometheusEnabled: true },
+        }}
+        modules={baseModules}
+        hotkeyStatus={{ state: "registered", shortcut: "Alt+Space" }}
+        hotkeyError={null}
+        systemScheme="dark"
+        busyModules={new Set()}
+        savingSettings={false}
+        savingMonitorSettings={false}
+        savingHotkey={false}
+        savingSessionProfiles={false}
+        onToggleModule={vi.fn()}
+        onUpdateShellSettings={vi.fn()}
+        onUpdateMonitorConfig={vi.fn().mockResolvedValue(undefined)}
+        onUpdatePaletteShortcut={vi.fn().mockResolvedValue(true)}
+        onDismissHotkeyError={vi.fn()}
+        onUpdateSessionProfiles={vi.fn().mockResolvedValue(undefined)}
+        onToggleWindow={vi.fn()}
+        onOpenCalibration={vi.fn()}
+      />,
+    );
+    expect(screen.getByLabelText("Prometheus Port")).toBeInTheDocument();
+
+    // Clicking Refresh fetches diagnostics and renders a local <time> element.
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => {
+      expect(screen.getByText("caliber.exe")).toBeInTheDocument();
+    });
+    const timeEl = document.querySelector(
+      'time[datetime="2026-12-18T10:15:00Z"]',
+    );
+    expect(timeEl).not.toBeNull();
+    expect(timeEl).toHaveAttribute("title", "2026-12-18T10:15:00Z");
+  });
 });

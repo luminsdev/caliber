@@ -97,13 +97,13 @@ function CalibrationSkeleton() {
           className="flex items-start justify-between gap-4 px-4 py-4"
         >
           <div className="flex min-w-0 flex-1 items-start gap-3">
-            <div className="h-8 w-8 shrink-0 animate-pulse rounded-lg bg-[var(--well)]" />
+            <div className="caliber-skeleton h-8 w-8 shrink-0 rounded-lg" />
             <div className="min-w-0 flex-1 space-y-2 pt-0.5">
-              <div className="h-4 w-48 animate-pulse rounded bg-[var(--well)]" />
-              <div className="h-3.5 w-80 max-w-full animate-pulse rounded bg-[var(--well)]/70" />
+              <div className="caliber-skeleton h-4 w-48 rounded" />
+              <div className="caliber-skeleton h-3.5 w-80 max-w-full rounded" />
             </div>
           </div>
-          <div className="h-7 w-24 shrink-0 animate-pulse rounded-md bg-[var(--well)]" />
+          <div className="caliber-skeleton h-7 w-24 shrink-0 rounded-md" />
         </div>
       ))}
     </div>
@@ -133,6 +133,7 @@ export function CalibrationView({
 
   const [copiedCommand, setCopiedCommand] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const [showShortcutPresets, setShowShortcutPresets] = useState(false);
 
   const [rootDraft, setRootDraft] = useState("");
   const [rootError, setRootError] = useState<string | null>(null);
@@ -456,6 +457,10 @@ export function CalibrationView({
   };
 
   const hotkeyBadge = resolveHotkeyBadge(hotkeyStatus);
+  const shortcutPresetsExpanded =
+    showShortcutPresets ||
+    hotkeyStatus.state !== "registered" ||
+    hotkeyError !== null;
   const projectRoots = config.hygiene.projectScanRoots;
   const sessionActive =
     session.status === "active" || session.status === "recovered";
@@ -523,7 +528,7 @@ export function CalibrationView({
                 type="button"
                 disabled={markingDone}
                 onClick={() => void handleMarkDone()}
-                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 Mark Done
               </button>
@@ -551,7 +556,7 @@ export function CalibrationView({
           <button
             type="button"
             onClick={() => void runProbe(config.modules.power)}
-            className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:brightness-110"
+            className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]"
           >
             Retry
           </button>
@@ -628,6 +633,18 @@ export function CalibrationView({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {hotkeyStatus.state === "registered" &&
+                  hotkeyError === null ? (
+                    <button
+                      type="button"
+                      aria-expanded={showShortcutPresets}
+                      aria-controls="calibration-hotkey-presets"
+                      onClick={() => setShowShortcutPresets((prev) => !prev)}
+                      className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+                    >
+                      {showShortcutPresets ? "Hide presets" : "Change shortcut"}
+                    </button>
+                  ) : null}
                   {hotkeyStatus.state === "conflict" ? (
                     <button
                       type="button"
@@ -651,7 +668,7 @@ export function CalibrationView({
               </div>
 
               {hotkeyError ? (
-                <div className="pl-11">
+                <div className="pl-0 @xl:pl-11">
                   <ErrorBanner
                     error={hotkeyError}
                     onDismiss={onDismissHotkeyError}
@@ -660,233 +677,37 @@ export function CalibrationView({
                 </div>
               ) : null}
 
-              <div className="flex flex-wrap items-center gap-1.5 pl-11">
-                {HOTKEY_PRESETS.map((preset) => {
-                  const isCurrent =
-                    config.paletteShortcut.toLowerCase() ===
-                    preset.toLowerCase();
-                  return (
-                    <button
-                      key={preset}
-                      type="button"
-                      disabled={savingHotkey}
-                      onClick={() => void onUpdatePaletteShortcut(preset)}
-                      className={cn(
-                        "cursor-pointer rounded-md border px-2 py-1 font-mono text-xs transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-50",
-                        isCurrent
-                          ? "border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
-                          : "border-[var(--border-subtle)] bg-[var(--well)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)]",
-                      )}
-                    >
-                      {preset}
-                    </button>
-                  );
-                })}
-              </div>
-            </li>
-
-            {/* 3. Optional Hardware Sensors (HWiNFO64) */}
-            <li className="flex flex-wrap items-start justify-between gap-3 px-4 py-4">
-              <div className="flex min-w-0 flex-1 items-start gap-3">
-                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
-                  <Activity aria-hidden="true" className="h-4 w-4" />
-                </div>
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
-                      Optional Hardware Sensors (HWiNFO64)
-                    </h2>
-                    <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-                      <StatusDot
-                        tone={
-                          !config.modules.monitor
-                            ? "disabled"
-                            : snapshot.hwinfoShm === "connected"
-                              ? "running"
-                              : snapshot.hwinfoShm === "access_denied" ||
-                                  snapshot.hwinfoShm === "unavailable"
-                                ? "degraded"
-                                : "disabled"
-                        }
-                      />
-                      {!config.modules.monitor
-                        ? "Monitor Disabled · Zero Cost"
-                        : snapshot.hwinfoShm === "connected"
-                          ? "Connected"
-                          : snapshot.hwinfoShm === "access_denied"
-                            ? "Restricted"
-                            : "Optional"}
-                    </span>
-                  </div>
-
-                  {!config.modules.monitor ? (
-                    <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
-                      Monitor module is disabled and holds zero background
-                      workers. Enable Monitor to view live CPU, memory, GPU, and
-                      sensor readings.
-                    </p>
-                  ) : snapshot.hwinfoShm === "connected" ? (
-                    <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
-                      Connected to HWiNFO64 read-only shared memory for detailed
-                      CPU temperatures, package power draw, and extended GPU
-                      sensors.
-                    </p>
-                  ) : snapshot.hwinfoShm === "access_denied" ? (
-                    <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
-                      HWiNFO64 shared memory was detected but cannot be read by
-                      this user session. Run HWiNFO64 under the same Windows
-                      account with Shared Memory Support enabled, then click
-                      Re-check.
-                    </p>
-                  ) : snapshot.nvmlDetected ? (
-                    <div className="space-y-1">
-                      <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
-                        NVIDIA GPU metrics already work out of the box. Running
-                        HWiNFO64 (read-only) optionally adds per-core CPU
-                        temperatures, CPU package power, and GPU hotspot.
-                      </p>
-                      <p className="text-xs text-[var(--ink-muted)]">
-                        In HWiNFO64: open Settings → enable Shared Memory
-                        Support, then click Re-check.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="space-y-1">
-                      <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
-                        Basic CPU and memory metrics work out of the box. Enable
-                        read-only HWiNFO64 Shared Memory to unlock detailed CPU
-                        temperatures and AMD Radeon / Intel GPU metrics without
-                        installing any kernel driver.
-                      </p>
-                      <p className="text-xs text-[var(--ink-muted)]">
-                        In HWiNFO64: open Settings → enable Shared Memory
-                        Support, then click Re-check.
-                      </p>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {!config.modules.monitor ? (
-                <button
-                  type="button"
-                  disabled={busyModules.has("monitor")}
-                  onClick={() => void onToggleModule("monitor", true)}
-                  className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              {shortcutPresetsExpanded ? (
+                <div
+                  id="calibration-hotkey-presets"
+                  className="flex flex-wrap items-center gap-1.5 pl-0 @xl:pl-11"
                 >
-                  Enable Monitor
-                </button>
-              ) : null}
-            </li>
-
-            {/* 4. Optional Game FPS Tracking */}
-            <li className="space-y-2.5 px-4 py-4">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="flex min-w-0 flex-1 items-start gap-3">
-                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
-                    <Gamepad2 aria-hidden="true" className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
-                        Optional Game FPS Tracking
-                      </h2>
-                      <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-                        <StatusDot
-                          tone={
-                            fpsReady
-                              ? "running"
-                              : snapshot.rtssShm === "access_denied"
-                                ? "degraded"
-                                : "disabled"
-                          }
-                        />
-                        {snapshot.rtssShm === "connected"
-                          ? "Ready · RTSS"
-                          : fpsReady
-                            ? "Ready · PresentMon"
-                            : "Optional"}
-                      </span>
-                    </div>
-
-                    {snapshot.rtssShm === "connected" ? (
-                      <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
-                        Connected to RivaTuner Statistics Server (RTSS)
-                        read-only shared memory for zero-overhead FPS and frame
-                        pacing.
-                      </p>
-                    ) : fpsReady ? (
-                      <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
-                        Bundled PresentMon can track game FPS as a standard user
-                        with zero kernel drivers. Toggle FPS tracking in Monitor
-                        or start Game Session Mode whenever you play.
-                      </p>
-                    ) : (
-                      <div className="space-y-1.5">
-                        <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
-                          Choose either standard-user path for game FPS: run
-                          RivaTuner Statistics Server (RTSS) alongside games
-                          (detected automatically), or add your Windows account
-                          once to the{" "}
-                          <span className="font-medium text-[var(--ink-primary)]">
-                            Performance Log Users
-                          </span>{" "}
-                          group so bundled PresentMon runs without Administrator
-                          elevation.
-                        </p>
-                        {!snapshot.presentmonAvailable ? (
-                          <p className="text-xs text-[var(--ink-muted)]">
-                            Bundled PresentMon was not found in this build; RTSS
-                            read-only tracking remains available.
-                          </p>
-                        ) : null}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-
-              {!fpsReady && snapshot.presentmonAvailable ? (
-                <div className="space-y-1.5 pl-11">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <code className="rounded-md bg-[var(--well)] px-2.5 py-1.5 font-mono text-xs text-[var(--ink-primary)]">
-                      {PERF_LOG_USERS_COMMAND}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyCommand()}
-                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
-                    >
-                      {copiedCommand ? (
-                        <>
-                          <Check
-                            aria-hidden="true"
-                            className="h-3.5 w-3.5 text-[var(--signal-ok)]"
-                          />
-                          Copied
-                        </>
-                      ) : (
-                        <>
-                          <Copy aria-hidden="true" className="h-3.5 w-3.5" />
-                          Copy Command
-                        </>
-                      )}
-                    </button>
-                  </div>
-                  <p className="text-xs text-[var(--ink-muted)]">
-                    Run once in an elevated terminal, then sign out of Windows
-                    and sign back in for the group change to take effect.
-                  </p>
-                  {copyError ? (
-                    <p role="alert" className="text-xs text-[var(--signal-warn)]">
-                      {copyError}
-                    </p>
-                  ) : null}
+                  {HOTKEY_PRESETS.map((preset) => {
+                    const isCurrent =
+                      config.paletteShortcut.toLowerCase() ===
+                      preset.toLowerCase();
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={savingHotkey}
+                        onClick={() => void onUpdatePaletteShortcut(preset)}
+                        className={cn(
+                          "cursor-pointer rounded-md border px-2 py-1 font-mono text-xs transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-50",
+                          isCurrent
+                            ? "border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
+                            : "border-[var(--border-subtle)] bg-[var(--well)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)]",
+                        )}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
                 </div>
               ) : null}
             </li>
 
-            {/* 5. Hygiene Project Folders & Live Observe -> Act -> Undo Tryout */}
+            {/* 3. Hygiene Project Folders & Live Observe -> Act -> Undo Tryout */}
             <li className="space-y-4 px-4 py-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex min-w-0 flex-1 items-start gap-3">
@@ -914,8 +735,8 @@ export function CalibrationView({
                 </div>
               </div>
 
-              {/* 5A. Hygiene Project Folders */}
-              <div className="space-y-2.5 pl-11">
+              {/* 3A. Hygiene Project Folders */}
+              <div className="space-y-2.5 pl-0 @xl:pl-11">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
                     Project Scan Roots{" "}
@@ -1021,8 +842,8 @@ export function CalibrationView({
                 )}
               </div>
 
-              {/* 5B. Live Observe -> Act -> Undo Tryout */}
-              <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3 pl-11">
+              {/* 3B. Live Observe -> Act -> Undo Tryout */}
+              <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3 pl-0 @xl:pl-11">
                 <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
                   Live Observe → Act → Undo Tryout
                 </p>
@@ -1098,7 +919,7 @@ export function CalibrationView({
                       type="button"
                       disabled={tryoutBusy || !effectiveTryoutEntry}
                       onClick={() => void handleUndoTryout()}
-                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
                       Undo Action
@@ -1121,6 +942,207 @@ export function CalibrationView({
                   </div>
                 )}
               </div>
+            </li>
+
+            {/* 4. Optional Hardware Sensors (HWiNFO64) */}
+            <li className="flex flex-wrap items-start justify-between gap-3 px-4 py-4">
+              <div className="flex min-w-0 flex-1 items-start gap-3">
+                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                  <Activity aria-hidden="true" className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+                      Optional Hardware Sensors (HWiNFO64)
+                    </h2>
+                    <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
+                      <StatusDot
+                        tone={
+                          !config.modules.monitor
+                            ? "disabled"
+                            : snapshot.hwinfoShm === "connected"
+                              ? "running"
+                              : snapshot.hwinfoShm === "access_denied" ||
+                                  snapshot.hwinfoShm === "unavailable"
+                                ? "degraded"
+                                : "disabled"
+                        }
+                      />
+                      {!config.modules.monitor
+                        ? "Monitor Disabled · Zero Cost"
+                        : snapshot.hwinfoShm === "connected"
+                          ? "Connected"
+                          : snapshot.hwinfoShm === "access_denied"
+                            ? "Restricted"
+                            : "Optional"}
+                    </span>
+                  </div>
+
+                  {!config.modules.monitor ? (
+                    <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                      Monitor module is disabled and holds zero background
+                      workers. Enable Monitor to view live CPU, memory, GPU, and
+                      sensor readings.
+                    </p>
+                  ) : snapshot.hwinfoShm === "connected" ? (
+                    <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                      Connected to HWiNFO64 read-only shared memory for detailed
+                      CPU temperatures, package power draw, and extended GPU
+                      sensors.
+                    </p>
+                  ) : snapshot.hwinfoShm === "access_denied" ? (
+                    <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                      HWiNFO64 shared memory was detected but cannot be read by
+                      this user session. Run HWiNFO64 under the same Windows
+                      account with Shared Memory Support enabled, then click
+                      Re-check.
+                    </p>
+                  ) : snapshot.nvmlDetected ? (
+                    <div className="space-y-1">
+                      <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                        NVIDIA GPU metrics already work out of the box. Running
+                        HWiNFO64 (read-only) optionally adds per-core CPU
+                        temperatures, CPU package power, and GPU hotspot.
+                      </p>
+                      <p className="text-xs text-[var(--ink-muted)]">
+                        In HWiNFO64: open Settings → enable Shared Memory
+                        Support, then click Re-check.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                        Basic CPU and memory metrics work out of the box. Enable
+                        read-only HWiNFO64 Shared Memory to unlock detailed CPU
+                        temperatures and AMD Radeon / Intel GPU metrics without
+                        installing any kernel driver.
+                      </p>
+                      <p className="text-xs text-[var(--ink-muted)]">
+                        In HWiNFO64: open Settings → enable Shared Memory
+                        Support, then click Re-check.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {!config.modules.monitor ? (
+                <button
+                  type="button"
+                  disabled={busyModules.has("monitor")}
+                  onClick={() => void onToggleModule("monitor", true)}
+                  className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Enable Monitor
+                </button>
+              ) : null}
+            </li>
+
+            {/* 5. Optional Game FPS Tracking */}
+            <li className="space-y-2.5 px-4 py-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                    <Gamepad2 aria-hidden="true" className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+                        Optional Game FPS Tracking
+                      </h2>
+                      <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
+                        <StatusDot
+                          tone={
+                            fpsReady
+                              ? "running"
+                              : snapshot.rtssShm === "access_denied"
+                                ? "degraded"
+                                : "disabled"
+                          }
+                        />
+                        {snapshot.rtssShm === "connected"
+                          ? "Ready · RTSS"
+                          : fpsReady
+                            ? "Ready · PresentMon"
+                            : "Optional"}
+                      </span>
+                    </div>
+
+                    {snapshot.rtssShm === "connected" ? (
+                      <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                        Connected to RivaTuner Statistics Server (RTSS)
+                        read-only shared memory for zero-overhead FPS and frame
+                        pacing.
+                      </p>
+                    ) : fpsReady ? (
+                      <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                        Bundled PresentMon can track game FPS as a standard user
+                        with zero kernel drivers. Toggle FPS tracking in Monitor
+                        or start Game Session Mode whenever you play.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                          Choose either standard-user path for game FPS: run
+                          RivaTuner Statistics Server (RTSS) alongside games
+                          (detected automatically), or add your Windows account
+                          once to the{" "}
+                          <span className="font-medium text-[var(--ink-primary)]">
+                            Performance Log Users
+                          </span>{" "}
+                          group so bundled PresentMon runs without Administrator
+                          elevation.
+                        </p>
+                        {!snapshot.presentmonAvailable ? (
+                          <p className="text-xs text-[var(--ink-muted)]">
+                            Bundled PresentMon was not found in this build; RTSS
+                            read-only tracking remains available.
+                          </p>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {!fpsReady && snapshot.presentmonAvailable ? (
+                <div className="space-y-1.5 pl-0 @xl:pl-11">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <code className="rounded-md bg-[var(--well)] px-2.5 py-1.5 font-mono text-xs text-[var(--ink-primary)]">
+                      {PERF_LOG_USERS_COMMAND}
+                    </code>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyCommand()}
+                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+                    >
+                      {copiedCommand ? (
+                        <>
+                          <Check
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 text-[var(--signal-ok)]"
+                          />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+                          Copy Command
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <p className="text-xs text-[var(--ink-muted)]">
+                    Run once in an elevated terminal, then sign out of Windows
+                    and sign back in for the group change to take effect.
+                  </p>
+                  {copyError ? (
+                    <p role="alert" className="text-xs text-[var(--signal-warn)]">
+                      {copyError}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
             </li>
           </ol>
         </>
