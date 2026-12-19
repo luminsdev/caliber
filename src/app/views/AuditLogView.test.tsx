@@ -112,9 +112,26 @@ describe("AuditLogView", () => {
     );
 
     const table = screen.getByRole("table");
+    expect(
+      screen.getByRole("region", {
+        name: "Recent local mutating system actions",
+      }),
+    ).toHaveAttribute("tabindex", "0");
+    expect(within(table).getByText("Time")).toBeInTheDocument();
     expect(within(table).getByText("Applied")).toBeInTheDocument();
     expect(within(table).getByText("Dry Run")).toBeInTheDocument();
     expect(within(table).getByText("Failed")).toBeInTheDocument();
+    expect(within(table).getByText("Switch power plan")).toHaveAttribute(
+      "title",
+      "power_plan.switch",
+    );
+    expect(within(table).getByText("Smart Idle dry run")).toHaveAttribute(
+      "title",
+      "smart_idle.dry_run",
+    );
+    const timeEl = table.querySelector('time[datetime="2026-12-12T08:00:00Z"]');
+    expect(timeEl).not.toBeNull();
+    expect(timeEl).toHaveAttribute("title", "2026-12-12T08:00:00Z");
     expect(within(table).queryByText("dry_run")).not.toBeInTheDocument();
     expect(within(table).queryByText("success")).not.toBeInTheDocument();
 
@@ -122,20 +139,36 @@ describe("AuditLogView", () => {
       name: "Filter by outcome",
     });
     fireEvent.click(within(filterGroup).getByRole("button", { name: /Dry Run/i }));
-    expect(within(table).getByText("smart_idle.dry_run")).toBeInTheDocument();
+    expect(within(table).getByText("Smart Idle dry run")).toBeInTheDocument();
     expect(
-      within(table).queryByText("power_plan.switch"),
+      within(table).queryByText("Switch power plan"),
     ).not.toBeInTheDocument();
 
     fireEvent.click(within(filterGroup).getByRole("button", { name: /All/i }));
+    // Search matches both human-readable labels and raw action identifiers.
+    fireEvent.change(screen.getByLabelText("Filter audit entries"), {
+      target: { value: "restore normal" },
+    });
+    expect(
+      within(table).getByText("Restore normal priority"),
+    ).toBeInTheDocument();
+    expect(
+      within(table).queryByText("Switch power plan"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Filter audit entries"), {
+      target: { value: "power_plan.switch" },
+    });
+    expect(within(table).getByText("Switch power plan")).toBeInTheDocument();
+
     fireEvent.change(screen.getByLabelText("Filter audit entries"), {
       target: { value: "no-match-anywhere" },
     });
     expect(screen.getByText("No matching audit entries")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
-    expect(screen.getByText("power_plan.switch")).toBeInTheDocument();
-    expect(screen.getByText("process.untame")).toBeInTheDocument();
+    expect(screen.getByText("Switch power plan")).toBeInTheDocument();
+    expect(screen.getByText("Restore normal priority")).toBeInTheDocument();
   });
 
   it("renders executable Undo button, busy state, Reverted badge, and undo error banner", () => {

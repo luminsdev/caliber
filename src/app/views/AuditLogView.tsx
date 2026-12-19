@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import {
   CheckCircle2,
   Eye,
@@ -8,6 +8,11 @@ import {
   Search,
   XCircle,
 } from "lucide-react";
+import {
+  formatAuditActionLabel,
+  formatAuditModuleLabel,
+  formatLocalTimestamp,
+} from "@/shared/format";
 import type { AppError, AuditEntry, AuditOutcome } from "@/shared/ipc";
 import { cn } from "@/shared/ui/cn";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
@@ -68,6 +73,7 @@ export function AuditLogView({
   onUndoEntry,
   onDismissUndoError,
 }: AuditLogViewProps) {
+  const captionId = useId();
   const [filterOutcome, setFilterOutcome] = useState<FilterOutcome>("all");
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -111,7 +117,13 @@ export function AuditLogView({
       if (!normalizedQuery) return true;
       return (
         entry.action.toLowerCase().includes(normalizedQuery) ||
+        formatAuditActionLabel(entry.action)
+          .toLowerCase()
+          .includes(normalizedQuery) ||
         entry.module.toLowerCase().includes(normalizedQuery) ||
+        formatAuditModuleLabel(entry.module)
+          .toLowerCase()
+          .includes(normalizedQuery) ||
         entry.target.toLowerCase().includes(normalizedQuery) ||
         (entry.undoHint?.toLowerCase().includes(normalizedQuery) ?? false)
       );
@@ -241,29 +253,34 @@ export function AuditLogView({
               </button>
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
-              <table className="w-full border-collapse text-left text-[0.875rem]">
-                <caption className="sr-only">
+            <div
+              tabIndex={0}
+              role="region"
+              aria-labelledby={captionId}
+              className="caliber-scroll max-h-[min(64vh,640px)] overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
+            >
+              <table className="w-full min-w-[680px] border-collapse text-left text-[0.875rem]">
+                <caption id={captionId} className="sr-only">
                   Recent local mutating system actions
                 </caption>
-                <thead className="border-b border-[var(--border-subtle)] bg-[var(--well)]/75 text-xs tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                <thead className="sticky top-0 z-10 bg-[var(--well)] text-xs tracking-[0.04em] text-[var(--ink-muted)] uppercase shadow-[inset_0_-1px_0_var(--border-subtle)]">
                   <tr>
-                    <th scope="col" className="px-3.5 py-2.5 font-medium">
-                      Timestamp (UTC)
+                    <th scope="col" className="bg-[var(--well)] px-3.5 py-2.5 font-medium">
+                      Time
                     </th>
-                    <th scope="col" className="px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--well)] px-3.5 py-2.5 font-medium">
                       Module
                     </th>
-                    <th scope="col" className="px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--well)] px-3.5 py-2.5 font-medium">
                       Action
                     </th>
-                    <th scope="col" className="px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--well)] px-3.5 py-2.5 font-medium">
                       Target
                     </th>
-                    <th scope="col" className="px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--well)] px-3.5 py-2.5 font-medium">
                       Outcome
                     </th>
-                    <th scope="col" className="px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--well)] px-3.5 py-2.5 font-medium">
                       Undo
                     </th>
                   </tr>
@@ -277,19 +294,29 @@ export function AuditLogView({
                       entry.undoAction !== null &&
                       Boolean(onUndoEntry);
                     const isUndoing = undoingEntryId === entry.id;
+                    const actionLabel = formatAuditActionLabel(entry.action);
+                    const moduleLabel = formatAuditModuleLabel(entry.module);
                     return (
                       <tr
                         key={entry.id}
                         className="transition-colors duration-100 hover:bg-[var(--surface-hover)]/60"
                       >
                         <td className="px-3.5 py-2.5 font-mono text-[0.8125rem] whitespace-nowrap tabular-nums text-[var(--ink-muted)]">
-                          {entry.timestamp}
+                          <time
+                            dateTime={entry.timestamp}
+                            title={entry.timestamp}
+                          >
+                            {formatLocalTimestamp(entry.timestamp)}
+                          </time>
                         </td>
                         <td className="px-3.5 py-2.5 font-medium whitespace-nowrap text-[var(--ink-primary)]">
-                          {entry.module}
+                          {moduleLabel}
                         </td>
-                        <td className="px-3.5 py-2.5 font-mono text-[0.8125rem] whitespace-nowrap text-[var(--ink-primary)]">
-                          {entry.action}
+                        <td
+                          className="px-3.5 py-2.5 text-[0.8125rem] whitespace-nowrap text-[var(--ink-primary)]"
+                          title={entry.action}
+                        >
+                          {actionLabel}
                         </td>
                         <td
                           className="max-w-[200px] truncate px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
