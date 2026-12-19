@@ -224,12 +224,7 @@ fn collect_monitor_rects(app: &AppHandle) -> Vec<MonitorRect> {
 }
 
 fn center_palette_on_cursor_monitor(window: &WebviewWindow) {
-    let monitors: Vec<MonitorRect> = window
-        .available_monitors()
-        .unwrap_or_default()
-        .iter()
-        .filter_map(MonitorRect::from_tauri)
-        .collect();
+    let monitors = collect_monitor_rects(window.app_handle());
     let cursor = window.cursor_position().ok();
     if let Some(pos) = cursor
         && let Some((x, y)) = compute_centered_palette_position(pos.x, pos.y, &monitors)
@@ -343,8 +338,10 @@ static LAST_PALETTE_BLUR_MS: AtomicU64 = AtomicU64::new(0);
 static PALETTE_OPEN_SEQ: AtomicU32 = AtomicU32::new(0);
 
 /// Pending debounced Mini Mode window bounds awaiting persistence.
-static PENDING_MINI_BOUNDS: Mutex<Option<MiniWindowBounds>> = Mutex::new(None);
+static PENDING_MINI_BOUNDS: Mutex<Option<(u64, MiniWindowBounds)>> = Mutex::new(None);
+static MINI_BOUNDS_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static MINI_BOUNDS_SAVE_GEN: AtomicU64 = AtomicU64::new(0);
+static MINI_BOUNDS_LAST_WRITTEN_GEN: AtomicU64 = AtomicU64::new(0);
 static MINI_BOUNDS_FLUSH_SCHEDULED: AtomicBool = AtomicBool::new(false);
 
 /// Tracks whether the `main` and `mini` windows were actively visible on the previous
@@ -463,22 +460,34 @@ fn attach_hide_on_close(window: &WebviewWindow) {
     });
 }
 
-fn record_mini_window_bounds(window: &WebviewWindow) {
-    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+fn write_mini_window_bounds_serialized(path: &Path, gen_id: u64, bounds: MiniWindowBounds) {
+    let _write_guard = MINI_BOUNDS_WRITE_LOCK.lock().unwrap_or_else(|poisoned| {
+        tracing::error!("MINI_BOUNDS_WRITE_LOCK poisoned; recovering");
+        poisoned.into_inner()
+    });
+    if gen_id < MINI_BOUNDS_LAST_WRITTEN_GEN.load(Ordering::Acquire) {
         return;
+    }
+    save_mini_window_bounds(path, bounds);
+    MINI_BOUNDS_LAST_WRITTEN_GEN.store(gen_id, Ordering::Release);
+}
+
+fn queue_mini_window_bounds(window: &WebviewWindow) -> Option<u64> {
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return None;
     }
     let Ok(pos) = window.outer_position() else {
-        return;
+        return None;
     };
     if pos.x <= -30_000 || pos.y <= -30_000 {
-        return;
+        return None;
     }
     let Ok(size) = window.inner_size() else {
-        return;
+        return None;
     };
     let scale = window.scale_factor().unwrap_or(1.0);
     if !scale.is_finite() || scale <= 0.0 {
-        return;
+        return None;
     }
     let logical_w = (f64::from(size.width) / scale)
         .clamp(MINI_MIN_WIDTH, MINI_MAX_WIDTH)
@@ -489,15 +498,30 @@ fn record_mini_window_bounds(window: &WebviewWindow) {
         width: logical_w,
     };
 
-    {
+    let gen_id = {
         let mut pending = PENDING_MINI_BOUNDS.lock().unwrap_or_else(|poisoned| {
             tracing::error!("PENDING_MINI_BOUNDS poisoned; recovering");
             poisoned.into_inner()
         });
-        *pending = Some(bounds);
-    }
+        let next_gen = MINI_BOUNDS_SAVE_GEN
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        *pending = Some((next_gen, bounds));
+        next_gen
+    };
+    Some(gen_id)
+}
 
-    MINI_BOUNDS_SAVE_GEN.fetch_add(1, Ordering::AcqRel);
+pub(crate) fn capture_mini_window_bounds_if_open(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(WindowLabel::Mini.as_str()) {
+        let _ = queue_mini_window_bounds(&window);
+    }
+}
+
+fn record_mini_window_bounds(window: &WebviewWindow) {
+    if queue_mini_window_bounds(window).is_none() {
+        return;
+    }
     if MINI_BOUNDS_FLUSH_SCHEDULED
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_ok()
@@ -525,33 +549,33 @@ fn record_mini_window_bounds(window: &WebviewWindow) {
     }
 }
 
-fn flush_pending_mini_bounds_sync(app: &AppHandle) {
-    let bounds = {
+pub(crate) fn flush_pending_mini_bounds_sync(app: &AppHandle) {
+    let entry = {
         let mut pending = PENDING_MINI_BOUNDS.lock().unwrap_or_else(|poisoned| {
             tracing::error!("PENDING_MINI_BOUNDS poisoned; recovering");
             poisoned.into_inner()
         });
         pending.take()
     };
-    let Some(bounds) = bounds else {
+    let Some((gen_id, bounds)) = entry else {
         return;
     };
     let Some(runtime) = app.try_state::<AppRuntime>() else {
         return;
     };
     let path = runtime.mini_window_state_path().to_path_buf();
-    save_mini_window_bounds(&path, bounds);
+    write_mini_window_bounds_serialized(&path, gen_id, bounds);
 }
 
 fn flush_pending_mini_bounds(app: &AppHandle) {
-    let bounds = {
+    let entry = {
         let mut pending = PENDING_MINI_BOUNDS.lock().unwrap_or_else(|poisoned| {
             tracing::error!("PENDING_MINI_BOUNDS poisoned; recovering");
             poisoned.into_inner()
         });
         pending.take()
     };
-    let Some(bounds) = bounds else {
+    let Some((gen_id, bounds)) = entry else {
         return;
     };
     let Some(runtime) = app.try_state::<AppRuntime>() else {
@@ -559,7 +583,7 @@ fn flush_pending_mini_bounds(app: &AppHandle) {
     };
     let path = runtime.mini_window_state_path().to_path_buf();
     tauri::async_runtime::spawn_blocking(move || {
-        save_mini_window_bounds(&path, bounds);
+        write_mini_window_bounds_serialized(&path, gen_id, bounds);
     });
 }
 
@@ -1048,5 +1072,27 @@ mod tests {
 
         fs::write(&path, "{not-valid-json").unwrap();
         assert_eq!(load_mini_window_bounds(&path), None);
+    }
+
+    #[test]
+    fn write_mini_window_bounds_serialized_drops_stale_generation() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("mini-window.json");
+
+        let newer = MiniWindowBounds {
+            x: 300,
+            y: 80,
+            width: 600,
+        };
+        let older = MiniWindowBounds {
+            x: 10,
+            y: 10,
+            width: 480,
+        };
+
+        let base = MINI_BOUNDS_LAST_WRITTEN_GEN.load(Ordering::Acquire);
+        write_mini_window_bounds_serialized(&path, base + 2, newer);
+        write_mini_window_bounds_serialized(&path, base + 1, older);
+        assert_eq!(load_mini_window_bounds(&path), Some(newer));
     }
 }
