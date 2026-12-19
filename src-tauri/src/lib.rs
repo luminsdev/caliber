@@ -44,6 +44,11 @@ fn emit_to_visible_windows<E: Event + serde::Serialize + Clone>(
             let _ = event.emit_to(app, label.as_str());
         } else if label == WindowLabel::Main {
             mark_main_missed_events(main_missed_bit);
+            // Re-check visibility after marking so an event arriving concurrently with a
+            // hidden -> visible restore can never be lost if `take_main_missed_events` ran first.
+            if is_window_actively_visible(app, WindowLabel::Main) {
+                let _ = event.emit_to(app, WindowLabel::Main.as_str());
+            }
         }
     }
 }
@@ -59,6 +64,9 @@ fn collect_visible_targets(
             visible.push(label);
         } else if label == WindowLabel::Main {
             mark_main_missed_events(main_missed_bit);
+            if is_window_actively_visible(app, WindowLabel::Main) {
+                visible.push(WindowLabel::Main);
+            }
         }
     }
     visible
