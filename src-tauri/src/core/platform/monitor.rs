@@ -131,6 +131,23 @@ pub trait SharedMemoryReader: Send + Sync {
         header_len: usize,
         compute_len: &dyn Fn(&[u8]) -> Result<usize, SharedMemoryError>,
     ) -> Result<Vec<u8>, SharedMemoryError>;
+
+    /// Reads a validated shared-memory payload into a caller-owned reusable `scratch` buffer.
+    ///
+    /// Implementations that override this method avoid per-tick heap allocations (and
+    /// Windows `VirtualAlloc`/`VirtualFree` churn on multi-megabyte mappings like RTSS).
+    fn read_bounded_into(
+        &self,
+        name: &str,
+        header_len: usize,
+        compute_len: &dyn Fn(&[u8]) -> Result<usize, SharedMemoryError>,
+        scratch: &mut Vec<u8>,
+    ) -> Result<(), SharedMemoryError> {
+        let bytes = self.read_bounded(name, header_len, compute_len)?;
+        scratch.clear();
+        scratch.extend_from_slice(&bytes);
+        Ok(())
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -292,6 +309,18 @@ mod win32_impl {
             header_len: usize,
             compute_len: &dyn Fn(&[u8]) -> Result<usize, SharedMemoryError>,
         ) -> Result<Vec<u8>, SharedMemoryError> {
+            let mut result = Vec::new();
+            self.read_bounded_into(name, header_len, compute_len, &mut result)?;
+            Ok(result)
+        }
+
+        fn read_bounded_into(
+            &self,
+            name: &str,
+            header_len: usize,
+            compute_len: &dyn Fn(&[u8]) -> Result<usize, SharedMemoryError>,
+            scratch: &mut Vec<u8>,
+        ) -> Result<(), SharedMemoryError> {
             if name.is_empty() || name.contains('\0') {
                 return Err(SharedMemoryError::InvalidLayout(
                     "shared memory name must be non-empty and contain no NUL characters"
@@ -326,8 +355,8 @@ mod win32_impl {
             }
             let mapping = MappingHandleGuard(mapping_handle);
 
-            // Phase 1: map only the header, copy it out, and immediately unmap via RAII guard.
-            let header_bytes = {
+            // First read: map only the header into the reusable `scratch` buffer, then unmap.
+            {
                 // SAFETY: `mapping.0` is a valid read-only file mapping handle, and `header_len`
                 // has been validated to be in `1..=MAX_SHARED_MEMORY_BYTES`.
                 let header_view =
@@ -342,23 +371,22 @@ mod win32_impl {
                 }
                 let _header_guard = MappedViewGuard(header_view);
 
-                let mut buf = vec![0u8; header_len];
+                scratch.resize(header_len, 0);
                 // SAFETY: `header_view.Value` is non-null and mapped for at least `header_len`
-                // readable bytes; `buf` is a freshly allocated non-overlapping buffer of `header_len` bytes.
+                // readable bytes; `scratch` has length `header_len` and does not overlap the mapping.
                 unsafe {
                     ptr::copy_nonoverlapping(
                         header_view.Value.cast::<u8>(),
-                        buf.as_mut_ptr(),
+                        scratch.as_mut_ptr(),
                         header_len,
                     );
                 }
-                buf
-            };
+            }
 
-            let required_len = compute_len(&header_bytes)?;
+            let required_len = compute_len(&scratch[..header_len])?;
             let required_len = validate_shared_memory_bounds(header_len, required_len)?;
 
-            // Phase 2: map the validated exact `required_len` bytes and copy into a new `Vec<u8>`.
+            // Second read: map the validated exact `required_len` bytes into `scratch`.
             // SAFETY: `mapping.0` is a valid read-only file mapping handle, and `required_len`
             // has been validated to lie in `header_len..=MAX_SHARED_MEMORY_BYTES`.
             let body_view = unsafe { MapViewOfFile(mapping.0, FILE_MAP_READ, 0, 0, required_len) };
@@ -372,18 +400,18 @@ mod win32_impl {
             }
             let _body_guard = MappedViewGuard(body_view);
 
-            let mut result = vec![0u8; required_len];
+            scratch.resize(required_len, 0);
             // SAFETY: `body_view.Value` is non-null and mapped for at least `required_len`
-            // readable bytes; `result` is a freshly allocated non-overlapping buffer of `required_len` bytes.
+            // readable bytes; `scratch` has length `required_len` and does not overlap the mapping.
             unsafe {
                 ptr::copy_nonoverlapping(
                     body_view.Value.cast::<u8>(),
-                    result.as_mut_ptr(),
+                    scratch.as_mut_ptr(),
                     required_len,
                 );
             }
 
-            Ok(result)
+            Ok(())
         }
     }
 

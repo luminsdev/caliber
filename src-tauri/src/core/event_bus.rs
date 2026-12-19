@@ -23,10 +23,10 @@ pub enum CoreEvent {
         health: ModuleHealth,
     },
     ConfigUpdated {
-        config: AppConfig,
+        config: Box<AppConfig>,
     },
     AuditEntryRecorded {
-        entry: AuditEntry,
+        entry: Box<AuditEntry>,
     },
     PowerStateChanged,
     MonitorTelemetryUpdated,
@@ -77,11 +77,13 @@ mod tests {
 
         let cfg = AppConfig::default();
         bus.publish(CoreEvent::ConfigUpdated {
-            config: cfg.clone(),
+            config: Box::new(cfg.clone()),
         });
         assert_eq!(
             rx.try_recv().unwrap(),
-            CoreEvent::ConfigUpdated { config: cfg }
+            CoreEvent::ConfigUpdated {
+                config: Box::new(cfg)
+            }
         );
     }
 
@@ -91,7 +93,7 @@ mod tests {
         let mut rx = bus.subscribe();
 
         bus.publish(CoreEvent::ConfigUpdated {
-            config: AppConfig::default(),
+            config: Box::new(AppConfig::default()),
         });
         bus.publish(CoreEvent::ModuleHealthChanged {
             module: ModuleId::Power,
@@ -109,6 +111,15 @@ mod tests {
                 module: ModuleId::Power,
                 health: ModuleHealth::Running,
             }
+        );
+    }
+
+    #[test]
+    fn core_event_stays_compact_by_boxing_large_variants() {
+        assert!(
+            std::mem::size_of::<CoreEvent>() <= 64,
+            "CoreEvent size ({} bytes) grew unexpectedly; keep large variants boxed",
+            std::mem::size_of::<CoreEvent>()
         );
     }
 }

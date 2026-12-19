@@ -262,10 +262,9 @@ impl AppRuntime {
     }
 
     pub(crate) fn publish_config_updated(&self, config: AppConfig) {
-        self.0
-            .context
-            .event_bus
-            .publish(CoreEvent::ConfigUpdated { config });
+        self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
+            config: Box::new(config),
+        });
     }
 
     pub fn set_hotkey_status(&self, status: HotkeyStatus) {
@@ -362,7 +361,7 @@ impl AppRuntime {
         })?;
 
         self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
-            config: updated_config.clone(),
+            config: Box::new(updated_config.clone()),
         });
         self.0.context.record_audit(AuditEntry::new(
             "session",
@@ -499,7 +498,7 @@ impl AppRuntime {
         match transition_result {
             Ok((status, updated_config)) => {
                 self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
-                    config: updated_config,
+                    config: Box::new(updated_config),
                 });
 
                 if record_audit {
@@ -552,7 +551,7 @@ impl AppRuntime {
         })?;
 
         self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
-            config: updated_config.clone(),
+            config: Box::new(updated_config.clone()),
         });
 
         self.0.context.record_audit(AuditEntry::new(
@@ -601,7 +600,7 @@ impl AppRuntime {
 
         if let Some(updated_config) = persisted_config {
             self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
-                config: updated_config,
+                config: Box::new(updated_config),
             });
         }
         self.mark_session_knob_overridden(
@@ -644,7 +643,7 @@ impl AppRuntime {
 
         if let Some(updated_config) = persisted_config {
             self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
-                config: updated_config,
+                config: Box::new(updated_config),
             });
         }
         if snapshot.keep_awake.active {
@@ -673,7 +672,7 @@ impl AppRuntime {
 
         if let Some(updated_config) = persisted_config {
             self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
-                config: updated_config,
+                config: Box::new(updated_config),
             });
         }
         Ok(snapshot)
@@ -694,7 +693,7 @@ impl AppRuntime {
         };
 
         self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
-            config: updated_config.clone(),
+            config: Box::new(updated_config.clone()),
         });
         self.0.context.record_audit(AuditEntry::new(
             "hygiene",
@@ -739,7 +738,7 @@ impl AppRuntime {
         };
 
         self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
-            config: updated_config.clone(),
+            config: Box::new(updated_config.clone()),
         });
         self.0.context.record_audit(AuditEntry::new(
             "monitor",
@@ -797,7 +796,7 @@ impl AppRuntime {
 
         if let Some(updated_config) = persisted_config {
             self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
-                config: updated_config,
+                config: Box::new(updated_config),
             });
         }
 
@@ -2053,7 +2052,7 @@ mod tests {
         while let Ok(ev) = rx.try_recv() {
             match ev {
                 CoreEvent::ConfigUpdated { config } => {
-                    assert_eq!(config, updated);
+                    assert_eq!(*config, updated);
                     config_events += 1;
                 }
                 CoreEvent::AuditEntryRecorded { .. } => {
@@ -2076,7 +2075,7 @@ mod tests {
         while let Ok(ev) = rx.try_recv() {
             match ev {
                 CoreEvent::ConfigUpdated { config } => {
-                    assert_eq!(config, restored);
+                    assert_eq!(*config, restored);
                     restored_config_events += 1;
                 }
                 CoreEvent::AuditEntryRecorded { .. } => {

@@ -677,8 +677,10 @@ impl MonitorModule {
             let mut tick_guard = self.cached_tick.write().unwrap_or_else(|p| p.into_inner());
             if tick_guard.is_none() {
                 *tick_guard = Some(tick.clone());
-                self.prometheus_cache
-                    .update_telemetry(tick.clone(), latest_cfg.sample_interval_ms);
+                if latest_cfg.prometheus_enabled {
+                    self.prometheus_cache
+                        .update_telemetry(tick.clone(), latest_cfg.sample_interval_ms);
+                }
                 let mut history_guard = self.history.write().unwrap_or_else(|p| p.into_inner());
                 if history_guard.is_empty() {
                     history_guard.push_back(TelemetryHistoryPoint::from_tick_and_fps(
@@ -961,8 +963,22 @@ impl MonitorModule {
                 .prometheus_status
                 .write()
                 .unwrap_or_else(|p| p.into_inner()) = PrometheusStatus::Disabled;
+            self.prometheus_cache.clear();
             return;
         }
+
+        // Seed the Prometheus cache from the latest cached tick and FPS snapshot before
+        // accepting scrapes so toggling Prometheus on never serves an empty first scrape.
+        if let Some(tick) = self
+            .cached_tick
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        {
+            self.prometheus_cache
+                .update_telemetry(tick, cfg.sample_interval_ms);
+        }
+        self.prometheus_cache.update_fps(self.fps_engine.snapshot());
 
         let previous = {
             let mut slot = self
@@ -1115,7 +1131,7 @@ impl MonitorModule {
                     return;
                 }
 
-                let mut base_sys_info: Option<SystemHardwareInfo> = None;
+                let mut sys_info_initialized = false;
 
                 while !stop_signal.is_stopped() && !wake.is_stopped() {
                     let cfg = config.read().unwrap_or_else(|p| p.into_inner()).clone();
@@ -1138,8 +1154,20 @@ impl MonitorModule {
                         timestamp_ms: now_unix_ms(),
                     };
 
-                    let sys_info = match base_sys_info.as_mut() {
-                        Some(info) => {
+                    if !sys_info_initialized {
+                        let mut info = collector.system_info();
+                        info.uptime_seconds = uptime_seconds;
+                        if info.gpu_name.is_none()
+                            && let Some(ref g) = tick.gpu
+                        {
+                            info.gpu_name = Some(g.name.clone());
+                            info.gpu_vram_total_bytes = g.memory_total_bytes;
+                        }
+                        *system_info_slot.write().unwrap_or_else(|p| p.into_inner()) = Some(info);
+                        sys_info_initialized = true;
+                    } else {
+                        let mut slot = system_info_slot.write().unwrap_or_else(|p| p.into_inner());
+                        if let Some(info) = slot.as_mut() {
                             info.uptime_seconds = uptime_seconds;
                             if info.gpu_name.is_none()
                                 && let Some(ref g) = tick.gpu
@@ -1147,39 +1175,29 @@ impl MonitorModule {
                                 info.gpu_name = Some(g.name.clone());
                                 info.gpu_vram_total_bytes = g.memory_total_bytes;
                             }
-                            info.clone()
                         }
-                        None => {
-                            let mut info = collector.system_info();
-                            info.uptime_seconds = uptime_seconds;
-                            if info.gpu_name.is_none()
-                                && let Some(ref g) = tick.gpu
-                            {
-                                info.gpu_name = Some(g.name.clone());
-                                info.gpu_vram_total_bytes = g.memory_total_bytes;
-                            }
-                            base_sys_info = Some(info.clone());
-                            info
-                        }
-                    };
+                    }
 
                     let fps_snapshot = fps_engine.snapshot();
                     let history_point =
                         TelemetryHistoryPoint::from_tick_and_fps(&tick, Some(&fps_snapshot));
 
-                    *cached_tick.write().unwrap_or_else(|p| p.into_inner()) = Some(tick.clone());
-                    push_history_point(&history, history_point);
-                    *system_info_slot.write().unwrap_or_else(|p| p.into_inner()) = Some(sys_info);
-                    prometheus_cache.update_telemetry(tick.clone(), cfg.sample_interval_ms);
-
-                    event_bus.publish(CoreEvent::MonitorTelemetryUpdated);
-
-                    if process_flight_recorder_tick(
+                    let incident_recorded = process_flight_recorder_tick(
                         &flight_recorder,
                         flight_usage_reader.as_ref(),
                         &tick,
                         &fps_snapshot,
-                    ) {
+                    );
+
+                    push_history_point(&history, history_point);
+                    if cfg.prometheus_enabled {
+                        prometheus_cache.update_telemetry(tick.clone(), cfg.sample_interval_ms);
+                    }
+                    *cached_tick.write().unwrap_or_else(|p| p.into_inner()) = Some(tick);
+
+                    event_bus.publish(CoreEvent::MonitorTelemetryUpdated);
+
+                    if incident_recorded {
                         event_bus.publish(CoreEvent::MonitorIncidentsUpdated);
                     }
 

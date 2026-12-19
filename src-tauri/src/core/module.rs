@@ -80,7 +80,7 @@ impl ModuleContext {
         match self.audit_log.record(entry.clone()) {
             Ok(saved) => {
                 self.event_bus.publish(CoreEvent::AuditEntryRecorded {
-                    entry: saved.clone(),
+                    entry: Box::new(saved.clone()),
                 });
                 saved
             }
