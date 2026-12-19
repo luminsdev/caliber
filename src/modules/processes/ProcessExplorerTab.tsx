@@ -1,4 +1,12 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ArrowDown,
   ArrowUp,
@@ -271,7 +279,7 @@ const ProcessRow = memo(function ProcessRow({
           : "hover:bg-[var(--surface-hover)]/50"
       } ${isSearchContext ? "opacity-65" : ""}`}
     >
-      <td className="max-w-[380px] px-3.5 py-1.5">
+      <td className="min-w-[220px] max-w-[380px] px-3.5 py-1.5">
         <div
           style={
             depth > 0 ? { paddingLeft: `${depth * 16 + 4}px` } : undefined
@@ -539,6 +547,7 @@ export function ProcessExplorerTab({
   spotlightRequest = null,
   onTargetExited,
 }: ProcessExplorerTabProps) {
+  const captionId = useId();
   const [viewMode, setViewMode] = useState<ExplorerMode>("tree");
   const [defaultCollapsed, setDefaultCollapsed] = useState(true);
   const [toggledPids, setToggledPids] = useState<ReadonlySet<number>>(
@@ -1017,6 +1026,9 @@ export function ProcessExplorerTab({
 
       <div
         ref={tableRegionRef}
+        tabIndex={0}
+        role="region"
+        aria-labelledby={captionId}
         onWheel={() => {
           clearProgrammaticScrollGuard();
           if (awaitColdRecenter !== null) {
@@ -1064,8 +1076,8 @@ export function ProcessExplorerTab({
         }}
         className="caliber-scroll max-h-[min(64vh,640px)] overflow-x-auto overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
       >
-        <table className="w-full border-collapse text-left text-[0.8125rem]">
-          <caption className="sr-only">
+        <table className="w-full min-w-[740px] border-collapse text-left text-[0.8125rem]">
+          <caption id={captionId} className="sr-only">
             Active processes with PID, CPU usage, memory usage, I/O throughput,
             priority, and actions
           </caption>
@@ -1073,7 +1085,7 @@ export function ProcessExplorerTab({
             <tr className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
               <th
                 scope="col"
-                className="bg-[var(--well)] px-3.5 py-2.5"
+                className="min-w-[220px] max-w-[380px] bg-[var(--well)] px-3.5 py-2.5"
                 aria-sort={
                   sortKey === "name"
                     ? sortDir === "asc"

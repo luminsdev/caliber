@@ -552,8 +552,8 @@ export function ProcessesView({
             />
 
             {effectiveTab !== "locks" && snapshot ? (
-              <div className="flex flex-1 flex-wrap items-center justify-end gap-2">
-                <div className="relative min-w-[190px] max-w-xs flex-1">
+              <div className="flex w-full flex-wrap items-center justify-between gap-2 @3xl:w-auto @3xl:flex-1 @3xl:justify-end">
+                <div className="relative min-w-[180px] flex-1 @3xl:max-w-xs">
                   <Search
                     aria-hidden="true"
                     className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]"

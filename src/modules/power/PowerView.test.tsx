@@ -1504,4 +1504,18 @@ describe("PowerView", () => {
       screen.getByRole("switch", { name: "Keep display turned on" }),
     ).toBeChecked();
   });
+
+  it("expands Keep Awake duration preset control cleanly at narrow widths", async () => {
+    mockCommands.getPowerState.mockResolvedValueOnce({
+      status: "ok",
+      data: baseSnapshot,
+    });
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+    const durationGroup = await screen.findByRole("group", {
+      name: "Keep Awake duration",
+    });
+    expect(durationGroup.className).toContain("w-full");
+    expect(durationGroup.className).toContain("@2xl:w-auto");
+  });
 });

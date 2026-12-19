@@ -2594,4 +2594,21 @@ describe("ProcessesView", () => {
     });
     expect(screen.queryByText(/Degraded/i)).not.toBeInTheDocument();
   });
+
+  it("exposes keyboard-scrollable named region and minimum width on ProcessExplorer table", async () => {
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+
+    const table = screen.getByRole("table");
+    expect(table.className).toContain("min-w-[740px]");
+    const region = screen.getByRole("region", {
+      name: /Active processes with PID, CPU usage/i,
+    });
+    expect(region).toHaveAttribute("tabindex", "0");
+    expect(region).toContainElement(table);
+  });
 });

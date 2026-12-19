@@ -13,6 +13,7 @@ export interface SegmentedControlProps<T extends string> {
   ariaLabel: string;
   onChange: (value: T) => void;
   className?: string;
+  size?: "default" | "compact";
 }
 
 export function SegmentedControl<T extends string>({
@@ -22,19 +23,21 @@ export function SegmentedControl<T extends string>({
   ariaLabel,
   onChange,
   className,
+  size = "default",
 }: SegmentedControlProps<T>) {
   const activeIndex =
     value === null
       ? -1
       : options.findIndex((option) => option.value === value);
   const count = Math.max(1, options.length);
+  const isCompact = size === "compact";
 
   return (
     <div
       role="group"
       aria-label={ariaLabel}
       className={cn(
-        "relative inline-grid items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] p-0.5",
+        "relative inline-grid max-w-full items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] p-0.5",
         className,
       )}
       style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
@@ -59,7 +62,10 @@ export function SegmentedControl<T extends string>({
             disabled={disabled}
             onClick={() => onChange(option.value)}
             className={cn(
-              "relative z-10 cursor-pointer rounded-[0.375rem] px-3 py-1.5 text-[0.875rem] font-medium whitespace-nowrap transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50",
+              "relative z-10 cursor-pointer rounded-[0.375rem] font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50",
+              isCompact
+                ? "px-2.5 py-1 text-[0.8125rem] whitespace-nowrap"
+                : "flex flex-wrap items-center justify-center gap-x-1 px-2 py-1.5 text-[0.8125rem] leading-tight @2xl:flex-nowrap @2xl:px-3 @2xl:text-[0.875rem] @2xl:whitespace-nowrap",
               selected
                 ? "text-[var(--ink-primary)]"
                 : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]",
@@ -67,7 +73,12 @@ export function SegmentedControl<T extends string>({
           >
             <span>{option.label}</span>
             {option.hint ? (
-              <span className="ml-1 text-xs font-normal text-[var(--ink-muted)]">
+              <span
+                className={cn(
+                  "text-xs font-normal text-[var(--ink-muted)]",
+                  isCompact && "ml-1",
+                )}
+              >
                 ({option.hint})
               </span>
             ) : null}

@@ -2990,4 +2990,41 @@ describe("useHygieneState v2", () => {
     expect(screen.queryByText(/Degraded/i)).not.toBeInTheDocument();
     unmount();
   });
+
+  it("uses container-query responsive dividers on StorageOverviewStrip and wraps CacheCleaner tier control", async () => {
+    mockCommands.getHygieneStorageOverview.mockResolvedValueOnce({
+      status: "ok",
+      data: sampleOverview,
+    });
+    mockCommands.scanHygieneCaches.mockResolvedValueOnce({
+      status: "ok",
+      data: sampleScan,
+    });
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    const overview = await screen.findByRole("region", {
+      name: "Drive storage overview",
+    });
+    expect(overview.className).toContain("@3xl:flex-row");
+    const recycleBlock = screen.getByText(/Recycle Bin:/i).closest("div")!;
+    expect(recycleBlock.className).toContain("border-t");
+    expect(recycleBlock.className).toContain("@3xl:border-l");
+    expect(recycleBlock.className).not.toContain("sm:border-l");
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    );
+    const tierGroup = await screen.findByRole("group", {
+      name: "Cache tier filter",
+    });
+    expect(tierGroup.className).toContain("w-full");
+    expect(tierGroup.className).toContain("@2xl:w-auto");
+  });
 });
