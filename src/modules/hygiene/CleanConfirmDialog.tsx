@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { AlertTriangle, Info, Trash2 } from "lucide-react";
 import { formatBytes } from "@/shared/format";
+import type { AppError } from "@/shared/ipc";
 import { ConfirmDialog } from "@/shared/ui/ConfirmDialog";
 
 const ONE_GIB_BYTES = 1_073_741_824;
@@ -10,12 +11,15 @@ export interface CleanConfirmSummary {
   targetNames: string[];
   artifactPaths: string[];
   activeArtifactCount?: number;
+  activeArtifactPaths?: string[];
   estimatedBytes: number;
 }
 
 export interface CleanConfirmDialogProps {
   summary: CleanConfirmSummary | null;
   busy: boolean;
+  error?: AppError | null;
+  onDismissError?: () => void;
   onCancel: () => void;
   onConfirm: (permanent: boolean) => void;
 }
@@ -23,6 +27,8 @@ export interface CleanConfirmDialogProps {
 export function CleanConfirmDialog({
   summary,
   busy,
+  error = null,
+  onDismissError,
   onCancel,
   onConfirm,
 }: CleanConfirmDialogProps) {
@@ -39,6 +45,7 @@ export function CleanConfirmDialog({
   }
 
   const activeArtifactCount = summary?.activeArtifactCount ?? 0;
+  const activeArtifactPathSet = new Set(summary?.activeArtifactPaths ?? []);
   const showRecycleBinSpaceNote =
     !permanent &&
     summary !== null &&
@@ -48,7 +55,11 @@ export function CleanConfirmDialog({
   return (
     <ConfirmDialog
       open={open}
-      title="Clean Selected Caches?"
+      title={
+        permanent
+          ? "Permanently Delete Selected Items?"
+          : "Clean Selected Caches?"
+      }
       description={
         summary ? (
           <div className="space-y-1.5">
@@ -82,10 +93,17 @@ export function CleanConfirmDialog({
         ) : undefined
       }
       icon={
-        <Trash2
-          aria-hidden="true"
-          className="mt-0.5 h-5 w-5 shrink-0 text-[var(--accent)]"
-        />
+        permanent ? (
+          <AlertTriangle
+            aria-hidden="true"
+            className="mt-0.5 h-5 w-5 shrink-0 text-[var(--signal-danger)]"
+          />
+        ) : (
+          <Trash2
+            aria-hidden="true"
+            className="mt-0.5 h-5 w-5 shrink-0 text-[var(--ink-secondary)]"
+          />
+        )
       }
       confirmLabel={
         permanent ? "Delete Permanently" : "Move to Recycle Bin"
@@ -93,12 +111,48 @@ export function CleanConfirmDialog({
       busyLabel="Cleaning..."
       confirmTone={permanent ? "danger" : "primary"}
       busy={busy}
+      error={error}
+      onDismissError={onDismissError}
       onCancel={onCancel}
       onConfirm={() => onConfirm(permanent)}
     >
-      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--well)]/75 px-3 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]">
+      {summary && summary.artifactPaths.length > 0 ? (
+        <div className="space-y-1.5">
+          <p className="text-xs font-medium text-[var(--ink-secondary)]">
+            Project folders ({summary.artifactPaths.length})
+          </p>
+          <ul className="caliber-scroll max-h-32 divide-y divide-[var(--border-subtle)] overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-1 font-mono text-xs text-[var(--ink-primary)]">
+            {summary.artifactPaths.map((artifactPath) => {
+              const isActive = activeArtifactPathSet.has(artifactPath);
+              return (
+                <li
+                  key={artifactPath}
+                  className="flex items-center justify-between gap-2 py-1.5"
+                >
+                  <span className="min-w-0 truncate" title={artifactPath}>
+                    {artifactPath}
+                  </span>
+                  {isActive ? (
+                    <span className="shrink-0 rounded-full border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-1.5 py-0.5 font-sans text-xs font-medium text-[var(--signal-warn)]">
+                      Active
+                    </span>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+
+      <div
+        className={
+          permanent
+            ? "rounded-lg border border-[color-mix(in_oklab,var(--signal-danger)_38%,transparent)] bg-[var(--signal-danger-soft)] px-3 py-2.5 text-[0.8125rem] text-[var(--signal-danger)]"
+            : "rounded-lg border border-[var(--border-subtle)] bg-[var(--well)]/75 px-3 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
+        }
+      >
         {permanent ? (
-          <span className="flex items-start gap-2 text-[var(--signal-warn)]">
+          <span className="flex items-start gap-2">
             <AlertTriangle
               aria-hidden="true"
               className="mt-0.5 h-3.5 w-3.5 shrink-0"

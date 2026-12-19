@@ -159,9 +159,13 @@ export function CacheCleanerTab({
   const validSelectedArtifacts = visibleArtifacts.filter((a) =>
     selectedArtifacts.includes(a.path),
   );
-  const selectedActiveArtifactCount = validSelectedArtifacts.filter(
+  const selectedActiveArtifacts = validSelectedArtifacts.filter(
     (a) => !a.isStale,
-  ).length;
+  );
+  const selectedActiveArtifactCount = selectedActiveArtifacts.length;
+  const selectedActiveArtifactPaths = selectedActiveArtifacts.map(
+    (a) => a.path,
+  );
   const selectedCount =
     validSelectedTargets.length + validSelectedArtifacts.length;
   const allSafeSelected =
@@ -227,6 +231,11 @@ export function CacheCleanerTab({
   const showSafeSection = tierFilter === "all" || tierFilter === "safe";
   const showReviewSection = tierFilter === "all" || tierFilter === "review";
   const showRadarSection = tierFilter === "all" || tierFilter === "radar";
+
+  const hiddenSelectedCount =
+    validSelectedTargets.filter((t) =>
+      t.tier === "safe" ? !showSafeSection : !showReviewSection,
+    ).length + (showReviewSection ? 0 : validSelectedArtifacts.length);
 
   return (
     <div className="space-y-5">
@@ -309,10 +318,11 @@ export function CacheCleanerTab({
                   targetNames: validSelectedTargets.map((t) => t.name),
                   artifactPaths: validSelectedArtifacts.map((a) => a.path),
                   activeArtifactCount: selectedActiveArtifactCount,
+                  activeArtifactPaths: selectedActiveArtifactPaths,
                   estimatedBytes: selectedBytes,
                 })
               }
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium tabular-nums text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium tabular-nums text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-45"
             >
               <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
               Clean Selected
@@ -349,6 +359,17 @@ export function CacheCleanerTab({
             />
             <span>Space Radar</span>
           </label>
+
+          {hiddenSelectedCount > 0 ? (
+            <span
+              role="status"
+              className="ml-auto text-xs font-medium tabular-nums text-[var(--signal-info)]"
+            >
+              Includes {hiddenSelectedCount} selected{" "}
+              {hiddenSelectedCount === 1 ? "item" : "items"} outside the current
+              filter.
+            </span>
+          ) : null}
         </div>
       </div>
 
