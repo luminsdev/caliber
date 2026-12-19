@@ -444,6 +444,14 @@ export function AppShell() {
     [active],
   );
 
+  const handleOpenSettings = useCallback(() => {
+    navigateTo("settings");
+  }, [navigateTo]);
+
+  const handleOpenPower = useCallback(() => {
+    navigateTo("power");
+  }, [navigateTo]);
+
   useEffect(() => {
     if (
       typeof window === "undefined" ||
@@ -968,11 +976,11 @@ export function AppShell() {
                 config={bootstrap.config.monitor}
                 onEnable={() => void toggleModule("monitor", true)}
                 onOpenMini={() => void toggleWindow("mini")}
-                onOpenSettings={() => navigateTo("settings")}
+                onOpenSettings={handleOpenSettings}
                 onInspectProcesses={(deepLinkQuery) =>
                   navigateTo("processes", deepLinkQuery)
                 }
-                onOpenPower={() => navigateTo("power")}
+                onOpenPower={handleOpenPower}
               />
             ) : active === "power" ? (
               <PowerView

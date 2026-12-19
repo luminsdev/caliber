@@ -189,8 +189,8 @@ pub async fn toggle_window(label: WindowLabel, app: tauri::AppHandle) -> Result<
 
 #[tauri::command]
 #[specta::specta]
-pub fn hide_window(label: WindowLabel, app: tauri::AppHandle) -> Result<(), AppError> {
-    runtime_hide_window(&app, label)
+pub async fn hide_window(label: WindowLabel, app: tauri::AppHandle) -> Result<(), AppError> {
+    run_blocking("Window hide", move || runtime_hide_window(&app, label)).await
 }
 
 #[tauri::command]

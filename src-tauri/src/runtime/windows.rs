@@ -596,17 +596,21 @@ fn should_suspend_hidden_main(
 }
 
 pub(crate) fn cancel_main_suspend() {
-    MAIN_SUSPEND_GEN.fetch_add(1, Ordering::AcqRel);
     let mut task = MAIN_SUSPEND_TASK.lock().unwrap_or_else(|poisoned| {
         tracing::error!("MAIN_SUSPEND_TASK lock poisoned; recovering");
         poisoned.into_inner()
     });
+    MAIN_SUSPEND_GEN.fetch_add(1, Ordering::AcqRel);
     if let Some(handle) = task.take() {
         handle.abort();
     }
 }
 
 fn schedule_main_suspend(app: &AppHandle) {
+    let mut task = MAIN_SUSPEND_TASK.lock().unwrap_or_else(|poisoned| {
+        tracing::error!("MAIN_SUSPEND_TASK lock poisoned; recovering");
+        poisoned.into_inner()
+    });
     let expected_gen = MAIN_SUSPEND_GEN
         .fetch_add(1, Ordering::AcqRel)
         .wrapping_add(1);
@@ -632,10 +636,6 @@ fn schedule_main_suspend(app: &AppHandle) {
         });
     });
 
-    let mut task = MAIN_SUSPEND_TASK.lock().unwrap_or_else(|poisoned| {
-        tracing::error!("MAIN_SUSPEND_TASK lock poisoned; recovering");
-        poisoned.into_inner()
-    });
     if let Some(previous) = task.replace(handle) {
         previous.abort();
     }
@@ -690,11 +690,11 @@ pub(crate) fn hide_window_for_quit(window: &WebviewWindow) {
 }
 
 pub(crate) fn cancel_palette_idle_destroy() {
-    PALETTE_IDLE_GEN.fetch_add(1, Ordering::AcqRel);
     let mut task = PALETTE_IDLE_TASK.lock().unwrap_or_else(|poisoned| {
         tracing::error!("PALETTE_IDLE_TASK lock poisoned; recovering");
         poisoned.into_inner()
     });
+    PALETTE_IDLE_GEN.fetch_add(1, Ordering::AcqRel);
     if let Some(handle) = task.take() {
         handle.abort();
     }
@@ -732,6 +732,10 @@ fn destroy_palette_if_idle(app: &AppHandle, expected_gen: u64) {
 }
 
 fn schedule_palette_idle_destroy(app: &AppHandle) {
+    let mut task = PALETTE_IDLE_TASK.lock().unwrap_or_else(|poisoned| {
+        tracing::error!("PALETTE_IDLE_TASK lock poisoned; recovering");
+        poisoned.into_inner()
+    });
     let expected_gen = PALETTE_IDLE_GEN
         .fetch_add(1, Ordering::AcqRel)
         .wrapping_add(1);
@@ -748,10 +752,6 @@ fn schedule_palette_idle_destroy(app: &AppHandle) {
         .await;
     });
 
-    let mut task = PALETTE_IDLE_TASK.lock().unwrap_or_else(|poisoned| {
-        tracing::error!("PALETTE_IDLE_TASK lock poisoned; recovering");
-        poisoned.into_inner()
-    });
     if let Some(previous) = task.replace(handle) {
         previous.abort();
     }
@@ -1229,10 +1229,13 @@ fn toggle_palette_window(app: &AppHandle) -> Result<bool, AppError> {
         LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
         cancel_palette_idle_destroy();
         center_palette_on_cursor_monitor(&existing);
-        show_webview_window(&existing).map_err(|err| {
-            AppError::internal(ErrorCode::Internal, "Failed to show window")
-                .with_detail(err.to_string())
-        })?;
+        if let Err(err) = show_webview_window(&existing) {
+            schedule_palette_idle_destroy(app);
+            return Err(
+                AppError::internal(ErrorCode::Internal, "Failed to show window")
+                    .with_detail(err.to_string()),
+            );
+        }
         let _ = existing.set_focus();
         let seq = next_palette_open_seq();
         let _ = PaletteOpenedEvent { seq }.emit_to(app, WindowLabel::Palette.as_str());
@@ -1249,10 +1252,14 @@ fn toggle_palette_window(app: &AppHandle) -> Result<bool, AppError> {
 
     let palette_window = build_palette_window(app)?;
     center_palette_on_cursor_monitor(&palette_window);
-    show_webview_window(&palette_window).map_err(|err| {
-        AppError::internal(ErrorCode::Internal, "Failed to show Command Palette window")
-            .with_detail(err.to_string())
-    })?;
+    if let Err(err) = show_webview_window(&palette_window) {
+        schedule_palette_idle_destroy(app);
+        return Err(AppError::internal(
+            ErrorCode::Internal,
+            "Failed to show Command Palette window",
+        )
+        .with_detail(err.to_string()));
+    }
     let _ = palette_window.set_focus();
     let seq = next_palette_open_seq();
     let _ = PaletteOpenedEvent { seq }.emit_to(app, WindowLabel::Palette.as_str());
@@ -1302,40 +1309,48 @@ pub fn navigate_main_view(
 }
 
 pub fn hide_window(app: &AppHandle, label: WindowLabel) -> Result<(), AppError> {
-    if label == WindowLabel::Palette {
-        LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
-    }
-
-    let Some(window) = app.get_webview_window(label.as_str()) else {
-        if matches!(label, WindowLabel::Mini | WindowLabel::Palette) {
-            if label == WindowLabel::Mini {
+    match label {
+        WindowLabel::Mini => {
+            let _guard = MINI_WINDOW_LOCK.lock().unwrap_or_else(|poisoned| {
+                tracing::error!("MINI_WINDOW_LOCK poisoned; recovering");
+                poisoned.into_inner()
+            });
+            let Some(window) = app.get_webview_window(WindowLabel::Mini.as_str()) else {
                 sync_monitor_visibility(app);
-            }
-            return Ok(());
+                return Ok(());
+            };
+            destroy_mini_window(app, &window)
         }
-        return Err(
-            AppError::unavailable(format!("Window '{}' is not available", label.as_str()))
-                .with_detail(format!("code={:?}", ErrorCode::Unavailable)),
-        );
-    };
-
-    if label == WindowLabel::Mini {
-        return destroy_mini_window(app, &window);
+        WindowLabel::Palette => {
+            let _guard = PALETTE_WINDOW_LOCK.lock().unwrap_or_else(|poisoned| {
+                tracing::error!("PALETTE_WINDOW_LOCK poisoned; recovering");
+                poisoned.into_inner()
+            });
+            LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
+            let Some(window) = app.get_webview_window(WindowLabel::Palette.as_str()) else {
+                return Ok(());
+            };
+            hide_webview_window(&window).map_err(|err| {
+                AppError::internal(ErrorCode::Internal, "Failed to hide window")
+                    .with_detail(err.to_string())
+            })?;
+            LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
+            schedule_palette_idle_destroy(app);
+            Ok(())
+        }
+        WindowLabel::Main => {
+            let Some(window) = app.get_webview_window(WindowLabel::Main.as_str()) else {
+                return Err(AppError::unavailable("Window 'main' is not available")
+                    .with_detail(format!("code={:?}", ErrorCode::Unavailable)));
+            };
+            hide_webview_window(&window).map_err(|err| {
+                AppError::internal(ErrorCode::Internal, "Failed to hide window")
+                    .with_detail(err.to_string())
+            })?;
+            sync_monitor_visibility(app);
+            Ok(())
+        }
     }
-
-    hide_webview_window(&window).map_err(|err| {
-        AppError::internal(ErrorCode::Internal, "Failed to hide window")
-            .with_detail(err.to_string())
-    })?;
-
-    if label == WindowLabel::Palette {
-        LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
-        schedule_palette_idle_destroy(app);
-    } else {
-        sync_monitor_visibility(app);
-    }
-
-    Ok(())
 }
 
 pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppError> {
