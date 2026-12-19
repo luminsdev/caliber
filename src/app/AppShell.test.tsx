@@ -2534,4 +2534,106 @@ describe("AppShell", () => {
     });
     expect(mockCommands.toggleWindow).not.toHaveBeenCalled();
   });
+
+  it("wires SessionModePopover to native popover API when supported, restores focus on close, and adds forced-colors classes on active nav", async () => {
+    const proto = HTMLElement.prototype as HTMLElement & {
+      togglePopover?: () => boolean;
+      hidePopover?: () => void;
+    };
+    const originalToggle = proto.togglePopover;
+    const originalHide = proto.hidePopover;
+    proto.togglePopover = vi.fn(() => true);
+    proto.hidePopover = vi.fn();
+
+    try {
+      mockCommands.getAppBootstrap.mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          ...baseBootstrap,
+          session: {
+            status: "active",
+            mode: "focus",
+            startedAt: "2026-12-15T11:00:00Z",
+            knobs: [],
+            notice: null,
+          },
+        },
+      });
+      mockCommands.endSessionMode.mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          session: {
+            status: "idle",
+            mode: null,
+            startedAt: null,
+            knobs: [],
+            notice: null,
+          },
+          summary: "Ended Focus mode.",
+          warnings: [],
+        },
+      });
+
+      render(<AppShell />);
+      await screen.findByRole("heading", { name: "Hardware & FPS Monitor" });
+
+      // Active sidebar item and its StatusDot carry Forced Colors high-contrast styling.
+      const monitorNav = screen.getByRole("button", { name: "Monitor" });
+      expect(monitorNav.className).toContain("forced-colors:bg-[Highlight]");
+      expect(monitorNav.className).toContain(
+        "forced-colors:text-[HighlightText]",
+      );
+      const activeDot = monitorNav.querySelector("span.rounded-full");
+      expect(activeDot?.className).toContain(
+        "forced-colors:border-[HighlightText]",
+      );
+
+      // SessionModePopover uses native popover="auto" + popoverTarget.
+      const modeTrigger = screen.getByRole("button", { name: /Session mode/i });
+      const targetId = modeTrigger.getAttribute("popovertarget");
+      expect(targetId).toBeTruthy();
+      const popoverPanel = document.getElementById(targetId!)!;
+      expect(popoverPanel).toHaveAttribute("popover", "auto");
+
+      let popoverOpen = false;
+      const originalMatches = popoverPanel.matches.bind(popoverPanel);
+      popoverPanel.matches = (selector: string) =>
+        selector === ":popover-open" ? popoverOpen : originalMatches(selector);
+      proto.hidePopover = vi.fn(() => {
+        popoverOpen = false;
+      });
+
+      // Simulate native popover toggle event -> aria-expanded syncs to true.
+      act(() => {
+        popoverOpen = true;
+        const toggleEvent = new Event("toggle");
+        Object.defineProperty(toggleEvent, "newState", { value: "open" });
+        popoverPanel.dispatchEvent(toggleEvent);
+      });
+      expect(modeTrigger).toHaveAttribute("aria-expanded", "true");
+
+      // Ending session calls native hidePopover() and restores focus to the titlebar trigger.
+      const endBtn = within(popoverPanel).getByRole("button", {
+        name: "End Session",
+        hidden: true,
+      });
+      fireEvent.click(endBtn);
+      await waitFor(() => {
+        expect(mockCommands.endSessionMode).toHaveBeenCalledTimes(1);
+        expect(proto.hidePopover).toHaveBeenCalledTimes(1);
+        expect(modeTrigger).toHaveFocus();
+      });
+    } finally {
+      if (originalToggle === undefined) {
+        Reflect.deleteProperty(proto, "togglePopover");
+      } else {
+        proto.togglePopover = originalToggle;
+      }
+      if (originalHide === undefined) {
+        Reflect.deleteProperty(proto, "hidePopover");
+      } else {
+        proto.hidePopover = originalHide;
+      }
+    }
+  });
 });

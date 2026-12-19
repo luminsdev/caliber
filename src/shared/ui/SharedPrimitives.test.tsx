@@ -1,9 +1,11 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { ModuleStatus } from "@/shared/ipc";
 import { ErrorBanner } from "./ErrorBanner";
 import { ModuleHeader } from "./ModuleHeader";
 import { SegmentedControl, type SegmentedOption } from "./SegmentedControl";
+import { StatusDot } from "./StatusDot";
+import { Switch } from "./Switch";
 
 describe("ModuleHeader", () => {
   it("renders focusable h1, description, actions, and error badge precedence over !enabled", () => {
@@ -133,5 +135,100 @@ describe("SegmentedControl nullable value", () => {
     const btn = screen.getByRole("button", { name: "0.5s" });
     expect(btn.className).toContain("whitespace-nowrap");
     expect(btn.className).toContain("py-1");
+  });
+
+  it("supports roving tabIndex and Arrow/Home/End focus movement without triggering onChange", () => {
+    const onChange = vi.fn();
+    render(
+      <SegmentedControl
+        options={[
+          { value: "a", label: "Alpha" },
+          { value: "b", label: "Beta" },
+          { value: "c", label: "Gamma" },
+        ]}
+        value="b"
+        ariaLabel="Mode"
+        onChange={onChange}
+      />,
+    );
+
+    const alpha = screen.getByRole("button", { name: "Alpha" });
+    const beta = screen.getByRole("button", { name: "Beta" });
+    const gamma = screen.getByRole("button", { name: "Gamma" });
+
+    expect(alpha).toHaveAttribute("tabindex", "-1");
+    expect(beta).toHaveAttribute("tabindex", "0");
+    expect(gamma).toHaveAttribute("tabindex", "-1");
+    expect(beta.className).toContain("forced-colors:bg-[Highlight]");
+    expect(beta.className).toContain("forced-colors:text-[HighlightText]");
+
+    act(() => {
+      beta.focus();
+    });
+    fireEvent.keyDown(beta, { key: "ArrowRight" });
+    expect(gamma).toHaveFocus();
+    expect(gamma).toHaveAttribute("tabindex", "0");
+    expect(beta).toHaveAttribute("tabindex", "-1");
+
+    fireEvent.keyDown(gamma, { key: "Home" });
+    expect(alpha).toHaveFocus();
+
+    fireEvent.keyDown(alpha, { key: "ArrowLeft" });
+    expect(gamma).toHaveFocus();
+
+    fireEvent.keyDown(gamma, { key: "End" });
+    expect(gamma).toHaveFocus();
+    expect(onChange).not.toHaveBeenCalled();
+  });
+});
+
+describe("Forced Colors primitives", () => {
+  it("applies forced-colors system borders/colors on Switch track and thumb", () => {
+    const { rerender } = render(
+      <Switch checked={false} ariaLabel="Test toggle" onChange={vi.fn()} />,
+    );
+    const sw = screen.getByRole("switch", { name: "Test toggle" });
+    expect(sw.className).toContain("forced-colors:border-[ButtonBorder]");
+    expect(sw.firstElementChild?.className).toContain(
+      "forced-colors:bg-[ButtonText]",
+    );
+
+    rerender(
+      <Switch checked={true} ariaLabel="Test toggle" onChange={vi.fn()} />,
+    );
+    expect(sw.className).toContain("forced-colors:bg-[Highlight]");
+    expect(sw.firstElementChild?.className).toContain(
+      "forced-colors:bg-[HighlightText]",
+    );
+
+    rerender(
+      <Switch
+        checked={true}
+        disabled={true}
+        ariaLabel="Test toggle"
+        onChange={vi.fn()}
+      />,
+    );
+    expect(sw.className).toContain("forced-colors:disabled:bg-[ButtonFace]");
+    expect(sw.firstElementChild?.className).toContain(
+      "forced-colors:bg-[GrayText]",
+    );
+  });
+
+  it("applies forced-colors borders on StatusDot tones", () => {
+    const { container, rerender } = render(<StatusDot tone="disabled" />);
+    expect(container.firstElementChild?.className).toContain(
+      "forced-colors:border-[GrayText]",
+    );
+
+    rerender(<StatusDot tone="running" />);
+    expect(container.firstElementChild?.className).toContain(
+      "forced-colors:border-[Highlight]",
+    );
+
+    rerender(<StatusDot tone="error" />);
+    expect(container.firstElementChild?.className).toContain(
+      "forced-colors:border-[CanvasText]",
+    );
   });
 });

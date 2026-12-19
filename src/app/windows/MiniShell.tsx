@@ -442,14 +442,14 @@ export function MiniShell() {
                 }
                 className={METRIC_SLOT_CLASS}
               >
-                <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                <span className="text-xs font-medium text-[var(--ink-muted)]">
                   CPU
                 </span>
                 <span className="font-mono text-xs font-medium text-[var(--ink-primary)]">
                   {cpuUsage}
                 </span>
                 {cpuTemp ? (
-                  <span className="mini-temp-readout truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]">
+                  <span className="mini-temp-readout truncate font-mono text-xs text-[var(--ink-muted)]">
                     {cpuTemp}
                   </span>
                 ) : null}
@@ -462,7 +462,7 @@ export function MiniShell() {
                 onClick={() => navigateMain("monitor", null)}
                 className={METRIC_SLOT_CLASS}
               >
-                <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                <span className="text-xs font-medium text-[var(--ink-muted)]">
                   GPU
                 </span>
                 <span
@@ -476,7 +476,7 @@ export function MiniShell() {
                   {gpuUsage}
                 </span>
                 {gpuTemp ? (
-                  <span className="mini-temp-readout truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]">
+                  <span className="mini-temp-readout truncate font-mono text-xs text-[var(--ink-muted)]">
                     {gpuTemp}
                   </span>
                 ) : null}
@@ -491,7 +491,7 @@ export function MiniShell() {
                 }
                 className={METRIC_SLOT_CLASS}
               >
-                <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                <span className="text-xs font-medium text-[var(--ink-muted)]">
                   RAM
                 </span>
                 <span className="font-mono text-xs font-medium text-[var(--ink-primary)]">
@@ -506,7 +506,7 @@ export function MiniShell() {
                 onClick={() => navigateMain("monitor", null)}
                 className={METRIC_SLOT_CLASS}
               >
-                <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                <span className="text-xs font-medium text-[var(--ink-muted)]">
                   FPS
                 </span>
                 <span
@@ -529,7 +529,7 @@ export function MiniShell() {
                   onClick={() => navigateMain("power", null)}
                   className={METRIC_SLOT_CLASS}
                 >
-                  <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                  <span className="text-xs font-medium text-[var(--ink-muted)]">
                     BAT
                   </span>
                   <span

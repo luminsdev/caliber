@@ -455,7 +455,7 @@ const ProcessRow = memo(function ProcessRow({
                 event.target.value as ProcessPriority,
               )
             }
-            className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-[0.8125rem] text-[var(--ink-primary)] outline-none focus:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-[0.8125rem] text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {PRIORITY_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value} title={opt.hint}>
@@ -484,7 +484,7 @@ const ProcessRow = memo(function ProcessRow({
             }
             className={
               isTamedActive
-                ? "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--signal-ok)_38%,transparent)] bg-[var(--signal-ok-soft)] text-[var(--signal-ok)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                ? "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--signal-ok)_38%,transparent)] bg-[var(--signal-ok-soft)] text-[var(--signal-ok)] hover:bg-[color-mix(in_oklab,var(--signal-ok)_20%,transparent)] disabled:cursor-not-allowed disabled:opacity-45"
                 : "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
             }
           >
@@ -520,7 +520,7 @@ const ProcessRow = memo(function ProcessRow({
                 ports: proc.listeningPorts,
               })
             }
-            className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_35%,transparent)] bg-[var(--signal-danger-soft)] text-[var(--signal-danger)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--well)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
+            className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_35%,transparent)] bg-[var(--signal-danger-soft)] text-[var(--signal-danger)] hover:bg-[color-mix(in_oklab,var(--signal-danger)_20%,transparent)] disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--well)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
           >
             <Skull aria-hidden="true" className="h-3.5 w-3.5" />
           </button>

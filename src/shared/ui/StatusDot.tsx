@@ -20,7 +20,7 @@ export function StatusDot({
       <span
         aria-hidden="true"
         className={cn(
-          "inline-block shrink-0 rounded-full border-[1.5px] border-[var(--ink-muted)]/60 bg-transparent",
+          "inline-block shrink-0 rounded-full border-[1.5px] border-[var(--ink-muted)]/60 bg-transparent forced-colors:border-[GrayText]",
           dimensions,
           className,
         )}
@@ -33,10 +33,14 @@ export function StatusDot({
       aria-hidden="true"
       className={cn(
         "inline-block shrink-0 rounded-full",
+        size === "md" ? "forced-colors:border-[5px]" : "forced-colors:border-[4px]",
         dimensions,
-        tone === "running" && "bg-[var(--signal-ok)]",
-        tone === "degraded" && "bg-[var(--signal-warn)]",
-        tone === "error" && "bg-[var(--signal-danger)]",
+        tone === "running" &&
+          "bg-[var(--signal-ok)] forced-colors:border-[Highlight]",
+        tone === "degraded" &&
+          "bg-[var(--signal-warn)] forced-colors:border-[CanvasText]",
+        tone === "error" &&
+          "bg-[var(--signal-danger)] forced-colors:border-[CanvasText]",
         className,
       )}
     />
