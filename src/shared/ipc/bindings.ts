@@ -24,6 +24,7 @@ export const commands = {
 	getPowerState: (options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("get_power_state", undefined, options)),
 	getPowerTelemetry: (options?: InvokeOptions) => typedError<PowerTelemetry, AppError>(__TAURI_INVOKE("get_power_telemetry", undefined, options)),
 	startKeepAwake: (durationMinutes: number | null, keepDisplayOn: boolean, options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("start_keep_awake", { durationMinutes, keepDisplayOn }, options)),
+	setKeepAwakeDisplay: (keepDisplayOn: boolean, options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("set_keep_awake_display", { keepDisplayOn }, options)),
 	stopKeepAwake: (options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("stop_keep_awake", undefined, options)),
 	switchPowerPlan: (planGuid: string, options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("switch_power_plan", { planGuid }, options)),
 	updateSmartIdle: (config: SmartIdleConfig, options?: InvokeOptions) => typedError<PowerSnapshot, AppError>(__TAURI_INVOKE("update_smart_idle", { config }, options)),

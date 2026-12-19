@@ -17,6 +17,7 @@ const mockCommands = vi.hoisted(() => ({
   getPowerState: vi.fn(),
   getPowerTelemetry: vi.fn(),
   startKeepAwake: vi.fn(),
+  setKeepAwakeDisplay: vi.fn(),
   stopKeepAwake: vi.fn(),
   switchPowerPlan: vi.fn(),
   updateSmartIdle: vi.fn(),
@@ -421,7 +422,16 @@ describe("PowerView", () => {
     fireEvent.click(balancedRadio);
     expect(mockCommands.switchPowerPlan).not.toHaveBeenCalled();
 
-    // ArrowDown moves focus to High performance, keeps focus via aria-disabled while IPC is pending, and blocks duplicate activation.
+    // ArrowDown moves focus to High performance WITHOUT mutating Windows Power Plan.
+    act(() => {
+      balancedRadio.focus();
+    });
+    fireEvent.keyDown(balancedRadio, { key: "ArrowDown" });
+
+    expect(highPerfRadio).toHaveFocus();
+    expect(mockCommands.switchPowerPlan).not.toHaveBeenCalled();
+
+    // Clicking the focused plan switches once, keeps focus via aria-disabled while IPC is pending, and blocks duplicate activation.
     type PowerResult = { status: "ok"; data: PowerSnapshot };
     let resolvePlanSwitch!: (value: PowerResult) => void;
     mockCommands.switchPowerPlan.mockImplementationOnce(
@@ -431,8 +441,7 @@ describe("PowerView", () => {
         }),
     );
 
-    balancedRadio.focus();
-    fireEvent.keyDown(balancedRadio, { key: "ArrowDown" });
+    fireEvent.click(highPerfRadio);
 
     expect(mockCommands.switchPowerPlan).toHaveBeenCalledWith(
       "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c",
@@ -443,10 +452,8 @@ describe("PowerView", () => {
     expect(balancedRadio).toHaveAttribute("aria-disabled", "true");
     expect(balancedRadio).not.toBeDisabled();
 
-    // Arrow keys and clicks while busy must neither move focus nor fire a second switch IPC.
-    fireEvent.keyDown(highPerfRadio, { key: "ArrowUp" });
+    // Clicking another plan while busy must not fire a second switch IPC.
     fireEvent.click(balancedRadio);
-    expect(highPerfRadio).toHaveFocus();
     expect(mockCommands.switchPowerPlan).toHaveBeenCalledTimes(1);
 
     await act(async () => {
@@ -1223,5 +1230,278 @@ describe("PowerView", () => {
         value: originalClipboard,
       });
     }
+  });
+
+  it("toggles Keep display turned on via setKeepAwakeDisplay without resetting active timer", async () => {
+    const timedSnapshot: PowerSnapshot = {
+      ...baseSnapshot,
+      keepAwake: {
+        active: true,
+        mode: "timed",
+        keepDisplayOn: true,
+        durationMinutes: 120,
+        startedAt: "2026-12-07T13:00:00Z",
+        expiresAt: "2026-12-07T15:00:00Z",
+      },
+    };
+    mockCommands.getPowerState.mockResolvedValueOnce({
+      status: "ok",
+      data: timedSnapshot,
+    });
+    mockCommands.setKeepAwakeDisplay.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...timedSnapshot,
+        keepAwake: {
+          ...timedSnapshot.keepAwake,
+          keepDisplayOn: false,
+        },
+      },
+    });
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("switch", { name: "Keep display turned on" }),
+      ).toBeChecked();
+    });
+
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Keep display turned on" }),
+    );
+    await waitFor(() => {
+      expect(mockCommands.setKeepAwakeDisplay).toHaveBeenCalledWith(false);
+    });
+    expect(mockCommands.startKeepAwake).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(
+        screen.getAllByText(
+          "Display allowed to sleep while Keep Awake is active.",
+        ).length,
+      ).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it("shows busy state and completion notice when refreshing Power Plans", async () => {
+    type PowerResult = { status: "ok"; data: PowerSnapshot };
+    let resolveRefresh!: (value: PowerResult) => void;
+    mockCommands.getPowerState
+      .mockResolvedValueOnce({ status: "ok", data: baseSnapshot })
+      .mockImplementationOnce(
+        () =>
+          new Promise<PowerResult>((resolve) => {
+            resolveRefresh = resolve;
+          }),
+      );
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Refresh Power Plans" }),
+      ).toBeEnabled();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh Power Plans" }),
+    );
+    expect(screen.getByText("Refreshing...")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Refresh Power Plans" }),
+    ).toBeDisabled();
+
+    await act(async () => {
+      resolveRefresh({ status: "ok", data: baseSnapshot });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getAllByText("Power plans refreshed.").length,
+      ).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it("keeps unsaved Smart Idle drafts separate from toggle/action, guards dry-run when dirty, and clears stale results on save", async () => {
+    mockCommands.getPowerState.mockResolvedValueOnce({
+      status: "ok",
+      data: baseSnapshot,
+    });
+    mockCommands.runSmartIdleDryRun.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        wouldTrigger: false,
+        keepAwakeInhibiting: false,
+        userIdleSeconds: 10,
+        requiredIdleSeconds: 900,
+        cpuPercent: null,
+        maxCpuPercent: 10,
+        netKbps: null,
+        maxNetKbps: 50,
+        action: "display_off",
+        summary: "Waiting for telemetry samples.",
+      },
+    });
+    mockCommands.updateSmartIdle
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          ...baseSnapshot,
+          smartIdle: {
+            ...baseSnapshot.smartIdle,
+            config: { ...baseSnapshot.smartIdle.config, enabled: true },
+            phase: { state: "monitoring" },
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          ...baseSnapshot,
+          smartIdle: {
+            ...baseSnapshot.smartIdle,
+            config: {
+              ...baseSnapshot.smartIdle.config,
+              enabled: true,
+              idleMinutes: 25,
+            },
+            phase: { state: "monitoring" },
+          },
+        },
+      });
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByLabelText("Idle minutes (1–240)")).toBeInTheDocument();
+    });
+
+    // Dry-run renders warming up (not "baseline") inside role="status".
+    fireEvent.click(screen.getByRole("button", { name: "Test (Dry Run)" }));
+    await waitFor(() => {
+      const statusBox = screen.getByText("Waiting for telemetry samples.").closest('[role="status"]');
+      expect(statusBox).not.toBeNull();
+      expect(statusBox).toHaveTextContent("warming up");
+      expect(statusBox).not.toHaveTextContent("baseline");
+    });
+
+    // Edit idle minutes without saving -> Dry Run disables with hint.
+    const idleInput = screen.getByLabelText("Idle minutes (1–240)");
+    fireEvent.change(idleInput, { target: { value: "25" } });
+    expect(screen.getByRole("button", { name: "Test (Dry Run)" })).toBeDisabled();
+    expect(
+      screen.getByText("Save thresholds to test edited values"),
+    ).toBeInTheDocument();
+
+    // Toggling Smart Idle enabled must NOT commit the unsaved idleMinutes draft (25).
+    fireEvent.click(screen.getByRole("switch", { name: "Toggle Smart Idle" }));
+    await waitFor(() => {
+      expect(mockCommands.updateSmartIdle).toHaveBeenCalledWith(
+        expect.objectContaining({ enabled: true, idleMinutes: 15 }),
+      );
+    });
+    expect(idleInput).toHaveValue(25);
+
+    // Saving thresholds commits 25 and clears stale dry-run output.
+    fireEvent.click(screen.getByRole("button", { name: "Save Thresholds" }));
+    await waitFor(() => {
+      expect(mockCommands.updateSmartIdle).toHaveBeenLastCalledWith(
+        expect.objectContaining({ enabled: true, idleMinutes: 25 }),
+      );
+    });
+    expect(
+      screen.queryByText("Waiting for telemetry samples."),
+    ).not.toBeInTheDocument();
+  });
+
+  it("clears plans_refresh busy state if powerStateEvent arrives mid-refresh", async () => {
+    let emitPowerState:
+      | ((event: { payload: { snapshot: PowerSnapshot } }) => void)
+      | null = null;
+    mockEvents.powerStateEvent.listen.mockImplementationOnce(
+      async (
+        cb: (event: { payload: { snapshot: PowerSnapshot } }) => void,
+      ) => {
+        emitPowerState = cb;
+        return () => {
+          emitPowerState = null;
+        };
+      },
+    );
+
+    type PowerResult = { status: "ok"; data: PowerSnapshot };
+    let resolveRefresh!: (value: PowerResult) => void;
+    mockCommands.getPowerState
+      .mockResolvedValueOnce({ status: "ok", data: baseSnapshot })
+      .mockImplementationOnce(
+        () =>
+          new Promise<PowerResult>((resolve) => {
+            resolveRefresh = resolve;
+          }),
+      );
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Refresh Power Plans" }),
+      ).toBeEnabled();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Refresh Power Plans" }),
+    );
+    expect(
+      screen.getByRole("button", { name: "Refresh Power Plans" }),
+    ).toBeDisabled();
+
+    // Event supersedes the in-flight refresh -> must clear busyAction immediately.
+    await act(async () => {
+      emitPowerState?.({ payload: { snapshot: baseSnapshot } });
+    });
+    expect(
+      screen.getByRole("button", { name: "Refresh Power Plans" }),
+    ).toBeEnabled();
+
+    await act(async () => {
+      resolveRefresh({ status: "ok", data: baseSnapshot });
+      await Promise.resolve();
+    });
+    expect(
+      screen.getByRole("button", { name: "Refresh Power Plans" }),
+    ).toBeEnabled();
+  });
+
+  it("keeps Keep display turned on switch aligned with persisted state when setKeepAwakeDisplay fails while inactive", async () => {
+    mockCommands.getPowerState.mockResolvedValueOnce({
+      status: "ok",
+      data: baseSnapshot,
+    });
+    mockCommands.setKeepAwakeDisplay.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "config_io",
+        category: "unavailable",
+        message: "Failed to save config.",
+        detail: null,
+        recoverable: true,
+      },
+    });
+
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("switch", { name: "Keep display turned on" }),
+      ).toBeChecked();
+    });
+
+    fireEvent.click(
+      screen.getByRole("switch", { name: "Keep display turned on" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Failed to save config.",
+      );
+    });
+    expect(
+      screen.getByRole("switch", { name: "Keep display turned on" }),
+    ).toBeChecked();
   });
 });

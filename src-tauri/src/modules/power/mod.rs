@@ -291,6 +291,93 @@ impl PowerModule {
         self.start_keep_awake_inner(duration, duration_minutes, keep_display_on, true)
     }
 
+    fn build_keep_awake_expiry_callback(
+        &self,
+        ctx_for_expiry: ModuleContext,
+    ) -> impl FnOnce() + Send + 'static {
+        let platform_for_expiry = Arc::clone(&self.platform);
+        let keep_awake_for_expiry = Arc::clone(&self.keep_awake);
+        let telemetry_cache_for_expiry = Arc::clone(&self.telemetry_cache);
+        let cached_snapshot_for_expiry = Arc::clone(&self.cached_snapshot);
+
+        move || {
+            // Invalidate stale pre-expiry execution-state cache and refresh `sleep_lock`
+            // strictly using leaf locks (never `op_gate`, so `PowerModule::stop()` remains
+            // deadlock-free when joining the Keep Awake worker).
+            telemetry_cache_for_expiry.invalidate();
+            let exec_state = platform_for_expiry
+                .read_system_execution_state()
+                .map_err(|err| err.message);
+            let live_keep_awake = keep_awake_for_expiry.state();
+            let fresh_sleep_lock = resolve_sleep_lock_status(
+                exec_state.as_ref().copied().map_err(String::as_str),
+                &live_keep_awake,
+            );
+            if let Ok(mut snap_guard) = cached_snapshot_for_expiry.write()
+                && let Some(snap) = snap_guard.as_mut()
+            {
+                snap.keep_awake = live_keep_awake;
+                snap.sleep_lock = fresh_sleep_lock;
+            }
+
+            ctx_for_expiry.record_audit(AuditEntry::new(
+                "power",
+                "keep_awake.stop",
+                "expired",
+                false,
+                AuditOutcome::Success,
+            ));
+            ctx_for_expiry
+                .event_bus
+                .publish(CoreEvent::PowerStateChanged);
+        }
+    }
+
+    pub fn set_keep_awake_display(&self, keep_display_on: bool) -> Result<PowerSnapshot, AppError> {
+        let target_label = format!("display={keep_display_on}");
+
+        let (ctx, result) = {
+            let _op = self.read_op_gate();
+            let ctx = self.lifecycle.ensure_active("Power")?;
+            let on_expired = self.build_keep_awake_expiry_callback(ctx.clone());
+            let outcome = self
+                .keep_awake
+                .update_keep_display_on(keep_display_on, on_expired)
+                .map(|_| {
+                    self.invalidate_telemetry_cache();
+                    self.snapshot_with_cached_plans()
+                });
+            (ctx, outcome)
+        };
+
+        match result {
+            Ok(snapshot) => {
+                ctx.record_audit(AuditEntry::new(
+                    "power",
+                    "keep_awake.display",
+                    target_label,
+                    false,
+                    AuditOutcome::Success,
+                ));
+                ctx.event_bus.publish(CoreEvent::PowerStateChanged);
+                Ok(snapshot)
+            }
+            Err(err) => {
+                ctx.record_audit(
+                    AuditEntry::new(
+                        "power",
+                        "keep_awake.display",
+                        target_label,
+                        false,
+                        AuditOutcome::Failed,
+                    )
+                    .with_error_code(err.code),
+                );
+                Err(err)
+            }
+        }
+    }
+
     fn start_keep_awake_inner(
         &self,
         custom_duration: Option<Duration>,
@@ -306,44 +393,7 @@ impl PowerModule {
         let (ctx, result) = {
             let _op = self.read_op_gate();
             let ctx = self.lifecycle.ensure_active("Power")?;
-
-            let ctx_for_expiry = ctx.clone();
-            let platform_for_expiry = Arc::clone(&self.platform);
-            let keep_awake_for_expiry = Arc::clone(&self.keep_awake);
-            let telemetry_cache_for_expiry = Arc::clone(&self.telemetry_cache);
-            let cached_snapshot_for_expiry = Arc::clone(&self.cached_snapshot);
-
-            let on_expired = move || {
-                // Invalidate stale pre-expiry execution-state cache and refresh `sleep_lock`
-                // strictly using leaf locks (never `op_gate`, so `PowerModule::stop()` remains
-                // deadlock-free when joining the Keep Awake worker).
-                telemetry_cache_for_expiry.invalidate();
-                let exec_state = platform_for_expiry
-                    .read_system_execution_state()
-                    .map_err(|err| err.message);
-                let live_keep_awake = keep_awake_for_expiry.state();
-                let fresh_sleep_lock = resolve_sleep_lock_status(
-                    exec_state.as_ref().copied().map_err(String::as_str),
-                    &live_keep_awake,
-                );
-                if let Ok(mut snap_guard) = cached_snapshot_for_expiry.write()
-                    && let Some(snap) = snap_guard.as_mut()
-                {
-                    snap.keep_awake = live_keep_awake;
-                    snap.sleep_lock = fresh_sleep_lock;
-                }
-
-                ctx_for_expiry.record_audit(AuditEntry::new(
-                    "power",
-                    "keep_awake.stop",
-                    "expired",
-                    false,
-                    AuditOutcome::Success,
-                ));
-                ctx_for_expiry
-                    .event_bus
-                    .publish(CoreEvent::PowerStateChanged);
-            };
+            let on_expired = self.build_keep_awake_expiry_callback(ctx.clone());
 
             let start_result = match custom_duration {
                 Some(dur) => self.keep_awake.start_with_duration(

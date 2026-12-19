@@ -26,6 +26,13 @@ export function formatRemainingClock(
   return `${pad(hours)}:${pad(minutes)}:${pad(seconds)}`;
 }
 
+export function formatKeepAwakeDuration(minutes: number): string {
+  if (minutes === 60) return "1h";
+  if (minutes === 120) return "2h";
+  if (minutes === 240) return "4h";
+  return `${minutes}m`;
+}
+
 export interface UsePowerStateResult {
   snapshot: PowerSnapshot | null;
   loading: boolean;
@@ -46,6 +53,7 @@ export interface UsePowerStateResult {
     durationMinutes: number | null,
     keepDisplayOn: boolean,
   ) => Promise<void>;
+  setKeepAwakeDisplay: (keepDisplayOn: boolean) => Promise<void>;
   stopKeepAwake: () => Promise<void>;
   switchPowerPlan: (planGuid: string) => Promise<void>;
   updateSmartIdle: (config: SmartIdleConfig) => Promise<boolean>;
@@ -95,6 +103,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
   const sessionSeqRef = useRef(0);
   const snapshotRef = useRef(snapshot);
   const requestSeqRef = useRef(0);
+  const refreshTokenRef = useRef(0);
   const telemetrySeqRef = useRef(0);
   const telemetryInFlightRef = useRef(false);
   const telemetryPollTokenRef = useRef(0);
@@ -111,6 +120,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
     if (!enabled) {
       sessionSeqRef.current += 1;
       requestSeqRef.current += 1;
+      refreshTokenRef.current += 1;
       telemetrySeqRef.current += 1;
       telemetryPollTokenRef.current += 1;
       telemetryInFlightRef.current = false;
@@ -120,6 +130,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
     return () => {
       sessionSeqRef.current += 1;
       requestSeqRef.current += 1;
+      refreshTokenRef.current += 1;
       telemetrySeqRef.current += 1;
       telemetryPollTokenRef.current += 1;
       telemetryInFlightRef.current = false;
@@ -134,11 +145,13 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
     if (!enabledRef.current) return;
     const session = sessionSeqRef.current;
     const seq = ++requestSeqRef.current;
+    const refreshToken = ++refreshTokenRef.current;
     const isInitialLoad = snapshotRef.current === null;
     if (isInitialLoad) {
       setLoading(true);
       setLoadError(null);
     } else {
+      setBusyAction("plans_refresh");
       setActionError(null);
     }
 
@@ -157,22 +170,25 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
         setSnapshot(result.data);
         setLoadError(null);
         setNowMs(Date.now());
+        if (!isInitialLoad) {
+          emitNotice("Power plans refreshed.");
+        }
       } else if (snapshotRef.current === null) {
         setLoadError(result.error);
       } else {
         setActionError(result.error);
       }
     } finally {
-      if (
-        mountedRef.current &&
-        enabledRef.current &&
-        session === sessionSeqRef.current &&
-        seq === requestSeqRef.current
-      ) {
-        setLoading(false);
+      if (mountedRef.current && enabledRef.current && session === sessionSeqRef.current) {
+        if (seq === requestSeqRef.current) {
+          setLoading(false);
+        }
+        if (!isInitialLoad && refreshToken === refreshTokenRef.current) {
+          setBusyAction((prev) => (prev === "plans_refresh" ? null : prev));
+        }
       }
     }
-  }, []);
+  }, [emitNotice]);
 
   useEffect(() => {
     if (!enabled) {
@@ -221,6 +237,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
       setSnapshot(payload.snapshot);
       setLoadError(null);
       setLoading(false);
+      setBusyAction((prev) => (prev === "plans_refresh" ? null : prev));
       setNowMs(Date.now());
     },
     enabled,
@@ -367,9 +384,23 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
         () => commands.startKeepAwake(durationMinutes, keepDisplayOn),
         () =>
           durationMinutes !== null
-            ? `Keep Awake enabled for ${durationMinutes}m.`
+            ? `Keep Awake enabled for ${formatKeepAwakeDuration(durationMinutes)}.`
             : "Keep Awake enabled indefinitely.",
         "keep_awake.start",
+      );
+    },
+    [runMutation],
+  );
+
+  const setKeepAwakeDisplay = useCallback(
+    async (keepDisplayOn: boolean) => {
+      await runMutation(
+        "keep_awake",
+        () => commands.setKeepAwakeDisplay(keepDisplayOn),
+        () =>
+          keepDisplayOn
+            ? "Display will stay on while Keep Awake is active."
+            : "Display allowed to sleep while Keep Awake is active.",
       );
     },
     [runMutation],
@@ -401,15 +432,20 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
   );
 
   const updateSmartIdle = useCallback(
-    async (config: SmartIdleConfig): Promise<boolean> =>
-      runMutation(
+    async (config: SmartIdleConfig): Promise<boolean> => {
+      const ok = await runMutation(
         "smart_idle",
         () => commands.updateSmartIdle(config),
         () =>
           config.enabled
             ? "Smart Idle settings saved and active."
             : "Smart Idle settings saved.",
-      ),
+      );
+      if (ok && mountedRef.current && enabledRef.current) {
+        setDryRunResult(null);
+      }
+      return ok;
+    },
     [runMutation],
   );
 
@@ -470,6 +506,7 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
     triggerUndoNotice,
     refresh,
     startKeepAwake,
+    setKeepAwakeDisplay,
     stopKeepAwake,
     switchPowerPlan,
     updateSmartIdle,

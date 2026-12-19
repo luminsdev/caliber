@@ -256,6 +256,19 @@ pub async fn stop_keep_awake(state: State<'_, AppRuntime>) -> Result<PowerSnapsh
 
 #[tauri::command]
 #[specta::specta]
+pub async fn set_keep_awake_display(
+    keep_display_on: bool,
+    state: State<'_, AppRuntime>,
+) -> Result<PowerSnapshot, AppError> {
+    let runtime = state.inner().clone();
+    run_blocking("Keep Awake display update", move || {
+        runtime.set_keep_awake_display(keep_display_on)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn switch_power_plan(
     plan_guid: String,
     state: State<'_, AppRuntime>,

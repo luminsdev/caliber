@@ -590,6 +590,51 @@ impl AppRuntime {
         Ok(snapshot)
     }
 
+    pub fn set_keep_awake_display(&self, keep_display_on: bool) -> Result<PowerSnapshot, AppError> {
+        let (snapshot, persisted_config) = {
+            let config_guard = self.lock_config_write();
+            let prev_display = self
+                .0
+                .config
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .power
+                .keep_display_on;
+            let snapshot = self.0.power.set_keep_awake_display(keep_display_on)?;
+            match self.mutate_config_if_changed_locked(&config_guard, |cfg| {
+                if cfg.power.keep_display_on == keep_display_on {
+                    return false;
+                }
+                cfg.power.keep_display_on = keep_display_on;
+                true
+            }) {
+                Ok(updated) => (snapshot, updated),
+                Err(err) => {
+                    if let Err(rollback_err) = self.0.power.set_keep_awake_display(prev_display) {
+                        tracing::error!(
+                            error = %rollback_err,
+                            "Failed to roll back Keep Awake display flag after persistence error"
+                        );
+                    }
+                    return Err(err);
+                }
+            }
+        };
+
+        if let Some(updated_config) = persisted_config {
+            self.0.context.event_bus.publish(CoreEvent::ConfigUpdated {
+                config: updated_config,
+            });
+        }
+        if snapshot.keep_awake.active {
+            self.mark_session_knob_overridden(
+                SessionKnobKind::KeepAwake,
+                "Keep Awake display setting updated manually.".to_string(),
+            );
+        }
+        Ok(snapshot)
+    }
+
     pub fn update_smart_idle(&self, config: SmartIdleConfig) -> Result<PowerSnapshot, AppError> {
         let mut persisted_config: Option<AppConfig> = None;
         let snapshot = {
@@ -1873,6 +1918,39 @@ mod tests {
             "Keep Awake must be rolled back and stopped when disk persistence fails"
         );
         assert!(runtime.bootstrap().unwrap().config.power.keep_display_on);
+        runtime.shutdown();
+    }
+
+    #[test]
+    fn set_keep_awake_display_preserves_expires_at_and_rolls_back_on_disk_failure() {
+        let dir = TempDir::new().unwrap();
+        let runtime = AppRuntime::initialize(dir.path()).unwrap();
+
+        let started = runtime.start_keep_awake(Some(30), true).unwrap();
+        assert!(started.keep_awake.active);
+        assert!(started.keep_awake.keep_display_on);
+        let original_expires_at = started.keep_awake.expires_at.clone();
+        assert!(original_expires_at.is_some());
+
+        // Toggling display off persists config and keeps the exact original expires_at.
+        let updated = runtime.set_keep_awake_display(false).unwrap();
+        assert!(updated.keep_awake.active);
+        assert!(!updated.keep_awake.keep_display_on);
+        assert_eq!(updated.keep_awake.expires_at, original_expires_at);
+        assert!(!runtime.bootstrap().unwrap().config.power.keep_display_on);
+
+        // Replace config.json with a directory so saving keep_display_on = true fails and rolls back.
+        let config_path = dir.path().join("config.json");
+        fs::remove_file(&config_path).unwrap();
+        fs::create_dir(&config_path).unwrap();
+
+        let err = runtime.set_keep_awake_display(true).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ConfigIo);
+        let after_rollback = runtime.power().snapshot().unwrap();
+        assert!(after_rollback.keep_awake.active);
+        assert!(!after_rollback.keep_awake.keep_display_on);
+        assert_eq!(after_rollback.keep_awake.expires_at, original_expires_at);
+        assert!(!runtime.bootstrap().unwrap().config.power.keep_display_on);
         runtime.shutdown();
     }
 

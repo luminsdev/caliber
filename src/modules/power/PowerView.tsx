@@ -74,6 +74,7 @@ export function PowerView({ status, onEnable }: PowerViewProps) {
               onStart={(mins, display) =>
                 void power.startKeepAwake(mins, display)
               }
+              onSetDisplay={(display) => void power.setKeepAwakeDisplay(display)}
               onStop={() => void power.stopKeepAwake()}
             />
 
