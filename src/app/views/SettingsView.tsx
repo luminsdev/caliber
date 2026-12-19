@@ -198,7 +198,10 @@ export function SettingsView({
   const [shortcutOverride, setShortcutOverride] = useState<string | null>(null);
   const [recordingHotkey, setRecordingHotkey] = useState(false);
   const [recorderError, setRecorderError] = useState<string | null>(null);
-  const shortcutDraft = shortcutOverride ?? config.paletteShortcut;
+  const displayConfiguredShortcut = formatShortcutDisplay(
+    config.paletteShortcut,
+  );
+  const shortcutDraft = shortcutOverride ?? displayConfiguredShortcut;
 
   const [prevPromPort, setPrevPromPort] = useState(
     config.monitor.prometheusPort,
@@ -1085,9 +1088,8 @@ export function SettingsView({
                   {formatShortcutDisplay(hotkeyStatus.shortcut)})
                 </p>
                 <p className="text-[var(--ink-secondary)]">
-                  {formatShortcutDisplay(hotkeyStatus.reason)} Pick an
-                  alternative preset below; in-app <Kbd>Ctrl+K</Kbd> still
-                  works.
+                  {hotkeyStatus.reason} Pick an alternative preset below; in-app{" "}
+                  <Kbd>Ctrl+K</Kbd> still works.
                 </p>
               </div>
             </div>
@@ -1185,7 +1187,7 @@ export function SettingsView({
               <div className="flex flex-wrap items-center gap-1.5">
                 {HOTKEY_PRESETS.map((preset) => {
                   const isCurrent =
-                    config.paletteShortcut.toLowerCase() ===
+                    displayConfiguredShortcut.toLowerCase() ===
                     preset.toLowerCase();
                   return (
                     <button
@@ -1242,7 +1244,7 @@ export function SettingsView({
                 <input
                   id="palette-shortcut-input"
                   type="text"
-                  value={formatShortcutDisplay(shortcutDraft)}
+                  value={shortcutDraft}
                   disabled={savingHotkey || recordingHotkey}
                   onChange={(e) => {
                     setRecorderError(null);
@@ -1256,7 +1258,7 @@ export function SettingsView({
                   disabled={
                     savingHotkey ||
                     recordingHotkey ||
-                    (shortcutDraft.trim() === config.paletteShortcut &&
+                    (shortcutDraft.trim() === displayConfiguredShortcut &&
                       hotkeyStatus.state !== "conflict")
                   }
                   className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-45"

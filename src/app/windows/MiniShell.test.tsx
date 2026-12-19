@@ -906,6 +906,15 @@ describe("MiniShell", () => {
       expect.stringContaining("Click to inspect top CPU"),
     );
 
+    const dragGrip = screen.getByTitle(/Drag to move/i);
+    expect(dragGrip).toHaveAttribute("data-tauri-drag-region");
+
+    for (const slot of [cpuSlot, gpuSlot, ramSlot, fpsSlot, batSlot]) {
+      expect(slot.tagName).toBe("BUTTON");
+      expect(slot).toHaveAttribute("type", "button");
+      expect(slot).toHaveClass("caliber-no-drag");
+    }
+
     // Single-click navigates directly to the matching main diagnostic view.
     fireEvent.click(cpuSlot);
     expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
@@ -1117,5 +1126,26 @@ describe("MiniShell", () => {
       screen.getByRole("button", { name: "Dismiss Mini Mode error" }),
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("surfaces inline errors when navigate or hide IPC promises reject", async () => {
+    mockCommands.navigateMainView.mockRejectedValueOnce(
+      new Error("IPC bridge disconnected"),
+    );
+    mockCommands.hideWindow.mockRejectedValueOnce(new Error("Hide rejected"));
+
+    render(<MiniShell />);
+    const cpuSlot = await screen.findByTestId("mini-slot-cpu");
+    fireEvent.click(cpuSlot);
+
+    const navAlert = await screen.findByRole("alert");
+    expect(navAlert).toHaveTextContent("IPC bridge disconnected (internal)");
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide Mini Mode" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "Hide rejected (internal)",
+      );
+    });
   });
 });

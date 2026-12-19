@@ -619,7 +619,7 @@ export function CalibrationView({
                     </div>
                     <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
                       {hotkeyStatus.state === "conflict"
-                        ? `${formatShortcutDisplay(hotkeyStatus.reason)} Pick an alternative global shortcut below; in-app Ctrl+K remains available.`
+                        ? `${hotkeyStatus.reason} Pick an alternative global shortcut below; in-app Ctrl+K remains available.`
                         : hotkeyStatus.state === "disabled"
                           ? "Global shortcut is disabled. Choose a preset below or use in-app Ctrl+K."
                           : "Global launcher shortcut is registered and ready from any Windows app."}
