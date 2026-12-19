@@ -2040,4 +2040,169 @@ describe("MonitorView", () => {
       });
     }
   });
+
+  it("places posture pill beside the heading, normalizes header action heights, and renders scope scrub dot and y-axis ticks", async () => {
+    render(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("monitor-posture-pill")).toBeInTheDocument();
+    });
+
+    const heading = screen.getByRole("heading", {
+      level: 1,
+      name: "Hardware & FPS Monitor",
+    });
+    const posture = screen.getByTestId("monitor-posture-pill");
+    expect(heading.parentElement).toContainElement(posture);
+
+    expect(screen.getByRole("button", { name: "Pause" }).className).toContain(
+      "h-8",
+    );
+    expect(
+      screen.getByRole("button", { name: "Reset session peaks" }).className,
+    ).toContain("h-8 w-8");
+    expect(
+      screen.getByRole("button", { name: "Copy snapshot" }).className,
+    ).toContain("h-8 w-8");
+    expect(
+      screen.getByRole("button", { name: "Mini Mode" }).className,
+    ).toContain("h-8");
+
+    const scopeCanvas = screen.getByRole("application", {
+      name: /telemetry scope/i,
+    });
+    expect(scopeCanvas).toHaveTextContent("100%");
+    expect(scopeCanvas).toHaveTextContent("50%");
+    expect(screen.queryByTestId("scope-scrub-dot")).not.toBeInTheDocument();
+
+    fireEvent.keyDown(scopeCanvas, { key: "ArrowLeft" });
+    expect(screen.getByTestId("scope-scrub-dot")).toBeInTheDocument();
+    expect(screen.getByTestId("scope-readout")).toHaveTextContent(
+      "Esc to exit",
+    );
+
+    fireEvent.keyDown(scopeCanvas, { key: "Escape" });
+    expect(screen.queryByTestId("scope-scrub-dot")).not.toBeInTheDocument();
+  });
+
+  it("splits area fill path across null FPS gaps instead of bridging missing samples", async () => {
+    const gappedSnapshot = makeSnapshot({
+      history: [
+        {
+          timestampMs: 1_765_199_996_000,
+          cpuUsagePercent: 20,
+          cpuTemperatureC: 55,
+          cpuPowerWatts: 40,
+          ramUsagePercent: 40,
+          ramUsedBytes: 14_000_000_000,
+          commitUsagePercent: 45,
+          gpuUsagePercent: 30,
+          gpuTemperatureC: 50,
+          gpuVramUsedBytes: 5_000_000_000,
+          fps: 60,
+          frameTimeMs: 16.7,
+          fps1PercentLow: 52,
+        },
+        {
+          timestampMs: 1_765_199_997_000,
+          cpuUsagePercent: 25,
+          cpuTemperatureC: 56,
+          cpuPowerWatts: 42,
+          ramUsagePercent: 40,
+          ramUsedBytes: 14_000_000_000,
+          commitUsagePercent: 45,
+          gpuUsagePercent: 32,
+          gpuTemperatureC: 51,
+          gpuVramUsedBytes: 5_000_000_000,
+          fps: 62,
+          frameTimeMs: 16.1,
+          fps1PercentLow: 54,
+        },
+        {
+          timestampMs: 1_765_199_998_000,
+          cpuUsagePercent: 22,
+          cpuTemperatureC: 55,
+          cpuPowerWatts: 41,
+          ramUsagePercent: 40,
+          ramUsedBytes: 14_000_000_000,
+          commitUsagePercent: 45,
+          gpuUsagePercent: 31,
+          gpuTemperatureC: 50,
+          gpuVramUsedBytes: 5_000_000_000,
+          fps: null,
+          frameTimeMs: null,
+          fps1PercentLow: null,
+        },
+        {
+          timestampMs: 1_765_199_999_000,
+          cpuUsagePercent: 28,
+          cpuTemperatureC: 57,
+          cpuPowerWatts: 44,
+          ramUsagePercent: 40,
+          ramUsedBytes: 14_000_000_000,
+          commitUsagePercent: 45,
+          gpuUsagePercent: 35,
+          gpuTemperatureC: 52,
+          gpuVramUsedBytes: 5_000_000_000,
+          fps: 118,
+          frameTimeMs: 8.5,
+          fps1PercentLow: 95,
+        },
+        {
+          timestampMs: 1_765_200_000_000,
+          cpuUsagePercent: 30,
+          cpuTemperatureC: 58,
+          cpuPowerWatts: 45,
+          ramUsagePercent: 40,
+          ramUsedBytes: 14_000_000_000,
+          commitUsagePercent: 45,
+          gpuUsagePercent: 36,
+          gpuTemperatureC: 52,
+          gpuVramUsedBytes: 5_000_000_000,
+          fps: 120,
+          frameTimeMs: 8.3,
+          fps1PercentLow: 98,
+        },
+      ],
+    });
+    mockCommands.getMonitorSnapshot.mockResolvedValueOnce({
+      status: "ok",
+      data: gappedSnapshot,
+    });
+
+    render(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("scope-readout")).toBeInTheDocument();
+    });
+
+    const lensGroup = screen.getByRole("group", {
+      name: "Scope channel filter",
+    });
+    fireEvent.click(within(lensGroup).getByRole("button", { name: "FPS" }));
+
+    const scopeCanvas = screen.getByRole("application", {
+      name: /FPS telemetry scope/i,
+    });
+    const areaPath = scopeCanvas.querySelector('path[fill^="url(#"]');
+    expect(areaPath).not.toBeNull();
+    const d = areaPath!.getAttribute("d") ?? "";
+    expect((d.match(/\bM\b/g) ?? []).length).toBe(2);
+  });
 });

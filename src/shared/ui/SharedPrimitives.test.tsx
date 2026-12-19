@@ -23,6 +23,7 @@ describe("ModuleHeader", () => {
         title="Power & Keep Awake"
         description="Manage sleep locks."
         status={failedStop}
+        statusExtra={<span data-testid="posture-extra">Active Load</span>}
         actions={<button type="button">Refresh</button>}
       />,
     );
@@ -32,6 +33,9 @@ describe("ModuleHeader", () => {
       name: "Power & Keep Awake",
     });
     expect(heading).toHaveAttribute("tabindex", "-1");
+    expect(screen.getByTestId("posture-extra")).toHaveTextContent(
+      "Active Load",
+    );
     expect(screen.getByText("Manage sleep locks.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh" })).toBeInTheDocument();
     expect(screen.getByText("Error")).toBeInTheDocument();

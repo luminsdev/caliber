@@ -337,31 +337,32 @@ export function MonitorView({
     (tick.sensorStatus.state === "degraded" ||
       tick.sensorStatus.state === "error");
 
+  const statusExtra =
+    isModuleActive && posture ? (
+      <span
+        title={posture.detail}
+        data-testid="monitor-posture-pill"
+        className={cn(
+          "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums",
+          posture.tone === "ok"
+            ? "bg-[var(--signal-ok-soft)] text-[var(--signal-ok)]"
+            : posture.tone === "info"
+              ? "bg-[var(--signal-info-soft)] text-[var(--signal-info)]"
+              : posture.tone === "warn"
+                ? "bg-[var(--signal-warn-soft)] text-[var(--signal-warn)]"
+                : "bg-[var(--signal-danger-soft)] text-[var(--signal-danger)]",
+        )}
+      >
+        {posture.label}
+      </span>
+    ) : null;
+
   const headerActions = isModuleActive ? (
     <>
-      {posture ? (
-        <span
-          title={posture.detail}
-          data-testid="monitor-posture-pill"
-          className={cn(
-            "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums",
-            posture.tone === "ok"
-              ? "bg-[var(--signal-ok-soft)] text-[var(--signal-ok)]"
-              : posture.tone === "info"
-                ? "bg-[var(--signal-info-soft)] text-[var(--signal-info)]"
-                : posture.tone === "warn"
-                  ? "bg-[var(--signal-warn-soft)] text-[var(--signal-warn)]"
-                  : "bg-[var(--signal-danger-soft)] text-[var(--signal-danger)]",
-          )}
-        >
-          {posture.label}
-        </span>
-      ) : null}
-
       <button
         type="button"
         onClick={monitor.togglePaused}
-        className="caliber-pressable inline-flex min-h-6 min-w-6 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+        className="caliber-pressable inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
       >
         {monitor.paused ? (
           <Play
@@ -378,8 +379,14 @@ export function MonitorView({
         options={SAMPLE_INTERVAL_OPTIONS}
         value={toSampleIntervalValue(monitor.activeConfig.sampleIntervalMs)}
         disabled={monitor.busyAction === "interval"}
+        size="compact"
         ariaLabel="Telemetry sample interval"
         onChange={(next) => void monitor.setSampleIntervalMs(Number(next))}
+      />
+
+      <span
+        aria-hidden="true"
+        className="hidden h-4 w-px bg-[var(--border-subtle)] @2xl:inline-block"
       />
 
       {monitor.snapshot ? (
@@ -389,7 +396,7 @@ export function MonitorView({
             onClick={monitor.resetSessionPeaks}
             title="Reset session history and peak markers"
             aria-label="Reset session peaks"
-            className="caliber-pressable inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] p-1 text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="caliber-pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
@@ -399,7 +406,7 @@ export function MonitorView({
             onClick={handleCopySnapshot}
             title="Copy live hardware and peak summary"
             aria-label={copiedSnapshot ? "Snapshot copied" : "Copy snapshot"}
-            className="caliber-pressable inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] p-1 text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="caliber-pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             {copiedSnapshot ? (
               <Check
@@ -416,7 +423,7 @@ export function MonitorView({
       <button
         type="button"
         onClick={onOpenMini}
-        className="caliber-pressable inline-flex min-h-6 min-w-6 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+        className="caliber-pressable inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
       >
         <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
         Mini Mode
@@ -429,6 +436,7 @@ export function MonitorView({
       <ModuleHeader
         title="Hardware & FPS Monitor"
         status={status}
+        statusExtra={statusExtra}
         actions={headerActions}
       />
 

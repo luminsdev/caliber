@@ -8,6 +8,7 @@ export interface ModuleHeaderProps {
   title: string;
   description?: string;
   status: ModuleStatus;
+  statusExtra?: ReactNode;
   actions?: ReactNode;
   className?: string;
 }
@@ -16,6 +17,7 @@ export function ModuleHeader({
   title,
   description,
   status,
+  statusExtra,
   actions,
   className,
 }: ModuleHeaderProps) {
@@ -29,12 +31,15 @@ export function ModuleHeader({
       )}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h1
-          tabIndex={-1}
-          className="text-[1.25rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
-        >
-          {title}
-        </h1>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <h1
+            tabIndex={-1}
+            className="text-[1.25rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
+          >
+            {title}
+          </h1>
+          {statusExtra}
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           {actions}
           <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">

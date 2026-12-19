@@ -109,13 +109,45 @@ function toAreaPath(coords: readonly PointCoord[]): string {
     if (!pt) return "";
     return `M ${(VIEW_WIDTH - 14).toFixed(1)} ${baseY} L ${(VIEW_WIDTH - 14).toFixed(1)} ${pt.y.toFixed(1)} L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)} L ${pt.x.toFixed(1)} ${baseY} Z`;
   }
-  const first = coords[0];
-  const last = coords.at(-1);
-  if (!first || !last) return "";
-  const line = coords
-    .map((pt) => `L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
-    .join(" ");
-  return `M ${first.x.toFixed(1)} ${baseY} ${line} L ${last.x.toFixed(1)} ${baseY} Z`;
+
+  const subpaths: string[] = [];
+  let run: PointCoord[] = [];
+  const flushRun = () => {
+    if (run.length === 0) return;
+    const first = run[0];
+    const last = run.at(-1);
+    if (first && last) {
+      if (run.length === 1) {
+        const leftX = Math.max(0, first.x - 4).toFixed(1);
+        const rightX = first.x.toFixed(1);
+        const y = first.y.toFixed(1);
+        subpaths.push(
+          `M ${leftX} ${baseY} L ${leftX} ${y} L ${rightX} ${y} L ${rightX} ${baseY} Z`,
+        );
+      } else {
+        const line = run
+          .map((pt) => `L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+          .join(" ");
+        subpaths.push(
+          `M ${first.x.toFixed(1)} ${baseY} ${line} L ${last.x.toFixed(1)} ${baseY} Z`,
+        );
+      }
+    }
+    run = [];
+  };
+
+  for (let i = 0; i < coords.length; i += 1) {
+    const pt = coords[i];
+    if (!pt) continue;
+    const prev = run.at(-1);
+    if (prev && pt.index !== prev.index + 1) {
+      flushRun();
+    }
+    run.push(pt);
+  }
+  flushRun();
+
+  return subpaths.join(" ");
 }
 
 function resolveFpsScaleMax(history: readonly TelemetryHistoryPoint[]): number {
@@ -422,6 +454,13 @@ export function TelemetryScope({
         ) ?? null)
       : null;
 
+  const scrubDotCoord =
+    effectiveScrubIndex !== null
+      ? (primaryCoordsForArea.find(
+          (pt) => pt.index === effectiveScrubIndex,
+        ) ?? null)
+      : null;
+
   const baselineRamCoord = lens === "memory" ? (ramCoords[0] ?? null) : null;
 
   const ariaSummary = useMemo(() => {
@@ -477,7 +516,7 @@ export function TelemetryScope({
         </div>
 
         {/* Synchronized Live / Scrubbed Readout + Flight Recorder Pill */}
-        <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
+        <div className="flex min-h-7 min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
           <div
             aria-live="off"
             data-testid="scope-readout"
@@ -518,6 +557,9 @@ export function TelemetryScope({
                   {formatFrameTimeMs(scrubbedPoint.frameTimeMs)}
                 </span>
               ) : null}
+              <span className="hidden font-sans text-xs text-[var(--ink-muted)] @xl:inline">
+                Esc to exit
+              </span>
             </>
           ) : (
             <>
@@ -525,7 +567,11 @@ export function TelemetryScope({
                 <span className="rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 font-sans text-xs font-medium text-[var(--signal-warn)]">
                   Paused · Hover or ←/→ to scrub
                 </span>
-              ) : null}
+              ) : (
+                <span className="hidden font-sans text-xs text-[var(--ink-muted)] @2xl:inline">
+                  Hover or ←/→ to scrub
+                </span>
+              )}
 
               {lens === "all" ? (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.8125rem]">
@@ -636,7 +682,7 @@ export function TelemetryScope({
               <StatusDot tone={highestIncidentTone} />
               <span>Flight Recorder</span>
               {incidents.length > 0 ? (
-                <span className="rounded-full bg-[var(--surface-raised)] px-1.5 py-px font-mono text-[0.6875rem] tabular-nums text-[var(--ink-primary)]">
+                <span className="rounded-full bg-[var(--surface-raised)] px-1.5 py-px font-mono text-xs tabular-nums text-[var(--ink-primary)]">
                   {incidents.length}
                 </span>
               ) : null}
@@ -656,8 +702,12 @@ export function TelemetryScope({
         onPointerDown={handlePointerScrub}
         onPointerLeave={() => setScrubIndex(null)}
         onKeyDown={handleKeyDown}
-        className="relative cursor-crosshair overflow-hidden rounded-lg bg-[var(--well)]/65 px-2 pt-1.5 pb-1 select-none"
+        className={cn(
+          "relative cursor-crosshair overflow-hidden rounded-lg bg-[var(--well)]/65 px-2 pt-1.5 pb-1 transition-shadow duration-150 select-none",
+          scrubbedPoint && "ring-1 ring-[var(--accent-border)]",
+        )}
       >
+        <div className="relative h-[136px] w-full">
         {isFpsLens && fpsCoords.length === 0 ? (
           <div className="flex h-[136px] flex-col items-center justify-center gap-1 text-center">
             <p className="text-[0.8125rem] font-medium text-[var(--ink-secondary)]">
@@ -900,6 +950,41 @@ export function TelemetryScope({
             ) : null}
           </svg>
         )}
+
+        {/* Calibrated Y-Axis Tick Labels */}
+        {!(isFpsLens && fpsCoords.length === 0) ? (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-0 left-1 z-10 font-mono text-xs tabular-nums text-[var(--ink-muted)]/80"
+          >
+            <span
+              className="absolute left-0 leading-none"
+              style={{ top: `${(PAD_TOP / VIEW_HEIGHT) * 100}%` }}
+            >
+              {isFpsLens ? `${fpsMax}` : "100%"}
+            </span>
+            <span
+              className="absolute left-0 -translate-y-1/2 leading-none"
+              style={{ top: `${((PAD_TOP + 0.5 * PLOT_HEIGHT) / VIEW_HEIGHT) * 100}%` }}
+            >
+              {isFpsLens ? `${Math.round(fpsMax / 2)}` : "50%"}
+            </span>
+          </div>
+        ) : null}
+
+        {/* Crisp Circular HTML Scrub Dot (avoids oval distortion from preserveAspectRatio="none") */}
+        {scrubDotCoord ? (
+          <span
+            data-testid="scope-scrub-dot"
+            aria-hidden="true"
+            className="pointer-events-none absolute z-10 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[var(--surface-raised)] bg-[var(--accent)]"
+            style={{
+              left: `${(scrubDotCoord.x / VIEW_WIDTH) * 100}%`,
+              top: `${(scrubDotCoord.y / VIEW_HEIGHT) * 100}%`,
+            }}
+          />
+        ) : null}
+        </div>
 
         {/* Clickable, Keyboard-Accessible Incident Timeline Markers */}
         {visibleMarkers.length > 0 ? (
