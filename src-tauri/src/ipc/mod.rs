@@ -88,6 +88,8 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::pick_hygiene_project_root,
             commands::check_for_updates,
             commands::open_release_page,
+            commands::download_and_install_update,
+            commands::cancel_update_download,
         ])
         .events(collect_events![
             events::ModuleHealthEvent,
@@ -104,6 +106,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             events::MonitorIncidentsEvent,
             events::SessionStateEvent,
             events::TrayActionErrorEvent,
+            events::UpdateDownloadProgressEvent,
         ])
 }
 
@@ -371,6 +374,30 @@ mod tests {
         assert!(
             generated.contains("UpdateCheckStatus"),
             "Generated bindings must include UpdateCheckStatus type"
+        );
+        assert!(
+            generated.contains("downloadAndInstallUpdate"),
+            "Generated bindings must include downloadAndInstallUpdate command"
+        );
+        assert!(
+            generated.contains("cancelUpdateDownload"),
+            "Generated bindings must include cancelUpdateDownload command"
+        );
+        assert!(
+            generated.contains("updateDownloadProgressEvent"),
+            "Generated bindings must include updateDownloadProgressEvent"
+        );
+        assert!(
+            generated.contains("UpdateInstallOutcome"),
+            "Generated bindings must include UpdateInstallOutcome type"
+        );
+        assert!(
+            generated.contains("UpdateInstallStage"),
+            "Generated bindings must include UpdateInstallStage type"
+        );
+        assert!(
+            generated.contains("UpdateProgress"),
+            "Generated bindings must include UpdateProgress type"
         );
     }
 

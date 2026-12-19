@@ -122,6 +122,10 @@ export type {
   UndoAuditResult,
   UpdateCheckResult,
   UpdateCheckStatus,
+  UpdateDownloadProgressEvent,
+  UpdateInstallOutcome,
+  UpdateInstallStage,
+  UpdateProgress,
   WindowLabel,
   WindowVisibilityEvent,
 } from "./bindings";

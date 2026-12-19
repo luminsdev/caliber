@@ -65,6 +65,8 @@ export const commands = {
 	pickHygieneProjectRoot: (options?: InvokeOptions) => typedError<string | null, AppError>(__TAURI_INVOKE("pick_hygiene_project_root", undefined, options)),
 	checkForUpdates: (options?: InvokeOptions) => typedError<UpdateCheckResult, AppError>(__TAURI_INVOKE("check_for_updates", undefined, options)),
 	openReleasePage: (url: string | null, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("open_release_page", { url }, options)),
+	downloadAndInstallUpdate: (expectedVersion: string | null, options?: InvokeOptions) => typedError<UpdateInstallOutcome, AppError>(__TAURI_INVOKE("download_and_install_update", { expectedVersion }, options)),
+	cancelUpdateDownload: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("cancel_update_download", undefined, options)),
 };
 
 /** Events */
@@ -82,6 +84,7 @@ export const events = {
 	powerStateEvent: makeEvent<PowerStateEvent, PowerStateEvent>("power-state-event"),
 	sessionStateEvent: makeEvent<SessionStateEvent, SessionStateEvent>("session-state-event"),
 	trayActionErrorEvent: makeEvent<TrayActionErrorEvent, TrayActionErrorEvent>("tray-action-error-event"),
+	updateDownloadProgressEvent: makeEvent<UpdateDownloadProgressEvent, UpdateDownloadProgressEvent>("update-download-progress-event"),
 	windowVisibilityEvent: makeEvent<WindowVisibilityEvent, WindowVisibilityEvent>("window-visibility-event"),
 };
 
@@ -876,9 +879,27 @@ export type UpdateCheckResult = {
 	releaseUrl: string,
 	publishedAt: string | null,
 	checkedAt: string,
+	installerName: string | null,
+	installerSizeBytes: number | null,
+	canInstallInApp: boolean,
 };
 
 export type UpdateCheckStatus = "up_to_date" | "update_available" | "ahead";
+
+export type UpdateDownloadProgressEvent = {
+	progress: UpdateProgress,
+};
+
+export type UpdateInstallOutcome = "launched" | "cancelled";
+
+export type UpdateInstallStage = "downloading" | "verifying" | "installing" | "cancelled";
+
+export type UpdateProgress = {
+	version: string,
+	stage: UpdateInstallStage,
+	downloadedBytes: number,
+	totalBytes: number | null,
+};
 
 export type WindowLabel = "main" | "mini" | "palette";
 

@@ -380,6 +380,17 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 show_and_focus_main(&handle);
             }
             sync_monitor_visibility(&handle);
+            if let Some(runtime) = handle.try_state::<AppRuntime>() {
+                let gate = runtime.update_install_gate();
+                tauri::async_runtime::spawn(async move {
+                    if let Ok(_permit) = gate.try_acquire_owned() {
+                        let _ = tauri::async_runtime::spawn_blocking(
+                            crate::core::updates::cleanup_stale_update_cache,
+                        )
+                        .await;
+                    }
+                });
+            }
 
             Ok(())
         })

@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 #[cfg(windows)]
 use tauri::Manager;
 use tauri::State;
+use tauri_specta::Event;
 
-use crate::core::audit::AuditEntry;
+use crate::core::audit::{AuditEntry, AuditOutcome};
 use crate::core::config::{
     AppConfig, HygieneConfig, MonitorConfig, SessionProfilesConfig, SmartIdleConfig, ThemeMode,
 };
@@ -15,9 +17,13 @@ use crate::core::event_bus::HotkeyStatus;
 use crate::core::module::{ModuleId, ModuleStatus};
 use crate::core::platform::file_dialog::pick_folder_dialog;
 use crate::core::updates::{
-    UpdateCheckResult, check_for_updates as core_check_for_updates,
+    StagedUpdateOutcome, UpdateCheckResult, UpdateInstallOutcome,
+    check_for_updates as core_check_for_updates,
+    launch_staged_installer as core_launch_staged_installer,
     open_release_page as core_open_release_page,
+    stage_verified_update as core_stage_verified_update,
 };
+use crate::ipc::events::UpdateDownloadProgressEvent;
 use crate::modules::hygiene::types::{
     CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview,
     StartupBootTaxSnapshot, StartupEntry, StartupSnapshot,
@@ -763,4 +769,84 @@ pub async fn open_release_page(url: Option<String>) -> Result<(), AppError> {
         core_open_release_page(url.as_deref())
     })
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn download_and_install_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppRuntime>,
+    expected_version: Option<String>,
+) -> Result<UpdateInstallOutcome, AppError> {
+    let gate = state.update_install_gate();
+    let permit = gate
+        .try_acquire_owned()
+        .map_err(|_| AppError::unavailable("An update download is already in progress."))?;
+
+    let cancel_flag = state.update_cancel_flag();
+    cancel_flag.store(false, Ordering::Release);
+
+    let app_for_progress = app.clone();
+    let staged = run_blocking("Update download", move || {
+        core_stage_verified_update(expected_version.as_deref(), &cancel_flag, |progress| {
+            let evt = UpdateDownloadProgressEvent { progress };
+            let _ = evt.emit_to(&app_for_progress, WindowLabel::Main.as_str());
+        })
+    })
+    .await?;
+
+    match staged {
+        StagedUpdateOutcome::Cancelled => Ok(UpdateInstallOutcome::Cancelled),
+        StagedUpdateOutcome::Verified {
+            version,
+            installer_name,
+            installer_path,
+        } => {
+            let launch_path = installer_path.clone();
+            let launch_result = run_blocking("Launch update installer", move || {
+                core_launch_staged_installer(&launch_path)
+            })
+            .await;
+
+            match launch_result {
+                Ok(()) => {
+                    state.record_update_install_audit(
+                        &version,
+                        &installer_name,
+                        AuditOutcome::Success,
+                        None,
+                    );
+                    let runtime = state.inner().clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        runtime.shutdown();
+                    })
+                    .await;
+                    let exit_handle = app.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _hold_permit_until_exit = permit;
+                        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                        exit_handle.exit(0);
+                    });
+                    Ok(UpdateInstallOutcome::Launched)
+                }
+                Err(err) => {
+                    let _ = std::fs::remove_file(&installer_path);
+                    state.record_update_install_audit(
+                        &version,
+                        &installer_name,
+                        AuditOutcome::Failed,
+                        Some(err.code),
+                    );
+                    Err(err)
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_update_download(state: State<'_, AppRuntime>) -> Result<(), AppError> {
+    state.cancel_update_download();
+    Ok(())
 }
