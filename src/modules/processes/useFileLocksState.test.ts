@@ -137,26 +137,83 @@ describe("useFileLocksState", () => {
     expect(result.current.error).toBeNull();
   });
 
-  it("keeps recheck functional for the displayed batch report after clearBatch", async () => {
+  it("clears batch report, inspectedPaths, and last queried paths on clearBatch so recheck does not re-query", async () => {
     const { result } = renderHook(() => useFileLocksState(true));
 
     await act(async () => {
       await result.current.inspectPaths(["C:\\Dev\\a", "C:\\Dev\\b"]);
     });
     expect(mockCommands.inspectFileLocks).toHaveBeenCalledTimes(1);
+    expect(result.current.inspectedPaths).toEqual(["C:\\Dev\\a", "C:\\Dev\\b"]);
 
     act(() => {
       result.current.clearBatch();
     });
     expect(result.current.batchPaths).toEqual([]);
+    expect(result.current.inspectedPaths).toEqual([]);
+    expect(result.current.report).toBeNull();
 
     await act(async () => {
       await result.current.recheck();
     });
-    expect(mockCommands.inspectFileLocks).toHaveBeenCalledTimes(2);
-    expect(mockCommands.inspectFileLocks).toHaveBeenLastCalledWith([
-      "C:\\Dev\\a",
-      "C:\\Dev\\b",
-    ]);
+    expect(mockCommands.inspectFileLocks).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears stale report and inspectedPaths when inspection returns an error", async () => {
+    const { result } = renderHook(() => useFileLocksState(true));
+
+    await act(async () => {
+      await result.current.inspectPaths(["C:\\Dev\\a"]);
+    });
+    expect(result.current.report).toEqual(sampleReport);
+    expect(result.current.inspectedPaths).toEqual(["C:\\Dev\\a"]);
+
+    mockCommands.inspectFileLocks.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "unavailable",
+        message: "Failed to inspect locks.",
+        detail: null,
+        recoverable: true,
+      },
+    });
+    await act(async () => {
+      await result.current.inspectPaths(["C:\\Dev\\missing"]);
+    });
+    expect(result.current.report).toBeNull();
+    expect(result.current.inspectedPaths).toEqual([]);
+    expect(result.current.error?.message).toBe("Failed to inspect locks.");
+  });
+
+  it("clears checking state when clearBatch runs during an in-flight batch inspection", async () => {
+    let resolveInFlight!: (val: { status: "ok"; data: FileLockReport }) => void;
+    mockCommands.inspectFileLocks.mockReturnValueOnce(
+      new Promise<{ status: "ok"; data: FileLockReport }>((resolve) => {
+        resolveInFlight = resolve;
+      }),
+    );
+
+    const { result } = renderHook(() => useFileLocksState(true));
+    let pending!: Promise<void>;
+    act(() => {
+      pending = result.current.inspectPaths(["C:\\Dev\\a", "C:\\Dev\\b"]);
+    });
+    expect(result.current.checking).toBe(true);
+
+    act(() => {
+      result.current.clearBatch();
+    });
+    expect(result.current.checking).toBe(false);
+    expect(result.current.batchPaths).toEqual([]);
+    expect(result.current.inspectedPaths).toEqual([]);
+    expect(result.current.report).toBeNull();
+
+    await act(async () => {
+      resolveInFlight({ status: "ok", data: sampleReport });
+      await pending;
+    });
+    expect(result.current.checking).toBe(false);
+    expect(result.current.report).toBeNull();
   });
 });

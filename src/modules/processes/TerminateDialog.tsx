@@ -1,3 +1,4 @@
+import type { AppError } from "@/shared/ipc";
 import { ConfirmDialog } from "@/shared/ui/ConfirmDialog";
 import { ProcessIcon } from "./ProcessIcon";
 
@@ -13,6 +14,8 @@ export interface TerminateDialogProps {
   target: TerminateTarget | null;
   iconSrc?: string | null;
   busy: boolean;
+  error?: AppError | null;
+  onDismissError?: () => void;
   onCancel: () => void;
   onConfirm: (target: TerminateTarget) => void;
 }
@@ -21,6 +24,8 @@ export function TerminateDialog({
   target,
   iconSrc,
   busy,
+  error = null,
+  onDismissError,
   onCancel,
   onConfirm,
 }: TerminateDialogProps) {
@@ -44,6 +49,8 @@ export function TerminateDialog({
       busyLabel="Terminating..."
       confirmTone="danger"
       busy={busy}
+      error={error}
+      onDismissError={onDismissError}
       onCancel={onCancel}
       onConfirm={() => {
         if (target) {

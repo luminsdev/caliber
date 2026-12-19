@@ -8,7 +8,7 @@ import type {
 import { parseProcessesDeepLink } from "@/shared/navigation";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { ModuleHeader } from "@/shared/ui/ModuleHeader";
-import { ModuleStateView } from "@/shared/ui/ModuleStateView";
+import { ModuleStateView, type UiState } from "@/shared/ui/ModuleStateView";
 import {
   isModuleStatusActive,
   resolveModuleStateAction,
@@ -344,31 +344,23 @@ export function ProcessesView({
     [emitNotice],
   );
 
-  const degradedReason = useMemo(() => {
-    const parts: string[] = [];
-    if (pollError) {
-      parts.push(`Live refresh failed: ${pollError.message}`);
-    }
-    if (snapshot && snapshot.accessLimitedCount > 0) {
-      parts.push(
-        `${snapshot.accessLimitedCount} system or elevated processes are read-only under Standard User privileges.`,
-      );
-    }
-    return parts.length > 0 ? parts.join(" ") : undefined;
-  }, [pollError, snapshot]);
-
-  const resolvedUi = resolveModuleUiState(status, {
-    loading: effectiveTab !== "locks" && loading,
-    hasData: effectiveTab === "locks" ? true : snapshot !== null,
-    loadError: effectiveTab === "locks" ? null : loadError,
-    degradedReason: effectiveTab === "locks" ? undefined : degradedReason,
-  });
-
-  const stateAction = resolveModuleStateAction(status, resolvedUi, {
+  const moduleUi = resolveModuleUiState(status, { hasData: true });
+  const moduleAction = resolveModuleStateAction(status, moduleUi, {
     enableLabel: "Enable Processes",
     onEnable,
-    onRetry: () => void refresh(),
   });
+
+  const tabDegradedReason = pollError
+    ? `Live refresh failed: ${pollError.message}`
+    : undefined;
+  const tabUiState: UiState =
+    loading && !snapshot
+      ? "loading"
+      : loadError && !snapshot
+        ? "error"
+        : tabDegradedReason && status.health.state !== "degraded"
+          ? "degraded"
+          : "ready";
 
   const handleTabChange = useCallback(
     (nextTab: ProcessesTab) => {
@@ -474,9 +466,18 @@ export function ProcessesView({
     [setProcessTamed, fileLocks],
   );
 
+  const handleRequestTerminate = useCallback(
+    (target: TerminateTarget) => {
+      clearActionError();
+      setPendingTerminate(target);
+    },
+    [clearActionError],
+  );
+
   const handleCancelTerminate = useCallback(() => {
+    clearActionError();
     setPendingTerminate(null);
-  }, []);
+  }, [clearActionError]);
 
   const handleConfirmTerminate = useCallback(
     async (target: TerminateTarget) => {
@@ -523,22 +524,22 @@ export function ProcessesView({
       />
 
       <ErrorBanner
-        error={actionError}
+        error={pendingTerminate ? null : actionError}
         onDismiss={clearActionError}
         dismissLabel="Dismiss process error"
       />
 
       <ModuleStateView
-        state={resolvedUi.state}
+        state={moduleUi.state}
         title="Processes Module"
-        disabled={resolvedUi.isDisabled}
+        disabled={moduleUi.isDisabled}
         loadingLabel="Scanning active processes and TCP/UDP ports..."
         emptyTitle="Processes module is disabled"
         emptyDescription="No process or port scanning is active. Enable Processes when you need live inspection."
-        degradedReason={resolvedUi.degradedReason}
-        error={resolvedUi.error}
-        actionLabel={stateAction.actionLabel}
-        onAction={stateAction.onAction}
+        degradedReason={moduleUi.degradedReason}
+        error={moduleUi.error}
+        actionLabel={moduleAction.actionLabel}
+        onAction={moduleAction.onAction}
       >
         <div className="space-y-4">
           {/* Tab Switcher + Live Process Controls (hidden on File Locks) */}
@@ -629,6 +630,14 @@ export function ProcessesView({
                   </strong>{" "}
                   CPU
                 </span>
+                {snapshot.accessLimitedCount > 0 ? (
+                  <span title="System or elevated processes are read-only under Standard User privileges">
+                    <strong className="font-mono text-[var(--ink-primary)]">
+                      {snapshot.accessLimitedCount}
+                    </strong>{" "}
+                    read-only
+                  </span>
+                ) : null}
                 {tamedCount > 0 ? (
                   <span className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_30%,transparent)] bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)]">
                     <Leaf aria-hidden="true" className="h-2.5 w-2.5" />
@@ -695,6 +704,7 @@ export function ProcessesView({
               inputText={fileLocks.inputText}
               onInputTextChange={fileLocks.setInputText}
               batchPaths={fileLocks.batchPaths}
+              inspectedPaths={fileLocks.inspectedPaths}
               report={fileLocks.report}
               checking={fileLocks.checking}
               picking={fileLocks.picking}
@@ -710,38 +720,50 @@ export function ProcessesView({
               onFocusProcess={handleFocusLockHolder}
               onToggleTame={handleToggleLockHolderTame}
               onRevealFolder={handleRevealFolder}
-              onRequestTerminate={setPendingTerminate}
+              onRequestTerminate={handleRequestTerminate}
             />
-          ) : effectiveTab === "ports" && snapshot ? (
-            <PortsTab
-              ports={snapshot.ports}
-              query={query}
-              busyAction={busyAction}
-              getIcon={getIcon}
-              onRequestIcons={requestIcons}
-              onRevealFolder={handleRevealFolder}
-              onRequestTerminate={setPendingTerminate}
-              onInteractionPauseChange={setInteractionPaused}
-            />
-          ) : snapshot ? (
-            <ProcessExplorerTab
-              processes={snapshot.processes}
-              snapshotVersion={snapshotVersion}
-              ioReady={snapshot.ioReady}
-              query={query}
-              busyAction={busyAction}
-              getIcon={getIcon}
-              onRequestIcons={requestIcons}
-              onChangePriority={handleChangePriority}
-              onToggleTame={handleToggleTame}
-              onRevealFolder={handleRevealFolder}
-              onRequestTerminate={setPendingTerminate}
-              onInteractionPauseChange={setInteractionPaused}
-              externalSort={externalSort}
-              spotlightRequest={spotlightRequest}
-              onTargetExited={handleTargetExited}
-            />
-          ) : null}
+          ) : (
+            <ModuleStateView
+              state={tabUiState}
+              title="Processes Module"
+              loadingLabel="Scanning active processes and TCP/UDP ports..."
+              degradedReason={tabDegradedReason}
+              error={loadError}
+              actionLabel={tabUiState === "error" ? "Retry" : undefined}
+              onAction={tabUiState === "error" ? () => void refresh() : undefined}
+            >
+              {effectiveTab === "ports" && snapshot ? (
+                <PortsTab
+                  ports={snapshot.ports}
+                  query={query}
+                  busyAction={busyAction}
+                  getIcon={getIcon}
+                  onRequestIcons={requestIcons}
+                  onRevealFolder={handleRevealFolder}
+                  onRequestTerminate={handleRequestTerminate}
+                  onInteractionPauseChange={setInteractionPaused}
+                />
+              ) : snapshot ? (
+                <ProcessExplorerTab
+                  processes={snapshot.processes}
+                  snapshotVersion={snapshotVersion}
+                  ioReady={snapshot.ioReady}
+                  query={query}
+                  busyAction={busyAction}
+                  getIcon={getIcon}
+                  onRequestIcons={requestIcons}
+                  onChangePriority={handleChangePriority}
+                  onToggleTame={handleToggleTame}
+                  onRevealFolder={handleRevealFolder}
+                  onRequestTerminate={handleRequestTerminate}
+                  onInteractionPauseChange={setInteractionPaused}
+                  externalSort={externalSort}
+                  spotlightRequest={spotlightRequest}
+                  onTargetExited={handleTargetExited}
+                />
+              ) : null}
+            </ModuleStateView>
+          )}
         </div>
       </ModuleStateView>
 
@@ -749,6 +771,8 @@ export function ProcessesView({
         target={pendingTerminate}
         iconSrc={pendingTerminate ? getIcon(pendingTerminate.exePath) : null}
         busy={busyAction?.startsWith("terminate:") ?? false}
+        error={actionError}
+        onDismissError={clearActionError}
         onCancel={handleCancelTerminate}
         onConfirm={(target) => void handleConfirmTerminate(target)}
       />

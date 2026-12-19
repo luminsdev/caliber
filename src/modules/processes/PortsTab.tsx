@@ -247,15 +247,23 @@ export function PortsTab({
                       disabled={cannotTerminate}
                       title={terminateTitle}
                       aria-label={`Terminate ${binding.processName} PID ${binding.pid}`}
-                      onClick={() =>
+                      onClick={() => {
+                        const pidPorts = Array.from(
+                          new Set(
+                            ports
+                              .filter((item) => item.pid === binding.pid)
+                              .map((item) => item.localPort),
+                          ),
+                        ).sort((a, b) => a - b);
                         onRequestTerminate({
                           pid: binding.pid,
                           name: binding.processName,
                           creationTime: binding.creationTime,
                           exePath: binding.exePath,
-                          ports: [binding.localPort],
-                        })
-                      }
+                          ports:
+                            pidPorts.length > 0 ? pidPorts : [binding.localPort],
+                        });
+                      }}
                       className="caliber-pressable inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_35%,transparent)] bg-[var(--signal-danger-soft)] px-2 text-xs font-medium text-[var(--signal-danger)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--well)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
                     >
                       <Skull aria-hidden="true" className="h-3 w-3" />

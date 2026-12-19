@@ -6,6 +6,7 @@ export interface UseFileLocksStateResult {
   inputText: string;
   setInputText: (value: string) => void;
   batchPaths: string[];
+  inspectedPaths: string[];
   report: FileLockReport | null;
   checking: boolean;
   picking: boolean;
@@ -42,6 +43,7 @@ export function useFileLocksState(active: boolean): UseFileLocksStateResult {
   const [prevActive, setPrevActive] = useState(active);
   const [inputText, setInputText] = useState("");
   const [batchPaths, setBatchPaths] = useState<string[]>([]);
+  const [inspectedPaths, setInspectedPaths] = useState<string[]>([]);
   const [report, setReport] = useState<FileLockReport | null>(null);
   const [checking, setChecking] = useState(false);
   const [picking, setPicking] = useState(false);
@@ -58,6 +60,7 @@ export function useFileLocksState(active: boolean): UseFileLocksStateResult {
     if (!active) {
       setInputText("");
       setBatchPaths([]);
+      setInspectedPaths([]);
       setReport(null);
       setChecking(false);
       setPicking(false);
@@ -110,8 +113,11 @@ export function useFileLocksState(active: boolean): UseFileLocksStateResult {
 
       if (res.status === "ok") {
         setReport(res.data);
+        setInspectedPaths(cleaned);
         setError(null);
       } else {
+        setReport(null);
+        setInspectedPaths([]);
         setError(res.error);
       }
     } finally {
@@ -174,7 +180,13 @@ export function useFileLocksState(active: boolean): UseFileLocksStateResult {
   }, [batchPaths, inputText, inspectPaths]);
 
   const clearBatch = useCallback(() => {
+    requestSeqRef.current += 1;
+    lastQueriedPathsRef.current = [];
     setBatchPaths([]);
+    setReport(null);
+    setInspectedPaths([]);
+    setChecking(false);
+    setError(null);
   }, []);
 
   const clear = useCallback(() => {
@@ -182,6 +194,7 @@ export function useFileLocksState(active: boolean): UseFileLocksStateResult {
     lastQueriedPathsRef.current = [];
     setInputText("");
     setBatchPaths([]);
+    setInspectedPaths([]);
     setReport(null);
     setChecking(false);
     setError(null);
@@ -210,6 +223,7 @@ export function useFileLocksState(active: boolean): UseFileLocksStateResult {
     inputText: active ? inputText : "",
     setInputText,
     batchPaths: active ? batchPaths : [],
+    inspectedPaths: active ? inspectedPaths : [],
     report: active ? report : null,
     checking: active && checking,
     picking: active && picking,

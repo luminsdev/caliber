@@ -1,5 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
+  CheckCircle2,
+  ChevronDown,
   Crosshair,
   FileSearch,
   FolderOpen,
@@ -37,6 +39,7 @@ export interface FileLocksTabProps {
   inputText: string;
   onInputTextChange: (value: string) => void;
   batchPaths: string[];
+  inspectedPaths?: string[];
   report: FileLockReport | null;
   checking: boolean;
   picking: boolean;
@@ -59,6 +62,7 @@ export function FileLocksTab({
   inputText,
   onInputTextChange,
   batchPaths,
+  inspectedPaths = [],
   report,
   checking,
   picking,
@@ -76,6 +80,8 @@ export function FileLocksTab({
   onRevealFolder,
   onRequestTerminate,
 }: FileLocksTabProps) {
+  const [showBatchPaths, setShowBatchPaths] = useState(false);
+
   useEffect(() => {
     if (!onRequestIcons || !report || report.holders.length === 0) return;
     onRequestIcons(report.holders.map((holder) => holder.exePath));
@@ -108,18 +114,14 @@ export function FileLocksTab({
         `${report.missingPaths.length} path(s) no longer exist on disk.`,
       );
     }
-    if (report.holders.length === 0) {
-      if (report.hasDirectoryInput) {
-        degradedNotes.push(
-          "No open file locks were found among user-accessible processes. Terminals open in this folder without open files, or elevated system services (such as Windows Defender), are not visible under Standard User privileges.",
-        );
-      } else {
-        degradedNotes.push(
-          "No user-accessible process currently holds a lock on this file. Locks held by elevated or system services are not visible under Standard User privileges.",
-        );
-      }
-    }
   }
+
+  const emptyLockNote =
+    report && report.holders.length === 0
+      ? report.hasDirectoryInput
+        ? "No open file locks were found among user-accessible processes. Terminals open in this folder without open files, or elevated system services (such as Windows Defender), are not visible under Standard User privileges."
+        : "No user-accessible process currently holds a lock on this file. Locks held by elevated or system services are not visible under Standard User privileges."
+      : null;
 
   return (
     <div className="space-y-4">
@@ -129,18 +131,46 @@ export function FileLocksTab({
         className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] p-3.5"
       >
         {batchPaths.length > 1 ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[color-mix(in_oklab,var(--accent)_30%,transparent)] bg-[var(--accent-soft)] px-3 py-1.5 text-xs text-[var(--ink-primary)]">
-            <span className="font-medium tabular-nums">
-              Inspecting {batchPaths.length} locked paths from Hygiene
-            </span>
-            <button
-              type="button"
-              onClick={onClearBatch}
-              className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <X aria-hidden="true" className="h-3 w-3" />
-              Clear batch
-            </button>
+          <div className="space-y-2 rounded-lg bg-[var(--signal-info-soft)] px-3 py-2 text-xs text-[var(--ink-primary)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-medium tabular-nums">
+                Inspecting {batchPaths.length} locked paths from Hygiene
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-expanded={showBatchPaths}
+                  onClick={() => setShowBatchPaths((prev) => !prev)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  {showBatchPaths ? "Hide paths" : "Show paths"}
+                  <ChevronDown
+                    aria-hidden="true"
+                    className={`h-3 w-3 transition-transform duration-150 ${showBatchPaths ? "rotate-180" : ""}`}
+                  />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowBatchPaths(false);
+                    onClearBatch();
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <X aria-hidden="true" className="h-3 w-3" />
+                  Clear batch
+                </button>
+              </div>
+            </div>
+            {showBatchPaths ? (
+              <ul className="caliber-scroll max-h-28 space-y-1 overflow-y-auto border-t border-[color-mix(in_oklab,var(--signal-info)_20%,transparent)] pt-2 font-mono text-xs text-[var(--ink-secondary)]">
+                {batchPaths.map((path) => (
+                  <li key={path} className="truncate" title={path}>
+                    {path}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
         ) : null}
 
@@ -258,20 +288,34 @@ export function FileLocksTab({
         <div className="space-y-3">
           {/* Summary Strip */}
           <div className="flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] text-[var(--ink-muted)] tabular-nums">
-            <span>
-              Checked{" "}
-              <strong className="font-mono text-[var(--ink-primary)]">
-                {report.registeredFileCount}
-              </strong>{" "}
-              {report.registeredFileCount === 1 ? "file" : "files"} ·{" "}
-              <strong className="font-mono text-[var(--ink-primary)]">
-                {report.holders.length}
-              </strong>{" "}
-              {report.holders.length === 1
-                ? "locking process"
-                : "locking processes"}{" "}
-              found
-            </span>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <span>
+                Checked{" "}
+                <strong className="font-mono text-[var(--ink-primary)]">
+                  {report.registeredFileCount}
+                </strong>{" "}
+                {report.registeredFileCount === 1 ? "file" : "files"} ·{" "}
+                <strong className="font-mono text-[var(--ink-primary)]">
+                  {report.holders.length}
+                </strong>{" "}
+                {report.holders.length === 1
+                  ? "locking process"
+                  : "locking processes"}{" "}
+                found
+              </span>
+              {inspectedPaths.length === 1 ? (
+                <span
+                  className="max-w-[38ch] truncate font-mono text-xs text-[var(--ink-secondary)]"
+                  title={inspectedPaths[0]}
+                >
+                  · {inspectedPaths[0]}
+                </span>
+              ) : inspectedPaths.length > 1 ? (
+                <span className="text-xs text-[var(--ink-secondary)]">
+                  · {inspectedPaths.length} paths
+                </span>
+              ) : null}
+            </div>
 
             <button
               type="button"
@@ -284,7 +328,7 @@ export function FileLocksTab({
             </button>
           </div>
 
-          {/* Degraded / Privilege Boundary Notes */}
+          {/* Degraded / Skipped Notes */}
           {degradedNotes.length > 0 ? (
             <div
               role="status"
@@ -299,6 +343,27 @@ export function FileLocksTab({
                   <li key={note}>{note}</li>
                 ))}
               </ul>
+            </div>
+          ) : null}
+
+          {/* Calm No-Locks Result */}
+          {emptyLockNote ? (
+            <div
+              role="status"
+              className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--well)]/50 px-4 py-4 text-[0.8125rem]"
+            >
+              <CheckCircle2
+                aria-hidden="true"
+                className="mt-0.5 h-4 w-4 shrink-0 text-[var(--signal-ok)]"
+              />
+              <div className="space-y-1">
+                <p className="font-medium text-[var(--ink-primary)]">
+                  No open file locks found
+                </p>
+                <p className="max-w-[65ch] text-[var(--ink-secondary)]">
+                  {emptyLockNote}
+                </p>
+              </div>
             </div>
           ) : null}
 
