@@ -21,7 +21,7 @@ use self::presentmon::{
     NO_GAME_IDLE_TIMEOUT, NO_GAME_REVERT_TIMEOUT, PIPE_POLL_INTERVAL, PresentMonLauncher,
     PresentMonSessionOutcome, Win32PresentMonLauncher, run_presentmon_session,
 };
-use self::rtss::{RtssReadResult, read_rtss};
+use self::rtss::{RtssReadResult, read_rtss_into};
 
 const FPS_WORKER_THREAD_NAME: &str = "caliber-monitor-fps";
 
@@ -632,8 +632,8 @@ impl CoordinatorContext<'_> {
         publish_snapshot(self.state, self.on_update, snapshot);
     }
 
-    fn probe_rtss(&self) -> RtssReadResult {
-        read_rtss(self.shm_reader, now_unix_ms(), self.tick_provider)
+    fn probe_rtss(&self, scratch: &mut Vec<u8>) -> RtssReadResult {
+        read_rtss_into(self.shm_reader, now_unix_ms(), self.tick_provider, scratch)
     }
 
     fn current_resource_dir(&self) -> Option<PathBuf> {
@@ -658,8 +658,11 @@ impl CoordinatorContext<'_> {
     }
 
     fn run_rtss_while_available(&self) {
+        // Reuse a single scratch buffer across RTSS ticks and drop it immediately
+        // once RTSS goes unavailable or FPS tracking stops (zero retention).
+        let mut rtss_scratch = Vec::new();
         while !self.stop_signal.is_stopped() {
-            match self.probe_rtss() {
+            match self.probe_rtss(&mut rtss_scratch) {
                 RtssReadResult::FpsData(sample) => {
                     self.emit(FpsSnapshot {
                         enabled: true,

@@ -241,24 +241,27 @@ pub fn parse_rtss_memory(memory: &[u8], timestamp_ms: f64, current_tick: u32) ->
     }
 }
 
-/// Reads and parses `RTSSSharedMemoryV2` via a [`SharedMemoryReader`].
+/// Reads and parses `RTSSSharedMemoryV2` via a [`SharedMemoryReader`], reusing `scratch`
+/// across polling ticks to avoid multi-megabyte `VirtualAlloc`/`VirtualFree` churn.
 ///
-/// Samples `sample_tick` *after* `read_bounded` finishes copying shared memory so a
+/// Samples `sample_tick` *after* `read_bounded_into` finishes copying shared memory so a
 /// concurrent RTSS `dwTime1` update during the read cannot advance past `current_tick`
 /// and trigger spurious 32-bit unsigned underflow staleness.
-pub fn read_rtss(
+pub fn read_rtss_into(
     reader: &dyn SharedMemoryReader,
     timestamp_ms: f64,
     sample_tick: impl FnOnce() -> u32,
+    scratch: &mut Vec<u8>,
 ) -> RtssReadResult {
-    match reader.read_bounded(
+    match reader.read_bounded_into(
         RTSS_SHARED_MEMORY_NAME,
         RTSS_HEADER_METADATA_SIZE,
         &compute_rtss_required_len,
+        scratch,
     ) {
-        Ok(bytes) => {
+        Ok(()) => {
             let current_tick = sample_tick();
-            parse_rtss_memory(&bytes, timestamp_ms, current_tick)
+            parse_rtss_memory(scratch, timestamp_ms, current_tick)
         }
         Err(SharedMemoryError::NotFound) => RtssReadResult::Unavailable,
         Err(SharedMemoryError::InvalidLayout(detail)) => {
@@ -278,6 +281,17 @@ pub fn read_rtss(
             )
         }
     }
+}
+
+/// Reads and parses `RTSSSharedMemoryV2` via a [`SharedMemoryReader`].
+#[cfg(test)]
+pub fn read_rtss(
+    reader: &dyn SharedMemoryReader,
+    timestamp_ms: f64,
+    sample_tick: impl FnOnce() -> u32,
+) -> RtssReadResult {
+    let mut scratch = Vec::new();
+    read_rtss_into(reader, timestamp_ms, sample_tick, &mut scratch)
 }
 
 fn read_app_sample(

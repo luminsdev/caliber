@@ -930,6 +930,7 @@ pub struct SensorChain {
     shm_reader: Box<dyn SharedMemoryReader>,
     acpi_reader: Option<Box<dyn AcpiThermalReader>>,
     acpi_filter: AcpiThermalFilter,
+    shm_scratch: Vec<u8>,
 }
 
 impl SensorChain {
@@ -947,6 +948,7 @@ impl SensorChain {
             shm_reader: shm,
             acpi_reader: acpi,
             acpi_filter: AcpiThermalFilter::new(),
+            shm_scratch: Vec::new(),
         }
     }
 
@@ -957,11 +959,14 @@ impl SensorChain {
         cpu_usage_percent: f32,
     ) -> (Option<SensorReadingBundle>, SensorStatus) {
         if !sensors_enabled {
+            if !self.shm_scratch.is_empty() || self.shm_scratch.capacity() > 0 {
+                self.shm_scratch = Vec::new();
+            }
             return (None, SensorStatus::Disabled);
         }
 
-        match self.read_hwinfo_bytes() {
-            Ok(bytes) => match parse_hwinfo_memory(&bytes) {
+        match self.read_hwinfo_into_scratch() {
+            Ok(()) => match parse_hwinfo_memory(&self.shm_scratch) {
                 Ok(mut bundle) => {
                     if bundle.cpu_temperature_c.is_none()
                         && acpi_fallback_enabled
@@ -989,6 +994,9 @@ impl SensorChain {
                 }
             },
             Err(SharedMemoryError::NotFound) => {
+                if self.shm_scratch.capacity() > 0 {
+                    self.shm_scratch = Vec::new();
+                }
                 if acpi_fallback_enabled && let Some(celsius) = self.poll_acpi(cpu_usage_percent) {
                     let bundle = SensorReadingBundle {
                         cpu_temperature_c: Some(celsius),
@@ -1012,6 +1020,9 @@ impl SensorChain {
                 )
             }
             Err(err) => {
+                if self.shm_scratch.capacity() > 0 {
+                    self.shm_scratch = Vec::new();
+                }
                 tracing::warn!(error = %err, "Failed to read HWiNFO64 sensor data");
                 (
                     None,
@@ -1023,16 +1034,18 @@ impl SensorChain {
         }
     }
 
-    fn read_hwinfo_bytes(&self) -> Result<Vec<u8>, SharedMemoryError> {
-        match self.shm_reader.read_bounded(
+    fn read_hwinfo_into_scratch(&mut self) -> Result<(), SharedMemoryError> {
+        match self.shm_reader.read_bounded_into(
             HWINFO_GLOBAL_MAP_NAME,
             HWINFO_HEADER_MIN_SIZE,
             &compute_hwinfo_required_len,
+            &mut self.shm_scratch,
         ) {
-            Err(SharedMemoryError::NotFound) => self.shm_reader.read_bounded(
+            Err(SharedMemoryError::NotFound) => self.shm_reader.read_bounded_into(
                 HWINFO_LOCAL_MAP_NAME,
                 HWINFO_HEADER_MIN_SIZE,
                 &compute_hwinfo_required_len,
+                &mut self.shm_scratch,
             ),
             other => other,
         }

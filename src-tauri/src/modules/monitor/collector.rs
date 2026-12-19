@@ -91,6 +91,10 @@ pub struct HardwareCollector {
     freq_reader: Option<Box<dyn CpuFrequencyReader>>,
     memory_perf_reader: Option<Box<dyn MemoryPerformanceReader>>,
     nvml: Option<Nvml>,
+    cached_cpu_name: String,
+    cached_physical_cores: u32,
+    cached_logical_cores: u32,
+    cached_gpu_name: Option<String>,
 }
 
 impl HardwareCollector {
@@ -125,12 +129,27 @@ impl HardwareCollector {
                 .with_memory(MemoryRefreshKind::everything()),
         );
         let nvml = if enable_nvml { Nvml::init().ok() } else { None };
+        let cpus = system.cpus();
+        let cached_cpu_name = cpu_brand_name(cpus);
+        let cached_physical_cores =
+            u32::try_from(System::physical_core_count().unwrap_or(0)).unwrap_or(u32::MAX);
+        let cached_logical_cores = u32::try_from(cpus.len()).unwrap_or(u32::MAX);
+        let cached_gpu_name = nvml
+            .as_ref()
+            .and_then(|n| n.device_by_index(0).ok())
+            .and_then(|device| device.name().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         Self {
             system,
             freq_reader,
             memory_perf_reader,
             nvml,
+            cached_cpu_name,
+            cached_physical_cores,
+            cached_logical_cores,
+            cached_gpu_name,
         }
     }
 
@@ -154,11 +173,9 @@ impl HardwareCollector {
 
     /// Returns static system hardware identity combined with current uptime and optional GPU info.
     pub fn system_info(&self) -> SystemHardwareInfo {
-        let cpus = self.system.cpus();
-        let cpu_name = cpu_brand_name(cpus);
-        let cpu_cores =
-            u32::try_from(System::physical_core_count().unwrap_or(0)).unwrap_or(u32::MAX);
-        let cpu_threads = u32::try_from(cpus.len()).unwrap_or(u32::MAX);
+        let cpu_name = self.cached_cpu_name.clone();
+        let cpu_cores = self.cached_physical_cores;
+        let cpu_threads = self.cached_logical_cores;
         let ram_total_bytes = self.system.total_memory() as f64;
 
         let gpu = self.collect_gpu();
@@ -186,7 +203,7 @@ impl HardwareCollector {
 
     fn collect_cpu(&self, performance_percent: Option<f64>) -> CpuTelemetry {
         let cpus = self.system.cpus();
-        let name = cpu_brand_name(cpus);
+        let name = self.cached_cpu_name.clone();
         let per_core_usage: Vec<f32> = cpus
             .iter()
             .map(|cpu| sanitize_percent(cpu.cpu_usage()))
@@ -201,9 +218,8 @@ impl HardwareCollector {
 
         let base_mhz = cpus.first().map(sysinfo::Cpu::frequency).unwrap_or(0);
         let frequency_mhz = effective_cpu_frequency_mhz(base_mhz, performance_percent);
-        let physical_cores =
-            u32::try_from(System::physical_core_count().unwrap_or(0)).unwrap_or(u32::MAX);
-        let logical_cores = u32::try_from(cpus.len()).unwrap_or(u32::MAX);
+        let physical_cores = self.cached_physical_cores;
+        let logical_cores = self.cached_logical_cores;
 
         CpuTelemetry {
             name,
@@ -249,11 +265,9 @@ impl HardwareCollector {
         let nvml = self.nvml.as_ref()?;
         let device = nvml.device_by_index(0).ok()?;
 
-        let name = device
-            .name()
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+        let name = self
+            .cached_gpu_name
+            .clone()
             .unwrap_or_else(|| "NVIDIA GPU".to_string());
 
         let usage_percent = device

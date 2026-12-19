@@ -376,7 +376,7 @@ mod win32_impl {
     struct CollectorCache {
         cpu: CpuDeltaTracker,
         io: IoDeltaTracker,
-        metadata: HashMap<ProcessCacheKey, CachedProcessMeta>,
+        metadata: HashMap<ProcessCacheKey, std::sync::Arc<CachedProcessMeta>>,
     }
 
     impl CollectorCache {
@@ -446,7 +446,8 @@ mod win32_impl {
                 )
             };
 
-            let mut new_metadata: Vec<(ProcessCacheKey, CachedProcessMeta)> = Vec::new();
+            let mut new_metadata: Vec<(ProcessCacheKey, std::sync::Arc<CachedProcessMeta>)> =
+                Vec::new();
             let mut raw_rows = Vec::with_capacity(entries.len());
 
             for entry in entries {
@@ -511,12 +512,12 @@ mod win32_impl {
                     if let Some(cached) = metadata_snapshot.get(&key) {
                         (cached.exe_path.clone(), cached.command_line.clone())
                     } else {
-                        let fetched = CachedProcessMeta {
+                        let fetched = std::sync::Arc::new(CachedProcessMeta {
                             exe_path: query_process_image_path(handle.0),
                             command_line: query_process_command_line(handle.0),
-                        };
-                        new_metadata.push((key, fetched.clone()));
-                        (fetched.exe_path, fetched.command_line)
+                        });
+                        new_metadata.push((key, std::sync::Arc::clone(&fetched)));
+                        (fetched.exe_path.clone(), fetched.command_line.clone())
                     }
                 } else {
                     (

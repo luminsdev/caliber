@@ -162,7 +162,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                             }
                         }
                         Ok(CoreEvent::AuditEntryRecorded { entry }) => {
-                            let evt = AuditLogUpdatedEvent { entry };
+                            let evt = AuditLogUpdatedEvent { entry: *entry };
                             emit_to_visible_windows(
                                 &bridge_handle,
                                 &MAIN_ONLY,
@@ -172,7 +172,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                         }
                         Ok(CoreEvent::ConfigUpdated { config }) => {
                             apply_main_window_theme(&bridge_handle, config.theme);
-                            let evt = ConfigUpdatedEvent { config };
+                            let evt = ConfigUpdatedEvent { config: *config };
                             emit_to_visible_windows(
                                 &bridge_handle,
                                 &ALL_WINDOWS,
