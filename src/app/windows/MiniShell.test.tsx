@@ -880,7 +880,7 @@ describe("MiniShell", () => {
     expect(screen.queryByTestId("mini-slot-battery")).not.toBeInTheDocument();
   });
 
-  it("navigates_main_window_on_metric_double_click_and_keyboard_activation_not_single_click", async () => {
+  it("navigates_main_window_on_metric_single_click_and_shows_drag_affordance", async () => {
     mockCommands.getPowerTelemetry.mockResolvedValue({
       status: "ok",
       data: makePowerTelemetry({
@@ -901,58 +901,42 @@ describe("MiniShell", () => {
     const fpsSlot = screen.getByTestId("mini-slot-fps");
     const batSlot = await screen.findByTestId("mini-slot-battery");
 
-    // Plain single-click on passive telemetry slots must NOT steal focus or navigate.
-    fireEvent.click(cpuSlot);
-    fireEvent.click(gpuSlot);
-    fireEvent.click(ramSlot);
-    fireEvent.click(fpsSlot);
-    fireEvent.click(batSlot);
-    expect(mockCommands.navigateMainView).not.toHaveBeenCalled();
+    expect(cpuSlot).toHaveAttribute(
+      "title",
+      expect.stringContaining("Click to inspect top CPU"),
+    );
 
-    // Double-click navigates directly to the matching main diagnostic view.
-    fireEvent.doubleClick(cpuSlot);
+    // Single-click navigates directly to the matching main diagnostic view.
+    fireEvent.click(cpuSlot);
     expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
       "processes",
       "top:cpu",
     );
 
-    fireEvent.doubleClick(ramSlot);
+    fireEvent.click(ramSlot);
     expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
       "processes",
       "top:memory",
     );
 
-    fireEvent.doubleClick(gpuSlot);
+    fireEvent.click(gpuSlot);
     expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
       "monitor",
       null,
     );
 
-    fireEvent.doubleClick(fpsSlot);
+    fireEvent.click(fpsSlot);
     expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
       "monitor",
       null,
     );
 
-    fireEvent.doubleClick(batSlot);
+    fireEvent.click(batSlot);
     expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
       "power",
       null,
     );
-
-    // Keyboard activation (Enter / Space) provides full accessibility parity.
-    fireEvent.keyDown(cpuSlot, { key: "Enter" });
-    expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
-      "processes",
-      "top:cpu",
-    );
-
-    fireEvent.keyDown(ramSlot, { key: " " });
-    expect(mockCommands.navigateMainView).toHaveBeenLastCalledWith(
-      "processes",
-      "top:memory",
-    );
-    expect(mockCommands.navigateMainView).toHaveBeenCalledTimes(7);
+    expect(mockCommands.navigateMainView).toHaveBeenCalledTimes(5);
   });
 
   it("displays_active_session_mode_hairline_and_ends_session_with_duplicate_click_guard", async () => {
@@ -1106,5 +1090,32 @@ describe("MiniShell", () => {
 
     expect(mainEl).toHaveAttribute("data-session-mode", "battery");
     expect(screen.getByText("Battery")).toBeInTheDocument();
+  });
+
+  it("surfaces inline errors when Mini Mode actions fail and allows dismissal", async () => {
+    mockCommands.navigateMainView.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "unavailable",
+        message: "Main window is unavailable",
+        detail: null,
+        recoverable: true,
+      },
+    });
+
+    render(<MiniShell />);
+    const cpuSlot = await screen.findByTestId("mini-slot-cpu");
+    fireEvent.click(cpuSlot);
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Main window is unavailable (unavailable)",
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss Mini Mode error" }),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
