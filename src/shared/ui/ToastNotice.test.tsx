@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ToastNotice } from "./ToastNotice";
 
@@ -220,5 +220,64 @@ describe("ToastNotice", () => {
     expect(onDismiss).not.toHaveBeenCalled();
     vi.advanceTimersByTime(1);
     expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps toast body mounted and inert during top-layer exit transition and clears live region immediately", () => {
+    const originalCss = globalThis.CSS;
+    const originalGetComputedStyle = window.getComputedStyle;
+    Object.defineProperty(globalThis, "CSS", {
+      configurable: true,
+      value: {
+        supports: (prop: string, val: string) =>
+          (prop === "overlay" && val === "auto") ||
+          (prop === "transition-behavior" && val === "allow-discrete"),
+      },
+    });
+    const styleSpy = vi
+      .spyOn(window, "getComputedStyle")
+      .mockImplementation((el: Element, pseudo?: string | null) => {
+        if (
+          el instanceof HTMLElement &&
+          el.style.cssText.includes("allow-discrete")
+        ) {
+          return { display: "block" } as CSSStyleDeclaration;
+        }
+        return originalGetComputedStyle.call(window, el, pseudo);
+      });
+
+    try {
+      const { rerender } = render(
+        <ToastNotice
+          message="Power plan updated."
+          noticeKey={1}
+          onDismiss={vi.fn()}
+        />,
+      );
+
+      rerender(
+        <ToastNotice message={null} noticeKey={1} onDismiss={vi.fn()} />,
+      );
+
+      const toast = document.querySelector(".caliber-toast") as HTMLElement;
+      expect(toast).toHaveAttribute("data-open", "false");
+      const body = toast.firstElementChild as HTMLElement;
+      expect(body).not.toBeNull();
+      expect(body).toHaveAttribute("inert");
+      expect(toast).toHaveTextContent("Power plan updated.");
+
+      const liveRegion = document.querySelector('[aria-live="polite"]')!;
+      expect(liveRegion).toHaveTextContent("");
+
+      act(() => {
+        vi.advanceTimersByTime(220);
+      });
+      expect(toast.firstElementChild).toBeNull();
+    } finally {
+      styleSpy.mockRestore();
+      Object.defineProperty(globalThis, "CSS", {
+        configurable: true,
+        value: originalCss,
+      });
+    }
   });
 });

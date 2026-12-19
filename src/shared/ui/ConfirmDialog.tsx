@@ -1,8 +1,12 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
 import type { AppError } from "@/shared/ipc";
 import { cn } from "./cn";
 import { ErrorBanner } from "./ErrorBanner";
+import {
+  TOP_LAYER_EXIT_FALLBACK_MS,
+  supportsTopLayerExitTransition,
+} from "./topLayerTransition";
 
 export type ConfirmTone = "danger" | "primary";
 
@@ -47,6 +51,17 @@ export function ConfirmDialog({
   const descriptionId = useId();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [exiting, setExiting] = useState(false);
+
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) {
+      setExiting(false);
+    } else if (supportsTopLayerExitTransition()) {
+      setExiting(true);
+    }
+  }
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -68,6 +83,38 @@ export function ConfirmDialog({
       }
     }
   }, [open]);
+
+  useEffect(() => {
+    if (open || !exiting) return;
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+
+    let finished = false;
+    const finishExit = () => {
+      if (finished) return;
+      finished = true;
+      setExiting(false);
+    };
+
+    const handleTransitionEnd = (event: TransitionEvent) => {
+      if (
+        event.target === dialog &&
+        (event.propertyName === "opacity" || event.propertyName === "display")
+      ) {
+        finishExit();
+      }
+    };
+
+    dialog.addEventListener("transitionend", handleTransitionEnd);
+    const timer = window.setTimeout(finishExit, TOP_LAYER_EXIT_FALLBACK_MS);
+    return () => {
+      dialog.removeEventListener("transitionend", handleTransitionEnd);
+      window.clearTimeout(timer);
+    };
+  }, [open, exiting]);
+
+  const showBody = open || exiting;
+  const bodyInert = !open && exiting;
 
   const resolvedIcon =
     icon === undefined ? (
@@ -105,8 +152,11 @@ export function ConfirmDialog({
         className,
       )}
     >
-      {open ? (
-        <div className="space-y-3.5 p-5">
+      {showBody ? (
+        <div
+          inert={bodyInert || undefined}
+          className="space-y-3.5 p-5"
+        >
           <div className="flex items-start gap-3">
             {resolvedIcon}
             <div className="min-w-0 flex-1 space-y-1.5">
