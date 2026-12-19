@@ -193,17 +193,6 @@ export function PaletteShell() {
     }
   });
 
-  useTauriEvent(events.monitorFpsEvent, (payload) => {
-    setConfig((prev) =>
-      prev
-        ? {
-            ...prev,
-            monitor: { ...prev.monitor, fpsEnabled: payload.fps.enabled },
-          }
-        : prev,
-    );
-  });
-
   useTauriEvent(events.powerStateEvent, (payload) => {
     setPowerSnapshot(payload.snapshot);
   });
