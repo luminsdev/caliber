@@ -1,4 +1,4 @@
-import type { BatteryTelemetry, TameResult } from "@/shared/ipc";
+import type { BatteryTelemetry, ErrorCode, TameResult } from "@/shared/ipc";
 
 export function formatBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || bytes <= 0 || !Number.isFinite(bytes)) {
@@ -154,4 +154,115 @@ export function formatBatteryPaletteBadge(
     return `${pct} AC`;
   }
   return pct;
+}
+
+const ERROR_CODE_LABELS: Record<ErrorCode, string> = {
+  invalid_input: "Invalid input",
+  config_corrupt: "Corrupt config",
+  config_unsupported_version: "Unsupported config",
+  config_io: "Config I/O error",
+  audit_io: "Audit log error",
+  module_not_found: "Module not found",
+  module_disabled: "Module disabled",
+  module_start_failed: "Module start failed",
+  module_stop_failed: "Module stop failed",
+  shortcut_invalid: "Invalid shortcut",
+  shortcut_conflict: "Shortcut conflict",
+  power_api_failed: "Power API error",
+  protected_process: "Protected process",
+  process_not_found: "Process exited",
+  path_not_allowed: "Path not allowed",
+  cleanup_partial: "Partial cleanup",
+  registry_error: "Registry error",
+  permission_denied: "Permission denied",
+  unavailable: "Unavailable",
+  internal: "Internal error",
+};
+
+const AUDIT_MODULE_LABELS: Record<string, string> = {
+  shell: "Shell",
+  session: "Session",
+  monitor: "Monitor",
+  power: "Power",
+  processes: "Processes",
+  hygiene: "Hygiene",
+};
+
+const AUDIT_ACTION_LABELS: Record<string, string> = {
+  "module.enable": "Enable module",
+  "module.disable": "Disable module",
+  "settings.update": "Update settings",
+  "hotkey.update": "Update shortcut",
+  "keep_awake.start": "Start Keep Awake",
+  "keep_awake.stop": "Stop Keep Awake",
+  "keep_awake.display": "Keep display awake",
+  "plan.switch": "Switch power plan",
+  "power_plan.switch": "Switch power plan",
+  "smart_idle.update": "Update Smart Idle",
+  "smart_idle.dry_run": "Smart Idle dry run",
+  "smart_idle.trigger": "Smart Idle trigger",
+  "smart_idle.cancel": "Cancel Smart Idle",
+  "process.terminate": "Terminate process",
+  "process.priority": "Set CPU priority",
+  "process.tame": "Enable Efficiency mode",
+  "process.tame_group": "Tame process group",
+  "process.tame_by_name": "Tame matching apps",
+  "process.untame": "Restore normal priority",
+  "process.untame_group": "Restore process group",
+  "process.untame_by_name": "Restore matching apps",
+  "cache.clean": "Clean caches (Recycle Bin)",
+  "cache.clean_permanent": "Delete caches permanently",
+  "startup.enable": "Enable startup app",
+  "startup.disable": "Disable startup app",
+  "startup.migrate_approved": "Migrate startup entries",
+  "fps.enable": "Enable FPS tracking",
+  "fps.disable": "Disable FPS tracking",
+  "flight_recorder.export": "Export incident report",
+  "session.start": "Start session mode",
+  "session.end": "End session mode",
+  "session.recover_restore": "Restore interrupted session",
+  "session.recover_dismiss": "Keep interrupted state",
+  "session.recover_resolved": "Resolve interrupted session",
+  "session.profiles_update": "Update session profiles",
+};
+
+function titleCaseToken(raw: string): string {
+  return raw
+    .split(/[._-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+}
+
+export function formatLocalTimestamp(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  const sameYear = date.getFullYear() === new Date().getFullYear();
+  return new Intl.DateTimeFormat(undefined, {
+    ...(sameYear ? {} : { year: "numeric" }),
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
+export function formatErrorCodeLabel(code: ErrorCode): string {
+  return ERROR_CODE_LABELS[code] ?? titleCaseToken(code);
+}
+
+export function formatAuditModuleLabel(module: string): string {
+  return AUDIT_MODULE_LABELS[module.toLowerCase()] ?? titleCaseToken(module);
+}
+
+export function formatAuditActionLabel(action: string): string {
+  if (action.endsWith(".undo")) {
+    const base = action.slice(0, -".undo".length);
+    return `Undo: ${formatAuditActionLabel(base)}`;
+  }
+  return AUDIT_ACTION_LABELS[action] ?? titleCaseToken(action);
 }

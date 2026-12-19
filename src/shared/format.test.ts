@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { BatteryTelemetry } from "@/shared/ipc";
 import {
+  formatAuditActionLabel,
+  formatAuditModuleLabel,
   formatBatteryPaletteBadge,
   formatBatteryRuntime,
   formatBytes,
   formatCapacityWh,
   formatCpuTenths,
+  formatErrorCodeLabel,
   formatIoRate,
+  formatLocalTimestamp,
   formatMemoryKb,
   formatPowerWatts,
   formatTameSummary,
@@ -214,5 +218,30 @@ describe("power battery formatters", () => {
         powerMw: null,
       }),
     ).toBe("64%");
+  });
+});
+
+describe("human-readable timestamp and label formatters", () => {
+  it("formats valid ISO timestamps and preserves invalid inputs", () => {
+    const formatted = formatLocalTimestamp("2026-12-12T08:00:00Z");
+    expect(formatted).not.toBe("2026-12-12T08:00:00Z");
+    expect(formatted.length).toBeGreaterThan(5);
+    expect(formatLocalTimestamp("not-a-date")).toBe("not-a-date");
+  });
+
+  it("maps error codes, audit modules, and audit actions with .undo and fallback handling", () => {
+    expect(formatErrorCodeLabel("permission_denied")).toBe("Permission denied");
+    expect(formatErrorCodeLabel("power_api_failed")).toBe("Power API error");
+    expect(formatAuditModuleLabel("processes")).toBe("Processes");
+    expect(formatAuditModuleLabel("custom_area")).toBe("Custom Area");
+    expect(formatAuditActionLabel("power_plan.switch")).toBe(
+      "Switch power plan",
+    );
+    expect(formatAuditActionLabel("power_plan.switch.undo")).toBe(
+      "Undo: Switch power plan",
+    );
+    expect(formatAuditActionLabel("custom_domain.new_action")).toBe(
+      "Custom Domain New Action",
+    );
   });
 });

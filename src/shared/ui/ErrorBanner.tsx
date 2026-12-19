@@ -1,4 +1,5 @@
-import { X } from "lucide-react";
+import { AlertCircle, X } from "lucide-react";
+import { formatErrorCodeLabel } from "@/shared/format";
 import type { AppError } from "@/shared/ipc";
 import { cn } from "./cn";
 
@@ -25,9 +26,16 @@ export function ErrorBanner({
         className,
       )}
     >
-      <span className="min-w-0 break-words">
-        {error.message} <code className="font-mono">({error.code})</code>
-      </span>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <AlertCircle aria-hidden="true" className="h-4 w-4 shrink-0" />
+        <span className="min-w-0 break-words">{error.message}</span>
+        <span
+          title={error.code}
+          className="inline-flex shrink-0 items-center rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_30%,transparent)] bg-[var(--surface)]/70 px-1.5 py-0.5 text-xs font-medium"
+        >
+          {formatErrorCodeLabel(error.code)}
+        </span>
+      </div>
       <button
         type="button"
         aria-label={dismissLabel}

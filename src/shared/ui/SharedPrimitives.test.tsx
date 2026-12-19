@@ -65,7 +65,8 @@ describe("ErrorBanner", () => {
     );
 
     expect(screen.getByRole("alert")).toHaveTextContent("Access denied");
-    expect(screen.getByRole("alert")).toHaveTextContent("(permission_denied)");
+    const badge = screen.getByText("Permission denied");
+    expect(badge).toHaveAttribute("title", "permission_denied");
     fireEvent.click(
       screen.getByRole("button", { name: "Dismiss power error" }),
     );
