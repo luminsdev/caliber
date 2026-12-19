@@ -24,20 +24,6 @@
         "shadow": true,
         "backgroundColor": "#090a0c",
         "visible": false
-      },
-      {
-        "label": "palette",
-        "title": "Caliber Command Palette",
-        "url": "index.html?window=palette",
-        "width": 640,
-        "height": 420,
-        "center": true,
-        "resizable": false,
-        "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "visible": false
       }
     ],
     "security": {
