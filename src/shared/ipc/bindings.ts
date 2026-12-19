@@ -63,6 +63,8 @@ export const commands = {
 	getCalibrationSnapshot: (options?: InvokeOptions) => typedError<CalibrationSnapshot, AppError>(__TAURI_INVOKE("get_calibration_snapshot", undefined, options)),
 	setCalibrationDismissed: (dismissed: boolean, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("set_calibration_dismissed", { dismissed }, options)),
 	pickHygieneProjectRoot: (options?: InvokeOptions) => typedError<string | null, AppError>(__TAURI_INVOKE("pick_hygiene_project_root", undefined, options)),
+	checkForUpdates: (options?: InvokeOptions) => typedError<UpdateCheckResult, AppError>(__TAURI_INVOKE("check_for_updates", undefined, options)),
+	openReleasePage: (url: string | null, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("open_release_page", { url }, options)),
 };
 
 /** Events */
@@ -865,6 +867,18 @@ export type UndoAuditResult = {
 	undoEntry: AuditEntry,
 	summary: string,
 };
+
+export type UpdateCheckResult = {
+	status: UpdateCheckStatus,
+	currentVersion: string,
+	latestVersion: string,
+	releaseName: string | null,
+	releaseUrl: string,
+	publishedAt: string | null,
+	checkedAt: string,
+};
+
+export type UpdateCheckStatus = "up_to_date" | "update_available" | "ahead";
 
 export type WindowLabel = "main" | "mini" | "palette";
 

@@ -120,6 +120,8 @@ export type {
   TrayActionErrorEvent,
   UndoAction,
   UndoAuditResult,
+  UpdateCheckResult,
+  UpdateCheckStatus,
   WindowLabel,
   WindowVisibilityEvent,
 } from "./bindings";

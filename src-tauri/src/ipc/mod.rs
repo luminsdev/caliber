@@ -86,6 +86,8 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::get_calibration_snapshot,
             commands::set_calibration_dismissed,
             commands::pick_hygiene_project_root,
+            commands::check_for_updates,
+            commands::open_release_page,
         ])
         .events(collect_events![
             events::ModuleHealthEvent,
@@ -353,6 +355,22 @@ mod tests {
         assert!(
             generated.contains("trayActionErrorEvent"),
             "Generated bindings must include trayActionErrorEvent"
+        );
+        assert!(
+            generated.contains("checkForUpdates"),
+            "Generated bindings must include checkForUpdates command"
+        );
+        assert!(
+            generated.contains("openReleasePage"),
+            "Generated bindings must include openReleasePage command"
+        );
+        assert!(
+            generated.contains("UpdateCheckResult"),
+            "Generated bindings must include UpdateCheckResult type"
+        );
+        assert!(
+            generated.contains("UpdateCheckStatus"),
+            "Generated bindings must include UpdateCheckStatus type"
         );
     }
 

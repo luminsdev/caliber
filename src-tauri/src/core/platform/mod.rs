@@ -14,6 +14,7 @@ pub mod monitor;
 pub mod power;
 pub mod processes;
 pub mod restart_manager;
+pub mod updates;
 
 use std::path::{Component, Path, PathBuf, Prefix};
 

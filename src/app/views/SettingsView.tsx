@@ -2,10 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  ArrowUpRight,
   ChevronDown,
   ChevronRight,
   Command,
   Cpu,
+  ExternalLink,
   PictureInPicture2,
   Plus,
   RefreshCw,
@@ -28,6 +30,7 @@ import {
   type SessionModeId,
   type SessionProfilesConfig,
   type ThemeMode,
+  type UpdateCheckResult,
   type WindowLabel,
 } from "@/shared/ipc";
 import { cn } from "@/shared/ui/cn";
@@ -45,6 +48,7 @@ import {
 } from "./shortcutCapture";
 
 export interface SettingsViewProps {
+  appVersion: string;
   config: AppConfig;
   modules: ModuleStatus[];
   hotkeyStatus: HotkeyStatus;
@@ -175,6 +179,7 @@ function formatCpuPercent(value: number | null | undefined): string {
 }
 
 export function SettingsView({
+  appVersion,
   config,
   modules,
   hotkeyStatus,
@@ -229,14 +234,22 @@ export function SettingsView({
   const [diagnosticsError, setDiagnosticsError] = useState<AppError | null>(
     null,
   );
+  const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(
+    null,
+  );
+  const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [updateError, setUpdateError] = useState<AppError | null>(null);
+  const [openingReleasePage, setOpeningReleasePage] = useState(false);
   const mountedRef = useRef(true);
   const diagSeqRef = useRef(0);
+  const updateCheckSeqRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       diagSeqRef.current += 1;
+      updateCheckSeqRef.current += 1;
     };
   }, []);
 
@@ -397,6 +410,46 @@ export function SettingsView({
     } finally {
       if (mountedRef.current && seq === diagSeqRef.current) {
         setLoadingDiagnostics(false);
+      }
+    }
+  };
+
+  const handleCheckForUpdates = async () => {
+    const seq = ++updateCheckSeqRef.current;
+    setCheckingUpdates(true);
+    setUpdateError(null);
+    try {
+      const result = await commands.checkForUpdates();
+      if (!mountedRef.current || seq !== updateCheckSeqRef.current) {
+        return;
+      }
+      if (result.status === "ok") {
+        setUpdateResult(result.data);
+        setUpdateError(null);
+      } else {
+        setUpdateError(result.error);
+      }
+    } finally {
+      if (mountedRef.current && seq === updateCheckSeqRef.current) {
+        setCheckingUpdates(false);
+      }
+    }
+  };
+
+  const handleOpenReleasePage = async (url: string | null) => {
+    setOpeningReleasePage(true);
+    setUpdateError(null);
+    try {
+      const result = await commands.openReleasePage(url);
+      if (!mountedRef.current) {
+        return;
+      }
+      if (result.status === "error") {
+        setUpdateError(result.error);
+      }
+    } finally {
+      if (mountedRef.current) {
+        setOpeningReleasePage(false);
       }
     }
   };
@@ -1306,6 +1359,164 @@ export function SettingsView({
             )}
           </div>
         ) : null}
+      </section>
+
+      {/* About & Updates Group */}
+      <section className="space-y-2.5">
+        <div className="space-y-0.5">
+          <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+            About &amp; Updates
+          </h2>
+          <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+            Checks GitHub Releases on demand. Zero background network requests.
+          </p>
+        </div>
+
+        <ErrorBanner
+          error={updateError}
+          onDismiss={() => setUpdateError(null)}
+          dismissLabel="Dismiss update check error"
+        />
+
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                  Caliber
+                </p>
+                <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
+                  v{appVersion}
+                </span>
+              </div>
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                Manual release check via Windows WinHTTP against{" "}
+                <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
+                  github.com/luminsdev/caliber
+                </code>
+                .
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={openingReleasePage}
+                onClick={() => void handleOpenReleasePage(null)}
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
+                Releases
+              </button>
+              <button
+                type="button"
+                disabled={checkingUpdates}
+                onClick={() => void handleCheckForUpdates()}
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RefreshCw
+                  aria-hidden="true"
+                  className={cn(
+                    "h-3.5 w-3.5",
+                    checkingUpdates && "animate-spin",
+                  )}
+                />
+                {checkingUpdates ? "Checking..." : "Check for Updates"}
+              </button>
+            </div>
+          </div>
+
+          <div aria-live="polite">
+            {updateResult ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+                <div className="min-w-0 space-y-1">
+                  {updateResult.status === "update_available" ? (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusDot tone="degraded" />
+                        <p className="inline-flex items-center gap-1 text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                          <ArrowUpRight
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 text-[var(--signal-warn)]"
+                          />
+                          <span className="tabular-nums">
+                            Caliber v{updateResult.latestVersion} is available
+                          </span>
+                        </p>
+                      </div>
+                      <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                        {updateResult.releaseName ? (
+                          <>
+                            <span className="text-[var(--ink-secondary)]">
+                              {updateResult.releaseName}
+                            </span>
+                            {" · "}
+                          </>
+                        ) : null}
+                        {updateResult.publishedAt ? (
+                          <>
+                            Published{" "}
+                            <time
+                              dateTime={updateResult.publishedAt}
+                              title={updateResult.publishedAt}
+                              className="font-mono text-xs tabular-nums"
+                            >
+                              {formatLocalTimestamp(updateResult.publishedAt)}
+                            </time>
+                            {" · "}
+                          </>
+                        ) : null}
+                        Verify{" "}
+                        <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
+                          SHA256SUMS.txt
+                        </code>{" "}
+                        on GitHub before running the installer.
+                      </p>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <StatusDot tone="running" />
+                        <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                          {updateResult.status === "ahead"
+                            ? "Ahead of latest release"
+                            : "You're up to date"}
+                        </p>
+                        <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+                          latest v{updateResult.latestVersion}
+                        </span>
+                      </div>
+                      <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                        Checked{" "}
+                        <time
+                          dateTime={updateResult.checkedAt}
+                          title={updateResult.checkedAt}
+                          className="font-mono text-xs tabular-nums"
+                        >
+                          {formatLocalTimestamp(updateResult.checkedAt)}
+                        </time>
+                      </p>
+                    </>
+                  )}
+                </div>
+
+                {updateResult.status === "update_available" ? (
+                  <button
+                    type="button"
+                    disabled={openingReleasePage}
+                    onClick={() =>
+                      void handleOpenReleasePage(updateResult.releaseUrl)
+                    }
+                    className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
+                    Open Release Page
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        </div>
       </section>
     </div>
   );

@@ -8,3 +8,4 @@ pub mod module;
 pub mod platform;
 pub mod process_tree;
 pub mod stoppable_thread;
+pub mod updates;
