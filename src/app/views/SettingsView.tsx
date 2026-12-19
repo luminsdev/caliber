@@ -696,7 +696,7 @@ export function SettingsView({
                     setShortcutOverride(e.target.value);
                   }}
                   placeholder="e.g. Ctrl+Alt+Space"
-                  className="w-36 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono text-[0.8125rem] text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
+                  className="w-36 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono text-[0.8125rem] text-[var(--ink-primary)] focus:border-[var(--accent)]"
                 />
                 <button
                   type="submit"
@@ -870,7 +870,7 @@ export function SettingsView({
                 }}
                 placeholder="e.g. discord, slack, teams"
                 className={cn(
-                  "min-w-[200px] flex-1 rounded-lg border bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:font-sans placeholder:text-[var(--ink-muted)] sm:max-w-xs",
+                  "min-w-[200px] flex-1 rounded-lg border bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[var(--ink-muted)] sm:max-w-xs",
                   sessionAppError
                     ? "border-[var(--signal-danger)] focus:border-[var(--signal-danger)]"
                     : "border-[var(--border-default)] focus:border-[var(--accent)]",
@@ -1082,7 +1082,7 @@ export function SettingsView({
                   }}
                   onBlur={() => setPortInteracted(true)}
                   className={cn(
-                    "w-24 rounded-lg border bg-[var(--surface)] px-2.5 py-1 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-primary)] outline-none",
+                    "w-24 rounded-lg border bg-[var(--surface)] px-2.5 py-1 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-primary)]",
                     portInvalid
                       ? "border-[var(--signal-danger)] focus:border-[var(--signal-danger)]"
                       : "border-[var(--border-default)] focus:border-[var(--accent)]",

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { cn } from "@/shared/ui/cn";
 import { formatPercent, formatTemperature } from "../monitorFormatting";
 
@@ -51,11 +51,55 @@ export function CoreMatrix({
   physicalCores,
   className,
 }: CoreMatrixProps) {
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [hoveredCore, setHoveredCore] = useState<number | null>(null);
+  const [focusedIndex, setFocusedIndex] = useState(0);
 
   if (perCoreUsage.length === 0) {
     return null;
   }
+
+  const focusableIndex = Math.min(
+    Math.max(0, focusedIndex),
+    perCoreUsage.length - 1,
+  );
+
+  const handleCoreKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    const count = perCoreUsage.length;
+    if (count === 0) return;
+
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % count;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + count) % count;
+    } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const gridEl = gridRef.current;
+      const rawCols = gridEl
+        ? getComputedStyle(gridEl).gridTemplateColumns.trim()
+        : "";
+      const cols = rawCols
+        ? rawCols.split(/\s+/).filter(Boolean).length || 1
+        : 1;
+      nextIndex =
+        event.key === "ArrowDown"
+          ? Math.min(count - 1, index + cols)
+          : Math.max(0, index - cols);
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = count - 1;
+    }
+
+    if (nextIndex === null) return;
+    event.preventDefault();
+    setFocusedIndex(nextIndex);
+    buttonRefs.current[nextIndex]?.focus();
+  };
 
   let peakIndex = 0;
   let peakValue = -1;
@@ -102,6 +146,7 @@ export function CoreMatrix({
       </div>
 
       <div
+        ref={gridRef}
         role="group"
         aria-label={`Per-core CPU utilization across ${perCoreUsage.length} logical cores, peak ${formatPercent(peakValue >= 0 ? peakValue : null)}`}
         className="caliber-core-grid"
@@ -127,11 +172,19 @@ export function CoreMatrix({
           return (
             <button
               key={index}
+              ref={(el) => {
+                buttonRefs.current[index] = el;
+              }}
               type="button"
+              tabIndex={index === focusableIndex ? 0 : -1}
               onMouseEnter={() => setHoveredCore(index)}
               onMouseLeave={() => setHoveredCore(null)}
-              onFocus={() => setHoveredCore(index)}
+              onFocus={() => {
+                setFocusedIndex(index);
+                setHoveredCore(index);
+              }}
               onBlur={() => setHoveredCore(null)}
+              onKeyDown={(event) => handleCoreKeyDown(event, index)}
               aria-label={`Core ${index}: ${formatPercent(usage)}${coreTemp !== null ? `, ${formatTemperature(coreTemp)}` : ""}`}
               className={cn(
                 "flex h-12 cursor-default items-end gap-1.5 rounded-md bg-[var(--well)]/75 px-1.5 py-1.5 text-left transition-colors duration-100",

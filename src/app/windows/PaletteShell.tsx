@@ -616,7 +616,7 @@ export function PaletteShell() {
         className="caliber-squircle flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_96%,transparent)] shadow-[var(--shadow-overlay)]"
       >
         {/* Search Input Row */}
-        <div className="flex h-13 shrink-0 items-center gap-3 border-b border-[var(--border-subtle)] px-4">
+        <div className="flex h-13 shrink-0 items-center gap-3 border-b border-[var(--border-subtle)] px-4 focus-within:border-[var(--accent)] forced-colors:focus-within:outline forced-colors:focus-within:outline-2 forced-colors:focus-within:-outline-offset-2 forced-colors:focus-within:outline-[Highlight]">
           {executing ? (
             <Loader2
               aria-hidden="true"

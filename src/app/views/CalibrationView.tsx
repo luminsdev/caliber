@@ -790,7 +790,7 @@ export function CalibrationView({
                           if (rootError) setRootError(null);
                         }}
                         placeholder="e.g. D:\Dev or C:\Repos"
-                        className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-xs text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
+                        className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-xs text-[var(--ink-primary)] focus:border-[var(--accent)]"
                       />
                       <button
                         type="submit"

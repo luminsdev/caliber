@@ -1,4 +1,4 @@
-import { useCallback, type KeyboardEvent } from "react";
+import { useCallback, useRef, type KeyboardEvent } from "react";
 import type { FpsSnapshot, MonitorTelemetryTick } from "@/shared/ipc";
 import { cn } from "@/shared/ui/cn";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
@@ -65,20 +65,29 @@ export function ChannelStrip({
   onSelect,
   onToggleFps,
 }: ChannelStripProps) {
+  const tabRefs = useRef<Partial<Record<MonitorChannel, HTMLButtonElement | null>>>(
+    {},
+  );
+
   const handleTabKeyDown = useCallback(
     (event: KeyboardEvent<HTMLButtonElement>, current: MonitorChannel) => {
       const idx = CHANNEL_ORDER.indexOf(current);
       if (idx === -1) return;
+      let target: MonitorChannel | undefined;
       if (event.key === "ArrowRight") {
-        event.preventDefault();
-        const next = CHANNEL_ORDER[(idx + 1) % CHANNEL_ORDER.length];
-        if (next) onSelect(next);
+        target = CHANNEL_ORDER[(idx + 1) % CHANNEL_ORDER.length];
       } else if (event.key === "ArrowLeft") {
-        event.preventDefault();
-        const prev =
+        target =
           CHANNEL_ORDER[(idx - 1 + CHANNEL_ORDER.length) % CHANNEL_ORDER.length];
-        if (prev) onSelect(prev);
+      } else if (event.key === "Home") {
+        target = CHANNEL_ORDER[0];
+      } else if (event.key === "End") {
+        target = CHANNEL_ORDER[CHANNEL_ORDER.length - 1];
       }
+      if (!target) return;
+      event.preventDefault();
+      onSelect(target);
+      tabRefs.current[target]?.focus();
     },
     [onSelect],
   );
@@ -138,9 +147,13 @@ export function ChannelStrip({
     >
       {/* CPU Channel */}
       <button
+        ref={(el) => {
+          tabRefs.current.cpu = el;
+        }}
         id="monitor-tab-cpu"
         type="button"
         role="tab"
+        tabIndex={selected === "cpu" ? 0 : -1}
         aria-selected={selected === "cpu"}
         aria-controls="monitor-lens-panel"
         onClick={() => onSelect("cpu")}
@@ -193,16 +206,20 @@ export function ChannelStrip({
         {selected === "cpu" ? (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-[var(--accent)]"
+            className="pointer-events-none absolute inset-x-0 bottom-0 border-b-2 border-[var(--accent)] forced-colors:border-[Highlight]"
           />
         ) : null}
       </button>
 
       {/* Memory Channel */}
       <button
+        ref={(el) => {
+          tabRefs.current.memory = el;
+        }}
         id="monitor-tab-memory"
         type="button"
         role="tab"
+        tabIndex={selected === "memory" ? 0 : -1}
         aria-selected={selected === "memory"}
         aria-controls="monitor-lens-panel"
         onClick={() => onSelect("memory")}
@@ -257,16 +274,20 @@ export function ChannelStrip({
         {selected === "memory" ? (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-[var(--accent)]"
+            className="pointer-events-none absolute inset-x-0 bottom-0 border-b-2 border-[var(--accent)] forced-colors:border-[Highlight]"
           />
         ) : null}
       </button>
 
       {/* GPU Channel */}
       <button
+        ref={(el) => {
+          tabRefs.current.gpu = el;
+        }}
         id="monitor-tab-gpu"
         type="button"
         role="tab"
+        tabIndex={selected === "gpu" ? 0 : -1}
         aria-selected={selected === "gpu"}
         aria-controls="monitor-lens-panel"
         onClick={() => onSelect("gpu")}
@@ -322,7 +343,7 @@ export function ChannelStrip({
         {selected === "gpu" ? (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-[var(--accent)]"
+            className="pointer-events-none absolute inset-x-0 bottom-0 border-b-2 border-[var(--accent)] forced-colors:border-[Highlight]"
           />
         ) : null}
       </button>
@@ -338,9 +359,13 @@ export function ChannelStrip({
       >
         <div className="flex items-center justify-between gap-2 px-4 pt-3">
           <button
+            ref={(el) => {
+              tabRefs.current.fps = el;
+            }}
             id="monitor-tab-fps"
             type="button"
             role="tab"
+            tabIndex={selected === "fps" ? 0 : -1}
             aria-selected={selected === "fps"}
             aria-controls="monitor-lens-panel"
             onClick={() => onSelect("fps")}
@@ -398,7 +423,7 @@ export function ChannelStrip({
         {selected === "fps" ? (
           <span
             aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-[2px] bg-[var(--accent)]"
+            className="pointer-events-none absolute inset-x-0 bottom-0 border-b-2 border-[var(--accent)] forced-colors:border-[Highlight]"
           />
         ) : null}
       </div>

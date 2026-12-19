@@ -228,7 +228,7 @@ export function AuditLogView({
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
                 placeholder="Filter action or target..."
-                className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--well)]/70 pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] transition-colors duration-150 placeholder:text-[var(--ink-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:bg-[var(--surface-raised)] focus:outline-none"
+                className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--well)]/70 pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] transition-colors duration-150 placeholder:text-[var(--ink-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:bg-[var(--surface-raised)]"
               />
             </div>
           </div>

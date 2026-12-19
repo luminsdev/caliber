@@ -2205,4 +2205,88 @@ describe("MonitorView", () => {
     const d = areaPath!.getAttribute("d") ?? "";
     expect((d.match(/\bM\b/g) ?? []).length).toBe(2);
   });
+
+  it("supports roving tabIndex in CoreMatrix, ChannelStrip, and TelemetryScope lens filter plus keyboard-only aria-live announcements", async () => {
+    render(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    const cpuTab = await screen.findByRole("tab", { name: /CPU/i });
+    const memTab = screen.getByRole("tab", { name: /Memory/i });
+    const gpuTab = screen.getByRole("tab", { name: /GPU/i });
+    const fpsTab = screen.getByRole("tab", { name: /FPS/i });
+
+    expect(cpuTab).toHaveAttribute("tabindex", "0");
+    expect(memTab).toHaveAttribute("tabindex", "-1");
+    expect(gpuTab).toHaveAttribute("tabindex", "-1");
+    expect(fpsTab).toHaveAttribute("tabindex", "-1");
+
+    act(() => {
+      cpuTab.focus();
+    });
+    fireEvent.keyDown(cpuTab, { key: "ArrowRight" });
+    expect(memTab).toHaveFocus();
+    expect(memTab).toHaveAttribute("tabindex", "0");
+    expect(cpuTab).toHaveAttribute("tabindex", "-1");
+
+    fireEvent.keyDown(memTab, { key: "End" });
+    expect(fpsTab).toHaveFocus();
+    fireEvent.keyDown(fpsTab, { key: "Home" });
+    expect(cpuTab).toHaveFocus();
+
+    // CoreMatrix exposes a single Tab stop and handles Arrow/Home/End navigation.
+    const coreButtons = screen.getAllByRole("button", { name: /^Core \d+:/i });
+    expect(coreButtons.filter((b) => b.getAttribute("tabindex") === "0")).toHaveLength(1);
+    act(() => {
+      coreButtons[0]!.focus();
+    });
+    fireEvent.keyDown(coreButtons[0]!, { key: "ArrowRight" });
+    expect(coreButtons[1]).toHaveFocus();
+    expect(coreButtons[1]).toHaveAttribute("tabindex", "0");
+    expect(coreButtons[0]).toHaveAttribute("tabindex", "-1");
+    fireEvent.keyDown(coreButtons[1]!, { key: "End" });
+    expect(coreButtons[coreButtons.length - 1]).toHaveFocus();
+    fireEvent.keyDown(coreButtons[coreButtons.length - 1]!, { key: "Home" });
+    expect(coreButtons[0]).toHaveFocus();
+
+    // TelemetryScope lens filter exposes a single Tab stop and moves focus without forcing lens change.
+    const lensGroup = screen.getByRole("group", {
+      name: "Scope channel filter",
+    });
+    const allLens = within(lensGroup).getByRole("button", { name: "All" });
+    const cpuLens = within(lensGroup).getByRole("button", { name: "CPU" });
+    expect(allLens).toHaveAttribute("tabindex", "0");
+    expect(cpuLens).toHaveAttribute("tabindex", "-1");
+    act(() => {
+      allLens.focus();
+    });
+    fireEvent.keyDown(allLens, { key: "ArrowRight" });
+    expect(cpuLens).toHaveFocus();
+    expect(allLens).toHaveAttribute("aria-pressed", "true");
+
+    // Keyboard-scrub polite live region announces scrub/pause transitions without conflicting with role="status".
+    const liveAnnouncement = screen.getByTestId("scope-live-announcement");
+    expect(liveAnnouncement).toHaveAttribute("aria-live", "polite");
+    expect(liveAnnouncement).not.toHaveAttribute("role", "status");
+    expect(liveAnnouncement).toHaveTextContent("");
+
+    const scopeCanvas = screen.getByRole("application", {
+      name: /telemetry scope/i,
+    });
+    fireEvent.keyDown(scopeCanvas, { key: "ArrowLeft" });
+    expect(liveAnnouncement).toHaveTextContent(/CPU 74%/i);
+    expect(liveAnnouncement).toHaveTextContent(/71°C/i);
+
+    fireEvent.keyDown(scopeCanvas, { key: "Escape" });
+    expect(liveAnnouncement).toHaveTextContent("Returned to live telemetry.");
+
+    fireEvent.keyDown(scopeCanvas, { key: " " });
+    expect(liveAnnouncement).toHaveTextContent("Telemetry paused.");
+  });
 });

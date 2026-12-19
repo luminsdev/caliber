@@ -601,7 +601,7 @@ export function StartupManagerTab({
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
               placeholder="Filter by app name, command, or source..."
-              className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] py-1.5 pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
+              className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] py-1.5 pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
             />
           </div>
 
@@ -617,7 +617,7 @@ export function StartupManagerTab({
               onChange={(event) =>
                 setSortBy(event.target.value as StartupSortOption)
               }
-              className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
+              className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] focus:border-[var(--accent)]"
             >
               <option value="name">Name (A–Z)</option>
               <option value="memory">RAM usage</option>

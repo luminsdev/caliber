@@ -568,7 +568,7 @@ export function ProcessesView({
                         ? "Filter by port, protocol, or process..."
                         : "Filter by name, PID, or command..."
                     }
-                    className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] py-1.5 pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
+                    className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] py-1.5 pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
                   />
                 </div>
 
@@ -581,7 +581,7 @@ export function ProcessesView({
                       Number(event.target.value) as RefreshSpeedMs,
                     )
                   }
-                  className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
+                  className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] focus:border-[var(--accent)]"
                 >
                   {REFRESH_SPEED_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>

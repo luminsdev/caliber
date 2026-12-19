@@ -200,7 +200,10 @@ export function TelemetryScope({
 }: TelemetryScopeProps) {
   const areaGradId = useId();
   const canvasRef = useRef<HTMLDivElement | null>(null);
+  const lensButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const [focusedLensIndex, setFocusedLensIndex] = useState<number | null>(null);
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
+  const [keyboardAnnouncement, setKeyboardAnnouncement] = useState("");
 
   const count = history.length;
   const totalSlots = Math.max(60, count);
@@ -313,10 +316,69 @@ export function TelemetryScope({
     [count, totalSlots],
   );
 
+  const activeLensIndex = LENS_OPTIONS.findIndex((option) => option.id === lens);
+  const focusableLensIndex =
+    focusedLensIndex !== null &&
+    focusedLensIndex >= 0 &&
+    focusedLensIndex < LENS_OPTIONS.length
+      ? focusedLensIndex
+      : activeLensIndex >= 0
+        ? activeLensIndex
+        : 0;
+
+  const handleLensKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+      let nextIndex: number | null = null;
+      if (event.key === "ArrowRight") {
+        nextIndex = (index + 1) % LENS_OPTIONS.length;
+      } else if (event.key === "ArrowLeft") {
+        nextIndex = (index - 1 + LENS_OPTIONS.length) % LENS_OPTIONS.length;
+      } else if (event.key === "Home") {
+        nextIndex = 0;
+      } else if (event.key === "End") {
+        nextIndex = LENS_OPTIONS.length - 1;
+      }
+      if (nextIndex === null) return;
+      event.preventDefault();
+      setFocusedLensIndex(nextIndex);
+      lensButtonRefs.current[nextIndex]?.focus();
+    },
+    [],
+  );
+
+  const announceScrubPoint = useCallback(
+    (targetIndex: number) => {
+      const point = history[targetIndex];
+      if (!point) return;
+      const age = resolveRelativeAge(history, targetIndex, sampleIntervalMs);
+      const parts = [
+        `${formatRelativeAgeSeconds(age)}: CPU ${formatPercent(point.cpuUsagePercent)}`,
+      ];
+      if (point.cpuTemperatureC != null) {
+        parts.push(formatTemperature(point.cpuTemperatureC));
+      }
+      if (point.cpuPowerWatts != null) {
+        parts.push(formatWatts(point.cpuPowerWatts));
+      }
+      parts.push(`RAM ${formatPercent(point.ramUsagePercent)}`);
+      if (hasGpu && point.gpuUsagePercent != null) {
+        parts.push(`GPU ${formatPercent(point.gpuUsagePercent)}`);
+      }
+      if (point.fps != null) {
+        parts.push(formatFps(point.fps));
+      }
+      setKeyboardAnnouncement(parts.join(", "));
+    },
+    [hasGpu, history, sampleIntervalMs],
+  );
+
   const handleKeyDown = useCallback(
     (event: KeyboardEvent<HTMLDivElement>) => {
       if (event.key === " " || event.code === "Space") {
         event.preventDefault();
+        setKeyboardAnnouncement(
+          paused ? "Telemetry resumed." : "Telemetry paused.",
+        );
         onTogglePaused();
         return;
       }
@@ -324,25 +386,39 @@ export function TelemetryScope({
 
       if (event.key === "ArrowLeft") {
         event.preventDefault();
-        setScrubIndex((prev) =>
-          prev === null ? Math.max(0, count - 2) : Math.max(0, prev - 1),
-        );
+        const nextIndex =
+          effectiveScrubIndex === null
+            ? Math.max(0, count - 2)
+            : Math.max(0, effectiveScrubIndex - 1);
+        setScrubIndex(nextIndex);
+        announceScrubPoint(nextIndex);
       } else if (event.key === "ArrowRight") {
         event.preventDefault();
-        setScrubIndex((prev) => {
-          if (prev === null) return count - 1;
-          if (prev >= count - 1) return null;
-          return prev + 1;
-        });
+        if (effectiveScrubIndex === null) {
+          const nextIndex = count - 1;
+          setScrubIndex(nextIndex);
+          announceScrubPoint(nextIndex);
+        } else if (effectiveScrubIndex >= count - 1) {
+          setScrubIndex(null);
+          setKeyboardAnnouncement("Returned to live telemetry.");
+        } else {
+          const nextIndex = effectiveScrubIndex + 1;
+          setScrubIndex(nextIndex);
+          announceScrubPoint(nextIndex);
+        }
       } else if (event.key === "Home") {
         event.preventDefault();
         setScrubIndex(0);
+        announceScrubPoint(0);
       } else if (event.key === "End" || event.key === "Escape") {
         event.preventDefault();
         setScrubIndex(null);
+        if (effectiveScrubIndex !== null) {
+          setKeyboardAnnouncement("Returned to live telemetry.");
+        }
       }
     },
-    [count, onTogglePaused],
+    [announceScrubPoint, count, effectiveScrubIndex, onTogglePaused, paused],
   );
 
   const scrubbedPoint =
@@ -494,18 +570,24 @@ export function TelemetryScope({
           aria-label="Scope channel filter"
           className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] p-0.5"
         >
-          {LENS_OPTIONS.map((option) => {
+          {LENS_OPTIONS.map((option, index) => {
             const active = lens === option.id;
             return (
               <button
                 key={option.id}
+                ref={(el) => {
+                  lensButtonRefs.current[index] = el;
+                }}
                 type="button"
+                tabIndex={index === focusableLensIndex ? 0 : -1}
                 aria-pressed={active}
                 onClick={() => onLensChange(option.id)}
+                onFocus={() => setFocusedLensIndex(index)}
+                onKeyDown={(event) => handleLensKeyDown(event, index)}
                 className={cn(
                   "caliber-pressable cursor-pointer rounded-md px-2 py-0.5 text-[0.8125rem] font-medium transition-colors duration-150",
                   active
-                    ? "bg-[var(--surface-raised)] text-[var(--ink-primary)] shadow-[var(--shadow-control)]"
+                    ? "bg-[var(--surface-raised)] text-[var(--ink-primary)] shadow-[var(--shadow-control)] forced-colors:border forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
                     : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]",
                 )}
               >
@@ -955,7 +1037,7 @@ export function TelemetryScope({
         {!(isFpsLens && fpsCoords.length === 0) ? (
           <div
             aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 left-1 z-10 font-mono text-xs tabular-nums text-[var(--ink-muted)]/80"
+            className="pointer-events-none absolute inset-y-0 left-1 z-10 font-mono text-xs tabular-nums text-[var(--ink-muted)]"
           >
             <span
               className="absolute left-0 leading-none"
@@ -1045,6 +1127,16 @@ export function TelemetryScope({
             <span>Now</span>
           </span>
         </div>
+      </div>
+
+      {/* Keyboard-scrub polite live region (no role="status" to avoid colliding with view status region) */}
+      <div
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="scope-live-announcement"
+        className="sr-only"
+      >
+        {keyboardAnnouncement}
       </div>
     </section>
   );
