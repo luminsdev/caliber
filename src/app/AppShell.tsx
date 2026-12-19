@@ -542,14 +542,14 @@ export function AppShell() {
             windowControls.toggleMaximize();
           }
         }}
-        className="caliber-drag-region grid h-11 shrink-0 grid-cols-[minmax(150px,1fr)_minmax(220px,400px)_minmax(150px,1fr)] items-center gap-2 px-2.5"
+        className="caliber-drag-region grid h-11 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] min-[1080px]:grid-cols-[minmax(0,1fr)_minmax(220px,400px)_minmax(0,1fr)] items-center gap-2 px-2.5"
       >
         <div className="flex min-w-0 items-center gap-2 pl-1">
           <CaliberMark />
           <span className="truncate text-[0.875rem] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
             Caliber
           </span>
-          <span className="hidden rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)] sm:inline-block">
+          <span className="hidden rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)] md:inline-block">
             v{bootstrap?.appVersion ?? "1.0.0"}
           </span>
           <button
@@ -576,7 +576,7 @@ export function AppShell() {
           type="button"
           onClick={() => void toggleWindow("palette")}
           aria-label="Open Command Palette"
-          className="caliber-no-drag caliber-pressable flex h-8 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)]/90 px-3 text-left text-[0.8125rem] text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:bg-[var(--surface-raised)] hover:text-[var(--ink-secondary)]"
+          className="caliber-no-drag caliber-pressable flex h-8 w-full min-w-0 max-w-[400px] cursor-pointer items-center justify-between gap-2 justify-self-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)]/90 px-3 text-left text-[0.8125rem] text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:bg-[var(--surface-raised)] hover:text-[var(--ink-secondary)]"
         >
           <span className="flex min-w-0 items-center gap-2">
             <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
@@ -586,7 +586,7 @@ export function AppShell() {
         </button>
 
         {/* Right Controls: Session Mode + Mini Mode + Window Caption Controls */}
-        <div className="flex items-center justify-end gap-1">
+        <div className="flex shrink-0 items-center justify-end gap-1">
           <SessionModePopover
             session={session}
             profiles={bootstrap?.config.sessions ?? null}
