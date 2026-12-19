@@ -68,7 +68,9 @@ caliber/
 │       ├── template.md
 │       ├── 0001-modular-workbench-architecture.md
 │       ├── 0002-three-tier-hygiene-and-space-radar.md
-│       └── 0003-native-rust-monitor-and-fps-containment.md
+│       ├── 0003-native-rust-monitor-and-fps-containment.md
+│       ├── 0004-post-v1-causal-workbench-and-zero-write-flight-recorder.md
+│       └── 0005-verified-in-app-update-installer.md
 ├── src/                              # React 19 + TypeScript frontend
 │   ├── app/                          # Shell, Navigation Rail, Command Palette, MiniShell, Settings, Window Router
 │   ├── shared/
@@ -138,7 +140,7 @@ Every feature module implements a uniform lifecycle interface:
 - All Win32 FFI (`windows` crate), PDH performance counters, shared-memory reads (HWiNFO64, RTSS), registry access, IP Helper APIs (`GetExtendedTcpTable` / `GetExtendedUdpTable`), `SetThreadExecutionState`, and Job Object calls live strictly inside `core/platform/` (including `core/platform/job_object.rs` and `core/platform/monitor.rs`).
 - Business logic (parsers, filters, dry-run planners, FPS calculators, idle state machines) depends only on pure Rust traits so it can be unit-tested deterministically without touching live OS state.
 - `core/diagnostics.rs` samples Caliber's own process tree (main Rust host, WebView2 children, and any contained `PresentMon` child) to surface live CPU and working-set self-footprint telemetry in Settings.
-- `core/updates.rs` + `core/platform/updates.rs` provide strictly user-initiated GitHub Releases checks over Windows WinHTTP (zero extra crates, automatic proxy support, HTTPS-only redirect blocking, bounded 256 KiB payload cap, strict release URL allowlist) and open validated release links in the default browser.
+- `core/updates.rs` + `core/platform/updates.rs` provide strictly user-initiated GitHub Releases checks and verified in-app updates over Windows WinHTTP (automatic proxy support, HTTPS-only redirect validation, bounded payload caps, strict release/asset URL allowlists). When a newer release publishes both `Caliber_<version>_x64-setup.exe` and its Minisign `.exe.sig` signature, Caliber streams the installer into `%TEMP%\Caliber\updates\`, verifies the Ed25519 signature and signed `version:`/`file:` trusted comments via `minisign-verify` ([ADR-0005](adr/0005-verified-in-app-update-installer.md)), launches the per-user NSIS installer with `/P /UPDATE /R` from the staging directory (preserving `AppRuntime` and removing the staged file if launch fails), records an `AuditLog` entry, shuts down `AppRuntime` cleanly, and exits. Releases without a matching `.exe.sig` fall back to opening the validated GitHub Releases URL in the default browser.
 
 ## 4. IPC & Contract Boundary
 
