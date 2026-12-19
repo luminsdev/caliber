@@ -22,24 +22,55 @@ use crate::runtime::logging::init_logging;
 use crate::runtime::state::AppRuntime;
 use crate::runtime::tray::{setup_tray, sync_tray_state};
 use crate::runtime::windows::{
-    WindowLabel, apply_main_window_theme, attach_window_handlers, hide_main_webview_if_hidden,
-    is_window_actively_visible, show_and_focus_main, sync_monitor_visibility, toggle_window,
+    MAIN_MISSED_ALL, MAIN_MISSED_AUDIT, MAIN_MISSED_BOOTSTRAP, MAIN_MISSED_INCIDENTS,
+    MAIN_MISSED_POWER, WindowLabel, apply_main_window_theme, attach_window_handlers,
+    hide_main_webview_if_hidden, is_window_actively_visible, mark_main_missed_events,
+    show_and_focus_main, sync_monitor_visibility, toggle_window,
 };
 
-fn emit_to_visible_monitor_windows<E: Event + serde::Serialize + Clone>(
+const ALL_WINDOWS: [WindowLabel; 3] = [WindowLabel::Main, WindowLabel::Mini, WindowLabel::Palette];
+const MONITOR_WINDOWS: [WindowLabel; 2] = [WindowLabel::Main, WindowLabel::Mini];
+const HOTKEY_WINDOWS: [WindowLabel; 2] = [WindowLabel::Main, WindowLabel::Palette];
+const MAIN_ONLY: [WindowLabel; 1] = [WindowLabel::Main];
+
+fn emit_to_visible_windows<E: Event + serde::Serialize + Clone>(
     app: &tauri::AppHandle,
+    targets: &[WindowLabel],
     event: &E,
+    main_missed_bit: u8,
 ) {
-    for label in [WindowLabel::Main, WindowLabel::Mini] {
+    for &label in targets {
         if is_window_actively_visible(app, label) {
             let _ = event.emit_to(app, label.as_str());
+        } else if label == WindowLabel::Main {
+            mark_main_missed_events(main_missed_bit);
         }
     }
 }
 
-fn emit_to_main_if_visible<E: Event + serde::Serialize + Clone>(app: &tauri::AppHandle, event: &E) {
-    if is_window_actively_visible(app, WindowLabel::Main) {
-        let _ = event.emit_to(app, WindowLabel::Main.as_str());
+fn collect_visible_targets(
+    app: &tauri::AppHandle,
+    targets: &[WindowLabel],
+    main_missed_bit: u8,
+) -> Vec<WindowLabel> {
+    let mut visible = Vec::with_capacity(targets.len());
+    for &label in targets {
+        if is_window_actively_visible(app, label) {
+            visible.push(label);
+        } else if label == WindowLabel::Main {
+            mark_main_missed_events(main_missed_bit);
+        }
+    }
+    visible
+}
+
+fn emit_to_labels<E: Event + serde::Serialize + Clone>(
+    app: &tauri::AppHandle,
+    labels: &[WindowLabel],
+    event: &E,
+) {
+    for &label in labels {
+        let _ = event.emit_to(app, label.as_str());
     }
 }
 
@@ -120,62 +151,109 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                     match rx.recv().await {
                         Ok(CoreEvent::ModuleHealthChanged { module, health }) => {
                             let evt = ModuleHealthEvent { module, health };
-                            let _ = evt.emit(&bridge_handle);
+                            emit_to_visible_windows(
+                                &bridge_handle,
+                                &ALL_WINDOWS,
+                                &evt,
+                                MAIN_MISSED_BOOTSTRAP,
+                            );
                             if module == ModuleId::Power {
                                 sync_tray_state(&bridge_handle);
                             }
                         }
                         Ok(CoreEvent::AuditEntryRecorded { entry }) => {
                             let evt = AuditLogUpdatedEvent { entry };
-                            let _ = evt.emit(&bridge_handle);
+                            emit_to_visible_windows(
+                                &bridge_handle,
+                                &MAIN_ONLY,
+                                &evt,
+                                MAIN_MISSED_AUDIT,
+                            );
                         }
                         Ok(CoreEvent::ConfigUpdated { config }) => {
                             apply_main_window_theme(&bridge_handle, config.theme);
                             let evt = ConfigUpdatedEvent { config };
-                            let _ = evt.emit(&bridge_handle);
+                            emit_to_visible_windows(
+                                &bridge_handle,
+                                &ALL_WINDOWS,
+                                &evt,
+                                MAIN_MISSED_BOOTSTRAP,
+                            );
                             sync_tray_state(&bridge_handle);
                         }
                         Ok(CoreEvent::PowerStateChanged) => {
-                            if let Some(runtime) = bridge_handle.try_state::<AppRuntime>()
+                            let visible = collect_visible_targets(
+                                &bridge_handle,
+                                &ALL_WINDOWS,
+                                MAIN_MISSED_POWER,
+                            );
+                            if !visible.is_empty()
+                                && let Some(runtime) = bridge_handle.try_state::<AppRuntime>()
                                 && let Some(snapshot) = runtime.cached_power_snapshot()
                             {
                                 let evt = PowerStateEvent { snapshot };
-                                let _ = evt.emit(&bridge_handle);
+                                emit_to_labels(&bridge_handle, &visible, &evt);
                             }
                             sync_tray_state(&bridge_handle);
                         }
                         Ok(CoreEvent::MonitorTelemetryUpdated) => {
-                            if let Some(runtime) = bridge_handle.try_state::<AppRuntime>()
+                            let visible =
+                                collect_visible_targets(&bridge_handle, &MONITOR_WINDOWS, 0);
+                            if !visible.is_empty()
+                                && let Some(runtime) = bridge_handle.try_state::<AppRuntime>()
                                 && let Some(tick) = runtime.cached_monitor_tick()
                             {
                                 let evt = MonitorTelemetryEvent { tick };
-                                emit_to_visible_monitor_windows(&bridge_handle, &evt);
+                                emit_to_labels(&bridge_handle, &visible, &evt);
                             }
                         }
                         Ok(CoreEvent::MonitorFpsUpdated) => {
-                            if let Some(runtime) = bridge_handle.try_state::<AppRuntime>() {
+                            let visible =
+                                collect_visible_targets(&bridge_handle, &MONITOR_WINDOWS, 0);
+                            if !visible.is_empty()
+                                && let Some(runtime) = bridge_handle.try_state::<AppRuntime>()
+                            {
                                 let fps = runtime.cached_monitor_fps();
                                 let evt = MonitorFpsEvent { fps };
-                                emit_to_visible_monitor_windows(&bridge_handle, &evt);
+                                emit_to_labels(&bridge_handle, &visible, &evt);
                             }
                         }
                         Ok(CoreEvent::MonitorIncidentsUpdated) => {
-                            if let Some(runtime) = bridge_handle.try_state::<AppRuntime>() {
+                            let visible = collect_visible_targets(
+                                &bridge_handle,
+                                &MAIN_ONLY,
+                                MAIN_MISSED_INCIDENTS,
+                            );
+                            if !visible.is_empty()
+                                && let Some(runtime) = bridge_handle.try_state::<AppRuntime>()
+                            {
                                 let incidents = runtime.cached_monitor_incidents();
                                 let evt = MonitorIncidentsEvent { incidents };
-                                emit_to_main_if_visible(&bridge_handle, &evt);
+                                emit_to_labels(&bridge_handle, &visible, &evt);
                             }
                         }
                         Ok(CoreEvent::HotkeyStatusChanged { status }) => {
                             let evt = HotkeyStatusUpdatedEvent { status };
-                            let _ = evt.emit(&bridge_handle);
+                            emit_to_visible_windows(
+                                &bridge_handle,
+                                &HOTKEY_WINDOWS,
+                                &evt,
+                                MAIN_MISSED_BOOTSTRAP,
+                            );
                         }
                         Ok(CoreEvent::SessionStateChanged) => {
-                            if let Some(runtime) = bridge_handle.try_state::<AppRuntime>() {
+                            let visible = collect_visible_targets(
+                                &bridge_handle,
+                                &ALL_WINDOWS,
+                                MAIN_MISSED_BOOTSTRAP,
+                            );
+                            if !visible.is_empty()
+                                && let Some(runtime) = bridge_handle.try_state::<AppRuntime>()
+                            {
                                 let evt = SessionStateEvent {
                                     session: runtime.session_state(),
                                 };
-                                let _ = evt.emit(&bridge_handle);
+                                emit_to_labels(&bridge_handle, &visible, &evt);
                             }
                             sync_tray_state(&bridge_handle);
                         }
@@ -184,47 +262,95 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                                 skipped,
                                 "Frontend event bridge lagged behind EventBus; resyncing snapshots"
                             );
-                            if let Some(runtime) = bridge_handle.try_state::<AppRuntime>() {
+                            let visible_all = collect_visible_targets(
+                                &bridge_handle,
+                                &ALL_WINDOWS,
+                                MAIN_MISSED_ALL,
+                            );
+                            if !visible_all.is_empty()
+                                && let Some(runtime) = bridge_handle.try_state::<AppRuntime>()
+                            {
+                                let visible_monitor: Vec<WindowLabel> = visible_all
+                                    .iter()
+                                    .copied()
+                                    .filter(|l| matches!(l, WindowLabel::Main | WindowLabel::Mini))
+                                    .collect();
+                                let visible_hotkey: Vec<WindowLabel> = visible_all
+                                    .iter()
+                                    .copied()
+                                    .filter(|l| {
+                                        matches!(l, WindowLabel::Main | WindowLabel::Palette)
+                                    })
+                                    .collect();
+                                let main_visible = visible_all.contains(&WindowLabel::Main);
+
                                 if let Ok(snapshot) = runtime.bootstrap() {
-                                    let _ = ConfigUpdatedEvent {
-                                        config: snapshot.config,
+                                    emit_to_labels(
+                                        &bridge_handle,
+                                        &visible_all,
+                                        &ConfigUpdatedEvent {
+                                            config: snapshot.config,
+                                        },
+                                    );
+                                    if !visible_hotkey.is_empty() {
+                                        emit_to_labels(
+                                            &bridge_handle,
+                                            &visible_hotkey,
+                                            &HotkeyStatusUpdatedEvent {
+                                                status: snapshot.hotkey_status,
+                                            },
+                                        );
                                     }
-                                    .emit(&bridge_handle);
-                                    let _ = HotkeyStatusUpdatedEvent {
-                                        status: snapshot.hotkey_status,
-                                    }
-                                    .emit(&bridge_handle);
-                                    let _ = SessionStateEvent {
-                                        session: snapshot.session,
-                                    }
-                                    .emit(&bridge_handle);
+                                    emit_to_labels(
+                                        &bridge_handle,
+                                        &visible_all,
+                                        &SessionStateEvent {
+                                            session: snapshot.session,
+                                        },
+                                    );
                                     for status in snapshot.modules {
-                                        let _ = ModuleHealthEvent {
-                                            module: status.id,
-                                            health: status.health,
-                                        }
-                                        .emit(&bridge_handle);
+                                        emit_to_labels(
+                                            &bridge_handle,
+                                            &visible_all,
+                                            &ModuleHealthEvent {
+                                                module: status.id,
+                                                health: status.health,
+                                            },
+                                        );
                                     }
                                 }
                                 if let Some(power_snapshot) = runtime.cached_power_snapshot() {
-                                    let _ = PowerStateEvent {
-                                        snapshot: power_snapshot,
+                                    emit_to_labels(
+                                        &bridge_handle,
+                                        &visible_all,
+                                        &PowerStateEvent {
+                                            snapshot: power_snapshot,
+                                        },
+                                    );
+                                }
+                                if !visible_monitor.is_empty() {
+                                    if let Some(tick) = runtime.cached_monitor_tick() {
+                                        emit_to_labels(
+                                            &bridge_handle,
+                                            &visible_monitor,
+                                            &MonitorTelemetryEvent { tick },
+                                        );
                                     }
-                                    .emit(&bridge_handle);
+                                    let fps = runtime.cached_monitor_fps();
+                                    emit_to_labels(
+                                        &bridge_handle,
+                                        &visible_monitor,
+                                        &MonitorFpsEvent { fps },
+                                    );
                                 }
-                                if let Some(tick) = runtime.cached_monitor_tick() {
-                                    let evt = MonitorTelemetryEvent { tick };
-                                    emit_to_visible_monitor_windows(&bridge_handle, &evt);
-                                }
-                                let fps = runtime.cached_monitor_fps();
-                                let evt = MonitorFpsEvent { fps };
-                                emit_to_visible_monitor_windows(&bridge_handle, &evt);
-                                let incidents = runtime.cached_monitor_incidents();
-                                let incidents_evt = MonitorIncidentsEvent { incidents };
-                                emit_to_main_if_visible(&bridge_handle, &incidents_evt);
-                                if let Ok(entries) = runtime.list_audit_entries(100) {
-                                    let _ = AuditLogSnapshotEvent { entries }
+                                if main_visible {
+                                    let incidents = runtime.cached_monitor_incidents();
+                                    let _ = MonitorIncidentsEvent { incidents }
                                         .emit_to(&bridge_handle, WindowLabel::Main.as_str());
+                                    if let Ok(entries) = runtime.list_audit_entries(100) {
+                                        let _ = AuditLogSnapshotEvent { entries }
+                                            .emit_to(&bridge_handle, WindowLabel::Main.as_str());
+                                    }
                                 }
                             }
                             sync_tray_state(&bridge_handle);

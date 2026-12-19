@@ -48,7 +48,6 @@ const mockEvents = vi.hoisted(() => ({
   powerStateEvent: { listen: vi.fn() },
   hotkeyStatusUpdatedEvent: { listen: vi.fn() },
   moduleHealthEvent: { listen: vi.fn() },
-  monitorFpsEvent: { listen: vi.fn() },
   sessionStateEvent: { listen: vi.fn() },
 }));
 
@@ -208,7 +207,6 @@ describe("PaletteShell", () => {
     mockEvents.configUpdatedEvent.listen.mockResolvedValue(() => {});
     mockEvents.powerStateEvent.listen.mockResolvedValue(() => {});
     mockEvents.moduleHealthEvent.listen.mockResolvedValue(() => {});
-    mockEvents.monitorFpsEvent.listen.mockResolvedValue(() => {});
     mockEvents.sessionStateEvent.listen.mockResolvedValue(() => {});
     mockEvents.hotkeyStatusUpdatedEvent.listen.mockImplementation((cb) => {
       emitHotkey = cb;

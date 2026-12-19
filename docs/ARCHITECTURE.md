@@ -152,9 +152,9 @@ Caliber manages three distinct Tauri windows, each with minimal capabilities in 
 
 | Window Label | Purpose | Visibility & Lifecycle |
 | :--- | :--- | :--- |
-| `main` | Full modular workbench (Navigation Rail + active module + Settings + Audit Log) | Shown on launch (or tray-only if start-minimized); closing hides to tray |
-| `mini` | Transparent, frameless, always-on-top compact telemetry overlay | Hidden until toggled from `monitor`, Command Palette, or tray |
-| `palette` | Frameless, compact centered Command Palette triggered by global hotkey | Shown on hotkey (`Alt+Space`), auto-hides on blur/Escape/execution |
+| `main` | Full modular workbench (Navigation Rail + active module + Settings + Audit Log) | Shown on launch (or tray-only if start-minimized); closing hides to tray; synchronizes WebView2 controller visibility on hide/minimize/restore and resyncs missed state snapshots on restore |
+| `mini` | Transparent, frameless, always-on-top compact telemetry overlay | Created lazily on demand when toggled from `monitor`, Command Palette, or tray; persists bounds to `mini-window.json` and destroys immediately on dismissal |
+| `palette` | Frameless, compact centered Command Palette triggered by global hotkey | Created lazily on first open (`Alt+Space`/titlebar/tray), hides its WebView2 controller on blur/Escape/execution, and destroys automatically after 5 minutes of inactivity |
 
 ### Process Containment & Shutdown
 - **Single Instance:** `tauri-plugin-single-instance` focuses the existing `main` window if Caliber is launched twice.

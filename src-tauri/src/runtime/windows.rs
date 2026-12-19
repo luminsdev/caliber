@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -16,7 +16,9 @@ use crate::core::atomic_io::{atomic_write_json, ensure_path_not_reparse};
 use crate::core::config::ThemeMode;
 use crate::core::error::{AppError, ErrorCode};
 use crate::ipc::events::{
-    MainNavigateEvent, MonitorIncidentsEvent, PaletteOpenedEvent, WindowVisibilityEvent,
+    AuditLogSnapshotEvent, ConfigUpdatedEvent, HotkeyStatusUpdatedEvent, MainNavigateEvent,
+    ModuleHealthEvent, MonitorIncidentsEvent, PaletteOpenedEvent, PowerStateEvent,
+    SessionStateEvent, WindowVisibilityEvent,
 };
 use crate::runtime::state::AppRuntime;
 
@@ -426,9 +428,108 @@ static MINI_BOUNDS_FLUSH_SCHEDULED: AtomicBool = AtomicBool::new(false);
 /// Tracks whether the `main` and `mini` windows were actively visible on the previous
 /// visibility sync so hidden/minimized <-> restored transitions emit `WindowVisibilityEvent`
 /// (pausing background polling reliably on WebView2 where `ShowWindow(SW_HIDE)` may not
-/// flip `document.visibilityState`) and resync missed Flight Recorder incidents to `main`.
+/// flip `document.visibilityState`) and resync missed state to `main`.
 static MAIN_ACTIVELY_VISIBLE: AtomicBool = AtomicBool::new(false);
 static MINI_ACTIVELY_VISIBLE: AtomicBool = AtomicBool::new(false);
+
+/// Bitmask of event categories skipped while `main` was hidden or minimized so
+/// restoring `main` resynchronizes only stale state without spamming hidden renderers.
+pub(crate) const MAIN_MISSED_BOOTSTRAP: u8 = 1 << 0;
+pub(crate) const MAIN_MISSED_POWER: u8 = 1 << 1;
+pub(crate) const MAIN_MISSED_AUDIT: u8 = 1 << 2;
+pub(crate) const MAIN_MISSED_INCIDENTS: u8 = 1 << 3;
+pub(crate) const MAIN_MISSED_ALL: u8 =
+    MAIN_MISSED_BOOTSTRAP | MAIN_MISSED_POWER | MAIN_MISSED_AUDIT | MAIN_MISSED_INCIDENTS;
+
+#[derive(Debug, Default)]
+struct MissedEventMask {
+    bits: AtomicU8,
+}
+
+impl MissedEventMask {
+    const fn new() -> Self {
+        Self {
+            bits: AtomicU8::new(0),
+        }
+    }
+
+    fn mark(&self, mask: u8) {
+        if mask != 0 {
+            self.bits.fetch_or(mask, Ordering::AcqRel);
+        }
+    }
+
+    fn take(&self) -> u8 {
+        self.bits.swap(0, Ordering::AcqRel)
+    }
+}
+
+static MAIN_MISSED_EVENTS: MissedEventMask = MissedEventMask::new();
+
+pub(crate) fn mark_main_missed_events(mask: u8) {
+    MAIN_MISSED_EVENTS.mark(mask);
+}
+
+fn take_main_missed_events() -> u8 {
+    MAIN_MISSED_EVENTS.take()
+}
+
+fn resync_main_window_state(app: &AppHandle, missed_mask: u8) {
+    if missed_mask == 0 {
+        return;
+    }
+    if !is_window_actively_visible(app, WindowLabel::Main) {
+        mark_main_missed_events(missed_mask);
+        return;
+    }
+    let Some(runtime) = app.try_state::<AppRuntime>() else {
+        return;
+    };
+
+    if missed_mask & MAIN_MISSED_BOOTSTRAP != 0
+        && let Ok(snapshot) = runtime.bootstrap()
+    {
+        let _ = ConfigUpdatedEvent {
+            config: snapshot.config,
+        }
+        .emit_to(app, WindowLabel::Main.as_str());
+        let _ = HotkeyStatusUpdatedEvent {
+            status: snapshot.hotkey_status,
+        }
+        .emit_to(app, WindowLabel::Main.as_str());
+        let _ = SessionStateEvent {
+            session: snapshot.session,
+        }
+        .emit_to(app, WindowLabel::Main.as_str());
+        for status in snapshot.modules {
+            let _ = ModuleHealthEvent {
+                module: status.id,
+                health: status.health,
+            }
+            .emit_to(app, WindowLabel::Main.as_str());
+        }
+    }
+
+    if missed_mask & MAIN_MISSED_POWER != 0
+        && let Some(power_snapshot) = runtime.cached_power_snapshot()
+    {
+        let _ = PowerStateEvent {
+            snapshot: power_snapshot,
+        }
+        .emit_to(app, WindowLabel::Main.as_str());
+    }
+
+    if missed_mask & MAIN_MISSED_INCIDENTS != 0 {
+        let incidents = runtime.cached_monitor_incidents();
+        let _ = MonitorIncidentsEvent { incidents }.emit_to(app, WindowLabel::Main.as_str());
+    }
+
+    if missed_mask & MAIN_MISSED_AUDIT != 0
+        && let Ok(entries) = runtime.list_audit_entries(100)
+    {
+        let _ = AuditLogSnapshotEvent { entries }.emit_to(app, WindowLabel::Main.as_str());
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "kebab-case")]
@@ -651,9 +752,15 @@ fn sync_monitor_visibility_on_main(app: &AppHandle) {
     let any_visible = main_visible || mini_visible;
     if let Some(runtime) = app.try_state::<AppRuntime>() {
         runtime.monitor().set_ui_consumers_visible(any_visible);
-        if main_visible && !was_main_visible {
-            let incidents = runtime.cached_monitor_incidents();
-            let _ = MonitorIncidentsEvent { incidents }.emit_to(app, WindowLabel::Main.as_str());
+    }
+
+    if main_visible && !was_main_visible {
+        let missed = take_main_missed_events();
+        if missed != 0 {
+            let resync_handle = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                resync_main_window_state(&resync_handle, missed);
+            });
         }
     }
 }
@@ -1503,5 +1610,26 @@ mod tests {
         assert!(!should_destroy_idle_palette(5, 4, false));
         assert!(!should_destroy_idle_palette(4, 4, true));
         assert!(!should_destroy_idle_palette(0, 1, false));
+    }
+
+    #[test]
+    fn missed_event_mask_coalesces_bits_and_clears_atomically_on_take() {
+        let mask = MissedEventMask::default();
+        assert_eq!(mask.take(), 0);
+
+        mask.mark(0);
+        assert_eq!(mask.take(), 0);
+
+        mask.mark(MAIN_MISSED_BOOTSTRAP);
+        mask.mark(MAIN_MISSED_AUDIT);
+        mask.mark(MAIN_MISSED_BOOTSTRAP);
+        assert_eq!(mask.take(), MAIN_MISSED_BOOTSTRAP | MAIN_MISSED_AUDIT);
+        assert_eq!(mask.take(), 0);
+
+        mask.mark(MAIN_MISSED_ALL);
+        assert_eq!(
+            mask.take(),
+            MAIN_MISSED_BOOTSTRAP | MAIN_MISSED_POWER | MAIN_MISSED_AUDIT | MAIN_MISSED_INCIDENTS
+        );
     }
 }
