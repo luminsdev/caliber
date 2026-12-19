@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
+  ChevronDown,
+  ChevronRight,
   Command,
   Cpu,
   PictureInPicture2,
@@ -12,6 +14,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
+import { formatLocalTimestamp } from "@/shared/format";
 import {
   commands,
   type AppConfig,
@@ -219,6 +222,7 @@ export function SettingsView({
   const parsedPort = parsePrometheusPort(portDraft);
   const portInvalid = portInteracted && parsedPort === null;
 
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [diagnostics, setDiagnostics] =
     useState<SelfDiagnosticsSnapshot | null>(null);
   const [loadingDiagnostics, setLoadingDiagnostics] = useState(false);
@@ -375,6 +379,7 @@ export function SettingsView({
   };
 
   const handleRefreshDiagnostics = async () => {
+    setDiagnosticsOpen(true);
     const seq = ++diagSeqRef.current;
     setLoadingDiagnostics(true);
     setDiagnosticsError(null);
@@ -428,566 +433,6 @@ export function SettingsView({
           .
         </p>
       </header>
-
-      {/* Modules Group */}
-      <section className="space-y-2.5">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
-            Modules
-          </h2>
-          <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-            Disabled modules hold zero threads, timers, or OS handles.
-          </p>
-        </div>
-
-        <ul className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
-          {modules.map((mod) => {
-            const isBusy = busyModules.has(mod.id);
-            const meta = MODULE_META[mod.id];
-            const Icon = meta.icon;
-            const health = resolveHealth(mod);
-
-            return (
-              <li
-                key={mod.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors duration-100 hover:bg-[var(--surface-hover)]/50"
-              >
-                <div className="flex min-w-0 flex-1 items-start gap-3">
-                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
-                    <Icon aria-hidden="true" className="h-4 w-4" />
-                  </div>
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
-                        {mod.name}
-                      </p>
-                      <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-                        <StatusDot tone={health.tone} />
-                        {health.label}
-                      </span>
-                    </div>
-                    <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                      {meta.description}
-                    </p>
-                  </div>
-                </div>
-
-                <Switch
-                  checked={mod.enabled}
-                  busy={isBusy}
-                  ariaLabel={`Toggle ${mod.name} module`}
-                  onChange={(enabled) => onToggleModule(mod.id, enabled)}
-                />
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-
-      {/* Monitor & Exporter Group */}
-      <section className="space-y-2.5">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
-            Monitor &amp; Exporter
-          </h2>
-          <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-            Saved directly to config and applied whenever Monitor is active.
-          </p>
-        </div>
-
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
-          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
-            <div className="space-y-0.5">
-              <label
-                htmlFor="monitor-sensors-toggle"
-                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
-              >
-                Hardware Sensors (HWiNFO64 &amp; ACPI)
-              </label>
-              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                Read-only CPU and GPU temperatures, power, and clocks without
-                kernel drivers.
-              </p>
-            </div>
-            <Switch
-              id="monitor-sensors-toggle"
-              checked={config.monitor.sensorsEnabled}
-              disabled={savingMonitorSettings}
-              ariaLabel="Hardware Sensors (HWiNFO64 and ACPI)"
-              onChange={(checked) =>
-                void onUpdateMonitorConfig({
-                  ...config.monitor,
-                  sensorsEnabled: checked,
-                })
-              }
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
-            <div className="space-y-0.5">
-              <label
-                htmlFor="monitor-acpi-fallback-toggle"
-                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
-              >
-                ACPI Thermal Zone Fallback
-              </label>
-              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                Fall back to Windows motherboard thermal zones when HWiNFO64 is
-                not running.
-              </p>
-            </div>
-            <Switch
-              id="monitor-acpi-fallback-toggle"
-              checked={config.monitor.acpiThermalFallback}
-              disabled={
-                savingMonitorSettings || !config.monitor.sensorsEnabled
-              }
-              ariaLabel="ACPI Thermal Zone Fallback"
-              onChange={(checked) =>
-                void onUpdateMonitorConfig({
-                  ...config.monitor,
-                  acpiThermalFallback: checked,
-                })
-              }
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
-            <div className="space-y-0.5">
-              <label
-                htmlFor="monitor-fps-toggle"
-                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
-              >
-                Native FPS Tracking
-              </label>
-              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                Capture live frame rate and 1% / 0.1% lows for foreground games
-                using local providers.
-              </p>
-            </div>
-            <Switch
-              id="monitor-fps-toggle"
-              checked={config.monitor.fpsEnabled}
-              disabled={savingMonitorSettings}
-              ariaLabel="Native FPS Tracking"
-              onChange={(checked) =>
-                void onUpdateMonitorConfig({
-                  ...config.monitor,
-                  fpsEnabled: checked,
-                })
-              }
-            />
-          </div>
-
-          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
-            <div className="space-y-0.5">
-              <label
-                htmlFor="monitor-prometheus-toggle"
-                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
-              >
-                Local Prometheus Exporter
-              </label>
-              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                Serve read-only telemetry at{" "}
-                <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs tabular-nums text-[var(--ink-primary)]">
-                  http://127.0.0.1:{config.monitor.prometheusPort}/metrics
-                </code>{" "}
-                on localhost only.
-              </p>
-            </div>
-            <Switch
-              id="monitor-prometheus-toggle"
-              checked={config.monitor.prometheusEnabled}
-              disabled={savingMonitorSettings}
-              ariaLabel="Local Prometheus Exporter"
-              onChange={(checked) =>
-                void onUpdateMonitorConfig({
-                  ...config.monitor,
-                  prometheusEnabled: checked,
-                })
-              }
-            />
-          </div>
-
-          <form
-            onSubmit={handlePortSubmit}
-            noValidate
-            className="flex flex-wrap items-start justify-between gap-3 px-4 py-3.5"
-          >
-            <div className="space-y-0.5">
-              <label
-                htmlFor="monitor-prometheus-port"
-                className="block text-[0.875rem] font-medium text-[var(--ink-primary)]"
-              >
-                Prometheus Port
-              </label>
-              <p
-                id="monitor-prometheus-port-help"
-                className="text-[0.8125rem] text-[var(--ink-muted)]"
-              >
-                Binds strictly to{" "}
-                <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
-                  127.0.0.1
-                </code>{" "}
-                (localhost only). Allowed range: 1024–65535.
-              </p>
-              {portInvalid ? (
-                <p
-                  id="monitor-prometheus-port-error"
-                  role="alert"
-                  className="pt-0.5 text-[0.8125rem] font-medium text-[var(--signal-danger)]"
-                >
-                  Enter a whole port number between 1024 and 65535.
-                </p>
-              ) : null}
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              <input
-                id="monitor-prometheus-port"
-                type="number"
-                inputMode="numeric"
-                min={PROMETHEUS_PORT_MIN}
-                max={PROMETHEUS_PORT_MAX}
-                value={portDraft}
-                disabled={savingMonitorSettings}
-                aria-invalid={portInvalid ? "true" : undefined}
-                aria-describedby={
-                  portInvalid
-                    ? "monitor-prometheus-port-help monitor-prometheus-port-error"
-                    : "monitor-prometheus-port-help"
-                }
-                onChange={(event) => {
-                  setPortInteracted(true);
-                  setPortOverride(event.target.value);
-                }}
-                onBlur={() => setPortInteracted(true)}
-                className={cn(
-                  "w-24 rounded-lg border bg-[var(--surface)] px-2.5 py-1 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-primary)] outline-none",
-                  portInvalid
-                    ? "border-[var(--signal-danger)] focus:border-[var(--signal-danger)]"
-                    : "border-[var(--border-default)] focus:border-[var(--accent)]",
-                )}
-              />
-              <button
-                type="submit"
-                disabled={
-                  savingMonitorSettings ||
-                  parsedPort === null ||
-                  parsedPort === config.monitor.prometheusPort
-                }
-                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                Save Port
-              </button>
-            </div>
-          </form>
-        </div>
-      </section>
-
-      {/* Session Modes Group */}
-      <section className="space-y-2.5">
-        <div className="space-y-0.5">
-          <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
-            Session Modes
-          </h2>
-          <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-muted)]">
-            Optionally apply Windows Efficiency mode to background apps while a
-            session is active. Lists are empty by default and restore
-            automatically when the session ends.
-          </p>
-        </div>
-
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-            <div className="space-y-0.5">
-              <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
-                Mode Profile
-              </p>
-              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                Choose a mode to view or edit its Efficiency mode app list (
-                <span className="font-mono tabular-nums">
-                  {currentModeApps.length}/{MAX_SESSION_TAME_APPS}
-                </span>
-                ).
-              </p>
-            </div>
-            <SegmentedControl
-              options={SESSION_MODE_OPTIONS}
-              value={selectedSessionMode}
-              disabled={savingSessionProfiles}
-              ariaLabel="Session mode profile"
-              onChange={(mode) => {
-                setSelectedSessionMode(mode);
-                setSessionAppError(null);
-              }}
-            />
-          </div>
-
-          <div className="space-y-3 px-4 py-3.5">
-            {processesDisabled ? (
-              <p className="text-[0.8125rem] text-[var(--signal-warn)]">
-                Processes module is disabled — Efficiency mode rules will be
-                skipped until enabled.
-              </p>
-            ) : null}
-
-            {currentModeApps.length === 0 ? (
-              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                No background apps configured for {selectedModeLabel} mode.
-              </p>
-            ) : (
-              <ul className="flex flex-wrap gap-1.5">
-                {currentModeApps.map((app) => (
-                  <li
-                    key={app}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] py-1 pr-1.5 pl-2.5 font-mono text-xs text-[var(--ink-primary)]"
-                  >
-                    <span>{app}</span>
-                    <button
-                      type="button"
-                      disabled={savingSessionProfiles}
-                      aria-label={`Remove ${app} from ${selectedModeLabel} mode`}
-                      onClick={() => handleRemoveSessionApp(app)}
-                      className="flex h-4 w-4 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45"
-                    >
-                      <X aria-hidden="true" className="h-3 w-3" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-
-            <form
-              onSubmit={handleAddSessionApp}
-              noValidate
-              className="flex flex-wrap items-center gap-2"
-            >
-              <label htmlFor="session-mode-app-input" className="sr-only">
-                Add background app for {selectedModeLabel} mode
-              </label>
-              <input
-                id="session-mode-app-input"
-                type="text"
-                value={sessionAppDraft}
-                disabled={
-                  savingSessionProfiles ||
-                  currentModeApps.length >= MAX_SESSION_TAME_APPS
-                }
-                aria-invalid={sessionAppError ? "true" : undefined}
-                aria-describedby={
-                  sessionAppError ? "session-mode-app-error" : undefined
-                }
-                onChange={(event) => {
-                  setSessionAppDraft(event.target.value);
-                  if (sessionAppError) setSessionAppError(null);
-                }}
-                placeholder="e.g. discord, slack, teams"
-                className={cn(
-                  "min-w-[200px] flex-1 rounded-lg border bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:font-sans placeholder:text-[var(--ink-muted)] sm:max-w-xs",
-                  sessionAppError
-                    ? "border-[var(--signal-danger)] focus:border-[var(--signal-danger)]"
-                    : "border-[var(--border-default)] focus:border-[var(--accent)]",
-                )}
-              />
-              <button
-                type="submit"
-                disabled={
-                  savingSessionProfiles ||
-                  currentModeApps.length >= MAX_SESSION_TAME_APPS
-                }
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <Plus aria-hidden="true" className="h-3.5 w-3.5" />
-                Add App
-              </button>
-            </form>
-
-            {sessionAppError ? (
-              <p
-                id="session-mode-app-error"
-                role="alert"
-                className="text-[0.8125rem] font-medium text-[var(--signal-danger)]"
-              >
-                {sessionAppError}
-              </p>
-            ) : null}
-          </div>
-        </div>
-      </section>
-
-      {/* Self-Footprint Diagnostics Group */}
-      <section className="space-y-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="space-y-0.5">
-            <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
-              Self-Footprint Diagnostics
-            </h2>
-            <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-              On-demand memory and CPU snapshot for Caliber&apos;s own process
-              tree. Zero background polling.
-            </p>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => void handleRefreshDiagnostics()}
-            disabled={loadingDiagnostics}
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <RefreshCw
-              aria-hidden="true"
-              className={cn("h-3.5 w-3.5", loadingDiagnostics && "animate-spin")}
-            />
-            {loadingDiagnostics ? "Refreshing..." : "Refresh"}
-          </button>
-        </div>
-
-        <ErrorBanner
-          error={diagnosticsError}
-          onDismiss={() => setDiagnosticsError(null)}
-          dismissLabel="Dismiss diagnostics error"
-        />
-
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
-          {!diagnostics ? (
-            <div className="px-4 py-4 text-[0.8125rem] text-[var(--ink-muted)]">
-              {loadingDiagnostics
-                ? "Sampling Caliber process footprint..."
-                : "Click Refresh to measure Caliber host working set against the 50 MB budget along with WebView2 and child processes."}
-            </div>
-          ) : (
-            <>
-              <div className="space-y-3 px-4 py-3.5">
-                <div className="flex flex-wrap items-baseline justify-between gap-2">
-                  <div className="flex flex-wrap items-baseline gap-2">
-                    <span className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
-                      Caliber Host Budget
-                    </span>
-                    <span className="font-mono text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
-                      {formatMegabytes(diagnostics.hostMemoryBytes)} /{" "}
-                      {formatMegabytes(budgetBytes)} budget
-                    </span>
-                  </div>
-                  <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
-                    Captured {diagnostics.capturedAt}
-                  </span>
-                </div>
-
-                <meter
-                  className="caliber-meter"
-                  aria-label={`Caliber host working set versus ${formatMegabytes(budgetBytes)} budget`}
-                  min={0}
-                  max={budgetBytes}
-                  optimum={0}
-                  low={budgetBytes * 0.75}
-                  high={budgetBytes * 0.9}
-                  value={Math.min(hostBytes, budgetBytes)}
-                />
-
-                <dl
-                  className={cn(
-                    "grid grid-cols-2 gap-3 pt-1",
-                    showPresentMonSummary ? "sm:grid-cols-4" : "sm:grid-cols-3",
-                  )}
-                >
-                  <div className="space-y-0.5">
-                    <dt className="text-xs font-medium text-[var(--ink-muted)]">
-                      Host
-                    </dt>
-                    <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
-                      {formatMegabytes(diagnostics.hostMemoryBytes)}
-                    </dd>
-                  </div>
-                  <div className="space-y-0.5">
-                    <dt className="text-xs font-medium text-[var(--ink-muted)]">
-                      WebView2
-                    </dt>
-                    <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
-                      {formatMegabytes(diagnostics.webviewMemoryBytes)}
-                    </dd>
-                  </div>
-                  {showPresentMonSummary ? (
-                    <div className="space-y-0.5">
-                      <dt className="text-xs font-medium text-[var(--ink-muted)]">
-                        PresentMon
-                      </dt>
-                      <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
-                        {formatMegabytes(diagnostics.childMemoryBytes)}
-                      </dd>
-                    </div>
-                  ) : null}
-                  <div className="space-y-0.5">
-                    <dt className="text-xs font-medium text-[var(--ink-muted)]">
-                      Total Tree
-                    </dt>
-                    <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
-                      {formatMegabytes(diagnostics.totalMemoryBytes)}
-                    </dd>
-                  </div>
-                </dl>
-              </div>
-
-              {diagnostics.processes.length === 0 ? (
-                <div className="px-4 py-3 text-[0.8125rem] text-[var(--ink-muted)]">
-                  No Caliber processes reported in this snapshot.
-                </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-[0.8125rem]">
-                    <caption className="sr-only">
-                      Caliber process tree memory and CPU breakdown
-                    </caption>
-                    <thead className="border-b border-[var(--border-subtle)] bg-[var(--well)]/75 text-xs tracking-[0.04em] text-[var(--ink-muted)] uppercase">
-                      <tr>
-                        <th scope="col" className="px-4 py-2 font-medium">
-                          Process
-                        </th>
-                        <th scope="col" className="px-3 py-2 font-medium">
-                          Role
-                        </th>
-                        <th scope="col" className="px-3 py-2 text-right font-medium">
-                          PID
-                        </th>
-                        <th scope="col" className="px-3 py-2 text-right font-medium">
-                          Memory
-                        </th>
-                        <th scope="col" className="px-4 py-2 text-right font-medium">
-                          CPU
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--border-subtle)]">
-                      {diagnostics.processes.map((entry) => (
-                        <tr
-                          key={`${entry.role}-${entry.pid}`}
-                          className="transition-colors duration-100 hover:bg-[var(--surface-hover)]/50"
-                        >
-                          <td className="px-4 py-2 font-mono text-[var(--ink-primary)]">
-                            {entry.name}
-                          </td>
-                          <td className="px-3 py-2 text-[var(--ink-secondary)]">
-                            {ROLE_LABELS[entry.role]}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums text-[var(--ink-muted)]">
-                            {entry.pid}
-                          </td>
-                          <td className="px-3 py-2 text-right font-mono tabular-nums text-[var(--ink-primary)]">
-                            {formatMegabytes(entry.memoryBytes)}
-                          </td>
-                          <td className="px-4 py-2 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
-                            {formatCpuPercent(entry.cpuUsagePercent)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </section>
 
       {/* Appearance & Startup Group */}
       <section className="space-y-2.5">
@@ -1269,6 +714,598 @@ export function SettingsView({
             </form>
           </div>
         </div>
+      </section>
+
+      {/* Modules Group */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+            Modules
+          </h2>
+          <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+            Disabled modules hold zero threads, timers, or OS handles.
+          </p>
+        </div>
+
+        <ul className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+          {modules.map((mod) => {
+            const isBusy = busyModules.has(mod.id);
+            const meta = MODULE_META[mod.id];
+            const Icon = meta.icon;
+            const health = resolveHealth(mod);
+
+            return (
+              <li
+                key={mod.id}
+                className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors duration-100 hover:bg-[var(--surface-hover)]/50"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-3">
+                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                    <Icon aria-hidden="true" className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                        {mod.name}
+                      </p>
+                      <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
+                        <StatusDot tone={health.tone} />
+                        {health.label}
+                      </span>
+                    </div>
+                    <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                      {meta.description}
+                    </p>
+                  </div>
+                </div>
+
+                <Switch
+                  checked={mod.enabled}
+                  busy={isBusy}
+                  ariaLabel={`Toggle ${mod.name} module`}
+                  onChange={(enabled) => onToggleModule(mod.id, enabled)}
+                />
+              </li>
+            );
+          })}
+        </ul>
+      </section>
+
+      {/* Session Modes Group */}
+      <section className="space-y-2.5">
+        <div className="space-y-0.5">
+          <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+            Session Modes
+          </h2>
+          <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-muted)]">
+            Optionally apply Windows Efficiency mode to background apps while a
+            session is active. Lists are empty by default and restore
+            automatically when the session ends.
+          </p>
+        </div>
+
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                Mode Profile
+              </p>
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                Choose a mode to view or edit its Efficiency mode app list (
+                <span className="font-mono tabular-nums">
+                  {currentModeApps.length}/{MAX_SESSION_TAME_APPS}
+                </span>
+                ).
+              </p>
+            </div>
+            <SegmentedControl
+              options={SESSION_MODE_OPTIONS}
+              value={selectedSessionMode}
+              disabled={savingSessionProfiles}
+              ariaLabel="Session mode profile"
+              onChange={(mode) => {
+                setSelectedSessionMode(mode);
+                setSessionAppError(null);
+              }}
+            />
+          </div>
+
+          <div className="space-y-3 px-4 py-3.5">
+            {processesDisabled ? (
+              <p className="text-[0.8125rem] text-[var(--signal-warn)]">
+                Processes module is disabled — Efficiency mode rules will be
+                skipped until enabled.
+              </p>
+            ) : null}
+
+            {currentModeApps.length === 0 ? (
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                No background apps configured for {selectedModeLabel} mode.
+              </p>
+            ) : (
+              <ul className="flex flex-wrap gap-1.5">
+                {currentModeApps.map((app) => (
+                  <li
+                    key={app}
+                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] py-1 pr-1.5 pl-2.5 font-mono text-xs text-[var(--ink-primary)]"
+                  >
+                    <span>{app}</span>
+                    <button
+                      type="button"
+                      disabled={savingSessionProfiles}
+                      aria-label={`Remove ${app} from ${selectedModeLabel} mode`}
+                      onClick={() => handleRemoveSessionApp(app)}
+                      className="flex h-4 w-4 cursor-pointer items-center justify-center rounded text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+                    >
+                      <X aria-hidden="true" className="h-3 w-3" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <form
+              onSubmit={handleAddSessionApp}
+              noValidate
+              className="flex flex-wrap items-center gap-2"
+            >
+              <label htmlFor="session-mode-app-input" className="sr-only">
+                Add background app for {selectedModeLabel} mode
+              </label>
+              <input
+                id="session-mode-app-input"
+                type="text"
+                value={sessionAppDraft}
+                disabled={
+                  savingSessionProfiles ||
+                  currentModeApps.length >= MAX_SESSION_TAME_APPS
+                }
+                aria-invalid={sessionAppError ? "true" : undefined}
+                aria-describedby={
+                  sessionAppError ? "session-mode-app-error" : undefined
+                }
+                onChange={(event) => {
+                  setSessionAppDraft(event.target.value);
+                  if (sessionAppError) setSessionAppError(null);
+                }}
+                placeholder="e.g. discord, slack, teams"
+                className={cn(
+                  "min-w-[200px] flex-1 rounded-lg border bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:font-sans placeholder:text-[var(--ink-muted)] sm:max-w-xs",
+                  sessionAppError
+                    ? "border-[var(--signal-danger)] focus:border-[var(--signal-danger)]"
+                    : "border-[var(--border-default)] focus:border-[var(--accent)]",
+                )}
+              />
+              <button
+                type="submit"
+                disabled={
+                  savingSessionProfiles ||
+                  currentModeApps.length >= MAX_SESSION_TAME_APPS
+                }
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                Add App
+              </button>
+            </form>
+
+            {sessionAppError ? (
+              <p
+                id="session-mode-app-error"
+                role="alert"
+                className="text-[0.8125rem] font-medium text-[var(--signal-danger)]"
+              >
+                {sessionAppError}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      </section>
+
+      {/* Monitor & Exporter Group */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+            Monitor &amp; Exporter
+          </h2>
+          <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+            Saved directly to config and applied whenever Monitor is active.
+          </p>
+        </div>
+
+        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <label
+                htmlFor="monitor-sensors-toggle"
+                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
+              >
+                Hardware Sensors (HWiNFO64 &amp; ACPI)
+              </label>
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                Read-only CPU and GPU temperatures, power, and clocks without
+                kernel drivers.
+              </p>
+            </div>
+            <Switch
+              id="monitor-sensors-toggle"
+              checked={config.monitor.sensorsEnabled}
+              disabled={savingMonitorSettings}
+              ariaLabel="Hardware Sensors (HWiNFO64 and ACPI)"
+              onChange={(checked) =>
+                void onUpdateMonitorConfig({
+                  ...config.monitor,
+                  sensorsEnabled: checked,
+                })
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <label
+                htmlFor="monitor-acpi-fallback-toggle"
+                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
+              >
+                ACPI Thermal Zone Fallback
+              </label>
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                Fall back to Windows motherboard thermal zones when HWiNFO64 is
+                not running.
+              </p>
+            </div>
+            <Switch
+              id="monitor-acpi-fallback-toggle"
+              checked={config.monitor.acpiThermalFallback}
+              disabled={
+                savingMonitorSettings || !config.monitor.sensorsEnabled
+              }
+              ariaLabel="ACPI Thermal Zone Fallback"
+              onChange={(checked) =>
+                void onUpdateMonitorConfig({
+                  ...config.monitor,
+                  acpiThermalFallback: checked,
+                })
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <label
+                htmlFor="monitor-fps-toggle"
+                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
+              >
+                Native FPS Tracking
+              </label>
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                Capture live frame rate and 1% / 0.1% lows for foreground games
+                using local providers.
+              </p>
+            </div>
+            <Switch
+              id="monitor-fps-toggle"
+              checked={config.monitor.fpsEnabled}
+              disabled={savingMonitorSettings}
+              ariaLabel="Native FPS Tracking"
+              onChange={(checked) =>
+                void onUpdateMonitorConfig({
+                  ...config.monitor,
+                  fpsEnabled: checked,
+                })
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <label
+                htmlFor="monitor-prometheus-toggle"
+                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
+              >
+                Local Prometheus Exporter
+              </label>
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                Serve read-only telemetry at{" "}
+                <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs tabular-nums text-[var(--ink-primary)]">
+                  http://127.0.0.1:{config.monitor.prometheusPort}/metrics
+                </code>{" "}
+                on localhost only.
+              </p>
+            </div>
+            <Switch
+              id="monitor-prometheus-toggle"
+              checked={config.monitor.prometheusEnabled}
+              disabled={savingMonitorSettings}
+              ariaLabel="Local Prometheus Exporter"
+              onChange={(checked) =>
+                void onUpdateMonitorConfig({
+                  ...config.monitor,
+                  prometheusEnabled: checked,
+                })
+              }
+            />
+          </div>
+
+          {config.monitor.prometheusEnabled ? (
+            <form
+              onSubmit={handlePortSubmit}
+              noValidate
+              className="flex flex-wrap items-start justify-between gap-3 px-4 py-3.5"
+            >
+              <div className="space-y-0.5">
+                <label
+                  htmlFor="monitor-prometheus-port"
+                  className="block text-[0.875rem] font-medium text-[var(--ink-primary)]"
+                >
+                  Prometheus Port
+                </label>
+                <p
+                  id="monitor-prometheus-port-help"
+                  className="text-[0.8125rem] text-[var(--ink-muted)]"
+                >
+                  Binds strictly to{" "}
+                  <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
+                    127.0.0.1
+                  </code>{" "}
+                  (localhost only). Allowed range: 1024–65535.
+                </p>
+                {portInvalid ? (
+                  <p
+                    id="monitor-prometheus-port-error"
+                    role="alert"
+                    className="pt-0.5 text-[0.8125rem] font-medium text-[var(--signal-danger)]"
+                  >
+                    Enter a whole port number between 1024 and 65535.
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  id="monitor-prometheus-port"
+                  type="number"
+                  inputMode="numeric"
+                  min={PROMETHEUS_PORT_MIN}
+                  max={PROMETHEUS_PORT_MAX}
+                  value={portDraft}
+                  disabled={savingMonitorSettings}
+                  aria-invalid={portInvalid ? "true" : undefined}
+                  aria-describedby={
+                    portInvalid
+                      ? "monitor-prometheus-port-help monitor-prometheus-port-error"
+                      : "monitor-prometheus-port-help"
+                  }
+                  onChange={(event) => {
+                    setPortInteracted(true);
+                    setPortOverride(event.target.value);
+                  }}
+                  onBlur={() => setPortInteracted(true)}
+                  className={cn(
+                    "w-24 rounded-lg border bg-[var(--surface)] px-2.5 py-1 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-primary)] outline-none",
+                    portInvalid
+                      ? "border-[var(--signal-danger)] focus:border-[var(--signal-danger)]"
+                      : "border-[var(--border-default)] focus:border-[var(--accent)]",
+                  )}
+                />
+                <button
+                  type="submit"
+                  disabled={
+                    savingMonitorSettings ||
+                    parsedPort === null ||
+                    parsedPort === config.monitor.prometheusPort
+                  }
+                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  Save Port
+                </button>
+              </div>
+            </form>
+          ) : null}
+        </div>
+      </section>
+
+      {/* Self-Footprint Diagnostics Group */}
+      <section className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="space-y-0.5">
+            <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+              <button
+                type="button"
+                aria-expanded={diagnosticsOpen}
+                aria-controls="self-diagnostics-panel"
+                onClick={() => setDiagnosticsOpen((prev) => !prev)}
+                className="inline-flex cursor-pointer items-center gap-1.5 text-left hover:text-[var(--ink-secondary)]"
+              >
+                {diagnosticsOpen ? (
+                  <ChevronDown
+                    aria-hidden="true"
+                    className="h-4 w-4 text-[var(--ink-muted)]"
+                  />
+                ) : (
+                  <ChevronRight
+                    aria-hidden="true"
+                    className="h-4 w-4 text-[var(--ink-muted)]"
+                  />
+                )}
+                <span>Self-Footprint Diagnostics</span>
+              </button>
+            </h2>
+            <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+              On-demand memory and CPU snapshot for Caliber&apos;s own process
+              tree. Zero background polling.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleRefreshDiagnostics()}
+            disabled={loadingDiagnostics}
+            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <RefreshCw
+              aria-hidden="true"
+              className={cn("h-3.5 w-3.5", loadingDiagnostics && "animate-spin")}
+            />
+            {loadingDiagnostics ? "Refreshing..." : "Refresh"}
+          </button>
+        </div>
+
+        <ErrorBanner
+          error={diagnosticsError}
+          onDismiss={() => setDiagnosticsError(null)}
+          dismissLabel="Dismiss diagnostics error"
+        />
+
+        {diagnosticsOpen ? (
+          <div
+            id="self-diagnostics-panel"
+            className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
+          >
+            {!diagnostics ? (
+              <div className="px-4 py-4 text-[0.8125rem] text-[var(--ink-muted)]">
+                {loadingDiagnostics
+                  ? "Sampling Caliber process footprint..."
+                  : "Click Refresh to measure Caliber host working set against the 50 MB budget along with WebView2 and child processes."}
+              </div>
+            ) : (
+              <>
+                <div className="space-y-3 px-4 py-3.5">
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <div className="flex flex-wrap items-baseline gap-2">
+                      <span className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                        Caliber Host Budget
+                      </span>
+                      <span className="font-mono text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
+                        {formatMegabytes(diagnostics.hostMemoryBytes)} /{" "}
+                        {formatMegabytes(budgetBytes)} budget
+                      </span>
+                    </div>
+                    <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+                      Captured{" "}
+                      <time
+                        dateTime={diagnostics.capturedAt}
+                        title={diagnostics.capturedAt}
+                      >
+                        {formatLocalTimestamp(diagnostics.capturedAt)}
+                      </time>
+                    </span>
+                  </div>
+
+                  <meter
+                    className="caliber-meter"
+                    aria-label={`Caliber host working set versus ${formatMegabytes(budgetBytes)} budget`}
+                    min={0}
+                    max={budgetBytes}
+                    optimum={0}
+                    low={budgetBytes * 0.75}
+                    high={budgetBytes * 0.9}
+                    value={Math.min(hostBytes, budgetBytes)}
+                  />
+
+                  <dl
+                    className={cn(
+                      "grid grid-cols-2 gap-3 pt-1",
+                      showPresentMonSummary ? "sm:grid-cols-4" : "sm:grid-cols-3",
+                    )}
+                  >
+                    <div className="space-y-0.5">
+                      <dt className="text-xs font-medium text-[var(--ink-muted)]">
+                        Host
+                      </dt>
+                      <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
+                        {formatMegabytes(diagnostics.hostMemoryBytes)}
+                      </dd>
+                    </div>
+                    <div className="space-y-0.5">
+                      <dt className="text-xs font-medium text-[var(--ink-muted)]">
+                        WebView2
+                      </dt>
+                      <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
+                        {formatMegabytes(diagnostics.webviewMemoryBytes)}
+                      </dd>
+                    </div>
+                    {showPresentMonSummary ? (
+                      <div className="space-y-0.5">
+                        <dt className="text-xs font-medium text-[var(--ink-muted)]">
+                          PresentMon
+                        </dt>
+                        <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
+                          {formatMegabytes(diagnostics.childMemoryBytes)}
+                        </dd>
+                      </div>
+                    ) : null}
+                    <div className="space-y-0.5">
+                      <dt className="text-xs font-medium text-[var(--ink-muted)]">
+                        Total Tree
+                      </dt>
+                      <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
+                        {formatMegabytes(diagnostics.totalMemoryBytes)}
+                      </dd>
+                    </div>
+                  </dl>
+                </div>
+
+                {diagnostics.processes.length === 0 ? (
+                  <div className="px-4 py-3 text-[0.8125rem] text-[var(--ink-muted)]">
+                    No Caliber processes reported in this snapshot.
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left text-[0.8125rem]">
+                      <caption className="sr-only">
+                        Caliber process tree memory and CPU breakdown
+                      </caption>
+                      <thead className="border-b border-[var(--border-subtle)] bg-[var(--well)]/75 text-xs tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                        <tr>
+                          <th scope="col" className="px-4 py-2 font-medium">
+                            Process
+                          </th>
+                          <th scope="col" className="px-3 py-2 font-medium">
+                            Role
+                          </th>
+                          <th scope="col" className="px-3 py-2 text-right font-medium">
+                            PID
+                          </th>
+                          <th scope="col" className="px-3 py-2 text-right font-medium">
+                            Memory
+                          </th>
+                          <th scope="col" className="px-4 py-2 text-right font-medium">
+                            CPU
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border-subtle)]">
+                        {diagnostics.processes.map((entry) => (
+                          <tr
+                            key={`${entry.role}-${entry.pid}`}
+                            className="transition-colors duration-100 hover:bg-[var(--surface-hover)]/50"
+                          >
+                            <td className="px-4 py-2 font-mono text-[var(--ink-primary)]">
+                              {entry.name}
+                            </td>
+                            <td className="px-3 py-2 text-[var(--ink-secondary)]">
+                              {ROLE_LABELS[entry.role]}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums text-[var(--ink-muted)]">
+                              {entry.pid}
+                            </td>
+                            <td className="px-3 py-2 text-right font-mono tabular-nums text-[var(--ink-primary)]">
+                              {formatMegabytes(entry.memoryBytes)}
+                            </td>
+                            <td className="px-4 py-2 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
+                              {formatCpuPercent(entry.cpuUsagePercent)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        ) : null}
       </section>
     </div>
   );

@@ -668,4 +668,48 @@ describe("CalibrationView", () => {
       screen.queryByRole("button", { name: "Undo Action" }),
     ).not.toBeInTheDocument();
   });
+
+  it("orders core workflow before optional integrations and collapses shortcut presets when registered", async () => {
+    const { container } = renderCalibration();
+
+    await waitFor(() => {
+      expect(screen.getByText("Security Posture")).toBeInTheDocument();
+    });
+
+    const headings = Array.from(container.querySelectorAll("ol h2")).map((el) =>
+      el.textContent?.trim(),
+    );
+    expect(headings).toEqual([
+      "Security Posture",
+      "Command Palette Shortcut",
+      "Hygiene Project Folders & Reversible Control Check",
+      "Optional Hardware Sensors (HWiNFO64)",
+      "Optional Game FPS Tracking",
+    ]);
+
+    // When hotkey is registered cleanly, presets stay tucked behind "Change shortcut".
+    expect(
+      screen.queryByRole("button", { name: "Ctrl+Alt+Space" }),
+    ).not.toBeInTheDocument();
+    const changeBtn = screen.getByRole("button", { name: "Change shortcut" });
+    expect(changeBtn).toHaveAttribute("aria-expanded", "false");
+
+    fireEvent.click(changeBtn);
+    expect(
+      screen.getByRole("button", { name: "Ctrl+Alt+Space" }),
+    ).toBeInTheDocument();
+  });
+
+  it("uses shimmer skeleton classes instead of animate-pulse while loading", () => {
+    const deferred = createDeferred<
+      { status: "ok"; data: CalibrationSnapshot }
+    >();
+    mockCommands.getCalibrationSnapshot.mockReturnValueOnce(deferred.promise);
+
+    const { container } = renderCalibration();
+    expect(container.querySelectorAll(".caliber-skeleton").length).toBeGreaterThan(
+      0,
+    );
+    expect(container.querySelector(".animate-pulse")).toBeNull();
+  });
 });

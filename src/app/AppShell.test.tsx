@@ -547,7 +547,10 @@ describe("AppShell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
     await waitFor(() => {
-      expect(screen.getByText("module.disable")).toBeInTheDocument();
+      expect(screen.getByText("Disable module")).toHaveAttribute(
+        "title",
+        "module.disable",
+      );
     });
 
     fireEvent.change(screen.getByLabelText("Filter audit entries"), {
@@ -556,7 +559,7 @@ describe("AppShell", () => {
     expect(screen.getByText("No matching audit entries")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
-    expect(screen.getByText("module.disable")).toBeInTheDocument();
+    expect(screen.getByText("Disable module")).toBeInTheDocument();
   });
 
   it("supports titlebar command palette trigger, sidebar collapse, and theme segmented control", async () => {
@@ -671,13 +674,16 @@ describe("AppShell", () => {
     fireEvent.click(screen.getByRole("button", { name: /Audit Log/i }));
 
     await waitFor(() => {
-      expect(screen.getByText("action.live.after.load")).toBeInTheDocument();
+      expect(screen.getByText("Action Live After Load")).toHaveAttribute(
+        "title",
+        "action.live.after.load",
+      );
     });
 
-    expect(screen.getAllByText("action.raced.overlap")).toHaveLength(1);
-    expect(screen.getAllByText("action.live.before.load")).toHaveLength(1);
-    expect(screen.getAllByText("action.initial.older")).toHaveLength(1);
-    expect(screen.getAllByText("action.live.after.load")).toHaveLength(1);
+    expect(screen.getAllByText("Action Raced Overlap")).toHaveLength(1);
+    expect(screen.getAllByText("Action Live Before Load")).toHaveLength(1);
+    expect(screen.getAllByText("Action Initial Older")).toHaveLength(1);
+    expect(screen.getAllByText("Action Live After Load")).toHaveLength(1);
   });
 
   it("preserves concurrent auditLogUpdatedEvent arrivals without duplicates during manual loadAuditEntries", async () => {
@@ -728,7 +734,10 @@ describe("AppShell", () => {
     });
 
     fireEvent.click(screen.getByRole("button", { name: /Audit Log/i }));
-    expect(screen.getByText("action.boot")).toBeInTheDocument();
+    expect(screen.getByText("Action Boot")).toHaveAttribute(
+      "title",
+      "action.boot",
+    );
 
     // Start manual Refresh while listAuditEntries stays pending.
     fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
@@ -750,9 +759,9 @@ describe("AppShell", () => {
       await Promise.resolve();
     });
 
-    expect(screen.getAllByText("action.live.during.refresh")).toHaveLength(1);
-    expect(screen.getAllByText("action.backend.refreshed")).toHaveLength(1);
-    expect(screen.getAllByText("action.boot")).toHaveLength(1);
+    expect(screen.getAllByText("Action Live During Refresh")).toHaveLength(1);
+    expect(screen.getAllByText("Action Backend Refreshed")).toHaveLength(1);
+    expect(screen.getAllByText("Action Boot")).toHaveLength(1);
   });
 
   it("routes mainNavigateEvent (including same-section deep-links) and Ctrl+1..6 through navigateTo with fresh nonce", async () => {
