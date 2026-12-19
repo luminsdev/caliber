@@ -72,6 +72,15 @@ jobs:
           "version=$tagVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
           "prerelease=$isPrerelease" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
+      - name: Verify updater signing secret is configured
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "Missing required repository secret TAURI_SIGNING_PRIVATE_KEY. Configure it before pushing a release tag."
+          }
+
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -100,7 +109,7 @@ jobs:
         shell: pwsh
         run: ./scripts/verify-safe-bundle.ps1
 
-      - name: Stage release artifacts and SHA256SUMS.txt
+      - name: Stage release artifacts
         id: stage
         shell: pwsh
         run: |
@@ -119,6 +128,35 @@ jobs:
           Copy-Item -LiteralPath $installer.FullName -Destination (Join-Path $stageDir $installer.Name)
           Copy-Item -LiteralPath "THIRD_PARTY_NOTICES.md" -Destination (Join-Path $stageDir "THIRD_PARTY_NOTICES.md")
 
+          "installer_name=$($installer.Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Sign NSIS installer (Minisign Ed25519)
+        shell: pwsh
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          TAG_VERSION: ${{ steps.meta.outputs.version }}
+          INSTALLER_NAME: ${{ steps.stage.outputs.installer_name }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "Missing required repository secret TAURI_SIGNING_PRIVATE_KEY for signing the NSIS installer."
+          }
+
+          $installerPath = Join-Path "release-dist" $env:INSTALLER_NAME
+          pnpm exec tauri signer sign --app-version $env:TAG_VERSION $installerPath
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to sign $installerPath with tauri signer (exit code $LASTEXITCODE)."
+          }
+
+          $sigPath = "$installerPath.sig"
+          if (-not (Test-Path -LiteralPath $sigPath) -or (Get-Item -LiteralPath $sigPath).Length -eq 0) {
+            throw "Expected non-empty Minisign signature file at $sigPath."
+          }
+
+      - name: Generate SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          $stageDir = "release-dist"
           $files = Get-ChildItem -LiteralPath $stageDir -File | Sort-Object Name
           $lines = foreach ($file in $files) {
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
@@ -128,8 +166,6 @@ jobs:
           $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
           $checksumsPath = [System.IO.Path]::GetFullPath((Join-Path $stageDir "SHA256SUMS.txt"))
           [System.IO.File]::WriteAllText($checksumsPath, (($lines -join "`n") + "`n"), $utf8NoBom)
-
-          "installer_name=$($installer.Name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -166,6 +202,7 @@ jobs:
             echo "## Windows Installer"
             echo
             echo "- Per-user NSIS installer (\`currentUser\`, no UAC prompt required): \`$INSTALLER_NAME\`"
+            echo "- Minisign Ed25519 updater signature (verified automatically by Caliber's in-app updater): \`$INSTALLER_NAME.sig\`"
             echo "- Zero kernel drivers verified by \`pnpm verify:safe-bundle\` (includes SHA-256 verification of bundled Intel PresentMon)."
             echo
             echo "## Windows SmartScreen Notice (Unsigned Build)"
@@ -193,6 +230,7 @@ jobs:
           args=(
             release create "$TAG_NAME"
             "release-dist/$INSTALLER_NAME"
+            "release-dist/$INSTALLER_NAME.sig"
             "release-dist/SHA256SUMS.txt"
             "release-dist/THIRD_PARTY_NOTICES.md"
             --repo "$REPO"
