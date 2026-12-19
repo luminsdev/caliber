@@ -64,6 +64,7 @@ struct AppRuntimeInner {
     hygiene_scan_gate: Arc<tokio::sync::Semaphore>,
     diagnostics_gate: Arc<tokio::sync::Semaphore>,
     calibration_gate: Arc<tokio::sync::Semaphore>,
+    update_check_gate: Arc<tokio::sync::Semaphore>,
     config_notice: Option<ConfigNotice>,
     hotkey_status: RwLock<HotkeyStatus>,
     registry: ModuleRegistry,
@@ -144,6 +145,7 @@ impl AppRuntime {
             hygiene_scan_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             diagnostics_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             calibration_gate: Arc::new(tokio::sync::Semaphore::new(1)),
+            update_check_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             config_notice: loaded.notice,
             hotkey_status: RwLock::new(HotkeyStatus::Disabled),
             registry,
@@ -186,6 +188,10 @@ impl AppRuntime {
 
     pub fn calibration_gate(&self) -> Arc<tokio::sync::Semaphore> {
         Arc::clone(&self.0.calibration_gate)
+    }
+
+    pub fn update_check_gate(&self) -> Arc<tokio::sync::Semaphore> {
+        Arc::clone(&self.0.update_check_gate)
     }
 
     pub fn set_calibration_dismissed(&self, dismissed: bool) -> Result<AppConfig, AppError> {

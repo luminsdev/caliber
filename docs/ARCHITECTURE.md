@@ -87,8 +87,8 @@ caliber/
 │   └── src/
 │       ├── main.rs                   # Thin entrypoint only
 │       ├── lib.rs                    # App wiring & builder setup
-│       ├── core/                     # Shared kernel (atomic_io, audit, config, diagnostics, error, event_bus, module, stoppable_thread)
-│       │   └── platform/             # Isolated Win32 unsafe adapters (hygiene, icons, job_object, monitor, power, processes)
+│       ├── core/                     # Shared kernel (atomic_io, audit, config, diagnostics, error, event_bus, module, stoppable_thread, updates)
+│       │   └── platform/             # Isolated Win32 unsafe adapters (hygiene, icons, job_object, monitor, power, processes, updates)
 │       ├── modules/                  # Isolated vertical slices
 │       │   ├── monitor/              # types.rs, collector.rs, sensors.rs, prometheus.rs, fps/{mod.rs, rtss.rs, presentmon.rs}
 │       │   ├── power/
@@ -138,6 +138,7 @@ Every feature module implements a uniform lifecycle interface:
 - All Win32 FFI (`windows` crate), PDH performance counters, shared-memory reads (HWiNFO64, RTSS), registry access, IP Helper APIs (`GetExtendedTcpTable` / `GetExtendedUdpTable`), `SetThreadExecutionState`, and Job Object calls live strictly inside `core/platform/` (including `core/platform/job_object.rs` and `core/platform/monitor.rs`).
 - Business logic (parsers, filters, dry-run planners, FPS calculators, idle state machines) depends only on pure Rust traits so it can be unit-tested deterministically without touching live OS state.
 - `core/diagnostics.rs` samples Caliber's own process tree (main Rust host, WebView2 children, and any contained `PresentMon` child) to surface live CPU and working-set self-footprint telemetry in Settings.
+- `core/updates.rs` + `core/platform/updates.rs` provide strictly user-initiated GitHub Releases checks over Windows WinHTTP (zero extra crates, automatic proxy support, HTTPS-only redirect blocking, bounded 256 KiB payload cap, strict release URL allowlist) and open validated release links in the default browser.
 
 ## 4. IPC & Contract Boundary
 

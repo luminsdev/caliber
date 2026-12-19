@@ -1056,6 +1056,7 @@ export function AppShell() {
               />
             ) : (
               <SettingsView
+                appVersion={bootstrap.appVersion}
                 config={bootstrap.config}
                 modules={bootstrap.modules}
                 hotkeyStatus={bootstrap.hotkeyStatus}

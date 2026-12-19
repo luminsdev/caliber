@@ -4,6 +4,8 @@ import type { AppConfig, ModuleStatus } from "@/shared/ipc";
 
 const mockCommands = vi.hoisted(() => ({
   getSelfDiagnostics: vi.fn(),
+  checkForUpdates: vi.fn(),
+  openReleasePage: vi.fn(),
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -75,6 +77,7 @@ function renderSettings(overrides: Partial<SettingsViewProps> = {}) {
   const onUpdateSessionProfiles = vi.fn().mockResolvedValue(undefined);
   const onOpenCalibration = vi.fn();
   const props: SettingsViewProps = {
+    appVersion: "1.0.0",
     config: baseConfig,
     modules: baseModules,
     hotkeyStatus: { state: "registered", shortcut: "Alt+Space" },
@@ -140,6 +143,7 @@ describe("SettingsView Session Modes", () => {
     // Re-render with saved discord chip and remove it.
     rerender(
       <SettingsView
+        appVersion="1.0.0"
         config={{
           ...baseConfig,
           sessions: {
@@ -314,6 +318,7 @@ describe("SettingsView Session Modes", () => {
       "Session Modes",
       "Monitor & Exporter",
       "Self-Footprint Diagnostics",
+      "About & Updates",
     ]);
 
     // Prometheus Port is hidden while Local Prometheus Exporter is disabled.
@@ -337,6 +342,7 @@ describe("SettingsView Session Modes", () => {
     // Enabling Prometheus discloses Prometheus Port.
     rerender(
       <SettingsView
+        appVersion="1.0.0"
         config={{
           ...baseConfig,
           monitor: { ...baseConfig.monitor, prometheusEnabled: true },
@@ -372,5 +378,154 @@ describe("SettingsView Session Modes", () => {
     );
     expect(timeEl).not.toBeNull();
     expect(timeEl).toHaveAttribute("title", "2026-12-18T10:15:00Z");
+  });
+});
+
+describe("SettingsView About & Updates", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockCommands.openReleasePage.mockResolvedValue({ status: "ok", data: null });
+  });
+
+  it("never checks for updates automatically on mount and opens Releases page on click", async () => {
+    renderSettings({ appVersion: "1.0.0" });
+
+    expect(mockCommands.checkForUpdates).not.toHaveBeenCalled();
+    expect(screen.getByText("v1.0.0")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Releases" }));
+    await waitFor(() => {
+      expect(mockCommands.openReleasePage).toHaveBeenCalledWith(null);
+    });
+  });
+
+  it("renders up_to_date and ahead results inside a polite live region", async () => {
+    mockCommands.checkForUpdates
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          status: "up_to_date",
+          currentVersion: "1.0.0",
+          latestVersion: "1.0.0",
+          releaseName: null,
+          releaseUrl: "https://github.com/luminsdev/caliber/releases/tag/v1.0.0",
+          publishedAt: "2026-12-19T00:00:00Z",
+          checkedAt: "2026-12-19T12:00:00Z",
+        },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          status: "ahead",
+          currentVersion: "1.0.0",
+          latestVersion: "0.9.9",
+          releaseName: null,
+          releaseUrl: "https://github.com/luminsdev/caliber/releases/tag/v0.9.9",
+          publishedAt: null,
+          checkedAt: "2026-12-19T12:05:00Z",
+        },
+      });
+
+    renderSettings();
+    const checkBtn = screen.getByRole("button", { name: "Check for Updates" });
+
+    fireEvent.click(checkBtn);
+    await waitFor(() => {
+      expect(screen.getByText("You're up to date")).toBeInTheDocument();
+    });
+    expect(screen.getByText("latest v1.0.0")).toBeInTheDocument();
+    const liveRegion = screen.getByText("You're up to date").closest("[aria-live]");
+    expect(liveRegion).toHaveAttribute("aria-live", "polite");
+    expect(liveRegion).not.toHaveAttribute("role", "status");
+
+    fireEvent.click(checkBtn);
+    await waitFor(() => {
+      expect(screen.getByText("Ahead of latest release")).toBeInTheDocument();
+    });
+    expect(screen.getByText("latest v0.9.9")).toBeInTheDocument();
+  });
+
+  it("renders update_available with release metadata and opens the validated release URL", async () => {
+    mockCommands.checkForUpdates.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        status: "update_available",
+        currentVersion: "1.0.0",
+        latestVersion: "1.1.0",
+        releaseName: "Manual Updates & Polish",
+        releaseUrl: "https://github.com/luminsdev/caliber/releases/tag/v1.1.0",
+        publishedAt: "2026-12-20T08:00:00Z",
+        checkedAt: "2026-12-20T09:00:00Z",
+      },
+    });
+
+    renderSettings();
+    fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Caliber v1.1.0 is available"),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText("Manual Updates & Polish")).toBeInTheDocument();
+    expect(screen.getByText("SHA256SUMS.txt")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Release Page" }));
+    await waitFor(() => {
+      expect(mockCommands.openReleasePage).toHaveBeenCalledWith(
+        "https://github.com/luminsdev/caliber/releases/tag/v1.1.0",
+      );
+    });
+  });
+
+  it("surfaces update check errors in a dismissible ErrorBanner", async () => {
+    mockCommands.checkForUpdates.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "unavailable",
+        message: "GitHub API rate limit reached. Try again later.",
+        detail: "http_status=429",
+        recoverable: true,
+      },
+    });
+
+    renderSettings();
+    fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/GitHub API rate limit reached/i),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss update check error" }),
+    );
+    expect(
+      screen.queryByText(/GitHub API rate limit reached/i),
+    ).not.toBeInTheDocument();
+  });
+
+  it("surfaces openReleasePage failures in the update ErrorBanner", async () => {
+    mockCommands.openReleasePage.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "internal",
+        category: "internal",
+        message: "Failed to open the release page.",
+        detail: "shell_execute_code=5",
+        recoverable: false,
+      },
+    });
+
+    renderSettings();
+    fireEvent.click(screen.getByRole("button", { name: "Releases" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Failed to open the release page/i),
+      ).toBeInTheDocument();
+    });
   });
 });

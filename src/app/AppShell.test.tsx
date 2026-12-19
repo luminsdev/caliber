@@ -40,6 +40,8 @@ const mockCommands = vi.hoisted(() => ({
   getPowerState: vi.fn(),
   getPowerTelemetry: vi.fn(),
   getSelfDiagnostics: vi.fn(),
+  checkForUpdates: vi.fn(),
+  openReleasePage: vi.fn(),
   getCalibrationSnapshot: vi.fn(),
   setCalibrationDismissed: vi.fn(),
   pickHygieneProjectRoot: vi.fn(),

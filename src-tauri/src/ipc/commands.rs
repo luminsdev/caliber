@@ -14,6 +14,10 @@ use crate::core::error::{AppError, ErrorCode};
 use crate::core::event_bus::HotkeyStatus;
 use crate::core::module::{ModuleId, ModuleStatus};
 use crate::core::platform::file_dialog::pick_folder_dialog;
+use crate::core::updates::{
+    UpdateCheckResult, check_for_updates as core_check_for_updates,
+    open_release_page as core_open_release_page,
+};
 use crate::modules::hygiene::types::{
     CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview,
     StartupBootTaxSnapshot, StartupEntry, StartupSnapshot,
@@ -739,6 +743,24 @@ pub async fn pick_hygiene_project_root(app: tauri::AppHandle) -> Result<Option<S
 
     run_blocking("Hygiene folder picker", move || {
         pick_folder_dialog("Select project root folder for Hygiene", parent_hwnd)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn check_for_updates(
+    state: State<'_, AppRuntime>,
+) -> Result<UpdateCheckResult, AppError> {
+    let gate = state.update_check_gate();
+    run_blocking_bounded("Update check", gate, core_check_for_updates).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn open_release_page(url: Option<String>) -> Result<(), AppError> {
+    run_blocking("Open release page", move || {
+        core_open_release_page(url.as_deref())
     })
     .await
 }
