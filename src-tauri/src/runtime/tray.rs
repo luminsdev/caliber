@@ -581,6 +581,7 @@ pub fn request_app_quit(app_handle: &AppHandle) {
     if QUIT_IN_PROGRESS.swap(true, Ordering::AcqRel) {
         return;
     }
+    crate::runtime::windows::capture_mini_window_bounds_if_open(app_handle);
     for label in [WindowLabel::Main, WindowLabel::Mini, WindowLabel::Palette] {
         if let Some(window) = app_handle.get_webview_window(label.as_str()) {
             let _ = window.hide();
@@ -590,6 +591,7 @@ pub fn request_app_quit(app_handle: &AppHandle) {
     // quit never freezes the message pump behind in-flight I/O or joins.
     let handle = app_handle.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        crate::runtime::windows::flush_pending_mini_bounds_sync(&handle);
         if let Some(runtime) = handle.try_state::<AppRuntime>() {
             runtime.shutdown();
         }
@@ -623,8 +625,10 @@ fn spawn_keep_awake_start(app_handle: &AppHandle, duration_minutes: Option<u32>)
         if let Err(err) = runtime.start_keep_awake(duration_minutes, keep_display_on) {
             tracing::warn!(duration = ?duration_minutes, error = %err, "Failed to start Keep Awake from tray");
             emit_tray_error(&handle, err);
-            force_sync_tray_state(&handle);
         }
+        // Windows/muda natively unchecks a checked CheckMenuItem on re-click;
+        // always rebuild the tray menu to reconcile back to true active state.
+        force_sync_tray_state(&handle);
     });
 }
 
