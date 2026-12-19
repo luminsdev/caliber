@@ -35,6 +35,7 @@ import { TelemetryScope, type ScopeLens } from "./components/TelemetryScope";
 import {
   buildTelemetrySnapshotText,
   computeOperatingPosture,
+  formatUptime,
 } from "./monitorFormatting";
 import { useMonitorState } from "./useMonitorState";
 import { useTopConsumers } from "./useTopConsumers";
@@ -123,6 +124,7 @@ export function MonitorView({
     isModuleActive,
     monitor.paused,
     selectedChannel,
+    monitor.windowVisible,
   );
   const [scopeLens, setScopeLens] = useState<ScopeLens>("all");
   const [incidentsOpen, setIncidentsOpen] = useState(false);
@@ -160,7 +162,12 @@ export function MonitorView({
     };
   }, []);
 
-  const { announceStatus } = monitor;
+  const {
+    announceStatus,
+    toggleFpsTracking,
+    renderIncidentsReport,
+    saveIncidentsReport,
+  } = monitor;
 
   const handleCopyUrl = useCallback(
     (url: string) => {
@@ -249,9 +256,9 @@ export function MonitorView({
       if (nextEnabled) {
         setSelectedChannel("fps");
       }
-      void monitor.toggleFpsTracking(nextEnabled);
+      void toggleFpsTracking(nextEnabled);
     },
-    [monitor],
+    [toggleFpsTracking],
   );
 
   const effectiveSelectedIncidentId = useMemo(() => {
@@ -283,7 +290,7 @@ export function MonitorView({
         return;
       }
 
-      void monitor.renderIncidentsReport(incidentId, format).then((text) => {
+      void renderIncidentsReport(incidentId, format).then((text) => {
         if (!mountedRef.current || !text) return;
         void navigator.clipboard
           .writeText(text)
@@ -301,14 +308,14 @@ export function MonitorView({
           });
       });
     },
-    [announceStatus, monitor],
+    [announceStatus, renderIncidentsReport],
   );
 
   const handleSaveIncidentReport = useCallback(
     (incidentId: number | null, format: IncidentExportFormat) => {
-      void monitor.saveIncidentsReport(incidentId, format);
+      void saveIncidentsReport(incidentId, format);
     },
-    [monitor],
+    [saveIncidentsReport],
   );
 
   const resolvedUi = resolveModuleUiState(status, {
@@ -541,7 +548,9 @@ export function MonitorView({
 
               <HardwareStatusBar
                 systemInfo={monitor.snapshot.systemInfo}
-                uptimeSeconds={tick.uptimeSeconds}
+                formattedUptime={formatUptime(
+                  tick.uptimeSeconds ?? monitor.snapshot.systemInfo.uptimeSeconds,
+                )}
                 sensorStatus={tick.sensorStatus}
                 prometheus={monitor.snapshot.prometheus}
                 copiedUrl={copiedUrl}

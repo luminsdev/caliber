@@ -318,12 +318,18 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
       : null;
 
   useEffect(() => {
-    if (!expiresAt) return;
+    if (!expiresAt || !windowVisible) return;
+    const syncTimer = window.setTimeout(() => {
+      setNowMs(Date.now());
+    }, 0);
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
     }, 1000);
-    return () => window.clearInterval(timer);
-  }, [expiresAt]);
+    return () => {
+      window.clearTimeout(syncTimer);
+      window.clearInterval(timer);
+    };
+  }, [expiresAt, windowVisible]);
 
   const runMutation = useCallback(
     async (

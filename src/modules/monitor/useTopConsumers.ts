@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import { commands, type MonitorTopConsumers } from "@/shared/ipc";
-import { useWindowVisibility } from "@/shared/hooks/useWindowVisibility";
 import type { MonitorChannel } from "./components/ChannelStrip";
 
 export interface TopConsumersState {
@@ -25,8 +24,8 @@ export function useTopConsumers(
   enabled: boolean,
   paused: boolean,
   channel: MonitorChannel,
+  windowVisible: boolean,
 ): TopConsumersState {
-  const windowVisible = useWindowVisibility();
   const [prevEnabled, setPrevEnabled] = useState(enabled);
   const [data, setData] = useState<MonitorTopConsumers | null>(null);
   const [settled, setSettled] = useState(false);

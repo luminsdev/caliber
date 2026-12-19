@@ -1,4 +1,4 @@
-import { useId, type CSSProperties } from "react";
+import { useId, useMemo, type CSSProperties } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -191,11 +191,35 @@ export function FocusLens({
   const commitPopoverId = useId();
   const commitAnchorName = toAnchorIdent(commitPopoverId);
 
-  const cpuStats = computeSeriesStats(history.map((p) => p.cpuUsagePercent));
-  const ramStats = computeSeriesStats(history.map((p) => p.ramUsagePercent));
-  const gpuStats = computeSeriesStats(history.map((p) => p.gpuUsagePercent));
+  const cpuStats = useMemo(
+    () =>
+      channel === "cpu"
+        ? computeSeriesStats(history.map((p) => p.cpuUsagePercent))
+        : { avg: null, peak: null, peakIndex: null },
+    [channel, history],
+  );
+  const ramStats = useMemo(
+    () =>
+      channel === "memory"
+        ? computeSeriesStats(history.map((p) => p.ramUsagePercent))
+        : { avg: null, peak: null, peakIndex: null },
+    [channel, history],
+  );
+  const gpuStats = useMemo(
+    () =>
+      channel === "gpu"
+        ? computeSeriesStats(history.map((p) => p.gpuUsagePercent))
+        : { avg: null, peak: null, peakIndex: null },
+    [channel, history],
+  );
 
-  const firstRamBytes = history.find((p) => p.ramUsedBytes != null)?.ramUsedBytes;
+  const firstRamBytes = useMemo(
+    () =>
+      channel === "memory"
+        ? history.find((p) => p.ramUsedBytes != null)?.ramUsedBytes
+        : undefined,
+    [channel, history],
+  );
   const ramDriftBytes =
     firstRamBytes != null &&
     tick.ram.usedBytes != null &&

@@ -3,6 +3,19 @@ import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { commands, events, type AppError, type AuditEntry } from "@/shared/ipc";
 
 const UNDO_MATCH_WINDOW_MS = 8_000;
+const MAX_CONSUMED_IDS = 200;
+
+function recordConsumedId(set: Set<string>, id: string) {
+  if (set.has(id)) {
+    set.delete(id);
+  }
+  set.add(id);
+  while (set.size > MAX_CONSUMED_IDS) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
 
 export interface UndoableNoticeOptions {
   auditAction?: string;
@@ -139,7 +152,7 @@ export function useUndoableNotice({
         now - pending.createdAt <= UNDO_MATCH_WINDOW_MS &&
         !consumedIdsRef.current.has(entry.id)
       ) {
-        consumedIdsRef.current.add(entry.id);
+        recordConsumedId(consumedIdsRef.current, entry.id);
         pendingMatchRef.current = null;
         undoEntryRef.current = entry;
         setUndoEntry(entry);
@@ -170,7 +183,7 @@ export function useUndoableNotice({
         now - candidate.receivedAt <= UNDO_MATCH_WINDOW_MS &&
         !consumedIdsRef.current.has(candidate.entry.id)
       ) {
-        consumedIdsRef.current.add(candidate.entry.id);
+        recordConsumedId(consumedIdsRef.current, candidate.entry.id);
         pendingMatchRef.current = null;
         undoEntryRef.current = candidate.entry;
         setUndoEntry(candidate.entry);

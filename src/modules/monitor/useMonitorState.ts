@@ -115,6 +115,7 @@ export interface UseMonitorStateResult {
   history: readonly TelemetryHistoryPoint[];
   incidents: readonly FlightIncident[];
   paused: boolean;
+  windowVisible: boolean;
   loading: boolean;
   loadError: AppError | null;
   actionError: AppError | null;
@@ -758,6 +759,7 @@ export function useMonitorState(
     history: enabled ? history : [],
     incidents: enabled ? incidents : [],
     paused: enabled ? paused : false,
+    windowVisible,
     loading: enabled ? loading : false,
     loadError: enabled ? loadError : null,
     actionError: enabled ? actionError : null,
