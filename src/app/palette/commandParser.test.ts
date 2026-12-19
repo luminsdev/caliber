@@ -1020,4 +1020,73 @@ describe("commandParser (fast-check properties)", () => {
       section: "calibration",
     });
   });
+
+  it("prevents lock from matching battery and pins active mode off and awake off at top", () => {
+    const lockResults = buildPaletteCommands("lock", allEnabledCtx);
+    expect(lockResults.some((item) => item.id === "power-battery")).toBe(false);
+    expect(lockResults[0]?.id).toBe("hint-lock");
+
+    const browseWithActive = buildPaletteCommands("", {
+      ...allEnabledCtx,
+      sessionState: {
+        status: "active",
+        mode: "focus",
+        startedAt: "2026-12-15T12:00:00Z",
+        knobs: [],
+        notice: null,
+      },
+    });
+    expect(browseWithActive[0]?.id).toBe("session-mode-off");
+    expect(browseWithActive[0]?.group).toBe("Active");
+    expect(browseWithActive[1]?.id).toBe("awake-off");
+    expect(browseWithActive[1]?.group).toBe("Active");
+    expect(
+      browseWithActive.filter((item) => item.id === "awake-off"),
+    ).toHaveLength(1);
+    expect(
+      browseWithActive.filter((item) => item.id === "session-mode-off"),
+    ).toHaveLength(1);
+  });
+
+  it("surfaces syntax hints for dynamic commands and quit action", () => {
+    const browse = buildPaletteCommands("", allEnabledCtx);
+    for (const id of [
+      "hint-awake",
+      "hint-tame",
+      "hint-untame",
+      "hint-lock",
+      "hint-clean",
+      "quit-caliber",
+    ]) {
+      expect(browse.some((item) => item.id === id)).toBe(true);
+    }
+
+    const partialClean = buildPaletteCommands("clean xyz", allEnabledCtx);
+    expect(partialClean[0]?.id).toBe("hint-clean");
+    expect(partialClean[0]?.action).toEqual({
+      type: "prefill_query",
+      query: "clean ",
+    });
+
+    const partialAwake = buildPaletteCommands("awake 45", allEnabledCtx);
+    expect(partialAwake[0]?.id).toBe("hint-awake");
+
+    const quitMatches = buildPaletteCommands("quit", allEnabledCtx);
+    expect(quitMatches[0]?.action).toEqual({ type: "quit_app" });
+  });
+
+  it("falls back to fuzzy matching for typos while rejecting gibberish", () => {
+    const typoBattery = buildPaletteCommands("batery", allEnabledCtx);
+    expect(typoBattery.some((item) => item.id === "power-battery")).toBe(true);
+
+    const typoSettings = buildPaletteCommands("setings", allEnabledCtx);
+    expect(typoSettings.some((item) => item.id === "open-settings")).toBe(true);
+
+    const subseqProcesses = buildPaletteCommands("prcs", allEnabledCtx);
+    expect(subseqProcesses.some((item) => item.id === "open-processes")).toBe(
+      true,
+    );
+
+    expect(buildPaletteCommands("zzzzqqqq", allEnabledCtx)).toEqual([]);
+  });
 });

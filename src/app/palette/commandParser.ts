@@ -29,7 +29,9 @@ export type PaletteAction =
   | { type: "enable_module"; module: ModuleId }
   | { type: "toggle_window"; label: WindowLabel }
   | { type: "navigate"; section: MainSection; query?: string | null }
-  | { type: "set_theme"; theme: ThemeMode };
+  | { type: "set_theme"; theme: ThemeMode }
+  | { type: "prefill_query"; query: string }
+  | { type: "quit_app" };
 
 export type PaletteIconKind =
   | "session"
@@ -41,14 +43,15 @@ export type PaletteIconKind =
   | "window"
   | "theme"
   | "processes"
-  | "hygiene";
+  | "hygiene"
+  | "quit";
 
 export interface PaletteCommandItem {
   id: string;
   label: string;
   description: string;
   keywords: string;
-  group: "Monitor" | "Power" | "Processes" | "Hygiene" | "Workbench";
+  group: "Active" | "Monitor" | "Power" | "Processes" | "Hygiene" | "Workbench";
   icon: PaletteIconKind;
   badge?: string;
   disabled?: boolean;
@@ -285,12 +288,146 @@ export function parseDynamicLockQuery(
   };
 }
 
+function damerauLevenshteinAtMostOne(a: string, b: string): boolean {
+  if (a === b) return true;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > 1) return false;
+
+  if (la === lb) {
+    let diffs = 0;
+    let firstDiff = -1;
+    let secondDiff = -1;
+    for (let i = 0; i < la; i++) {
+      if (a[i] !== b[i]) {
+        diffs += 1;
+        if (diffs === 1) firstDiff = i;
+        else if (diffs === 2) secondDiff = i;
+        else return false;
+      }
+    }
+    if (diffs === 1) return true;
+    return (
+      diffs === 2 &&
+      secondDiff === firstDiff + 1 &&
+      a[firstDiff] === b[secondDiff] &&
+      a[secondDiff] === b[firstDiff]
+    );
+  }
+
+  const [shortStr, longStr] = la < lb ? [a, b] : [b, a];
+  let i = 0;
+  let j = 0;
+  let skipped = false;
+  while (i < shortStr.length && j < longStr.length) {
+    if (shortStr[i] === longStr[j]) {
+      i += 1;
+      j += 1;
+    } else if (!skipped) {
+      skipped = true;
+      j += 1;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+function scoreSubsequence(token: string, word: string): number {
+  if (token.length === 0 || token.length > word.length) return -1;
+  let wi = 0;
+  let score = 0;
+  let prevMatch = -2;
+  let firstMatch = -1;
+  for (let ti = 0; ti < token.length; ti++) {
+    const ch = token[ti];
+    const idx = word.indexOf(ch ?? "", wi);
+    if (idx === -1) return -1;
+    if (firstMatch === -1) firstMatch = idx;
+    if (idx === 0) score += 6;
+    if (idx === prevMatch + 1) score += 5;
+    else if (prevMatch >= 0) score -= Math.min(idx - prevMatch - 1, 3);
+    prevMatch = idx;
+    wi = idx + 1;
+  }
+  const span = prevMatch - firstMatch + 1;
+  if (span > token.length * 2 + 2) return -1;
+  return score;
+}
+
+function fuzzyMatchToken(token: string, words: readonly string[]): number {
+  let best = -1;
+  for (const word of words) {
+    if (word.includes(token)) {
+      const candidate = word === token ? 40 : word.startsWith(token) ? 30 : 20;
+      if (candidate > best) best = candidate;
+      continue;
+    }
+    if (token.length >= 4 && word.length >= 4) {
+      if (damerauLevenshteinAtMostOne(token, word)) {
+        const candidate = 24;
+        if (candidate > best) best = candidate;
+        continue;
+      }
+    }
+    if (token.length >= 3) {
+      const subScore = scoreSubsequence(token, word);
+      if (subScore >= Math.max(6, token.length * 2)) {
+        const candidate = 8 + subScore;
+        if (candidate > best) best = candidate;
+      }
+    }
+  }
+  return best;
+}
+
 export function buildPaletteCommands(
   query: string,
   ctx: PaletteContextState,
 ): PaletteCommandItem[] {
   const normalized = query.trim().toLowerCase();
   const items: PaletteCommandItem[] = [];
+
+  const sessionState = ctx.sessionState ?? null;
+  const sessionStatus = sessionState?.status ?? "idle";
+  const activeSessionMode =
+    sessionStatus === "active" ? (sessionState?.mode ?? null) : null;
+  const isModeQuery = /^mode\b/.test(normalized);
+  const modeOffActiveLabel = sessionState?.mode
+    ? SESSION_MODE_NAMES[sessionState.mode]
+    : "Session";
+  const awakeActive = ctx.powerEnabled && (ctx.powerSnapshot?.keepAwake.active ?? false);
+
+  // --- Pinned Active Controls ---
+  if (sessionStatus === "active" || sessionStatus === "recovered") {
+    items.push({
+      id: "session-mode-off",
+      label: "mode off",
+      description:
+        sessionStatus === "active"
+          ? `End active ${modeOffActiveLabel} session and restore baseline`
+          : `Restore baseline from interrupted ${modeOffActiveLabel} session`,
+      keywords: "session mode off end stop restore baseline cancel",
+      group: "Active",
+      icon: "session",
+      badge: sessionStatus === "active" ? "Active" : "Recovered",
+      priorityMatch: isModeQuery,
+      action: { type: "session_end" },
+    });
+  }
+
+  if (awakeActive) {
+    items.push({
+      id: "awake-off",
+      label: "awake off",
+      description: "Stop Keep Awake and restore normal Windows sleep policy",
+      keywords: "awake off stop disable sleep",
+      group: "Active",
+      icon: "awake",
+      badge: "Active",
+      action: { type: "awake_stop" },
+    });
+  }
 
   // --- Monitor ---
   if (!ctx.monitorEnabled) {
@@ -376,7 +513,7 @@ export function buildPaletteCommands(
       label: "Enable Power module",
       description:
         "Power is currently disabled (Zero Cost). Enable to use Keep Awake, Battery telemetry, Power Plans, and Smart Idle.",
-      keywords: `power awake idle battery wattage watts wear health cycles energy sleep lock enable start off stop plan high balanced saver ultimate ${dynAwake ? normalized : ""}`,
+      keywords: `power awake idle battery wattage watts wear health cycles energy sleep inhibitor enable start off stop plan high balanced saver ultimate ${dynAwake ? normalized : ""}`,
       group: "Power",
       icon: "power",
       badge: "Disabled",
@@ -385,7 +522,6 @@ export function buildPaletteCommands(
     });
   } else {
     const snap = ctx.powerSnapshot;
-    const awakeActive = snap?.keepAwake.active ?? false;
     const battery = snap?.battery;
     const batteryBadge = formatBatteryPaletteBadge(battery) ?? undefined;
     const batterySummaryParts: string[] = [];
@@ -409,7 +545,7 @@ export function buildPaletteCommands(
         batterySummaryParts.length > 0
           ? `Open Battery & Energy telemetry (${batterySummaryParts.join(" · ")})`
           : "Open Power & Battery telemetry",
-      keywords: "battery wattage watts wear health cycles energy sleep lock power",
+      keywords: "battery wattage watts wear health cycles energy sleep inhibitor power",
       group: "Power",
       icon: "power",
       badge: batteryBadge,
@@ -432,18 +568,19 @@ export function buildPaletteCommands(
           durationMinutes: dynamicAwake.durationMinutes,
         },
       });
-    }
-
-    if (awakeActive) {
+    } else if (/^awake\s+\d+(?:\.\d+)?$/.test(normalized) || !normalized || /^awake\b/.test(normalized)) {
+      const isPartialAwake = /^awake\s+\d+(?:\.\d+)?$/.test(normalized);
       items.push({
-        id: "awake-off",
-        label: "awake off",
-        description: "Stop Keep Awake and restore normal Windows sleep policy",
-        keywords: "awake off stop disable sleep",
+        id: "hint-awake",
+        label: "awake <n>m / <n>h",
+        description:
+          "Keep Windows awake for a custom duration (1m–24h) — e.g. awake 45m, awake 1.5h",
+        keywords: `awake duration timer minutes hours syntax hint ${isPartialAwake ? normalized : ""}`,
         group: "Power",
         icon: "awake",
-        badge: "Active",
-        action: { type: "awake_stop" },
+        badge: "Syntax",
+        priorityMatch: isPartialAwake,
+        action: { type: "prefill_query", query: "awake " },
       });
     }
 
@@ -608,6 +745,33 @@ export function buildPaletteCommands(
           tamed: dynamicTame.tamed,
         },
       });
+    } else {
+      items.push(
+        {
+          id: "hint-tame",
+          label: "tame <process>",
+          description:
+            "Put matching processes into Efficiency mode — e.g. tame chrome",
+          keywords: "tame efficiency throttle eco process syntax hint",
+          group: "Processes",
+          icon: "processes",
+          badge: "Syntax",
+          priorityMatch: /^tame\s*$/.test(normalized),
+          action: { type: "prefill_query", query: "tame " },
+        },
+        {
+          id: "hint-untame",
+          label: "untame <process>",
+          description:
+            "Restore matching processes from Efficiency mode — e.g. untame chrome",
+          keywords: "untame restore normal priority process syntax hint",
+          group: "Processes",
+          icon: "processes",
+          badge: "Syntax",
+          priorityMatch: /^untame\s*$/.test(normalized),
+          action: { type: "prefill_query", query: "untame " },
+        },
+      );
     }
 
     const dynamicLock = parseDynamicLockQuery(query);
@@ -625,6 +789,19 @@ export function buildPaletteCommands(
           type: "inspect_lock",
           path: dynamicLock.path,
         },
+      });
+    } else {
+      items.push({
+        id: "hint-lock",
+        label: "lock <path>",
+        description:
+          "Inspect processes locking a file or folder — e.g. lock C:\\Dev\\target",
+        keywords: "lock file folder handle inspect unlock processes syntax hint",
+        group: "Processes",
+        icon: "processes",
+        badge: "Syntax",
+        priorityMatch: /^lock\s*$/.test(normalized),
+        action: { type: "prefill_query", query: "lock " },
       });
     }
 
@@ -688,6 +865,20 @@ export function buildPaletteCommands(
           targetId: dynamicClean.targetId,
           label: dynamicClean.label,
         },
+      });
+    } else {
+      const isPartialClean = /^clean\s+\S+$/.test(normalized);
+      items.push({
+        id: "hint-clean",
+        label: "clean <alias>",
+        description:
+          "Dry-run scan caches: safe, radar, cargo, npm, pnpm, pip, nuget, uv, temp, shaders, all",
+        keywords: `clean alias cache hygiene safe radar cargo npm pnpm pip nuget uv temp shaders dx all syntax hint ${isPartialClean ? normalized : ""}`,
+        group: "Hygiene",
+        icon: "hygiene",
+        badge: "Syntax",
+        priorityMatch: isPartialClean,
+        action: { type: "prefill_query", query: "clean " },
       });
     }
 
@@ -755,12 +946,6 @@ export function buildPaletteCommands(
   }
 
   // --- Workbench & Window Navigation ---
-  const sessionState = ctx.sessionState ?? null;
-  const sessionStatus = sessionState?.status ?? "idle";
-  const activeSessionMode =
-    sessionStatus === "active" ? (sessionState?.mode ?? null) : null;
-  const isModeQuery = /^mode\b/.test(normalized);
-
   for (const preset of SESSION_MODE_PRESETS) {
     const isRunningThisMode = activeSessionMode === preset.mode;
     const configuredApps =
@@ -785,31 +970,20 @@ export function buildPaletteCommands(
     });
   }
 
-  const modeOffActiveLabel = sessionState?.mode
-    ? SESSION_MODE_NAMES[sessionState.mode]
-    : "Session";
-  items.push({
-    id: "session-mode-off",
-    label: "mode off",
-    description:
-      sessionStatus === "active"
-        ? `End active ${modeOffActiveLabel} session and restore baseline`
-        : sessionStatus === "recovered"
-          ? `Restore baseline from interrupted ${modeOffActiveLabel} session`
-          : "No active session running",
-    keywords: "session mode off end stop restore baseline cancel",
-    group: "Workbench",
-    icon: "session",
-    badge:
-      sessionStatus === "active"
-        ? "Active"
-        : sessionStatus === "recovered"
-          ? "Recovered"
-          : "Off",
-    disabled: sessionStatus === "idle",
-    priorityMatch: isModeQuery,
-    action: { type: "session_end" },
-  });
+  if (sessionStatus === "idle") {
+    items.push({
+      id: "session-mode-off",
+      label: "mode off",
+      description: "No active session running",
+      keywords: "session mode off end stop restore baseline cancel",
+      group: "Workbench",
+      icon: "session",
+      badge: "Off",
+      disabled: true,
+      priorityMatch: isModeQuery,
+      action: { type: "session_end" },
+    });
+  }
 
   items.push(
     {
@@ -922,6 +1096,15 @@ export function buildPaletteCommands(
       icon: "theme",
       action: { type: "set_theme", theme: "system" },
     },
+    {
+      id: "quit-caliber",
+      label: "quit",
+      description: "Shut down Caliber cleanly and exit from the system tray",
+      keywords: "quit exit close shutdown stop caliber tray",
+      group: "Workbench",
+      icon: "quit",
+      action: { type: "quit_app" },
+    },
   );
 
   if (!normalized) {
@@ -949,6 +1132,46 @@ export function buildPaletteCommands(
         entry !== null,
     );
 
-  scored.sort((a, b) => b.score - a.score);
-  return scored.map((entry) => entry.item);
+  if (scored.length > 0) {
+    scored.sort((a, b) => b.score - a.score);
+    return scored.map((entry) => entry.item);
+  }
+
+  if (normalized.length < 2) {
+    return [];
+  }
+
+  const fuzzyScored = items
+    .map((item) => {
+      const labelLower = item.label.toLowerCase();
+      const primaryWords = `${labelLower} ${item.keywords.toLowerCase()}`
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length > 0);
+      const descWords = item.description
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length > 0);
+
+      let totalScore = 0;
+      for (const tok of tokens) {
+        const primaryScore = fuzzyMatchToken(tok, primaryWords);
+        const tokenScore =
+          primaryScore >= 0
+            ? primaryScore
+            : Math.max(-1, fuzzyMatchToken(tok, descWords) - 6);
+        if (tokenScore < 0) return null;
+        totalScore += tokenScore;
+      }
+
+      if (item.priorityMatch) totalScore += 50;
+      if (item.disabled) totalScore -= 15;
+      return { item, score: totalScore };
+    })
+    .filter(
+      (entry): entry is { item: PaletteCommandItem; score: number } =>
+        entry !== null,
+    );
+
+  fuzzyScored.sort((a, b) => b.score - a.score);
+  return fuzzyScored.map((entry) => entry.item);
 }
