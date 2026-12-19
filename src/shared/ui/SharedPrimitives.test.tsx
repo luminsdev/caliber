@@ -110,4 +110,23 @@ describe("SegmentedControl nullable value", () => {
       "true",
     );
   });
+
+  it("supports compact size variant with horizontal nowrap alignment", () => {
+    render(
+      <SegmentedControl
+        options={[
+          { value: "500", label: "0.5s" },
+          { value: "1000", label: "1s" },
+        ]}
+        value="1000"
+        size="compact"
+        ariaLabel="Sample interval"
+        onChange={vi.fn()}
+      />,
+    );
+
+    const btn = screen.getByRole("button", { name: "0.5s" });
+    expect(btn.className).toContain("whitespace-nowrap");
+    expect(btn.className).toContain("py-1");
+  });
 });

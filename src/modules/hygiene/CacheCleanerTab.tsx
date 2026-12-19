@@ -251,11 +251,11 @@ export function CacheCleanerTab({
       {/* Action Bar */}
       <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-0.5">
+          <div className="min-w-0 flex-1 space-y-0.5">
             <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
               Dry-Run Preview First
             </p>
-            <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+            <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-muted)]">
               Inspect safe caches, review targets, and read-only Space Radar
               before removing anything. Cleanup moves files to the Windows
               Recycle Bin by default.
@@ -494,7 +494,7 @@ export function CacheCleanerTab({
               value={tierFilter}
               ariaLabel="Cache tier filter"
               onChange={onTierFilterChange}
-              className="tabular-nums"
+              className="w-full tabular-nums @2xl:w-auto"
             />
           </div>
 
@@ -714,7 +714,7 @@ export function CacheCleanerTab({
                             key={artifact.path}
                             className="flex flex-wrap items-start justify-between gap-3 px-4 py-3"
                           >
-                            <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-3">
+                            <label className="flex min-w-0 flex-1 basis-[240px] cursor-pointer items-start gap-3">
                               <input
                                 type="checkbox"
                                 checked={selectedArtifacts.includes(

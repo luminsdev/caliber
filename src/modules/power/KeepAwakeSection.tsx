@@ -200,8 +200,8 @@ export function KeepAwakeSection({
 
       <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
         {/* Primary Toggle + Live Remaining Readout */}
-        <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-          <div className="flex min-w-0 items-center gap-3">
+        <div className="flex items-center justify-between gap-3 px-4 py-3.5">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
               <Coffee aria-hidden="true" className="h-4 w-4" />
             </div>
@@ -229,17 +229,19 @@ export function KeepAwakeSection({
             </div>
           </div>
 
-          <Switch
-            checked={keepAwake.active}
-            busy={busy}
-            ariaLabel="Toggle Keep Awake"
-            onChange={handleToggleAwake}
-          />
+          <div className="shrink-0">
+            <Switch
+              checked={keepAwake.active}
+              busy={busy}
+              ariaLabel="Toggle Keep Awake"
+              onChange={handleToggleAwake}
+            />
+          </div>
         </div>
 
         {/* Duration Presets */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="space-y-0.5">
+          <div className="min-w-0 flex-1 space-y-0.5">
             <div className="flex flex-wrap items-center gap-2">
               <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                 Duration Preset
@@ -261,12 +263,13 @@ export function KeepAwakeSection({
             disabled={busy}
             ariaLabel="Keep Awake duration"
             onChange={handlePresetChange}
+            className="w-full @2xl:w-auto"
           />
         </div>
 
         {/* Keep Display Awake Toggle */}
         <div className="flex items-center justify-between gap-4 px-4 py-3">
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
             <Monitor
               aria-hidden="true"
               className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
@@ -284,18 +287,20 @@ export function KeepAwakeSection({
               </p>
             </div>
           </div>
-          <Switch
-            id="keep-display-awake-toggle"
-            checked={effectiveDisplay}
-            disabled={busy}
-            ariaLabel="Keep display turned on"
-            onChange={handleDisplayToggle}
-          />
+          <div className="shrink-0">
+            <Switch
+              id="keep-display-awake-toggle"
+              checked={effectiveDisplay}
+              disabled={busy}
+              ariaLabel="Keep display turned on"
+              onChange={handleDisplayToggle}
+            />
+          </div>
         </div>
 
         {/* External Sleep Locks */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex min-w-0 items-start gap-3">
+          <div className="flex min-w-0 flex-1 items-start gap-3">
             {sleepLock.hasExternalLock ? (
               <ShieldAlert
                 aria-hidden="true"

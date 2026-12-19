@@ -27,16 +27,16 @@ export function StorageOverviewStrip({
       <div
         aria-busy="true"
         aria-label="Loading drive storage overview"
-        className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-3"
+        className="flex flex-col gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-3 @3xl:flex-row @3xl:items-center @3xl:justify-between @3xl:gap-4"
       >
-        <div className="min-w-[220px] flex-1 space-y-2">
+        <div className="w-full min-w-0 space-y-2 @3xl:min-w-[220px] @3xl:flex-1">
           <div className="flex items-center justify-between gap-3">
             <span className="caliber-skeleton h-4 w-36 rounded-md" />
             <span className="caliber-skeleton h-4 w-44 rounded-md" />
           </div>
           <div className="caliber-skeleton h-1.5 w-full rounded-full" />
         </div>
-        <div className="flex items-center gap-3 sm:border-l sm:border-[var(--border-subtle)] sm:pl-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-2.5 @3xl:w-auto @3xl:shrink-0 @3xl:justify-start @3xl:border-t-0 @3xl:border-l @3xl:pt-0 @3xl:pl-4">
           <span className="caliber-skeleton h-4 w-40 rounded-md" />
           <span className="caliber-skeleton h-7 w-28 rounded-lg" />
         </div>
@@ -55,7 +55,7 @@ export function StorageOverviewStrip({
             aria-hidden="true"
             className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
           />
-          <span className="truncate">
+          <span className="min-w-0 break-words">
             Drive storage overview is currently unavailable ({error}). You can
             still run cache scans below.
           </span>
@@ -107,9 +107,9 @@ export function StorageOverviewStrip({
   return (
     <section
       aria-label="Drive storage overview"
-      className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-3"
+      className="flex flex-col gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-3 @3xl:flex-row @3xl:items-center @3xl:justify-between @3xl:gap-4"
     >
-      <div className="min-w-[240px] flex-1 space-y-2">
+      <div className="w-full min-w-0 space-y-2 @3xl:min-w-[240px] @3xl:flex-1">
         <div className="flex flex-wrap items-baseline justify-between gap-2 text-[0.8125rem]">
           <div className="flex flex-wrap items-center gap-2">
             <HardDrive
@@ -161,7 +161,7 @@ export function StorageOverviewStrip({
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center gap-3 text-[0.8125rem] sm:border-l sm:border-[var(--border-subtle)] sm:pl-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-2.5 text-[0.8125rem] @3xl:w-auto @3xl:shrink-0 @3xl:justify-start @3xl:border-t-0 @3xl:border-l @3xl:pt-0 @3xl:pl-4">
         <span className="tabular-nums text-[var(--ink-secondary)]">
           Recycle Bin:{" "}
           <strong className="font-medium text-[var(--ink-primary)]">
