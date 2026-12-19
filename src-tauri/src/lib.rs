@@ -22,8 +22,8 @@ use crate::runtime::logging::init_logging;
 use crate::runtime::state::AppRuntime;
 use crate::runtime::tray::{setup_tray, sync_tray_state};
 use crate::runtime::windows::{
-    WindowLabel, attach_window_handlers, is_window_actively_visible, show_and_focus_main,
-    sync_monitor_visibility, toggle_window,
+    WindowLabel, apply_main_window_theme, attach_window_handlers, is_window_actively_visible,
+    show_and_focus_main, sync_monitor_visibility, toggle_window,
 };
 
 fn emit_to_visible_monitor_windows<E: Event + serde::Serialize + Clone>(
@@ -58,6 +58,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let app_runtime = AppRuntime::initialize(data_dir)?;
     let event_bus = app_runtime.event_bus();
     let start_minimized = app_runtime.should_start_minimized();
+    let initial_theme = app_runtime.current_theme();
     let initial_shortcut = app_runtime.palette_shortcut();
 
     let specta_builder = ipc::build_specta_builder();
@@ -123,6 +124,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                             let _ = evt.emit(&bridge_handle);
                         }
                         Ok(CoreEvent::ConfigUpdated { config }) => {
+                            apply_main_window_theme(&bridge_handle, config.theme);
                             let evt = ConfigUpdatedEvent { config };
                             let _ = evt.emit(&bridge_handle);
                             sync_tray_state(&bridge_handle);
@@ -231,6 +233,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 runtime.set_hotkey_status(hotkey_status);
             }
 
+            apply_main_window_theme(&handle, initial_theme);
             if !start_minimized {
                 show_and_focus_main(&handle);
             }
