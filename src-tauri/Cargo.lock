@@ -399,6 +399,7 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "trash",
+ "webview2-com",
  "windows",
 ]
 

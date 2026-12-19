@@ -15,6 +15,7 @@ pub mod power;
 pub mod processes;
 pub mod restart_manager;
 pub mod updates;
+pub mod webview;
 
 use std::path::{Component, Path, PathBuf, Prefix};
 
