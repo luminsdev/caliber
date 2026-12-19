@@ -24,6 +24,7 @@ use crate::runtime::state::AppRuntime;
 
 const PALETTE_BLUR_DEBOUNCE_MS: u64 = 200;
 const PALETTE_IDLE_DESTROY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const MAIN_SUSPEND_DELAY: Duration = Duration::from_secs(10);
 const WINDOW_DESTROY_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 const PALETTE_LOGICAL_WIDTH: f64 = 640.0;
 const PALETTE_LOGICAL_HEIGHT: f64 = 420.0;
@@ -415,6 +416,10 @@ static LAST_PALETTE_BLUR_MS: AtomicU64 = AtomicU64::new(0);
 static PALETTE_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
 static PALETTE_IDLE_TASK: Mutex<Option<tauri::async_runtime::JoinHandle<()>>> = Mutex::new(None);
 
+/// Monotonic generation counter invalidating stale `main` WebView2 tray-suspend timers.
+static MAIN_SUSPEND_GEN: AtomicU64 = AtomicU64::new(0);
+static MAIN_SUSPEND_TASK: Mutex<Option<tauri::async_runtime::JoinHandle<()>>> = Mutex::new(None);
+
 /// Monotonic sequence counter for `PaletteOpenedEvent`.
 static PALETTE_OPEN_SEQ: AtomicU32 = AtomicU32::new(0);
 
@@ -582,6 +587,60 @@ fn should_destroy_idle_palette(current_gen: u64, expected_gen: u64, is_visible: 
     current_gen == expected_gen && !is_visible
 }
 
+fn should_suspend_hidden_main(
+    current_gen: u64,
+    expected_gen: u64,
+    is_actively_visible: bool,
+) -> bool {
+    current_gen == expected_gen && !is_actively_visible
+}
+
+pub(crate) fn cancel_main_suspend() {
+    MAIN_SUSPEND_GEN.fetch_add(1, Ordering::AcqRel);
+    let mut task = MAIN_SUSPEND_TASK.lock().unwrap_or_else(|poisoned| {
+        tracing::error!("MAIN_SUSPEND_TASK lock poisoned; recovering");
+        poisoned.into_inner()
+    });
+    if let Some(handle) = task.take() {
+        handle.abort();
+    }
+}
+
+fn schedule_main_suspend(app: &AppHandle) {
+    let expected_gen = MAIN_SUSPEND_GEN
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
+    let app_handle = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(MAIN_SUSPEND_DELAY).await;
+        if MAIN_SUSPEND_GEN.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        let ui_handle = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            let visible = is_window_actively_visible(&ui_handle, WindowLabel::Main);
+            if !should_suspend_hidden_main(
+                MAIN_SUSPEND_GEN.load(Ordering::Acquire),
+                expected_gen,
+                visible,
+            ) {
+                return;
+            }
+            if let Some(main_win) = ui_handle.get_webview_window(WindowLabel::Main.as_str()) {
+                crate::core::platform::webview::try_suspend_webview(&main_win);
+            }
+        });
+    });
+
+    let mut task = MAIN_SUSPEND_TASK.lock().unwrap_or_else(|poisoned| {
+        tracing::error!("MAIN_SUSPEND_TASK lock poisoned; recovering");
+        poisoned.into_inner()
+    });
+    if let Some(previous) = task.replace(handle) {
+        previous.abort();
+    }
+}
+
 fn set_webview_visibility(window: &WebviewWindow, visible: bool) {
     let webview: &Webview = window.as_ref();
     let result = if visible {
@@ -600,8 +659,12 @@ fn set_webview_visibility(window: &WebviewWindow, visible: bool) {
 }
 
 fn show_webview_window(window: &WebviewWindow) -> tauri::Result<()> {
+    if window.label() == WindowLabel::Main.as_str() {
+        cancel_main_suspend();
+    }
     let _ = window.unminimize();
-    // Reveal the WebView2 controller before the parent HWND so restoration never flashes blank.
+    // Resume and reveal the WebView2 controller before the parent HWND so restoration never flashes blank.
+    crate::core::platform::webview::resume_webview(window);
     set_webview_visibility(window, true);
     window.show()
 }
@@ -618,6 +681,7 @@ pub fn hide_main_webview_if_hidden(app: &AppHandle) {
         && !is_window_actively_visible(app, WindowLabel::Main)
     {
         set_webview_visibility(&window, false);
+        schedule_main_suspend(app);
     }
 }
 
@@ -723,7 +787,9 @@ fn sync_monitor_visibility_on_main(app: &AppHandle) {
 
     if main_visible != was_main_visible {
         if main_visible {
+            cancel_main_suspend();
             if let Some(main_win) = app.get_webview_window(WindowLabel::Main.as_str()) {
+                crate::core::platform::webview::resume_webview(&main_win);
                 set_webview_visibility(&main_win, true);
             }
             let _ =
@@ -734,6 +800,7 @@ fn sync_monitor_visibility_on_main(app: &AppHandle) {
             if let Some(main_win) = app.get_webview_window(WindowLabel::Main.as_str()) {
                 set_webview_visibility(&main_win, false);
             }
+            schedule_main_suspend(app);
         }
     }
     if mini_visible != was_mini_visible {
@@ -1610,6 +1677,13 @@ mod tests {
         assert!(!should_destroy_idle_palette(5, 4, false));
         assert!(!should_destroy_idle_palette(4, 4, true));
         assert!(!should_destroy_idle_palette(0, 1, false));
+    }
+
+    #[test]
+    fn hidden_main_suspend_requires_matching_generation_and_hidden_state() {
+        assert!(should_suspend_hidden_main(7, 7, false));
+        assert!(!should_suspend_hidden_main(8, 7, false));
+        assert!(!should_suspend_hidden_main(7, 7, true));
     }
 
     #[test]

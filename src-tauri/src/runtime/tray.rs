@@ -581,6 +581,7 @@ pub fn request_app_quit(app_handle: &AppHandle) {
     if QUIT_IN_PROGRESS.swap(true, Ordering::AcqRel) {
         return;
     }
+    crate::runtime::windows::cancel_main_suspend();
     crate::runtime::windows::cancel_palette_idle_destroy();
     crate::runtime::windows::capture_mini_window_bounds_if_open(app_handle);
     for label in [WindowLabel::Main, WindowLabel::Mini, WindowLabel::Palette] {
