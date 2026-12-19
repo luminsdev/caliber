@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-19
+
+Adds manual GitHub Releases update checking via Windows WinHTTP, expands Command Palette/Tray/hotkey workflows, improves narrow `720px` responsiveness and titlebar ergonomics, upgrades accessibility and native top-layer UI transitions, and delivers shell/window reliability fixes since `v1.0.0`.
+
+### Added
+
+- **Manual Check for Updates (`Settings -> About & Updates`):** Strictly user-initiated GitHub Releases check over Windows WinHTTP (`Win32_Networking_WinHttp`, zero new crates, zero background requests) with automatic proxy resolution, HTTPS-only redirect blocking, a `256 KiB` response cap, strict SemVer 2.0.0 ordering, strict `github.com/luminsdev/caliber/releases` URL allowlisting, `SHA256SUMS.txt` reminder, and safe external browser launch.
+- **Command Palette Enhancements:** Fuzzy command fallback, inline syntax hints, pinned active controls, grouped command sections, query clear button, untruncated inline error feedback, executing indicator, and a `quit` command.
+- **System Tray Keep Awake & Quit Controls:** Added a tray Keep Awake submenu, click-to-toggle-off for the active Session Mode, surfaced tray action errors in the shell, and exposed `quitApp` IPC.
+- **Hotkey Recorder & `Win` Key Ergonomics:** Interactive key-capture hotkey recorder with inline validation errors, `Win` key display formatting, and `Win`/`Windows` alias support.
+- **Table Sorting & Search:** Added column sorting to Port Finder and live search plus sorting to the Startup Manager, with Hygiene scanner settings collapsed by default.
+- **Native Session Popover & Top-Layer Transitions:** Adopted native `popover="auto"` with CSS Anchor Positioning for `SessionModePopover`, preserved top-layer exit transitions (`topLayerTransition.ts`), added Windows Forced Colors Mode styling, and introduced a layout-matching `PowerSkeleton` loading state.
+
+### Changed
+
+- **Settings & Calibration Organization:** Reordered Settings and Calibration sections with progressive disclosure (Prometheus Port and Self-Footprint Diagnostics disclosed on demand), humanized Audit Log timestamps/labels/error banners, and aligned Monitor header and `TelemetryScope` scrubbing interactions.
+- **Accessibility & Focus Routing:** Restored crisp focus outlines, implemented roving `tabIndex` across `CoreMatrix`, `ChannelStrip`, and `TelemetryScope` lens filters, and kept `TelemetryScope`'s keyboard announcement region as polite `aria-live` without `role="status"`.
+
+### Fixed
+
+- **Narrow `720px` Layouts & Titlebar:** Adapted Power, Hygiene, and Processes views for `720px` split-screen snap layouts via container queries, and updated the frameless titlebar grid and version badge visibility so `Caliber`, the search pill (`Alt+Space`), and `Mode` never truncate or overlap at `720px`.
+- **Window Lifecycle, Theme & Mini Mode:** Prevented dark startup flash, refreshed main window chassis color on live OS theme changes, centered the Command Palette on the active cursor monitor, persisted Mini Mode bounds in `%APPDATA%\Caliber\mini-window.json` with serialized flush on quit, switched Mini Mode navigation to single-click with a drag grip affordance, and reconciled tray Keep Awake checkmarks.
+- **Module Hardening & Confirmation Safety:** Hardened confirmation dialogs and guarded incident clear actions, preserved the Keep Awake timer when toggling display-off, kept tabs accessible with inline terminate errors and hardened file lock handling in Processes, previewed active clean targets with inline read-only counts in Hygiene, polished shortcut editing and recovered session banners, and drained background events in runtime event-bus tests.
+
 ## [1.0.0] - 2026-12-19
 
 First stable release of **Caliber** on Windows 10/11 (x64), delivering all four core modules, causal diagnostics, reversible controls, transactional Session Modes, and First-Run System Calibration.
@@ -39,5 +63,6 @@ First stable release of **Caliber** on Windows 10/11 (x64), delivering all four 
 - Protected file cleanup with canonical path allowlisting, junction/symlink rejection, and Windows Recycle Bin deletion by default; contained bundled PresentMon inside a Win32 Job Object.
 - Split `src-tauri/src/core/platform/hygiene/` into zero-`unsafe` catalog/deletion modules (`unsafe_code = "deny"`) and Windows-only Win32 FFI adapters, reducing the `#![allow(unsafe_code)]` surface in platform hygiene by 60.6%.
 
-[Unreleased]: https://github.com/luminsdev/caliber/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/luminsdev/caliber/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/luminsdev/caliber/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/luminsdev/caliber/releases/tag/v1.0.0
