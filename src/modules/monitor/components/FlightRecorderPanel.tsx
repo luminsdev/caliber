@@ -1,4 +1,4 @@
-import { useId, useRef, type CSSProperties } from "react";
+import { useId, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -18,6 +18,7 @@ import {
   type ProcessesFocusMetric,
 } from "@/shared/navigation";
 import { cn } from "@/shared/ui/cn";
+import { ConfirmDialog } from "@/shared/ui/ConfirmDialog";
 import { StatusDot } from "@/shared/ui/StatusDot";
 import {
   formatBytesGb,
@@ -140,6 +141,7 @@ export function FlightRecorderPanel({
   onClose,
   onInspectProcesses,
 }: FlightRecorderPanelProps) {
+  const [confirmClearOpen, setConfirmClearOpen] = useState(false);
   const exportPopoverId = useId();
   const exportAnchorName = toAnchorIdent(exportPopoverId);
   const exportPopoverRef = useRef<PopoverElement | null>(null);
@@ -252,7 +254,7 @@ export function FlightRecorderPanel({
               <button
                 type="button"
                 disabled={busy}
-                onClick={onClear}
+                onClick={() => setConfirmClearOpen(true)}
                 className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
@@ -495,6 +497,30 @@ export function FlightRecorderPanel({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={confirmClearOpen}
+        title="Clear Captured Incidents?"
+        description={
+          <>
+            This removes all{" "}
+            <strong className="font-mono tabular-nums text-[var(--ink-primary)]">
+              {incidents.length}
+            </strong>{" "}
+            in-memory {incidents.length === 1 ? "incident" : "incidents"} from
+            this session. Export the report first if you need to keep them.
+          </>
+        }
+        confirmLabel="Clear Incidents"
+        busyLabel="Clearing..."
+        confirmTone="danger"
+        busy={busy}
+        onCancel={() => setConfirmClearOpen(false)}
+        onConfirm={() => {
+          setConfirmClearOpen(false);
+          onClear();
+        }}
+      />
     </section>
   );
 }

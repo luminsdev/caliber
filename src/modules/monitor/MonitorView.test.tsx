@@ -1857,8 +1857,16 @@ describe("MonitorView", () => {
       );
     });
 
-    // Clear empties incidents.
+    // Clear opens confirmation dialog before deleting incidents.
     fireEvent.click(within(panel).getByRole("button", { name: "Clear" }));
+    expect(mockCommands.clearMonitorIncidents).not.toHaveBeenCalled();
+    const confirmDialog = await screen.findByRole("heading", {
+      name: "Clear Captured Incidents?",
+    });
+    expect(confirmDialog).toBeInTheDocument();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Clear Incidents" }),
+    );
     await waitFor(() => {
       expect(mockCommands.clearMonitorIncidents).toHaveBeenCalledTimes(1);
     });
