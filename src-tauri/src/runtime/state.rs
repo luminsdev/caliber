@@ -1245,10 +1245,15 @@ mod tests {
         runtime.set_hotkey_status(status.clone());
 
         assert_eq!(runtime.bootstrap().unwrap().hotkey_status, status);
-        assert_eq!(
-            rx.try_recv().unwrap(),
-            CoreEvent::HotkeyStatusChanged { status }
-        );
+        let mut hotkey_events = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            if let CoreEvent::HotkeyStatusChanged { status: ev_status } = ev {
+                assert_eq!(ev_status, status);
+                hotkey_events += 1;
+            }
+        }
+        assert_eq!(hotkey_events, 1);
+        runtime.shutdown();
     }
 
     #[test]
@@ -2038,12 +2043,20 @@ mod tests {
             .unwrap()
             .config;
         assert!(on_disk.calibration.dismissed);
-        assert_eq!(
-            rx.try_recv().unwrap(),
-            CoreEvent::ConfigUpdated {
-                config: updated.clone()
+        let mut config_events = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                CoreEvent::ConfigUpdated { config } => {
+                    assert_eq!(config, updated);
+                    config_events += 1;
+                }
+                CoreEvent::AuditEntryRecorded { .. } => {
+                    panic!("dismissing calibration must not emit AuditEntryRecorded");
+                }
+                _ => {}
             }
-        );
+        }
+        assert_eq!(config_events, 1);
         assert!(
             runtime.list_audit_entries(10).unwrap().is_empty(),
             "dismissing calibration must not pollute AuditLog"
@@ -2053,6 +2066,20 @@ mod tests {
         assert!(!restored.calibration.dismissed);
         let on_disk_restored = ConfigStore::new(config_path).load_or_init().unwrap().config;
         assert!(!on_disk_restored.calibration.dismissed);
+        let mut restored_config_events = 0usize;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                CoreEvent::ConfigUpdated { config } => {
+                    assert_eq!(config, restored);
+                    restored_config_events += 1;
+                }
+                CoreEvent::AuditEntryRecorded { .. } => {
+                    panic!("restoring calibration must not emit AuditEntryRecorded");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(restored_config_events, 1);
         runtime.shutdown();
     }
 }
