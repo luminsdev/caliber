@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-19
+
+Significantly reduces WebView2 memory footprint across cold start, active use, and system-tray idle states, eliminates redundant background IPC and rendering overhead, and hardens multi-window lifecycle concurrency.
+
+### Changed
+
+- **WebView2 Lifecycle & Tray Idle Memory:** Synchronized native WebView2 visibility with window hide, minimize, and restore transitions, suspended the hidden main WebView2 after 10 seconds in the system tray (`ICoreWebView2_3::TrySuspend`/`Resume`), deferred Command Palette creation until first open with automatic 5-minute idle teardown, and reclaimed Mini Mode immediately on dismiss after saving its position (`-24.8%` cold-start and `-35.0%` tray-idle Private Working Set in Release benchmarks).
+- **Visibility-Gated Telemetry Routing:** Stopped broadcasting live monitor, power, audit, and incident updates to hidden windows, coalescing missed domain updates and resyncing the main window off the UI thread on restore without replaying stale audit toasts.
+- **Monitor & Background Rendering Efficiency:** Removed per-second GPU compositor layer churn on per-core load bars, restricted oscilloscope and focus lens work to active channels, memoized `HardwareStatusBar` and shell callbacks, paused the hidden Keep Awake countdown timer, and bounded process icon and undo-notice caches.
+- **Rust Telemetry & Collector Allocations:** Reused shared-memory buffers for read-only RTSS and HWiNFO64 reads, cached static CPU/GPU metadata once, skipped unused Prometheus snapshot updates when disabled, and compacted internal event-bus payloads.
+
+### Fixed
+
+- **Window Hide & Timer Concurrency:** Serialized Mini Mode and Command Palette hide/toggle transitions off the Windows UI thread, guarded idle/suspend timer scheduling against out-of-order cancellation races, and closed a restore-time event drop race on the main window.
+
 ## [1.1.0] - 2026-12-19
 
 Adds manual GitHub Releases update checking via Windows WinHTTP, expands Command Palette/Tray/hotkey workflows, improves narrow `720px` responsiveness and titlebar ergonomics, upgrades accessibility and native top-layer UI transitions, and delivers shell/window reliability fixes since `v1.0.0`.
@@ -63,6 +78,7 @@ First stable release of **Caliber** on Windows 10/11 (x64), delivering all four 
 - Protected file cleanup with canonical path allowlisting, junction/symlink rejection, and Windows Recycle Bin deletion by default; contained bundled PresentMon inside a Win32 Job Object.
 - Split `src-tauri/src/core/platform/hygiene/` into zero-`unsafe` catalog/deletion modules (`unsafe_code = "deny"`) and Windows-only Win32 FFI adapters, reducing the `#![allow(unsafe_code)]` surface in platform hygiene by 60.6%.
 
-[Unreleased]: https://github.com/luminsdev/caliber/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/luminsdev/caliber/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/luminsdev/caliber/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/luminsdev/caliber/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/luminsdev/caliber/releases/tag/v1.0.0
