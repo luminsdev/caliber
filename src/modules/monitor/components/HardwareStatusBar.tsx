@@ -1,4 +1,4 @@
-import { useId, type CSSProperties } from "react";
+import { memo, useId, type CSSProperties } from "react";
 import { Check, ChevronDown, Copy, Settings } from "lucide-react";
 import type {
   PrometheusStatus,
@@ -6,11 +6,11 @@ import type {
   SystemHardwareInfo,
 } from "@/shared/ipc";
 import { StatusDot } from "@/shared/ui/StatusDot";
-import { formatBytesGb, formatUptime } from "../monitorFormatting";
+import { formatBytesGb } from "../monitorFormatting";
 
 export interface HardwareStatusBarProps {
   systemInfo: SystemHardwareInfo;
-  uptimeSeconds: number | null;
+  formattedUptime: string;
   sensorStatus: SensorStatus;
   prometheus: PrometheusStatus;
   copiedUrl: boolean;
@@ -35,9 +35,54 @@ function formatSensorSummary(sensorStatus: SensorStatus): string {
   return "Error";
 }
 
-export function HardwareStatusBar({
+function sensorStatusEqual(a: SensorStatus, b: SensorStatus): boolean {
+  if (a === b) return true;
+  if (a.state !== b.state) return false;
+  if (a.state === "running" && b.state === "running") {
+    return a.provider === b.provider && a.detail === b.detail;
+  }
+  if (a.state === "degraded" && b.state === "degraded") {
+    return a.reason === b.reason;
+  }
+  if (a.state === "error" && b.state === "error") {
+    return a.message === b.message;
+  }
+  return true;
+}
+
+function prometheusStatusEqual(
+  a: PrometheusStatus,
+  b: PrometheusStatus,
+): boolean {
+  if (a === b) return true;
+  if (a.state !== b.state) return false;
+  if (a.state === "listening" && b.state === "listening") {
+    return a.url === b.url && a.port === b.port;
+  }
+  if (a.state === "error" && b.state === "error") {
+    return a.message === b.message && a.port === b.port;
+  }
+  return true;
+}
+
+function systemInfoEqual(a: SystemHardwareInfo, b: SystemHardwareInfo): boolean {
+  return (
+    a === b ||
+    (a.cpuName === b.cpuName &&
+      a.cpuCores === b.cpuCores &&
+      a.cpuThreads === b.cpuThreads &&
+      a.ramTotalBytes === b.ramTotalBytes &&
+      a.gpuName === b.gpuName &&
+      a.gpuVramTotalBytes === b.gpuVramTotalBytes &&
+      a.osName === b.osName &&
+      a.osVersion === b.osVersion &&
+      a.hostname === b.hostname)
+  );
+}
+
+function HardwareStatusBarImpl({
   systemInfo,
-  uptimeSeconds,
+  formattedUptime,
   sensorStatus,
   prometheus,
   copiedUrl,
@@ -51,9 +96,7 @@ export function HardwareStatusBar({
     .filter((part) => part.trim().length > 0)
     .join(" ");
   const topology = `${systemInfo.cpuCores}c/${systemInfo.cpuThreads}t`;
-  const effectiveUptime = formatUptime(
-    uptimeSeconds ?? systemInfo.uptimeSeconds,
-  );
+  const effectiveUptime = formattedUptime;
 
   return (
     <footer
@@ -200,3 +243,15 @@ export function HardwareStatusBar({
     </footer>
   );
 }
+
+export const HardwareStatusBar = memo(
+  HardwareStatusBarImpl,
+  (prev, next) =>
+    prev.formattedUptime === next.formattedUptime &&
+    prev.copiedUrl === next.copiedUrl &&
+    prev.onCopyUrl === next.onCopyUrl &&
+    prev.onOpenSettings === next.onOpenSettings &&
+    systemInfoEqual(prev.systemInfo, next.systemInfo) &&
+    sensorStatusEqual(prev.sensorStatus, next.sensorStatus) &&
+    prometheusStatusEqual(prev.prometheus, next.prometheus),
+);

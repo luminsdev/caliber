@@ -346,10 +346,9 @@ a {
   }
 }
 
-/* Per-Core CPU Utilization Bar (Compositor-Only ScaleY) */
+/* Per-Core CPU Utilization Bar (Instant ScaleY — Zero Compositor Layer Promotion Churn) */
 .caliber-core-bar {
   transform-origin: bottom center;
-  transition: transform var(--duration-fast) var(--ease-snappy);
 }
 
 /* Calibrated Telemetry Meter (Semantic Signal Fill — Never Precision Cobalt) */

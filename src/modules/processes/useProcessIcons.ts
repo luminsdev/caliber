@@ -2,6 +2,36 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { commands } from "@/shared/ipc";
 
 const MAX_BATCH_REQUEST = 48;
+const MAX_CACHED_ICONS = 256;
+
+function recordBoundedKey(set: Set<string>, key: string, maxSize: number) {
+  if (set.has(key)) {
+    set.delete(key);
+  }
+  set.add(key);
+  while (set.size > maxSize) {
+    const oldest = set.values().next().value;
+    if (oldest === undefined) break;
+    set.delete(oldest);
+  }
+}
+
+function setBoundedEntry(
+  map: Map<string, string | null>,
+  key: string,
+  value: string | null,
+  maxSize: number,
+) {
+  if (map.has(key)) {
+    map.delete(key);
+  }
+  map.set(key, value);
+  while (map.size > maxSize) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
 
 function normalizeExeIconKey(
   exePath: string | null | undefined,
@@ -91,7 +121,7 @@ export function useProcessIcons(active: boolean): UseProcessIconsResult {
           if (result.status !== "ok") return;
 
           for (const key of requestedKeys) {
-            knownKeysRef.current.add(key);
+            recordBoundedKey(knownKeysRef.current, key, MAX_CACHED_ICONS);
           }
 
           const nonNullEntries: Array<[string, string]> = [];
@@ -106,7 +136,7 @@ export function useProcessIcons(active: boolean): UseProcessIconsResult {
           setCache((prev) => {
             const next = new Map(prev);
             for (const [key, uri] of nonNullEntries) {
-              next.set(key, uri);
+              setBoundedEntry(next, key, uri, MAX_CACHED_ICONS);
             }
             return next;
           });

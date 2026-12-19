@@ -218,34 +218,44 @@ export function TelemetryScope({
     [history, isFpsLens],
   );
 
+  const needsCpu = lens === "all" || lens === "cpu";
+  const needsRam = lens === "all" || lens === "memory";
+  const needsCommit = lens === "memory";
+  const needsGpu = hasGpu && (lens === "all" || lens === "gpu");
+  const needsCpuTemp = lens === "cpu";
+  const needsGpuTemp = lens === "gpu";
+
   const cpuSeries = useMemo(
-    () => history.map((p) => p.cpuUsagePercent),
-    [history],
+    () => (needsCpu ? history.map((p) => p.cpuUsagePercent) : []),
+    [history, needsCpu],
   );
   const ramSeries = useMemo(
-    () => history.map((p) => p.ramUsagePercent),
-    [history],
+    () => (needsRam ? history.map((p) => p.ramUsagePercent) : []),
+    [history, needsRam],
   );
   const commitSeries = useMemo(
-    () => history.map((p) => p.commitUsagePercent),
-    [history],
+    () => (needsCommit ? history.map((p) => p.commitUsagePercent) : []),
+    [history, needsCommit],
   );
   const gpuSeries = useMemo(
-    () => history.map((p) => p.gpuUsagePercent),
-    [history],
+    () => (needsGpu ? history.map((p) => p.gpuUsagePercent) : []),
+    [history, needsGpu],
   );
   const cpuTempSeries = useMemo(
-    () => history.map((p) => p.cpuTemperatureC),
-    [history],
+    () => (needsCpuTemp ? history.map((p) => p.cpuTemperatureC) : []),
+    [history, needsCpuTemp],
   );
   const gpuTempSeries = useMemo(
-    () => history.map((p) => p.gpuTemperatureC),
-    [history],
+    () => (needsGpuTemp ? history.map((p) => p.gpuTemperatureC) : []),
+    [history, needsGpuTemp],
   );
-  const fpsSeries = useMemo(() => history.map((p) => p.fps), [history]);
+  const fpsSeries = useMemo(
+    () => (isFpsLens ? history.map((p) => p.fps) : []),
+    [history, isFpsLens],
+  );
   const fps1LowSeries = useMemo(
-    () => history.map((p) => p.fps1PercentLow),
-    [history],
+    () => (isFpsLens ? history.map((p) => p.fps1PercentLow) : []),
+    [history, isFpsLens],
   );
 
   const primarySeries =
@@ -263,36 +273,36 @@ export function TelemetryScope({
   );
 
   const cpuCoords = useMemo(
-    () => buildCoords(cpuSeries, totalSlots, 100),
-    [cpuSeries, totalSlots],
+    () => (needsCpu ? buildCoords(cpuSeries, totalSlots, 100) : []),
+    [cpuSeries, needsCpu, totalSlots],
   );
   const ramCoords = useMemo(
-    () => buildCoords(ramSeries, totalSlots, 100),
-    [ramSeries, totalSlots],
+    () => (needsRam ? buildCoords(ramSeries, totalSlots, 100) : []),
+    [needsRam, ramSeries, totalSlots],
   );
   const commitCoords = useMemo(
-    () => buildCoords(commitSeries, totalSlots, 100),
-    [commitSeries, totalSlots],
+    () => (needsCommit ? buildCoords(commitSeries, totalSlots, 100) : []),
+    [commitSeries, needsCommit, totalSlots],
   );
   const gpuCoords = useMemo(
-    () => (hasGpu ? buildCoords(gpuSeries, totalSlots, 100) : []),
-    [gpuSeries, hasGpu, totalSlots],
+    () => (needsGpu ? buildCoords(gpuSeries, totalSlots, 100) : []),
+    [gpuSeries, needsGpu, totalSlots],
   );
   const cpuTempCoords = useMemo(
-    () => buildCoords(cpuTempSeries, totalSlots, 100),
-    [cpuTempSeries, totalSlots],
+    () => (needsCpuTemp ? buildCoords(cpuTempSeries, totalSlots, 100) : []),
+    [cpuTempSeries, needsCpuTemp, totalSlots],
   );
   const gpuTempCoords = useMemo(
-    () => buildCoords(gpuTempSeries, totalSlots, 100),
-    [gpuTempSeries, totalSlots],
+    () => (needsGpuTemp ? buildCoords(gpuTempSeries, totalSlots, 100) : []),
+    [gpuTempSeries, needsGpuTemp, totalSlots],
   );
   const fpsCoords = useMemo(
-    () => buildCoords(fpsSeries, totalSlots, fpsMax),
-    [fpsSeries, totalSlots, fpsMax],
+    () => (isFpsLens ? buildCoords(fpsSeries, totalSlots, fpsMax) : []),
+    [fpsMax, fpsSeries, isFpsLens, totalSlots],
   );
   const fps1LowCoords = useMemo(
-    () => buildCoords(fps1LowSeries, totalSlots, fpsMax),
-    [fps1LowSeries, totalSlots, fpsMax],
+    () => (isFpsLens ? buildCoords(fps1LowSeries, totalSlots, fpsMax) : []),
+    [fps1LowSeries, fpsMax, isFpsLens, totalSlots],
   );
 
   const handlePointerScrub = useCallback(
