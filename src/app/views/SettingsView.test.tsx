@@ -1,15 +1,38 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { AppConfig, ModuleStatus } from "@/shared/ipc";
+import type {
+  AppConfig,
+  ModuleStatus,
+  UpdateDownloadProgressEvent,
+} from "@/shared/ipc";
 
 const mockCommands = vi.hoisted(() => ({
   getSelfDiagnostics: vi.fn(),
   checkForUpdates: vi.fn(),
   openReleasePage: vi.fn(),
+  downloadAndInstallUpdate: vi.fn(),
+  cancelUpdateDownload: vi.fn(),
+}));
+
+let progressListener:
+  | ((event: { payload: UpdateDownloadProgressEvent }) => void)
+  | null = null;
+const mockProgressUnlisten = vi.hoisted(() => vi.fn());
+
+const mockEvents = vi.hoisted(() => ({
+  updateDownloadProgressEvent: {
+    listen: vi.fn(
+      async (cb: (event: { payload: UpdateDownloadProgressEvent }) => void) => {
+        progressListener = cb;
+        return mockProgressUnlisten;
+      },
+    ),
+  },
 }));
 
 vi.mock("@/shared/ipc", () => ({
   commands: mockCommands,
+  events: mockEvents,
 }));
 
 import { SettingsView, type SettingsViewProps } from "./SettingsView";
@@ -384,7 +407,12 @@ describe("SettingsView Session Modes", () => {
 describe("SettingsView About & Updates", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    progressListener = null;
     mockCommands.openReleasePage.mockResolvedValue({ status: "ok", data: null });
+    mockCommands.cancelUpdateDownload.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
   });
 
   it("never checks for updates automatically on mount and opens Releases page on click", async () => {
@@ -411,6 +439,9 @@ describe("SettingsView About & Updates", () => {
           releaseUrl: "https://github.com/luminsdev/caliber/releases/tag/v1.0.0",
           publishedAt: "2026-12-19T00:00:00Z",
           checkedAt: "2026-12-19T12:00:00Z",
+          installerName: null,
+          installerSizeBytes: null,
+          canInstallInApp: false,
         },
       })
       .mockResolvedValueOnce({
@@ -423,6 +454,9 @@ describe("SettingsView About & Updates", () => {
           releaseUrl: "https://github.com/luminsdev/caliber/releases/tag/v0.9.9",
           publishedAt: null,
           checkedAt: "2026-12-19T12:05:00Z",
+          installerName: null,
+          installerSizeBytes: null,
+          canInstallInApp: false,
         },
       });
 
@@ -445,7 +479,7 @@ describe("SettingsView About & Updates", () => {
     expect(screen.getByText("latest v0.9.9")).toBeInTheDocument();
   });
 
-  it("renders update_available with release metadata and opens the validated release URL", async () => {
+  it("renders update_available without signature as fallback Open Release Page", async () => {
     mockCommands.checkForUpdates.mockResolvedValueOnce({
       status: "ok",
       data: {
@@ -456,6 +490,9 @@ describe("SettingsView About & Updates", () => {
         releaseUrl: "https://github.com/luminsdev/caliber/releases/tag/v1.1.0",
         publishedAt: "2026-12-20T08:00:00Z",
         checkedAt: "2026-12-20T09:00:00Z",
+        installerName: "Caliber_1.1.0_x64-setup.exe",
+        installerSizeBytes: 12 * 1024 * 1024,
+        canInstallInApp: false,
       },
     });
 
@@ -469,6 +506,9 @@ describe("SettingsView About & Updates", () => {
     });
     expect(screen.getByText("Manual Updates & Polish")).toBeInTheDocument();
     expect(screen.getByText("SHA256SUMS.txt")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Download & Install" }),
+    ).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Open Release Page" }));
     await waitFor(() => {
@@ -476,6 +516,225 @@ describe("SettingsView About & Updates", () => {
         "https://github.com/luminsdev/caliber/releases/tag/v1.1.0",
       );
     });
+  });
+
+  it("streams download, verification, and install handoff for signed releases", async () => {
+    mockCommands.checkForUpdates.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        status: "update_available",
+        currentVersion: "1.1.1",
+        latestVersion: "1.2.0",
+        releaseName: "Verified In-App Updates",
+        releaseUrl: "https://github.com/luminsdev/caliber/releases/tag/v1.2.0",
+        publishedAt: "2026-12-20T08:00:00Z",
+        checkedAt: "2026-12-20T09:00:00Z",
+        installerName: "Caliber_1.2.0_x64-setup.exe",
+        installerSizeBytes: 10 * 1024 * 1024,
+        canInstallInApp: true,
+      },
+    });
+
+    let resolveInstall!: (value: { status: "ok"; data: "launched" }) => void;
+    mockCommands.downloadAndInstallUpdate.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInstall = resolve;
+        }),
+    );
+
+    renderSettings({ appVersion: "1.1.1" });
+    fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Download & Install" }),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText("10 MB")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Release Page" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Download & Install" }));
+
+    await waitFor(() => {
+      expect(mockCommands.downloadAndInstallUpdate).toHaveBeenCalledWith(
+        "1.2.0",
+      );
+    });
+    expect(
+      screen.getByRole("button", { name: "Check for Updates" }),
+    ).toBeDisabled();
+
+    act(() => {
+      progressListener?.({
+        payload: {
+          progress: {
+            version: "1.2.0",
+            stage: "downloading",
+            downloadedBytes: 5 * 1024 * 1024,
+            totalBytes: 10 * 1024 * 1024,
+          },
+        },
+      });
+    });
+
+    const bar = screen.getByRole("progressbar", {
+      name: "Update download progress",
+    });
+    expect(bar).toHaveAttribute("aria-valuenow", "50");
+    expect(screen.getByText(/5 MB \/ 10 MB \(50%\)/)).toBeInTheDocument();
+
+    act(() => {
+      progressListener?.({
+        payload: {
+          progress: {
+            version: "1.2.0",
+            stage: "verifying",
+            downloadedBytes: 10 * 1024 * 1024,
+            totalBytes: 10 * 1024 * 1024,
+          },
+        },
+      });
+    });
+    expect(
+      screen.getByText("Verifying Ed25519 signature..."),
+    ).toBeInTheDocument();
+
+    act(() => {
+      resolveInstall({ status: "ok", data: "launched" });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Launching installer — Caliber will restart shortly/i),
+      ).toBeInTheDocument();
+    });
+    expect(mockProgressUnlisten).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancels an active update download cleanly without showing an error banner", async () => {
+    mockCommands.checkForUpdates.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        status: "update_available",
+        currentVersion: "1.1.1",
+        latestVersion: "1.2.0",
+        releaseName: null,
+        releaseUrl: "https://github.com/luminsdev/caliber/releases/tag/v1.2.0",
+        publishedAt: null,
+        checkedAt: "2026-12-20T09:00:00Z",
+        installerName: "Caliber_1.2.0_x64-setup.exe",
+        installerSizeBytes: 10 * 1024 * 1024,
+        canInstallInApp: true,
+      },
+    });
+
+    let resolveInstall!: (value: { status: "ok"; data: "cancelled" }) => void;
+    mockCommands.downloadAndInstallUpdate.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveInstall = resolve;
+        }),
+    );
+
+    renderSettings({ appVersion: "1.1.1" });
+    fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Download & Install" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Download & Install" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(mockCommands.cancelUpdateDownload).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      progressListener?.({
+        payload: {
+          progress: {
+            version: "1.2.0",
+            stage: "cancelled",
+            downloadedBytes: 2 * 1024 * 1024,
+            totalBytes: 10 * 1024 * 1024,
+          },
+        },
+      });
+    });
+    expect(
+      screen.queryByText(/Launching installer/i),
+    ).not.toBeInTheDocument();
+
+    act(() => {
+      resolveInstall({ status: "ok", data: "cancelled" });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Update download cancelled."),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Download & Install" }),
+    ).toBeEnabled();
+  });
+
+  it("surfaces signature verification errors while keeping retry and Release Page available", async () => {
+    mockCommands.checkForUpdates.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        status: "update_available",
+        currentVersion: "1.1.1",
+        latestVersion: "1.2.0",
+        releaseName: null,
+        releaseUrl: "https://github.com/luminsdev/caliber/releases/tag/v1.2.0",
+        publishedAt: null,
+        checkedAt: "2026-12-20T09:00:00Z",
+        installerName: "Caliber_1.2.0_x64-setup.exe",
+        installerSizeBytes: 10 * 1024 * 1024,
+        canInstallInApp: true,
+      },
+    });
+    mockCommands.downloadAndInstallUpdate.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "unavailable",
+        message:
+          "Update signature verification failed. The downloaded installer was discarded.",
+        detail: "InvalidSignature",
+        recoverable: true,
+      },
+    });
+
+    renderSettings({ appVersion: "1.1.1" });
+    fireEvent.click(screen.getByRole("button", { name: "Check for Updates" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Download & Install" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Download & Install" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Update signature verification failed/i),
+      ).toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("button", { name: "Download & Install" }),
+    ).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Release Page" }),
+    ).toBeEnabled();
   });
 
   it("surfaces update check errors in a dismissible ErrorBanner", async () => {
