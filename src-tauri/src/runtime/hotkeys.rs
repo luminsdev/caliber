@@ -26,7 +26,7 @@ fn format_canonical_shortcut(shortcut: Shortcut) -> String {
         parts.push("Shift");
     }
     if shortcut.mods.contains(Modifiers::SUPER) {
-        parts.push("Super");
+        parts.push("Win");
     }
 
     let key_raw = shortcut.key.to_string();
@@ -39,6 +39,21 @@ fn format_canonical_shortcut(shortcut: Shortcut) -> String {
     parts.join("+")
 }
 
+fn normalize_shortcut_input(trimmed: &str) -> String {
+    trimmed
+        .split('+')
+        .map(|token| {
+            let part = token.trim();
+            if part.eq_ignore_ascii_case("win") || part.eq_ignore_ascii_case("windows") {
+                "Super"
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
 /// Validates and parses a user-supplied global shortcut string (e.g. `"Alt+Space"`, `"Ctrl+Alt+K"`).
 ///
 /// An empty string disables the global hotkey. Bare keys without modifiers (e.g. `"Space"`, `"A"`)
@@ -49,7 +64,8 @@ pub fn parse_and_validate_shortcut(input: &str) -> Result<Option<(String, Shortc
         return Ok(None);
     }
 
-    let parsed: Shortcut = trimmed.parse().map_err(|_| {
+    let normalized = normalize_shortcut_input(trimmed);
+    let parsed: Shortcut = normalized.parse().map_err(|_| {
         AppError::user(
             ErrorCode::ShortcutInvalid,
             format!("Invalid shortcut format: '{trimmed}'. Example: Alt+Space or Ctrl+Alt+P"),
@@ -59,7 +75,7 @@ pub fn parse_and_validate_shortcut(input: &str) -> Result<Option<(String, Shortc
     if parsed.mods.is_empty() {
         return Err(AppError::user(
             ErrorCode::ShortcutInvalid,
-            "Global shortcut must include at least one modifier key (Alt, Ctrl, Shift, or Super)",
+            "Global shortcut must include at least one modifier key (Alt, Ctrl, Shift, or Win)",
         )
         .with_detail(format!("input={trimmed}")));
     }
@@ -455,7 +471,11 @@ mod tests {
             ("  ctrl+alt+p  ", "Ctrl+Alt+P"),
             ("alt+space", "Alt+Space"),
             ("shift+ctrl+digit1", "Ctrl+Shift+1"),
-            ("super+shift+alt+control+keyk", "Ctrl+Alt+Shift+Super+K"),
+            ("super+shift+alt+control+keyk", "Ctrl+Alt+Shift+Win+K"),
+            ("win+alt+space", "Alt+Win+Space"),
+            ("windows+shift+k", "Shift+Win+K"),
+            ("ctrl+backquote", "Ctrl+Backquote"),
+            ("alt+minus", "Alt+Minus"),
             ("alt+f12", "Alt+F12"),
         ];
 
