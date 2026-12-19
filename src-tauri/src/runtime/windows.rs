@@ -237,6 +237,13 @@ fn center_palette_on_cursor_monitor(window: &WebviewWindow) {
     let _ = window.center();
 }
 
+fn chassis_color_for_tauri_theme(theme: Option<tauri::Theme>) -> Color {
+    match theme {
+        Some(tauri::Theme::Light) => LIGHT_CHASSIS_COLOR,
+        _ => DARK_CHASSIS_COLOR,
+    }
+}
+
 pub fn apply_main_window_theme(app: &AppHandle, theme: ThemeMode) {
     let Some(window) = app.get_webview_window(WindowLabel::Main.as_str()) else {
         return;
@@ -252,10 +259,7 @@ pub fn apply_main_window_theme(app: &AppHandle, theme: ThemeMode) {
         }
         ThemeMode::System => {
             let _ = window.set_theme(None);
-            match window.theme().ok() {
-                Some(tauri::Theme::Light) => LIGHT_CHASSIS_COLOR,
-                _ => DARK_CHASSIS_COLOR,
-            }
+            chassis_color_for_tauri_theme(window.theme().ok())
         }
     };
     if let Err(err) = window.set_background_color(Some(bg_color)) {
@@ -445,7 +449,7 @@ fn sync_monitor_visibility_on_main(app: &AppHandle) {
     }
 }
 
-fn attach_hide_on_close(window: &WebviewWindow) {
+fn attach_main_window_handlers(window: &WebviewWindow) {
     let window_clone = window.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
@@ -455,6 +459,18 @@ fn attach_hide_on_close(window: &WebviewWindow) {
         }
         WindowEvent::Resized(_) => {
             sync_monitor_visibility(window_clone.app_handle());
+        }
+        WindowEvent::ThemeChanged(os_theme) => {
+            if let Some(runtime) = window_clone.app_handle().try_state::<AppRuntime>()
+                && runtime.current_theme() == ThemeMode::System
+                && let Err(err) = window_clone
+                    .set_background_color(Some(chassis_color_for_tauri_theme(Some(*os_theme))))
+            {
+                tracing::debug!(
+                    error = %err,
+                    "Failed to update main window background color on OS theme change"
+                );
+            }
         }
         _ => {}
     });
@@ -843,7 +859,7 @@ pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppErr
 pub fn attach_window_handlers(app: &AppHandle) {
     if let Some(main_window) = app.get_webview_window(WindowLabel::Main.as_str()) {
         clamp_main_window_to_work_area(&main_window);
-        attach_hide_on_close(&main_window);
+        attach_main_window_handlers(&main_window);
     }
 
     if let Some(mini_window) = app.get_webview_window(WindowLabel::Mini.as_str()) {
@@ -1094,5 +1110,18 @@ mod tests {
         write_mini_window_bounds_serialized(&path, base + 2, newer);
         write_mini_window_bounds_serialized(&path, base + 1, older);
         assert_eq!(load_mini_window_bounds(&path), Some(newer));
+    }
+
+    #[test]
+    fn chassis_color_matches_tauri_theme_with_dark_fallback() {
+        assert_eq!(
+            chassis_color_for_tauri_theme(Some(tauri::Theme::Light)),
+            LIGHT_CHASSIS_COLOR
+        );
+        assert_eq!(
+            chassis_color_for_tauri_theme(Some(tauri::Theme::Dark)),
+            DARK_CHASSIS_COLOR
+        );
+        assert_eq!(chassis_color_for_tauri_theme(None), DARK_CHASSIS_COLOR);
     }
 }
