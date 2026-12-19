@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent } from "react";
 import { Check, Info, RefreshCw, RotateCcw, Zap } from "lucide-react";
 import type { PowerPlan } from "@/shared/ipc";
 import { cn } from "@/shared/ui/cn";
@@ -23,10 +23,17 @@ export function PowerPlansSection({
   onRefresh,
 }: PowerPlansSectionProps) {
   const isBusy = busyAction !== null;
+  const isRefreshing = busyAction === "plans_refresh";
   const radioRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const activeIndex = plans.findIndex((plan) => plan.isActive);
-  const focusableIndex = activeIndex >= 0 ? activeIndex : 0;
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+  const focusableIndex =
+    focusedIndex !== null && focusedIndex >= 0 && focusedIndex < plans.length
+      ? focusedIndex
+      : activeIndex >= 0
+        ? activeIndex
+        : 0;
 
   const activatePlan = (plan: PowerPlan) => {
     if (isBusy || plan.isActive) return;
@@ -52,13 +59,8 @@ export function PowerPlansSection({
 
     if (nextIndex === null) return;
     event.preventDefault();
-    if (isBusy) return;
-
-    const nextPlan = plans[nextIndex];
-    if (!nextPlan) return;
-
+    setFocusedIndex(nextIndex);
     radioRefs.current[nextIndex]?.focus();
-    activatePlan(nextPlan);
   };
 
   return (
@@ -93,8 +95,11 @@ export function PowerPlansSection({
             aria-label="Refresh Power Plans"
             className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
-            Refresh
+            <RefreshCw
+              aria-hidden="true"
+              className={isRefreshing ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
+            />
+            {isRefreshing ? "Refreshing..." : "Refresh"}
           </button>
         </div>
       </div>
@@ -141,6 +146,7 @@ export function PowerPlansSection({
                 tabIndex={index === focusableIndex ? 0 : -1}
                 title={`Windows Power Plan GUID: ${plan.guid}`}
                 onClick={() => activatePlan(plan)}
+                onFocus={() => setFocusedIndex(index)}
                 onKeyDown={(event) => handleRadioKeyDown(event, index)}
                 className={cn(
                   "flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-100 aria-disabled:cursor-not-allowed aria-disabled:opacity-60",
@@ -155,7 +161,7 @@ export function PowerPlansSection({
                     className={cn(
                       "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border",
                       plan.isActive
-                        ? "border-[var(--accent-solid)] bg-[var(--accent-solid)] text-white"
+                        ? "border-[var(--accent-solid)] bg-[var(--accent-solid)] text-[var(--accent-on-solid)]"
                         : "border-[var(--border-strong)] bg-[var(--surface)] text-transparent",
                     )}
                   >

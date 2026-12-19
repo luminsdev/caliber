@@ -47,6 +47,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::get_power_state,
             commands::get_power_telemetry,
             commands::start_keep_awake,
+            commands::set_keep_awake_display,
             commands::stop_keep_awake,
             commands::switch_power_plan,
             commands::update_smart_idle,

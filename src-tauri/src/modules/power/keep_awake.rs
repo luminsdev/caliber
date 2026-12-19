@@ -33,6 +33,21 @@ impl Drop for ExecutionStateGuard {
     }
 }
 
+struct KeepAwakeInner {
+    session_id: u64,
+    state: KeepAwakeState,
+    deadline: Option<Instant>,
+}
+
+struct StartParams {
+    duration: Option<Duration>,
+    duration_minutes: Option<u32>,
+    keep_display_on: bool,
+    preserve_started_at: Option<String>,
+    preserve_expires_at: Option<String>,
+    preserve_deadline: Option<Instant>,
+}
+
 /// Manages a single dedicated OS thread for `SetThreadExecutionState`.
 ///
 /// Windows tracks `ES_CONTINUOUS` flags per thread. Keeping one dedicated
@@ -49,7 +64,7 @@ pub struct KeepAwakeController {
     platform: Arc<dyn PowerPlatform>,
     op_lock: Mutex<()>,
     next_session_id: AtomicU64,
-    state: Arc<RwLock<(u64, KeepAwakeState)>>,
+    state: Arc<RwLock<KeepAwakeInner>>,
     worker: StoppableThread,
 }
 
@@ -59,13 +74,14 @@ impl KeepAwakeController {
             platform,
             op_lock: Mutex::new(()),
             next_session_id: AtomicU64::new(1),
-            state: Arc::new(RwLock::new((
-                0,
-                KeepAwakeState {
+            state: Arc::new(RwLock::new(KeepAwakeInner {
+                session_id: 0,
+                state: KeepAwakeState {
                     keep_display_on: default_keep_display_on,
                     ..KeepAwakeState::default()
                 },
-            ))),
+                deadline: None,
+            })),
             worker: StoppableThread::new(),
         }
     }
@@ -74,7 +90,7 @@ impl KeepAwakeController {
         self.state
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .1
+            .state
             .clone()
     }
 
@@ -82,7 +98,7 @@ impl KeepAwakeController {
         self.state
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .1
+            .state
             .active
     }
 
@@ -123,6 +139,114 @@ impl KeepAwakeController {
             .op_lock
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        self.start_locked(
+            StartParams {
+                duration,
+                duration_minutes,
+                keep_display_on,
+                preserve_started_at: None,
+                preserve_expires_at: None,
+                preserve_deadline: None,
+            },
+            on_expired,
+        )
+    }
+
+    /// Updates `keep_display_on` without resetting an active timed Keep Awake countdown.
+    ///
+    /// While inactive, updates the stored flag in-place with zero threads spawned.
+    pub fn update_keep_display_on(
+        &self,
+        keep_display_on: bool,
+        on_expired: impl FnOnce() + Send + 'static,
+    ) -> Result<KeepAwakeState, AppError> {
+        let _op = self
+            .op_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        let (current_state, current_deadline) = {
+            let guard = self
+                .state
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            (guard.state.clone(), guard.deadline)
+        };
+
+        if !current_state.active {
+            let mut guard = self
+                .state
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard.state.keep_display_on = keep_display_on;
+            return Ok(guard.state.clone());
+        }
+
+        if current_state.keep_display_on == keep_display_on {
+            return Ok(current_state);
+        }
+
+        match current_state.mode {
+            KeepAwakeMode::Timed => {
+                let remaining = current_deadline
+                    .map(|d| d.saturating_duration_since(Instant::now()))
+                    .unwrap_or(Duration::ZERO);
+                if remaining.is_zero() {
+                    self.stop_locked();
+                    let mut guard = self
+                        .state
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard.state.keep_display_on = keep_display_on;
+                    return Ok(guard.state.clone());
+                }
+                self.start_locked(
+                    StartParams {
+                        duration: Some(remaining),
+                        duration_minutes: current_state.duration_minutes,
+                        keep_display_on,
+                        preserve_started_at: current_state.started_at,
+                        preserve_expires_at: current_state.expires_at,
+                        preserve_deadline: current_deadline,
+                    },
+                    on_expired,
+                )
+            }
+            KeepAwakeMode::Indefinite => self.start_locked(
+                StartParams {
+                    duration: None,
+                    duration_minutes: None,
+                    keep_display_on,
+                    preserve_started_at: current_state.started_at,
+                    preserve_expires_at: None,
+                    preserve_deadline: None,
+                },
+                on_expired,
+            ),
+            KeepAwakeMode::Off => {
+                let mut guard = self
+                    .state
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                guard.state.keep_display_on = keep_display_on;
+                Ok(guard.state.clone())
+            }
+        }
+    }
+
+    fn start_locked(
+        &self,
+        params: StartParams,
+        on_expired: impl FnOnce() + Send + 'static,
+    ) -> Result<KeepAwakeState, AppError> {
+        let StartParams {
+            duration,
+            duration_minutes,
+            keep_display_on,
+            preserve_started_at,
+            preserve_expires_at,
+            preserve_deadline,
+        } = params;
 
         // Always cleanly stop any prior session so its owning thread clears ES_CONTINUOUS.
         self.stop_locked();
@@ -133,12 +257,16 @@ impl KeepAwakeController {
         let (init_tx, init_rx) = mpsc::channel::<Result<(), AppError>>();
 
         let now = Timestamp::now();
-        let deadline = duration.and_then(|dur| Instant::now().checked_add(dur));
-        let expires_at = duration.map(|dur| {
-            let signed = SignedDuration::try_from(dur).unwrap_or(SignedDuration::MAX);
-            now.checked_add(signed)
-                .unwrap_or(Timestamp::MAX)
-                .to_string()
+        let deadline =
+            preserve_deadline.or_else(|| duration.and_then(|dur| Instant::now().checked_add(dur)));
+        let started_at = preserve_started_at.unwrap_or_else(|| now.to_string());
+        let expires_at = preserve_expires_at.or_else(|| {
+            duration.map(|dur| {
+                let signed = SignedDuration::try_from(dur).unwrap_or(SignedDuration::MAX);
+                now.checked_add(signed)
+                    .unwrap_or(Timestamp::MAX)
+                    .to_string()
+            })
         });
 
         let active_state = KeepAwakeState {
@@ -150,7 +278,7 @@ impl KeepAwakeController {
             },
             keep_display_on,
             duration_minutes,
-            started_at: Some(now.to_string()),
+            started_at: Some(started_at),
             expires_at,
         };
         let worker_active_state = active_state.clone();
@@ -170,7 +298,11 @@ impl KeepAwakeController {
                 let mut guard = state_clone
                     .write()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                *guard = (my_id, worker_active_state);
+                *guard = KeepAwakeInner {
+                    session_id: my_id,
+                    state: worker_active_state,
+                    deadline,
+                };
             }
 
             let _ = init_tx.send(Ok(()));
@@ -196,11 +328,12 @@ impl KeepAwakeController {
                     let mut guard = state_clone
                         .write()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    if guard.0 == my_id {
-                        guard.1 = KeepAwakeState {
+                    if guard.session_id == my_id {
+                        guard.state = KeepAwakeState {
                             keep_display_on,
                             ..KeepAwakeState::default()
                         };
+                        guard.deadline = None;
                     }
                 }
                 on_expired();
@@ -241,12 +374,13 @@ impl KeepAwakeController {
             .state
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let was_active = guard.1.active;
-        let keep_display = guard.1.keep_display_on;
-        guard.1 = KeepAwakeState {
+        let was_active = guard.state.active;
+        let keep_display = guard.state.keep_display_on;
+        guard.state = KeepAwakeState {
             keep_display_on: keep_display,
             ..KeepAwakeState::default()
         };
+        guard.deadline = None;
         was_active
     }
 }
@@ -518,6 +652,53 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("timed expiry racing with stop deadlocked");
         runner.join().unwrap();
+    }
+
+    #[test]
+    fn update_keep_display_on_preserves_remaining_deadline_and_metadata_while_timed() {
+        let platform = Arc::new(RecordingPlatform::new());
+        let controller = KeepAwakeController::new(platform.clone(), true);
+
+        let started = controller
+            .start_with_duration(Some(Duration::from_millis(600)), Some(120), true, || {})
+            .unwrap();
+        let started_deadline = controller.state.read().unwrap().deadline.unwrap();
+        assert!(started.active);
+        assert_eq!(started.mode, KeepAwakeMode::Timed);
+        assert!(started.keep_display_on);
+
+        thread::sleep(Duration::from_millis(80));
+
+        let updated = controller.update_keep_display_on(false, || {}).unwrap();
+        let updated_deadline = controller.state.read().unwrap().deadline.unwrap();
+        assert!(updated.active);
+        assert_eq!(updated.mode, KeepAwakeMode::Timed);
+        assert!(!updated.keep_display_on);
+        assert_eq!(updated.duration_minutes, started.duration_minutes);
+        assert_eq!(updated.started_at, started.started_at);
+        assert_eq!(updated.expires_at, started.expires_at);
+        assert_eq!(updated_deadline, started_deadline);
+
+        // No-op when unchanged: must not spawn or restart the worker thread.
+        let calls_before = platform.calls.lock().unwrap().len();
+        let unchanged = controller.update_keep_display_on(false, || {}).unwrap();
+        assert_eq!(unchanged, updated);
+        assert_eq!(platform.calls.lock().unwrap().len(), calls_before);
+
+        assert!(controller.stop());
+        assert_eq!(platform.active_threads.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn update_keep_display_on_while_inactive_updates_flag_without_spawning_worker() {
+        let platform = Arc::new(RecordingPlatform::new());
+        let controller = KeepAwakeController::new(platform.clone(), true);
+
+        let updated = controller.update_keep_display_on(false, || {}).unwrap();
+        assert!(!updated.active);
+        assert!(!updated.keep_display_on);
+        assert!(!controller.is_worker_running());
+        assert!(platform.calls.lock().unwrap().is_empty());
     }
 
     mod prop_tests {

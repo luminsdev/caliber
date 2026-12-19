@@ -134,14 +134,14 @@ export function SmartIdleSection({
     });
   };
 
-  const applyConfig = async (next: SmartIdleConfig) => {
+  const applyConfig = async (next: SmartIdleConfig, clearDrafts = true) => {
     const ok = await onUpdateConfig(next);
-    if (ok) {
+    if (ok && clearDrafts) {
       setDraftOverrides(null);
     }
   };
 
-  const commitConfig = (next: SmartIdleConfig) => {
+  const commitConfig = (next: SmartIdleConfig, clearDrafts = true) => {
     // Require explicit user confirmation when enabling Sleep action.
     const enablingSleep =
       next.enabled &&
@@ -152,39 +152,43 @@ export function SmartIdleSection({
       setPendingSleepConfig(next);
       return;
     }
-    void applyConfig(next);
+    void applyConfig(next, clearDrafts);
   };
 
   const handleToggleEnabled = (enabled: boolean) => {
     const next: SmartIdleConfig = {
-      ...parseAndClampThresholds(draftOverrides, smartIdle.config),
+      ...smartIdle.config,
       enabled,
     };
-    commitConfig(next);
+    commitConfig(next, false);
   };
 
   const handleActionChange = (action: SmartIdleAction) => {
     const next: SmartIdleConfig = {
-      ...parseAndClampThresholds(draftOverrides, smartIdle.config),
+      ...smartIdle.config,
       action,
     };
     if (next.enabled) {
-      commitConfig(next);
+      commitConfig(next, false);
     } else {
-      void applyConfig(next);
+      void applyConfig(next, false);
     }
   };
 
   const handleSaveThresholds = (event: React.FormEvent) => {
     event.preventDefault();
     const next = parseAndClampThresholds(draftOverrides, smartIdle.config);
-    commitConfig(next);
+    commitConfig(next, true);
   };
 
   const handleConfirmSleep = async () => {
     if (!pendingSleepConfig) return;
+    const onlyTogglingFlagOrAction =
+      pendingSleepConfig.idleMinutes === smartIdle.config.idleMinutes &&
+      pendingSleepConfig.maxCpuPercent === smartIdle.config.maxCpuPercent &&
+      pendingSleepConfig.maxNetKbps === smartIdle.config.maxNetKbps;
     const ok = await onUpdateConfig(pendingSleepConfig);
-    if (ok) {
+    if (ok && !onlyTogglingFlagOrAction) {
       setDraftOverrides(null);
     }
     setPendingSleepConfig(null);
@@ -236,10 +240,11 @@ export function SmartIdleSection({
           </div>
           <button
             type="button"
+            disabled={busyAction === "smart_idle_cancel"}
             onClick={onCancelCountdown}
-            className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+            className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Cancel
+            {busyAction === "smart_idle_cancel" ? "Canceling..." : "Cancel"}
           </button>
         </div>
       ) : null}
@@ -370,22 +375,29 @@ export function SmartIdleSection({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <button
-              type="button"
-              disabled={busy}
-              onClick={onDryRun}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <FlaskConical aria-hidden="true" className="h-3.5 w-3.5" />
-              {busyAction === "smart_idle_dry_run"
-                ? "Evaluating..."
-                : "Test (Dry Run)"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                disabled={busy || isDirty}
+                onClick={onDryRun}
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <FlaskConical aria-hidden="true" className="h-3.5 w-3.5" />
+                {busyAction === "smart_idle_dry_run"
+                  ? "Evaluating..."
+                  : "Test (Dry Run)"}
+              </button>
+              {isDirty ? (
+                <span className="text-xs text-[var(--ink-muted)]">
+                  Save thresholds to test edited values
+                </span>
+              ) : null}
+            </div>
 
             <button
               type="submit"
               disabled={busy || !isDirty}
-              className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium text-white hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+              className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-45"
             >
               Save Thresholds
             </button>
@@ -394,7 +406,11 @@ export function SmartIdleSection({
 
         {/* Dry-Run Preview Output */}
         {dryRunResult ? (
-          <div className="bg-[var(--well)]/60 px-4 py-3 text-[0.8125rem]">
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-[var(--well)]/60 px-4 py-3 text-[0.8125rem]"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-medium text-[var(--ink-primary)]">
                 Dry-Run Evaluation
@@ -404,11 +420,11 @@ export function SmartIdleSection({
                 {dryRunResult.requiredIdleSeconds}s · CPU{" "}
                 {dryRunResult.cpuPercent !== null
                   ? `${dryRunResult.cpuPercent}%`
-                  : "baseline"}{" "}
+                  : "warming up"}{" "}
                 · net{" "}
                 {dryRunResult.netKbps !== null
                   ? `${dryRunResult.netKbps} KB/s`
-                  : "baseline"}
+                  : "warming up"}
               </span>
             </div>
             <p className="mt-1 text-[var(--ink-secondary)]">

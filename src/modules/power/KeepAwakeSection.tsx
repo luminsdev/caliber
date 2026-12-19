@@ -37,6 +37,7 @@ export interface KeepAwakeSectionProps {
   remainingClock: string | null;
   busy: boolean;
   onStart: (durationMinutes: number | null, keepDisplayOn: boolean) => void;
+  onSetDisplay: (keepDisplayOn: boolean) => void;
   onStop: () => void;
 }
 
@@ -105,13 +106,11 @@ export function KeepAwakeSection({
   remainingClock,
   busy,
   onStart,
+  onSetDisplay,
   onStop,
 }: KeepAwakeSectionProps) {
   const [selectedPreset, setSelectedPreset] = useState<DurationPreset>(
     () => presetFromState(keepAwake) ?? "indefinite",
-  );
-  const [keepDisplayOn, setKeepDisplayOn] = useState<boolean>(
-    keepAwake.keepDisplayOn,
   );
   const [copiedCommand, setCopiedCommand] = useState(false);
   const [copyError, setCopyError] = useState<string | null>(null);
@@ -164,9 +163,7 @@ export function KeepAwakeSection({
     keepAwake.mode === "timed" &&
     keepAwake.durationMinutes !== null &&
     effectivePreset === null;
-  const effectiveDisplay = keepAwake.active
-    ? keepAwake.keepDisplayOn
-    : keepDisplayOn;
+  const effectiveDisplay = keepAwake.keepDisplayOn;
 
   const handleToggleAwake = (nextActive: boolean) => {
     if (nextActive) {
@@ -187,13 +184,7 @@ export function KeepAwakeSection({
   };
 
   const handleDisplayToggle = (nextDisplay: boolean) => {
-    setKeepDisplayOn(nextDisplay);
-    if (keepAwake.active) {
-      onStart(
-        keepAwake.mode === "timed" ? keepAwake.durationMinutes : null,
-        nextDisplay,
-      );
-    }
+    onSetDisplay(nextDisplay);
   };
 
   return (
