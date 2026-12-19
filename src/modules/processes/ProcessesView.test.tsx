@@ -2611,4 +2611,56 @@ describe("ProcessesView", () => {
     expect(region).toHaveAttribute("tabindex", "0");
     expect(region).toContainElement(table);
   });
+
+  it("sorts PortsTab columns with sticky header, aria-sort, status announcement, and WCAG 2.5.3 Terminate label", async () => {
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    const table = screen.getByRole("table");
+    const region = screen.getByRole("region", {
+      name: /Active listening TCP and UDP ports/i,
+    });
+    expect(region).toHaveAttribute("tabindex", "0");
+    expect(table.querySelector("thead")?.className).toContain("sticky");
+
+    // Visible label matches accessible name ("Terminate ...") per WCAG 2.5.3.
+    const termNodeBtn = screen.getByRole("button", {
+      name: "Terminate node.exe PID 3120",
+    });
+    expect(termNodeBtn).toHaveTextContent("Terminate");
+    expect(termNodeBtn).not.toHaveTextContent("Kill");
+
+    // Default sort: Port ascending (:445 before :3000).
+    const portHeader = screen.getByRole("columnheader", { name: "Port" });
+    const pidHeader = screen.getByRole("columnheader", { name: "PID" });
+    expect(portHeader).toHaveAttribute("aria-sort", "ascending");
+    expect(pidHeader).not.toHaveAttribute("aria-sort");
+
+    const rowPorts = () =>
+      within(table)
+        .getAllByText(/^:(445|3000)$/)
+        .map((el) => el.textContent);
+    expect(rowPorts()).toEqual([":445", ":3000"]);
+
+    // Click Port again -> descending (:3000 before :445).
+    fireEvent.click(within(portHeader).getByRole("button", { name: "Port" }));
+    expect(portHeader).toHaveAttribute("aria-sort", "descending");
+    expect(rowPorts()).toEqual([":3000", ":445"]);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Sorted by Port, descending, 2 rows",
+    );
+
+    // Click Owner Process -> ascending (node.exe before System).
+    const processHeader = screen.getByRole("columnheader", {
+      name: "Owner Process",
+    });
+    fireEvent.click(
+      within(processHeader).getByRole("button", { name: "Owner Process" }),
+    );
+    expect(portHeader).not.toHaveAttribute("aria-sort");
+    expect(processHeader).toHaveAttribute("aria-sort", "ascending");
+    expect(rowPorts()).toEqual([":3000", ":445"]);
+  });
 });

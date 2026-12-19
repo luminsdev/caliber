@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Lock,
   RefreshCw,
+  Search,
   Shield,
 } from "lucide-react";
 import { formatBytes } from "@/shared/format";
@@ -197,6 +198,55 @@ function renderReadOnlyControl(
   );
 }
 
+type StartupSortOption = "name" | "memory" | "status" | "source";
+
+const startupCollator = new Intl.Collator(undefined, {
+  numeric: true,
+  sensitivity: "base",
+});
+
+function entryStatusRank(
+  entry: StartupEntry,
+  footprintByEntryId: ReadonlyMap<string, StartupEntryFootprint>,
+): number {
+  const isRunning = footprintByEntryId.has(entry.id);
+  if (entry.enabled && isRunning) return 0;
+  if (entry.enabled) return 1;
+  if (isRunning) return 2;
+  return 3;
+}
+
+function sortStartupEntries(
+  list: readonly StartupEntry[],
+  sortBy: StartupSortOption,
+  footprintByEntryId: ReadonlyMap<string, StartupEntryFootprint>,
+): StartupEntry[] {
+  return [...list].sort((a, b) => {
+    if (sortBy === "memory") {
+      const aMem = footprintByEntryId.get(a.id)?.memoryBytes ?? -1;
+      const bMem = footprintByEntryId.get(b.id)?.memoryBytes ?? -1;
+      if (aMem !== bMem) {
+        return bMem - aMem;
+      }
+    } else if (sortBy === "status") {
+      const aRank = entryStatusRank(a, footprintByEntryId);
+      const bRank = entryStatusRank(b, footprintByEntryId);
+      if (aRank !== bRank) {
+        return aRank - bRank;
+      }
+    } else if (sortBy === "source") {
+      const srcCmp = startupCollator.compare(
+        formatStartupSourceLabel(a.source),
+        formatStartupSourceLabel(b.source),
+      );
+      if (srcCmp !== 0) {
+        return srcCmp;
+      }
+    }
+    return startupCollator.compare(a.name, b.name);
+  });
+}
+
 export function StartupManagerTab({
   snapshot,
   bootTax,
@@ -211,18 +261,29 @@ export function StartupManagerTab({
 }: StartupManagerTabProps) {
   const [showBreakdown, setShowBreakdown] = useState(false);
   const [runningOnly, setRunningOnly] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState<StartupSortOption>("name");
 
-  const entries = snapshot?.entries ?? [];
+  const entries = useMemo(() => snapshot?.entries ?? [], [snapshot?.entries]);
   const warnings = snapshot?.warnings ?? [];
-  const editable = entries.filter((e) => e.canModify);
-  const systemOnly = entries.filter((e) => !e.canModify);
+  const editable = useMemo(
+    () => entries.filter((e) => e.canModify),
+    [entries],
+  );
+  const systemOnly = useMemo(
+    () => entries.filter((e) => !e.canModify),
+    [entries],
+  );
 
-  const footprintByEntryId = new Map<string, StartupEntryFootprint>();
-  if (bootTax) {
-    for (const fp of bootTax.footprints) {
-      footprintByEntryId.set(fp.entryId, fp);
+  const footprintByEntryId = useMemo(() => {
+    const map = new Map<string, StartupEntryFootprint>();
+    if (bootTax) {
+      for (const fp of bootTax.footprints) {
+        map.set(fp.entryId, fp);
+      }
     }
-  }
+    return map;
+  }, [bootTax]);
 
   const summary = computeEnabledBootTaxSummary(entries, bootTax);
   const cpuReady = bootTax?.cpuReady ?? false;
@@ -231,13 +292,47 @@ export function StartupManagerTab({
     summary.restrictedEnabledCount === summary.activeEnabledCount &&
     summary.totalMemoryBytes <= 0;
   const breakdownOpen = showBreakdown && summary.activeEnabledCount > 0;
-  const activeEntryIds = new Set(summary.contributors.map((c) => c.entry.id));
-  const visibleEditable = runningOnly
-    ? editable.filter((e) => activeEntryIds.has(e.id))
-    : editable;
-  const visibleSystemOnly = runningOnly
-    ? systemOnly.filter((e) => activeEntryIds.has(e.id))
-    : systemOnly;
+  const normalizedSearch = searchQuery.trim().toLowerCase();
+  const isFiltered = runningOnly || normalizedSearch.length > 0;
+
+  const { visibleEditable, visibleSystemOnly } = useMemo(() => {
+    const activeIds = new Set(summary.contributors.map((c) => c.entry.id));
+    const matchesFilters = (entry: StartupEntry) => {
+      if (runningOnly && !activeIds.has(entry.id)) {
+        return false;
+      }
+      if (!normalizedSearch) {
+        return true;
+      }
+      const sourceLabel = formatStartupSourceLabel(entry.source);
+      return (
+        entry.name.toLowerCase().includes(normalizedSearch) ||
+        entry.command.toLowerCase().includes(normalizedSearch) ||
+        entry.location.toLowerCase().includes(normalizedSearch) ||
+        sourceLabel.toLowerCase().includes(normalizedSearch)
+      );
+    };
+    return {
+      visibleEditable: sortStartupEntries(
+        editable.filter(matchesFilters),
+        sortBy,
+        footprintByEntryId,
+      ),
+      visibleSystemOnly: sortStartupEntries(
+        systemOnly.filter(matchesFilters),
+        sortBy,
+        footprintByEntryId,
+      ),
+    };
+  }, [
+    editable,
+    systemOnly,
+    summary.contributors,
+    runningOnly,
+    normalizedSearch,
+    sortBy,
+    footprintByEntryId,
+  ]);
   const totalVisibleCount = visibleEditable.length + visibleSystemOnly.length;
 
   return (
@@ -493,6 +588,46 @@ export function StartupManagerTab({
         </div>
       ) : null}
 
+      {entries.length > 0 ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="relative min-w-[200px] flex-1 @lg:max-w-sm">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]"
+            />
+            <input
+              type="search"
+              aria-label="Filter startup apps"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="Filter by app name, command, or source..."
+              className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] py-1.5 pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {isFiltered ? (
+              <span className="text-xs tabular-nums text-[var(--ink-muted)]">
+                Showing {totalVisibleCount} of {entries.length}
+              </span>
+            ) : null}
+            <select
+              aria-label="Sort startup apps"
+              value={sortBy}
+              onChange={(event) =>
+                setSortBy(event.target.value as StartupSortOption)
+              }
+              className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
+            >
+              <option value="name">Name (A–Z)</option>
+              <option value="memory">RAM usage</option>
+              <option value="status">Status</option>
+              <option value="source">Source</option>
+            </select>
+          </div>
+        </div>
+      ) : null}
+
       {entries.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-10 text-center">
           <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
@@ -502,6 +637,25 @@ export function StartupManagerTab({
             No applications are currently registered to launch at Windows
             sign-in.
           </p>
+        </div>
+      ) : normalizedSearch.length > 0 && totalVisibleCount === 0 ? (
+        <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-8 text-center">
+          <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+            No matching startup apps
+          </p>
+          <p className="mt-1 text-[0.8125rem] text-[var(--ink-muted)]">
+            No startup entries match your current filter.
+          </p>
+          <button
+            type="button"
+            onClick={() => {
+              setSearchQuery("");
+              setRunningOnly(false);
+            }}
+            className="caliber-pressable mt-3 inline-flex cursor-pointer items-center rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+          >
+            Clear filters
+          </button>
         </div>
       ) : runningOnly && totalVisibleCount === 0 ? (
         <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-8 text-center">

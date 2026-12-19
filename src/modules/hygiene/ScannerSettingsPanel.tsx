@@ -55,7 +55,7 @@ export function ScannerSettingsPanel({
   onProjectRootAdded,
   onProjectRootsEmptied,
 }: ScannerSettingsPanelProps) {
-  const [expanded, setExpanded] = useState(true);
+  const [expanded, setExpanded] = useState(false);
 
   const [newProjectRoot, setNewProjectRoot] = useState("");
   const [projectRootNotice, setProjectRootNotice] = useState<string | null>(
@@ -350,6 +350,7 @@ export function ScannerSettingsPanel({
         <button
           type="button"
           aria-expanded={expanded}
+          aria-controls="scanner-settings-body"
           onClick={() => setExpanded((prev) => !prev)}
           className="inline-flex cursor-pointer items-center gap-1.5 text-[0.9375rem] font-semibold text-[var(--ink-primary)] hover:text-[var(--ink-secondary)]"
         >
@@ -360,16 +361,20 @@ export function ScannerSettingsPanel({
           )}
           <span id="scanner-settings-heading">Scanner Settings</span>
         </button>
-        <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-          Configure project roots, safety thresholds, and custom Space Radar
-          paths.
+        <p className="text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
+          {expanded
+            ? "Configure project roots, safety thresholds, and custom Space Radar paths."
+            : `${config.projectScanRoots.length} project ${config.projectScanRoots.length === 1 ? "root" : "roots"} · ${config.staleDays}d stale · ${config.tempMinAgeHours}h guard · ${config.radarThresholdMb.toLocaleString()} MB radar`}
         </p>
       </div>
 
       {expanded ? (
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] text-[0.8125rem]">
+        <div
+          id="scanner-settings-body"
+          className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] text-[0.8125rem]"
+        >
           {/* Numeric Thresholds */}
-          <div className="grid gap-4 p-4 sm:grid-cols-3">
+          <div className="grid gap-4 p-4 @lg:grid-cols-3">
             <label className="space-y-1.5 text-[var(--ink-secondary)]">
               <span className="block font-medium text-[var(--ink-primary)]">
                 Stale threshold (days)
