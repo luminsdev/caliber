@@ -90,3 +90,9 @@ pub struct MonitorIncidentsEvent {
 pub struct SessionStateEvent {
     pub session: SessionState,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayActionErrorEvent {
+    pub error: crate::core::error::AppError,
+}

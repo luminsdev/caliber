@@ -41,6 +41,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::update_session_profiles,
             commands::toggle_window,
             commands::hide_window,
+            commands::quit_app,
             commands::get_window_visibility,
             commands::navigate_main_view,
             commands::update_palette_shortcut,
@@ -100,6 +101,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             events::MonitorFpsEvent,
             events::MonitorIncidentsEvent,
             events::SessionStateEvent,
+            events::TrayActionErrorEvent,
         ])
 }
 
@@ -343,6 +345,14 @@ mod tests {
         assert!(
             generated.contains("\"calibration\""),
             "Generated bindings must include calibration MainSection variant"
+        );
+        assert!(
+            generated.contains("quitApp"),
+            "Generated bindings must include quitApp command"
+        );
+        assert!(
+            generated.contains("trayActionErrorEvent"),
+            "Generated bindings must include trayActionErrorEvent"
         );
     }
 
