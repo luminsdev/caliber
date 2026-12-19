@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 import { AlertTriangle } from "lucide-react";
+import type { AppError } from "@/shared/ipc";
 import { cn } from "./cn";
+import { ErrorBanner } from "./ErrorBanner";
 
 export type ConfirmTone = "danger" | "primary";
 
@@ -15,6 +17,8 @@ export interface ConfirmDialogProps {
   confirmDisabled?: boolean;
   icon?: ReactNode;
   busy?: boolean;
+  error?: AppError | null;
+  onDismissError?: () => void;
   onConfirm: () => void;
   onCancel: () => void;
   children?: ReactNode;
@@ -32,6 +36,8 @@ export function ConfirmDialog({
   confirmDisabled = false,
   icon,
   busy = false,
+  error = null,
+  onDismissError,
   onConfirm,
   onCancel,
   children,
@@ -53,9 +59,7 @@ export function ConfirmDialog({
       } else {
         dialog.setAttribute("open", "");
       }
-      if (confirmTone === "danger") {
-        cancelButtonRef.current?.focus();
-      }
+      cancelButtonRef.current?.focus();
     } else if (!open && isOpen) {
       if (typeof dialog.close === "function") {
         dialog.close();
@@ -63,7 +67,7 @@ export function ConfirmDialog({
         dialog.removeAttribute("open");
       }
     }
-  }, [open, confirmTone]);
+  }, [open]);
 
   const resolvedIcon =
     icon === undefined ? (
@@ -91,13 +95,18 @@ export function ConfirmDialog({
           onCancel();
         }
       }}
+      onClick={(event) => {
+        if (event.target === dialogRef.current && !busy) {
+          onCancel();
+        }
+      }}
       className={cn(
-        "caliber-dialog m-auto w-[min(28rem,calc(100vw-2rem))] max-w-md rounded-2xl border border-[var(--border-default)] bg-[var(--surface)] p-5 text-[var(--ink-primary)] shadow-[var(--shadow-overlay)]",
+        "caliber-dialog m-auto w-[min(28rem,calc(100vw-2rem))] max-w-md rounded-2xl border border-[var(--border-default)] bg-[var(--surface)] p-0 text-[var(--ink-primary)] shadow-[var(--shadow-overlay)]",
         className,
       )}
     >
       {open ? (
-        <div className="space-y-3.5">
+        <div className="space-y-3.5 p-5">
           <div className="flex items-start gap-3">
             {resolvedIcon}
             <div className="min-w-0 flex-1 space-y-1.5">
@@ -119,6 +128,25 @@ export function ConfirmDialog({
           </div>
 
           {children}
+
+          {error ? (
+            onDismissError ? (
+              <ErrorBanner
+                error={error}
+                onDismiss={onDismissError}
+                dismissLabel="Dismiss error"
+              />
+            ) : (
+              <div
+                role="alert"
+                className="rounded-xl border border-[color-mix(in_oklab,var(--signal-danger)_32%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2.5 text-[0.8125rem] text-[var(--signal-danger)]"
+              >
+                <span className="min-w-0 break-words">
+                  {error.message} <code className="font-mono">({error.code})</code>
+                </span>
+              </div>
+            )
+          ) : null}
 
           <div className="flex items-center justify-end gap-2 pt-1">
             <button

@@ -232,6 +232,79 @@ describe("ConfirmDialog", () => {
     expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
   });
 
+  it("focuses Cancel on open for primary tone even when children contain focusable controls", () => {
+    render(
+      <ConfirmDialog
+        open={true}
+        title="Clean Selected Caches?"
+        confirmLabel="Move to Recycle Bin"
+        confirmTone="primary"
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      >
+        <input type="checkbox" aria-label="Bypass Recycle Bin" />
+      </ConfirmDialog>,
+    );
+
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(
+      screen.getByRole("checkbox", { name: "Bypass Recycle Bin" }),
+    ).not.toHaveFocus();
+  });
+
+  it("dismisses on backdrop click when idle, ignores backdrop click when busy, and renders inline error", () => {
+    const onCancel = vi.fn();
+    const onDismissError = vi.fn();
+
+    const { rerender } = render(
+      <ConfirmDialog
+        open={true}
+        title="Terminate node.exe?"
+        confirmLabel="Terminate Process"
+        confirmTone="danger"
+        busy={false}
+        error={{
+          code: "permission_denied",
+          category: "permission",
+          message: "Access is denied.",
+          detail: null,
+          recoverable: false,
+        }}
+        onDismissError={onDismissError}
+        onConfirm={vi.fn()}
+        onCancel={onCancel}
+      />,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent("Access is denied.");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss error" }));
+    expect(onDismissError).toHaveBeenCalledTimes(1);
+
+    const dialog = document.querySelector("dialog.caliber-dialog")!;
+    // Clicking inner content must NOT trigger backdrop dismiss.
+    fireEvent.click(screen.getByRole("heading", { name: "Terminate node.exe?" }));
+    expect(onCancel).not.toHaveBeenCalled();
+
+    // Clicking the <dialog> backdrop itself dismisses when not busy.
+    fireEvent.click(dialog);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+
+    // Clicking backdrop while busy must be ignored.
+    rerender(
+      <ConfirmDialog
+        open={true}
+        title="Terminate node.exe?"
+        confirmLabel="Terminate Process"
+        confirmTone="danger"
+        busy={true}
+        onConfirm={vi.fn()}
+        onCancel={onCancel}
+      />,
+    );
+    fireEvent.click(dialog);
+    expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
   it("links aria-describedby to the description container when provided and omits it when absent", () => {
     const onConfirm = vi.fn();
     const onCancel = vi.fn();
