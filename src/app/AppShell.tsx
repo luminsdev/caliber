@@ -205,8 +205,8 @@ function SidebarNavItem({
             ? "justify-center px-0 py-2"
             : "justify-between px-2.5 py-[0.4375rem]",
           isCurrent
-            ? "border-[var(--border-subtle)] bg-[var(--surface-raised)] font-medium text-[var(--ink-primary)] shadow-[var(--shadow-control)]"
-            : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/70 hover:text-[var(--ink-primary)]",
+            ? "border-[var(--border-subtle)] bg-[var(--surface-raised)] font-medium text-[var(--ink-primary)] shadow-[var(--shadow-control)] forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+            : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/70 hover:text-[var(--ink-primary)] forced-colors:hover:border-[Highlight]",
         )}
       >
         <span className="flex min-w-0 items-center gap-2.5">
@@ -215,7 +215,7 @@ function SidebarNavItem({
             className={cn(
               "h-4 w-4 shrink-0 transition-colors duration-150",
               isCurrent
-                ? "text-[var(--ink-primary)]"
+                ? "text-[var(--ink-primary)] forced-colors:text-[HighlightText]"
                 : "text-[var(--ink-muted)] group-hover:text-[var(--ink-secondary)]",
             )}
           />
@@ -228,15 +228,29 @@ function SidebarNavItem({
 
         {healthTone ? (
           !railCollapsed ? (
-            <StatusDot tone={healthTone} />
+            <StatusDot
+              tone={healthTone}
+              className={
+                isCurrent ? "forced-colors:border-[HighlightText]" : undefined
+              }
+            />
           ) : (
             <StatusDot
               tone={healthTone}
-              className="absolute right-1.5 bottom-1.5 h-1.5 w-1.5"
+              className={cn(
+                "absolute right-1.5 bottom-1.5 h-1.5 w-1.5",
+                isCurrent && "forced-colors:border-[HighlightText]",
+              )}
             />
           )
         ) : !railCollapsed && badgeCount && badgeCount > 0 ? (
-          <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)]">
+          <span
+            className={cn(
+              "rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)]",
+              isCurrent &&
+                "forced-colors:border forced-colors:border-[HighlightText] forced-colors:bg-transparent forced-colors:text-[HighlightText]",
+            )}
+          >
             {badgeCount}
           </span>
         ) : null}
@@ -632,7 +646,7 @@ export function AppShell() {
               aria-label="Close to tray"
               title="Close to tray"
               onClick={windowControls.close}
-              className="flex h-8 w-9 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--signal-danger)] hover:text-white"
+              className="flex h-8 w-9 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--signal-danger)] hover:text-white forced-colors:hover:bg-[Highlight] forced-colors:hover:text-[HighlightText]"
             >
               <X aria-hidden="true" className="h-3.5 w-3.5" />
             </button>
@@ -719,14 +733,17 @@ export function AppShell() {
                 "caliber-pressable flex w-full cursor-pointer items-center gap-2 rounded-lg border py-2 text-left text-xs transition-colors duration-100",
                 railCollapsed ? "justify-center px-0" : "justify-between px-2.5",
                 active === "calibration"
-                  ? "border-[var(--border-default)] bg-[var(--surface-raised)] font-medium text-[var(--ink-primary)] shadow-[var(--shadow-control)]"
+                  ? "border-[var(--border-default)] bg-[var(--surface-raised)] font-medium text-[var(--ink-primary)] shadow-[var(--shadow-control)] forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
                   : "border-[var(--border-subtle)] bg-[var(--well)]/60 text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)]/70 hover:text-[var(--ink-primary)]",
               )}
             >
               <span className="flex min-w-0 items-center gap-1.5">
                 <ShieldCheck
                   aria-hidden="true"
-                  className="h-3.5 w-3.5 shrink-0 text-[var(--signal-ok)]"
+                  className={cn(
+                    "h-3.5 w-3.5 shrink-0 text-[var(--signal-ok)]",
+                    active === "calibration" && "forced-colors:text-[HighlightText]",
+                  )}
                 />
                 {!railCollapsed ? (
                   <span className="truncate">Standard User · 0 Drivers</span>
@@ -737,7 +754,12 @@ export function AppShell() {
                 )}
               </span>
               {!railCollapsed ? (
-                <span className="shrink-0 font-mono tabular-nums text-[var(--ink-muted)]">
+                <span
+                  className={cn(
+                    "shrink-0 font-mono tabular-nums text-[var(--ink-muted)]",
+                    active === "calibration" && "forced-colors:text-[HighlightText]",
+                  )}
+                >
                   {enabledCount}/4
                 </span>
               ) : null}
@@ -844,7 +866,7 @@ export function AppShell() {
                     type="button"
                     disabled={busySession}
                     onClick={() => void endSessionMode()}
-                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Restore Baseline
                   </button>
@@ -905,7 +927,7 @@ export function AppShell() {
                   <button
                     type="button"
                     onClick={() => navigateTo("calibration")}
-                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-[var(--accent-on-solid)] hover:brightness-110"
+                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]"
                   >
                     Open Checklist
                   </button>

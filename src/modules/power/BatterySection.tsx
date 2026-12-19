@@ -134,7 +134,7 @@ export function BatterySection({ battery }: BatterySectionProps) {
             </div>
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-baseline gap-2.5">
-                <span className="text-[1.125rem] font-semibold tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]">
+                <span className="text-[1.25rem] font-semibold leading-[1.2] tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]">
                   {chargeLabel}
                 </span>
                 {wattsLabel !== null ? (

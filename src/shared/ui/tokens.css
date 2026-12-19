@@ -329,6 +329,23 @@ a {
   }
 }
 
+[popover].caliber-session-popover {
+  margin: 0;
+  padding: 0;
+  inset: auto;
+  inset-block-start: 3rem;
+  inset-inline-end: 0.75rem;
+}
+
+@supports (position-area: block-end) {
+  [popover].caliber-session-popover {
+    position-area: block-end span-inline-start;
+    position-try-fallbacks: flip-inline, flip-block;
+    margin-block-start: 0.375rem;
+    inset: auto;
+  }
+}
+
 /* Per-Core CPU Utilization Bar (Compositor-Only ScaleY) */
 .caliber-core-bar {
   transform-origin: bottom center;
@@ -571,6 +588,7 @@ dialog.caliber-dialog[open]::backdrop {
     --surface: Canvas;
     --surface-raised: Canvas;
     --surface-hover: Canvas;
+    --surface-active: Canvas;
     --well: Canvas;
     --border-subtle: ButtonBorder;
     --border-default: ButtonBorder;
@@ -580,9 +598,38 @@ dialog.caliber-dialog[open]::backdrop {
     --ink-muted: GrayText;
     --accent: Highlight;
     --accent-solid: Highlight;
+    --accent-solid-hover: Highlight;
     --accent-on-solid: HighlightText;
+    --accent-soft: Canvas;
+    --accent-border: Highlight;
+    --signal-ok: CanvasText;
+    --signal-ok-soft: Canvas;
+    --signal-info: CanvasText;
+    --signal-info-soft: Canvas;
+    --signal-warn: CanvasText;
+    --signal-warn-soft: Canvas;
+    --signal-danger: CanvasText;
+    --signal-danger-soft: Canvas;
     --signal-danger-solid: Highlight;
     --signal-danger-solid-hover: Highlight;
+    --mode-focus: Highlight;
+    --mode-game: Highlight;
+    --mode-battery: Highlight;
+    --mode-present: Highlight;
+    --shadow-overlay: none;
+    --shadow-control: none;
+    --specular-top: transparent;
+  }
+
+  [popover].caliber-toast,
+  dialog.caliber-dialog,
+  [popover].caliber-popover {
+    border: 1px solid CanvasText;
+  }
+
+  .caliber-core-bar {
+    background-color: Highlight;
+    forced-color-adjust: none;
   }
 
   .caliber-sheet {

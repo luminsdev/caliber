@@ -187,7 +187,7 @@ export function FileLocksTab({
               disabled={checking || picking}
               onChange={(event) => onInputTextChange(event.target.value)}
               placeholder="Paste a file or folder path (e.g. C:\Dev\project\target)..."
-              className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] py-1.5 pr-3 pl-8 font-mono text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:font-sans placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] disabled:opacity-60"
+              className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] py-1.5 pr-3 pl-8 font-mono text-[0.8125rem] text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] disabled:opacity-60"
             />
           </div>
 
@@ -515,7 +515,7 @@ export function FileLocksTab({
                               onClick={() => onToggleTame(holder)}
                               className={
                                 holder.tamed
-                                  ? "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--signal-ok)_38%,transparent)] bg-[var(--signal-ok-soft)] text-[var(--signal-ok)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                                  ? "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--signal-ok)_38%,transparent)] bg-[var(--signal-ok-soft)] text-[var(--signal-ok)] hover:bg-[color-mix(in_oklab,var(--signal-ok)_20%,transparent)] disabled:cursor-not-allowed disabled:opacity-45"
                                   : "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                               }
                             >
@@ -558,7 +558,7 @@ export function FileLocksTab({
                                   ports: [],
                                 })
                               }
-                              className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_35%,transparent)] bg-[var(--signal-danger-soft)] text-[var(--signal-danger)] hover:brightness-110 disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--well)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
+                              className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_35%,transparent)] bg-[var(--signal-danger-soft)] text-[var(--signal-danger)] hover:bg-[color-mix(in_oklab,var(--signal-danger)_20%,transparent)] disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--well)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
                             >
                               <Skull
                                 aria-hidden="true"
