@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Command,
   Cpu,
+  Download,
   ExternalLink,
   PictureInPicture2,
   Plus,
@@ -19,6 +20,7 @@ import {
 import { formatLocalTimestamp } from "@/shared/format";
 import {
   commands,
+  events,
   type AppConfig,
   type AppError,
   type DiagnosticProcessRole,
@@ -31,6 +33,7 @@ import {
   type SessionProfilesConfig,
   type ThemeMode,
   type UpdateCheckResult,
+  type UpdateProgress,
   type WindowLabel,
 } from "@/shared/ipc";
 import { cn } from "@/shared/ui/cn";
@@ -239,10 +242,18 @@ export function SettingsView({
   );
   const [checkingUpdates, setCheckingUpdates] = useState(false);
   const [updateError, setUpdateError] = useState<AppError | null>(null);
+  const [updateNotice, setUpdateNotice] = useState<string | null>(null);
   const [openingReleasePage, setOpeningReleasePage] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [cancellingUpdate, setCancellingUpdate] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateProgress | null>(
+    null,
+  );
   const mountedRef = useRef(true);
   const diagSeqRef = useRef(0);
   const updateCheckSeqRef = useRef(0);
+  const updateInstallSeqRef = useRef(0);
+  const updateProgressUnlistenRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -250,6 +261,9 @@ export function SettingsView({
       mountedRef.current = false;
       diagSeqRef.current += 1;
       updateCheckSeqRef.current += 1;
+      updateInstallSeqRef.current += 1;
+      updateProgressUnlistenRef.current?.();
+      updateProgressUnlistenRef.current = null;
     };
   }, []);
 
@@ -418,6 +432,7 @@ export function SettingsView({
     const seq = ++updateCheckSeqRef.current;
     setCheckingUpdates(true);
     setUpdateError(null);
+    setUpdateNotice(null);
     try {
       const result = await commands.checkForUpdates();
       if (!mountedRef.current || seq !== updateCheckSeqRef.current) {
@@ -433,6 +448,106 @@ export function SettingsView({
       if (mountedRef.current && seq === updateCheckSeqRef.current) {
         setCheckingUpdates(false);
       }
+    }
+  };
+
+  const handleDownloadAndInstallUpdate = async (targetVersion: string) => {
+    const seq = ++updateInstallSeqRef.current;
+    setInstallingUpdate(true);
+    setCancellingUpdate(false);
+    setUpdateError(null);
+    setUpdateNotice(null);
+    setUpdateProgress({
+      version: targetVersion,
+      stage: "downloading",
+      downloadedBytes: 0,
+      totalBytes: updateResult?.installerSizeBytes ?? null,
+    });
+
+    let localUnlisten: (() => void) | null = null;
+    let launched = false;
+    try {
+      localUnlisten = await events.updateDownloadProgressEvent.listen(
+        (event) => {
+          if (!mountedRef.current || seq !== updateInstallSeqRef.current) {
+            return;
+          }
+          const next = event.payload.progress;
+          if (next.stage === "cancelled") {
+            setUpdateProgress(null);
+            return;
+          }
+          setUpdateProgress(next);
+        },
+      );
+      if (!mountedRef.current || seq !== updateInstallSeqRef.current) {
+        localUnlisten();
+        localUnlisten = null;
+        return;
+      }
+      updateProgressUnlistenRef.current?.();
+      updateProgressUnlistenRef.current = localUnlisten;
+
+      const result = await commands.downloadAndInstallUpdate(targetVersion);
+      if (!mountedRef.current || seq !== updateInstallSeqRef.current) {
+        return;
+      }
+      if (result.status === "ok") {
+        if (result.data === "launched") {
+          launched = true;
+          setUpdateProgress((prev) => ({
+            version: targetVersion,
+            stage: "installing",
+            downloadedBytes: prev?.downloadedBytes ?? 0,
+            totalBytes: prev?.totalBytes ?? null,
+          }));
+        } else {
+          setUpdateProgress(null);
+          setUpdateNotice("Update download cancelled.");
+        }
+      } else {
+        setUpdateProgress(null);
+        setUpdateError(result.error);
+      }
+    } catch (err) {
+      if (mountedRef.current && seq === updateInstallSeqRef.current) {
+        setUpdateProgress(null);
+        setUpdateError({
+          code: "unavailable",
+          category: "unavailable",
+          message:
+            err instanceof Error
+              ? err.message
+              : "Failed to start the update download.",
+          detail: null,
+          recoverable: true,
+        });
+      }
+    } finally {
+      localUnlisten?.();
+      if (updateProgressUnlistenRef.current === localUnlisten) {
+        updateProgressUnlistenRef.current = null;
+      }
+      if (
+        mountedRef.current &&
+        seq === updateInstallSeqRef.current &&
+        !launched
+      ) {
+        setInstallingUpdate(false);
+        setCancellingUpdate(false);
+      }
+    }
+  };
+
+  const handleCancelUpdateDownload = async () => {
+    setCancellingUpdate(true);
+    const result = await commands.cancelUpdateDownload();
+    if (!mountedRef.current) {
+      return;
+    }
+    if (result.status === "error") {
+      setCancellingUpdate(false);
+      setUpdateError(result.error);
     }
   };
 
@@ -463,6 +578,18 @@ export function SettingsView({
     diagnostics != null &&
     ((diagnostics.childMemoryBytes != null && diagnostics.childMemoryBytes > 0) ||
       diagnostics.processes.some((entry) => entry.role === "present_mon"));
+
+  const updateProgressPercent =
+    updateProgress != null &&
+    updateProgress.totalBytes != null &&
+    updateProgress.totalBytes > 0
+      ? Math.min(
+          100,
+          Math.round(
+            (updateProgress.downloadedBytes / updateProgress.totalBytes) * 100,
+          ),
+        )
+      : null;
 
   return (
     <div className="space-y-7">
@@ -1401,7 +1528,7 @@ export function SettingsView({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={openingReleasePage}
+                disabled={openingReleasePage || installingUpdate}
                 onClick={() => void handleOpenReleasePage(null)}
                 className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -1410,7 +1537,7 @@ export function SettingsView({
               </button>
               <button
                 type="button"
-                disabled={checkingUpdates}
+                disabled={checkingUpdates || installingUpdate}
                 onClick={() => void handleCheckForUpdates()}
                 className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
@@ -1428,94 +1555,229 @@ export function SettingsView({
 
           <div aria-live="polite">
             {updateResult ? (
-              <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-                <div className="min-w-0 space-y-1">
-                  {updateResult.status === "update_available" ? (
-                    <>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <StatusDot tone="degraded" />
-                        <p className="inline-flex items-center gap-1 text-[0.875rem] font-medium text-[var(--ink-primary)]">
-                          <ArrowUpRight
-                            aria-hidden="true"
-                            className="h-3.5 w-3.5 text-[var(--signal-warn)]"
-                          />
-                          <span className="tabular-nums">
-                            Caliber v{updateResult.latestVersion} is available
-                          </span>
-                        </p>
-                      </div>
-                      <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                        {updateResult.releaseName ? (
-                          <>
-                            <span className="text-[var(--ink-secondary)]">
-                              {updateResult.releaseName}
+              <div className="space-y-3 px-4 py-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    {updateResult.status === "update_available" ? (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusDot tone="degraded" />
+                          <p className="inline-flex items-center gap-1 text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                            <ArrowUpRight
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5 text-[var(--signal-warn)]"
+                            />
+                            <span className="tabular-nums">
+                              Caliber v{updateResult.latestVersion} is available
                             </span>
-                            {" · "}
-                          </>
-                        ) : null}
-                        {updateResult.publishedAt ? (
-                          <>
-                            Published{" "}
-                            <time
-                              dateTime={updateResult.publishedAt}
-                              title={updateResult.publishedAt}
-                              className="font-mono text-xs tabular-nums"
-                            >
-                              {formatLocalTimestamp(updateResult.publishedAt)}
-                            </time>
-                            {" · "}
-                          </>
-                        ) : null}
-                        Verify{" "}
-                        <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
-                          SHA256SUMS.txt
-                        </code>{" "}
-                        on GitHub before running the installer.
-                      </p>
-                    </>
-                  ) : (
-                    <>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <StatusDot tone="running" />
-                        <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
-                          {updateResult.status === "ahead"
-                            ? "Ahead of latest release"
-                            : "You're up to date"}
+                          </p>
+                          {updateResult.installerSizeBytes != null ? (
+                            <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+                              {formatMegabytes(updateResult.installerSizeBytes)}
+                            </span>
+                          ) : null}
+                        </div>
+                        <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                          {updateResult.releaseName ? (
+                            <>
+                              <span className="text-[var(--ink-secondary)]">
+                                {updateResult.releaseName}
+                              </span>
+                              {" · "}
+                            </>
+                          ) : null}
+                          {updateResult.publishedAt ? (
+                            <>
+                              Published{" "}
+                              <time
+                                dateTime={updateResult.publishedAt}
+                                title={updateResult.publishedAt}
+                                className="font-mono text-xs tabular-nums"
+                              >
+                                {formatLocalTimestamp(updateResult.publishedAt)}
+                              </time>
+                              {" · "}
+                            </>
+                          ) : null}
+                          {updateResult.canInstallInApp ? (
+                            "Verified with Ed25519 signature before running the per-user NSIS updater."
+                          ) : (
+                            <>
+                              No signed installer attached — verify{" "}
+                              <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
+                                SHA256SUMS.txt
+                              </code>{" "}
+                              on GitHub before running the installer.
+                            </>
+                          )}
                         </p>
-                        <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
-                          latest v{updateResult.latestVersion}
-                        </span>
-                      </div>
-                      <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                        Checked{" "}
-                        <time
-                          dateTime={updateResult.checkedAt}
-                          title={updateResult.checkedAt}
-                          className="font-mono text-xs tabular-nums"
-                        >
-                          {formatLocalTimestamp(updateResult.checkedAt)}
-                        </time>
-                      </p>
-                    </>
-                  )}
-                </div>
+                        {updateNotice ? (
+                          <p className="text-[0.8125rem] text-[var(--ink-secondary)]">
+                            {updateNotice}
+                          </p>
+                        ) : null}
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <StatusDot tone="running" />
+                          <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                            {updateResult.status === "ahead"
+                              ? "Ahead of latest release"
+                              : "You're up to date"}
+                          </p>
+                          <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+                            latest v{updateResult.latestVersion}
+                          </span>
+                        </div>
+                        <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                          Checked{" "}
+                          <time
+                            dateTime={updateResult.checkedAt}
+                            title={updateResult.checkedAt}
+                            className="font-mono text-xs tabular-nums"
+                          >
+                            {formatLocalTimestamp(updateResult.checkedAt)}
+                          </time>
+                        </p>
+                      </>
+                    )}
+                  </div>
 
-                {updateResult.status === "update_available" ? (
-                  <button
-                    type="button"
-                    disabled={openingReleasePage}
-                    onClick={() =>
-                      void handleOpenReleasePage(updateResult.releaseUrl)
-                    }
-                    className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
-                    Open Release Page
-                  </button>
-                ) : null}
+                  {updateResult.status === "update_available" &&
+                  !installingUpdate ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      {updateResult.canInstallInApp ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={openingReleasePage}
+                            onClick={() =>
+                              void handleOpenReleasePage(
+                                updateResult.releaseUrl,
+                              )
+                            }
+                            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <ExternalLink
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5"
+                            />
+                            Release Page
+                          </button>
+                          <button
+                            type="button"
+                            disabled={checkingUpdates}
+                            onClick={() =>
+                              void handleDownloadAndInstallUpdate(
+                                updateResult.latestVersion,
+                              )
+                            }
+                            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <Download
+                              aria-hidden="true"
+                              className="h-3.5 w-3.5"
+                            />
+                            Download &amp; Install
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={openingReleasePage}
+                          onClick={() =>
+                            void handleOpenReleasePage(updateResult.releaseUrl)
+                          }
+                          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <ExternalLink
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5"
+                          />
+                          Open Release Page
+                        </button>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
               </div>
             ) : null}
           </div>
+
+          {installingUpdate && updateProgress ? (
+            <div className="px-4 py-3.5">
+              <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p
+                    aria-live="polite"
+                    className="text-[0.8125rem] font-medium text-[var(--ink-primary)]"
+                  >
+                    {updateProgress.stage === "downloading"
+                      ? `Downloading Caliber v${updateProgress.version}...`
+                      : updateProgress.stage === "verifying"
+                        ? "Verifying Ed25519 signature..."
+                        : updateProgress.stage === "installing"
+                          ? "Launching installer — Caliber will restart shortly..."
+                          : "Cancelling update download..."}
+                  </p>
+                  <div className="flex items-center gap-2.5">
+                    {updateProgress.stage === "downloading" ? (
+                      <>
+                        <span className="font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
+                          {updateProgress.totalBytes != null
+                            ? `${formatMegabytes(updateProgress.downloadedBytes)} / ${formatMegabytes(updateProgress.totalBytes)}${updateProgressPercent != null ? ` (${updateProgressPercent}%)` : ""}`
+                            : formatMegabytes(updateProgress.downloadedBytes)}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={cancellingUpdate}
+                          onClick={() => void handleCancelUpdateDownload()}
+                          className="caliber-pressable cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {cancellingUpdate ? "Cancelling..." : "Cancel"}
+                        </button>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div
+                  role="progressbar"
+                  aria-label="Update download progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={
+                    updateProgress.stage === "downloading"
+                      ? (updateProgressPercent ?? undefined)
+                      : updateProgress.stage === "verifying" ||
+                          updateProgress.stage === "installing"
+                        ? 100
+                        : undefined
+                  }
+                  className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface)]"
+                >
+                  <div
+                    className={cn(
+                      "h-full rounded-full bg-[var(--accent-solid)]",
+                      updateProgress.stage === "downloading" &&
+                        updateProgressPercent == null &&
+                        "w-1/3 animate-pulse",
+                      (updateProgress.stage === "verifying" ||
+                        updateProgress.stage === "installing") &&
+                        "w-full animate-pulse",
+                    )}
+                    style={
+                      updateProgress.stage === "downloading" &&
+                      updateProgressPercent != null
+                        ? { width: `${updateProgressPercent}%` }
+                        : undefined
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+          ) : null}
         </div>
       </section>
     </div>

@@ -42,6 +42,8 @@ const mockCommands = vi.hoisted(() => ({
   getSelfDiagnostics: vi.fn(),
   checkForUpdates: vi.fn(),
   openReleasePage: vi.fn(),
+  downloadAndInstallUpdate: vi.fn(),
+  cancelUpdateDownload: vi.fn(),
   getCalibrationSnapshot: vi.fn(),
   setCalibrationDismissed: vi.fn(),
   pickHygieneProjectRoot: vi.fn(),
@@ -66,6 +68,7 @@ const mockEvents = vi.hoisted(() => ({
   powerStateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   sessionStateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   trayActionErrorEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  updateDownloadProgressEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
 }));
 
 vi.mock("@/shared/ipc", () => ({
