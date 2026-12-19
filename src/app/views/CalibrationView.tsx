@@ -33,15 +33,18 @@ import { cn } from "@/shared/ui/cn";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { Kbd } from "@/shared/ui/Kbd";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
+import { formatShortcutDisplay } from "./shortcutCapture";
 
 export interface CalibrationViewProps {
   config: AppConfig;
   hotkeyStatus: HotkeyStatus;
+  hotkeyError: AppError | null;
   session: SessionState;
   auditEntries: AuditEntry[];
   savingHotkey: boolean;
   busyModules: ReadonlySet<ModuleId>;
   onUpdatePaletteShortcut: (shortcut: string) => Promise<boolean>;
+  onDismissHotkeyError: () => void;
   onUpdateHygieneConfig: (next: HygieneConfig) => Promise<AppConfig | null>;
   onToggleModule: (module: ModuleId, enabled: boolean) => Promise<void>;
   onToggleWindow: (label: WindowLabel) => void;
@@ -110,11 +113,13 @@ function CalibrationSkeleton() {
 export function CalibrationView({
   config,
   hotkeyStatus,
+  hotkeyError,
   session,
   auditEntries,
   savingHotkey,
   busyModules,
   onUpdatePaletteShortcut,
+  onDismissHotkeyError,
   onUpdateHygieneConfig,
   onToggleModule,
   onToggleWindow,
@@ -605,7 +610,7 @@ export function CalibrationView({
                         Command Palette Shortcut
                       </h2>
                       {config.paletteShortcut ? (
-                        <Kbd>{config.paletteShortcut}</Kbd>
+                        <Kbd>{formatShortcutDisplay(config.paletteShortcut)}</Kbd>
                       ) : null}
                       <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
                         <StatusDot tone={hotkeyBadge.tone} />
@@ -614,7 +619,7 @@ export function CalibrationView({
                     </div>
                     <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
                       {hotkeyStatus.state === "conflict"
-                        ? `${hotkeyStatus.reason} Pick an alternative global shortcut below; in-app Ctrl+K remains available.`
+                        ? `${formatShortcutDisplay(hotkeyStatus.reason)} Pick an alternative global shortcut below; in-app Ctrl+K remains available.`
                         : hotkeyStatus.state === "disabled"
                           ? "Global shortcut is disabled. Choose a preset below or use in-app Ctrl+K."
                           : "Global launcher shortcut is registered and ready from any Windows app."}
@@ -622,14 +627,38 @@ export function CalibrationView({
                   </div>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => onToggleWindow("palette")}
-                  className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
-                >
-                  Test Palette
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  {hotkeyStatus.state === "conflict" ? (
+                    <button
+                      type="button"
+                      disabled={savingHotkey}
+                      onClick={() =>
+                        void onUpdatePaletteShortcut(hotkeyStatus.shortcut)
+                      }
+                      className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      Retry Registration
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    onClick={() => onToggleWindow("palette")}
+                    className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+                  >
+                    Test Palette
+                  </button>
+                </div>
               </div>
+
+              {hotkeyError ? (
+                <div className="pl-11">
+                  <ErrorBanner
+                    error={hotkeyError}
+                    onDismiss={onDismissHotkeyError}
+                    dismissLabel="Dismiss shortcut error"
+                  />
+                </div>
+              ) : null}
 
               <div className="flex flex-wrap items-center gap-1.5 pl-11">
                 {HOTKEY_PRESETS.map((preset) => {

@@ -201,4 +201,24 @@ describe("ToastNotice", () => {
     vi.advanceTimersByTime(20_000);
     expect(onDismiss).not.toHaveBeenCalled();
   });
+
+  it("renders warn tone and detail items with extended 8000ms auto-dismiss", () => {
+    const onDismiss = vi.fn();
+    render(
+      <ToastNotice
+        message="Started Focus mode (1 warning)"
+        tone="warn"
+        details={["Power plan skipped: Modern Standby device."]}
+        onDismiss={onDismiss}
+      />,
+    );
+
+    expect(
+      screen.getByText("Power plan skipped: Modern Standby device."),
+    ).toBeInTheDocument();
+    vi.advanceTimersByTime(7999);
+    expect(onDismiss).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+  });
 });

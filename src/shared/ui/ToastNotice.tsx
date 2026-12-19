@@ -1,12 +1,20 @@
 import { useEffect, useId, useRef, type FocusEvent } from "react";
-import { CheckCircle2, Info, Loader2, RotateCcw, X } from "lucide-react";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Info,
+  Loader2,
+  RotateCcw,
+  X,
+} from "lucide-react";
 
-export type ToastTone = "ok" | "info";
+export type ToastTone = "ok" | "info" | "warn";
 
 export interface ToastNoticeProps {
   message: string | null;
   noticeKey?: number;
   tone?: ToastTone;
+  details?: readonly string[];
   autoDismissMs?: number;
   regionLabel?: string;
   actionLabel?: string;
@@ -28,6 +36,7 @@ export function ToastNotice({
   message,
   noticeKey,
   tone = "ok",
+  details,
   autoDismissMs,
   regionLabel = "Notifications",
   actionLabel,
@@ -36,11 +45,14 @@ export function ToastNotice({
   onDismiss,
 }: ToastNoticeProps) {
   const hasAction = Boolean(actionLabel && onAction);
-  const effectiveAutoDismissMs = autoDismissMs ?? (hasAction ? 6000 : 4000);
+  const hasDetails = Boolean(details && details.length > 0);
+  const effectiveAutoDismissMs =
+    autoDismissMs ?? (hasDetails ? 8000 : hasAction ? 6000 : 4000);
+  const detailsText = hasDetails && details ? ` ${details.join(". ")}` : "";
   const announcement = message
     ? hasAction
-      ? `${message} Actions available.`
-      : message
+      ? `${message}${detailsText} Actions available.`
+      : `${message}${detailsText}`
     : "";
 
   const popoverId = useId();
@@ -172,9 +184,14 @@ export function ToastNotice({
     typeof HTMLElement !== "undefined" &&
     typeof (HTMLElement.prototype as PopoverElement).showPopover === "function";
 
-  const Icon = tone === "info" ? Info : CheckCircle2;
+  const Icon =
+    tone === "warn" ? AlertTriangle : tone === "info" ? Info : CheckCircle2;
   const iconToneClass =
-    tone === "info" ? "text-[var(--signal-info)]" : "text-[var(--signal-ok)]";
+    tone === "warn"
+      ? "text-[var(--signal-warn)]"
+      : tone === "info"
+        ? "text-[var(--signal-info)]"
+        : "text-[var(--signal-ok)]";
 
   return (
     <>
@@ -201,13 +218,24 @@ export function ToastNotice({
           }`}
         >
           {message ? (
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex min-w-0 items-start gap-2.5">
                 <Icon
                   aria-hidden="true"
-                  className={`h-4 w-4 shrink-0 ${iconToneClass}`}
+                  className={`mt-0.5 h-4 w-4 shrink-0 ${iconToneClass}`}
                 />
-                <span className="min-w-0 leading-snug">{message}</span>
+                <div className="min-w-0 space-y-1">
+                  <span className="block leading-snug">{message}</span>
+                  {hasDetails && details ? (
+                    <ul className="list-disc space-y-0.5 pl-4 text-xs leading-snug text-[var(--ink-secondary)]">
+                      {details.map((detail, idx) => (
+                        <li key={idx} className="break-words">
+                          {detail}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 {hasAction ? (

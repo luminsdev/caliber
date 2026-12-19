@@ -63,6 +63,7 @@ const mockEvents = vi.hoisted(() => ({
   monitorIncidentsEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   powerStateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   sessionStateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  trayActionErrorEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -282,6 +283,7 @@ describe("AppShell", () => {
     mockEvents.monitorIncidentsEvent.listen.mockResolvedValue(() => {});
     mockEvents.powerStateEvent.listen.mockResolvedValue(() => {});
     mockEvents.sessionStateEvent.listen.mockResolvedValue(() => {});
+    mockEvents.trayActionErrorEvent.listen.mockResolvedValue(() => {});
     mockCommands.getCalibrationSnapshot.mockResolvedValue({
       status: "ok",
       data: {
@@ -2220,7 +2222,9 @@ describe("AppShell", () => {
 
     expect(screen.getByRole("button", { name: /Focus/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Game/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Battery/i })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Battery/i }),
+    ).toHaveTextContent("FPS Off");
     expect(
       screen.getByRole("button", { name: /Presentation/i }),
     ).toBeInTheDocument();
@@ -2239,6 +2243,7 @@ describe("AppShell", () => {
     });
 
     expect(screen.getByText("Power plan")).toBeInTheDocument();
+    expect(screen.getByText("Restores: Balanced")).toBeInTheDocument();
     expect(screen.getByText("Applied")).toBeInTheDocument();
     expect(screen.getByText("Overridden")).toBeInTheDocument();
 
@@ -2274,6 +2279,12 @@ describe("AppShell", () => {
     });
 
     expect(screen.getByText("Session Recovered")).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Recoverable session settings"),
+    ).toHaveTextContent("FPS tracking");
+    expect(
+      screen.getByLabelText("Recoverable session settings"),
+    ).toHaveTextContent("FPS Off");
     expect(modeTrigger).toHaveTextContent("Recovered");
     expect(modeTrigger).toHaveAttribute("data-session-status", "recovered");
     expect(screen.getByRole("main")).toHaveAttribute(
@@ -2421,5 +2432,97 @@ describe("AppShell", () => {
     expect(
       screen.queryByRole("button", { name: "Open Checklist" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("surfaces tray action errors, session warning details, and guards Ctrl+K during hotkey recording", async () => {
+    let emitTrayError:
+      | ((event: {
+          payload: {
+            error: {
+              code: string;
+              category: string;
+              message: string;
+              detail: string | null;
+              recoverable: boolean;
+            };
+          };
+        }) => void)
+      | undefined;
+    mockEvents.trayActionErrorEvent.listen.mockImplementation((cb) => {
+      emitTrayError = cb;
+      return Promise.resolve(() => {});
+    });
+
+    mockCommands.startSessionMode.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        session: {
+          status: "active",
+          mode: "focus",
+          startedAt: "2026-12-15T12:00:00Z",
+          knobs: [
+            {
+              id: "power_plan",
+              kind: "power_plan",
+              label: "Power plan",
+              targetSummary: "High Performance",
+              status: "skipped",
+              detail: "Only Balanced power plan is available.",
+              undoAction: null,
+            },
+          ],
+          notice: null,
+        },
+        summary: "Started Focus mode.",
+        restoredCount: 0,
+        preservedOverrideCount: 0,
+        skippedCount: 1,
+        warnings: ["Power plan skipped: Only Balanced is available."],
+      },
+    });
+
+    render(<AppShell />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+      ).toBeInTheDocument();
+      expect(emitTrayError).toBeDefined();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Session mode/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Focus/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByText("Power plan skipped: Only Balanced is available."),
+      ).toBeInTheDocument();
+    });
+
+    act(() => {
+      emitTrayError?.({
+        payload: {
+          error: {
+            code: "unavailable",
+            category: "unavailable",
+            message: "Tray toggle failed",
+            detail: null,
+            recoverable: true,
+          },
+        },
+      });
+    });
+    expect(await screen.findByText(/Tray toggle failed/i)).toBeInTheDocument();
+
+    fireEvent.keyDown(window, { key: "6", ctrlKey: true });
+    await screen.findByRole("heading", { name: "Settings" });
+    fireEvent.click(screen.getByRole("button", { name: "Record" }));
+    mockCommands.updatePaletteShortcut.mockResolvedValueOnce({
+      status: "ok",
+      data: { state: "registered", shortcut: "Ctrl+K" },
+    });
+    fireEvent.keyDown(window, { key: "k", code: "KeyK", ctrlKey: true });
+    await waitFor(() => {
+      expect(mockCommands.updatePaletteShortcut).toHaveBeenCalledWith("Ctrl+K");
+    });
+    expect(mockCommands.toggleWindow).not.toHaveBeenCalled();
   });
 });

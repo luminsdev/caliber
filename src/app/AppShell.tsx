@@ -53,6 +53,8 @@ import {
   type ProcessesTab,
 } from "@/modules/processes/ProcessesView";
 import { SessionModePopover } from "./components/SessionModePopover";
+import { formatBaselineRestore } from "./components/sessionModeMeta";
+import { formatShortcutDisplay } from "./views/shortcutCapture";
 import { useShellAuditLog } from "./useShellAuditLog";
 import { useShellBootstrap } from "./useShellBootstrap";
 import { useShellSession } from "./useShellSession";
@@ -271,6 +273,7 @@ export function AppShell() {
     savingSettings,
     savingMonitorSettings,
     savingHotkey,
+    hotkeyError,
     loadBootstrap,
     toggleModule,
     updateShellSettings,
@@ -279,6 +282,7 @@ export function AppShell() {
     setCalibrationDismissed,
     toggleWindow,
     updatePaletteShortcut,
+    clearHotkeyError,
     applyConfigUpdate,
   } = useShellBootstrap({ onActionError: setActionError });
 
@@ -452,6 +456,7 @@ export function AppShell() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       if (!event.ctrlKey || event.altKey || event.shiftKey) return;
 
       if (event.key.toLowerCase() === "k") {
@@ -485,6 +490,10 @@ export function AppShell() {
     }
   });
 
+  useTauriEvent(events.trayActionErrorEvent, (payload) => {
+    setActionError(payload.error);
+  });
+
   const findModule = (id: ModuleId): ModuleStatus =>
     bootstrap?.modules.find((m) => m.id === id) ?? {
       id,
@@ -499,7 +508,7 @@ export function AppShell() {
   const paletteShortcutBadge =
     bootstrap?.hotkeyStatus.state === "registered" &&
     bootstrap.hotkeyStatus.shortcut.trim()
-      ? bootstrap.hotkeyStatus.shortcut.trim()
+      ? formatShortcutDisplay(bootstrap.hotkeyStatus.shortcut.trim())
       : "Ctrl+K";
 
   return (
@@ -798,6 +807,32 @@ export function AppShell() {
                         : "settings"}{" "}
                       can be restored.
                     </p>
+                    <ul
+                      aria-label="Recoverable session settings"
+                      className="flex flex-wrap gap-1.5 pt-1"
+                    >
+                      {session.knobs
+                        .filter(
+                          (k) =>
+                            k.status !== "overridden" && k.undoAction !== null,
+                        )
+                        .map((knob) => (
+                          <li
+                            key={knob.id}
+                            className="inline-flex items-center gap-1 rounded-md border border-[color-mix(in_oklab,var(--signal-warn)_28%,transparent)] bg-[var(--surface)]/75 px-2 py-0.5 text-xs text-[var(--ink-primary)]"
+                          >
+                            <span className="font-medium">{knob.label}</span>
+                            <span aria-hidden="true" className="text-[var(--ink-muted)]">
+                              →
+                            </span>
+                            <span className="text-[var(--ink-secondary)]">
+                              {knob.undoAction
+                                ? formatBaselineRestore(knob.undoAction)
+                                : knob.targetSummary}
+                            </span>
+                          </li>
+                        ))}
+                    </ul>
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
@@ -988,11 +1023,13 @@ export function AppShell() {
               <CalibrationView
                 config={bootstrap.config}
                 hotkeyStatus={bootstrap.hotkeyStatus}
+                hotkeyError={hotkeyError}
                 session={session}
                 auditEntries={auditEntries}
                 savingHotkey={savingHotkey}
                 busyModules={busyModules}
                 onUpdatePaletteShortcut={updatePaletteShortcut}
+                onDismissHotkeyError={clearHotkeyError}
                 onUpdateHygieneConfig={updateHygieneConfig}
                 onToggleModule={toggleModule}
                 onToggleWindow={(label) => void toggleWindow(label)}
@@ -1004,6 +1041,7 @@ export function AppShell() {
                 config={bootstrap.config}
                 modules={bootstrap.modules}
                 hotkeyStatus={bootstrap.hotkeyStatus}
+                hotkeyError={hotkeyError}
                 systemScheme={systemScheme}
                 busyModules={busyModules}
                 savingSettings={savingSettings}
@@ -1016,6 +1054,7 @@ export function AppShell() {
                 }
                 onUpdateMonitorConfig={updateMonitorConfig}
                 onUpdatePaletteShortcut={updatePaletteShortcut}
+                onDismissHotkeyError={clearHotkeyError}
                 onUpdateSessionProfiles={updateSessionProfiles}
                 onToggleWindow={(label) => void toggleWindow(label)}
                 onOpenCalibration={() => navigateTo("calibration")}
@@ -1035,6 +1074,7 @@ export function AppShell() {
               : undefined
         }
         tone={sessionNotice?.tone ?? "ok"}
+        details={sessionNotice?.details}
         regionLabel="System notifications"
         actionLabel={
           !sessionNotice && shellNotice?.undoEntry ? "Undo" : undefined

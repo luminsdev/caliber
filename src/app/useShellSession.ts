@@ -13,7 +13,8 @@ import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 export interface ShellSessionNotice {
   message: string;
   key: number;
-  tone: "ok" | "info";
+  tone: "ok" | "info" | "warn";
+  details?: string[];
 }
 
 export interface UseShellSessionOptions {
@@ -89,13 +90,18 @@ export function useShellSession({
 
   const session = liveSession ?? bootstrapSession ?? IDLE_SESSION;
 
-  const pushNotice = (message: string, tone: "ok" | "info" = "ok") => {
+  const pushNotice = (
+    message: string,
+    tone: "ok" | "info" | "warn" = "ok",
+    details?: string[],
+  ) => {
     onNoticePushedRef.current?.();
     noticeKeyRef.current += 1;
     setSessionNotice({
       message,
       key: noticeKeyRef.current,
       tone,
+      details,
     });
   };
 
@@ -115,7 +121,8 @@ export function useShellSession({
             : "";
         pushNotice(
           `${result.data.summary}${warningSuffix}`,
-          result.data.warnings.length > 0 ? "info" : "ok",
+          result.data.warnings.length > 0 ? "warn" : "ok",
+          result.data.warnings.length > 0 ? result.data.warnings : undefined,
         );
         return true;
       } else {
@@ -146,7 +153,8 @@ export function useShellSession({
             : "";
         pushNotice(
           `${result.data.summary}${warningSuffix}`,
-          result.data.warnings.length > 0 ? "info" : "ok",
+          result.data.warnings.length > 0 ? "warn" : "ok",
+          result.data.warnings.length > 0 ? result.data.warnings : undefined,
         );
         return true;
       } else {
