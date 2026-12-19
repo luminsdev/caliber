@@ -22,8 +22,8 @@ use crate::runtime::logging::init_logging;
 use crate::runtime::state::AppRuntime;
 use crate::runtime::tray::{setup_tray, sync_tray_state};
 use crate::runtime::windows::{
-    WindowLabel, apply_main_window_theme, attach_window_handlers, is_window_actively_visible,
-    show_and_focus_main, sync_monitor_visibility, toggle_window,
+    WindowLabel, apply_main_window_theme, attach_window_handlers, hide_main_webview_if_hidden,
+    is_window_actively_visible, show_and_focus_main, sync_monitor_visibility, toggle_window,
 };
 
 fn emit_to_visible_monitor_windows<E: Event + serde::Serialize + Clone>(
@@ -85,10 +85,16 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app_handle, _shortcut, event| {
-                    if event.state == ShortcutState::Pressed
-                        && let Err(err) = toggle_window(app_handle, WindowLabel::Palette)
-                    {
-                        tracing::warn!(error = %err, "Failed to toggle Command Palette from global hotkey");
+                    if event.state == ShortcutState::Pressed {
+                        let handle = app_handle.clone();
+                        tauri::async_runtime::spawn_blocking(move || {
+                            if let Err(err) = toggle_window(&handle, WindowLabel::Palette) {
+                                tracing::warn!(
+                                    error = %err,
+                                    "Failed to toggle Command Palette from global hotkey"
+                                );
+                            }
+                        });
                     }
                 })
                 .build(),
@@ -234,7 +240,9 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             }
 
             apply_main_window_theme(&handle, initial_theme);
-            if !start_minimized {
+            if start_minimized {
+                hide_main_webview_if_hidden(&handle);
+            } else {
                 show_and_focus_main(&handle);
             }
             sync_monitor_visibility(&handle);

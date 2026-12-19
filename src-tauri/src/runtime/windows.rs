@@ -1,14 +1,14 @@
 use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{
-    AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, Position, Size, WebviewUrl,
-    WebviewWindow, WebviewWindowBuilder, WindowEvent, window::Color,
+    AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, Position, Size, Webview,
+    WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent, window::Color,
 };
 use tauri_specta::Event;
 
@@ -21,6 +21,8 @@ use crate::ipc::events::{
 use crate::runtime::state::AppRuntime;
 
 const PALETTE_BLUR_DEBOUNCE_MS: u64 = 200;
+const PALETTE_IDLE_DESTROY_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+const WINDOW_DESTROY_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
 const PALETTE_LOGICAL_WIDTH: f64 = 640.0;
 const PALETTE_LOGICAL_HEIGHT: f64 = 420.0;
 const MAIN_DEFAULT_WIDTH: f64 = 1200.0;
@@ -327,16 +329,89 @@ fn clamp_main_window_to_work_area(window: &WebviewWindow) {
     }
 }
 
-/// Serializes lazy creation of the `"mini"` WebviewWindow so concurrent clicks
-/// never collide with `WebviewLabelAlreadyExists`. Never lock this on the Windows
-/// main UI thread or inside `WindowEvent::CloseRequested`.
+struct DestroyBarrier {
+    destroying: Mutex<bool>,
+    cvar: Condvar,
+}
+
+impl DestroyBarrier {
+    const fn new() -> Self {
+        Self {
+            destroying: Mutex::new(false),
+            cvar: Condvar::new(),
+        }
+    }
+
+    fn begin_destroy(&self) -> bool {
+        let mut destroying = self.destroying.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("DestroyBarrier lock poisoned; recovering");
+            poisoned.into_inner()
+        });
+        if *destroying {
+            return false;
+        }
+        *destroying = true;
+        true
+    }
+
+    fn finish_destroy(&self) {
+        let mut destroying = self.destroying.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("DestroyBarrier lock poisoned; recovering");
+            poisoned.into_inner()
+        });
+        *destroying = false;
+        self.cvar.notify_all();
+    }
+
+    fn is_destroying(&self) -> bool {
+        let destroying = self.destroying.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("DestroyBarrier lock poisoned; recovering");
+            poisoned.into_inner()
+        });
+        *destroying
+    }
+
+    fn wait_until_idle(&self, timeout: Duration) -> bool {
+        let destroying = self.destroying.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("DestroyBarrier lock poisoned; recovering");
+            poisoned.into_inner()
+        });
+        match self
+            .cvar
+            .wait_timeout_while(destroying, timeout, |in_flight| *in_flight)
+        {
+            Ok((guard, _)) => !*guard,
+            Err(poisoned) => {
+                tracing::error!("DestroyBarrier condvar lock poisoned; recovering");
+                let (guard, _) = poisoned.into_inner();
+                !*guard
+            }
+        }
+    }
+}
+
+/// Serializes lazy creation and teardown of the `"mini"` WebviewWindow so concurrent
+/// toggles never collide with `WebviewLabelAlreadyExists`. Never lock this on the
+/// Windows main UI thread or inside `WindowEvent` handlers.
 static MINI_WINDOW_LOCK: Mutex<()> = Mutex::new(());
+
+/// Serializes lazy creation, show/hide, and idle teardown of the `"palette"`
+/// WebviewWindow. Never lock this on the Windows main UI thread or inside
+/// `WindowEvent` handlers.
+static PALETTE_WINDOW_LOCK: Mutex<()> = Mutex::new(());
+
+static MINI_DESTROY_BARRIER: DestroyBarrier = DestroyBarrier::new();
+static PALETTE_DESTROY_BARRIER: DestroyBarrier = DestroyBarrier::new();
 
 static MONOTONIC_EPOCH: OnceLock<Instant> = OnceLock::new();
 
 /// Monotonic timestamp (ms + 1; `0` means no active blur-hide) recorded when a
 /// visible Command Palette loses focus and hides itself.
 static LAST_PALETTE_BLUR_MS: AtomicU64 = AtomicU64::new(0);
+
+/// Monotonic generation counter invalidating stale Command Palette idle-teardown timers.
+static PALETTE_IDLE_GEN: AtomicU64 = AtomicU64::new(0);
+static PALETTE_IDLE_TASK: Mutex<Option<tauri::async_runtime::JoinHandle<()>>> = Mutex::new(None);
 
 /// Monotonic sequence counter for `PaletteOpenedEvent`.
 static PALETTE_OPEN_SEQ: AtomicU32 = AtomicU32::new(0);
@@ -402,7 +477,127 @@ fn is_within_palette_blur_debounce(last_blur_stamp: u64, now_stamp: u64) -> bool
     last_blur_stamp != 0 && now_stamp.saturating_sub(last_blur_stamp) < PALETTE_BLUR_DEBOUNCE_MS
 }
 
+fn should_destroy_idle_palette(current_gen: u64, expected_gen: u64, is_visible: bool) -> bool {
+    current_gen == expected_gen && !is_visible
+}
+
+fn set_webview_visibility(window: &WebviewWindow, visible: bool) {
+    let webview: &Webview = window.as_ref();
+    let result = if visible {
+        webview.show()
+    } else {
+        webview.hide()
+    };
+    if let Err(err) = result {
+        tracing::debug!(
+            window = window.label(),
+            visible,
+            error = %err,
+            "Failed to synchronize WebView2 controller visibility"
+        );
+    }
+}
+
+fn show_webview_window(window: &WebviewWindow) -> tauri::Result<()> {
+    let _ = window.unminimize();
+    // Reveal the WebView2 controller before the parent HWND so restoration never flashes blank.
+    set_webview_visibility(window, true);
+    window.show()
+}
+
+fn hide_webview_window(window: &WebviewWindow) -> tauri::Result<()> {
+    // Hide the parent HWND before the WebView2 child so dismissal never exposes an empty frame.
+    let result = window.hide();
+    set_webview_visibility(window, false);
+    result
+}
+
+pub fn hide_main_webview_if_hidden(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(WindowLabel::Main.as_str())
+        && !is_window_actively_visible(app, WindowLabel::Main)
+    {
+        set_webview_visibility(&window, false);
+    }
+}
+
+pub(crate) fn hide_window_for_quit(window: &WebviewWindow) {
+    let _ = hide_webview_window(window);
+}
+
+pub(crate) fn cancel_palette_idle_destroy() {
+    PALETTE_IDLE_GEN.fetch_add(1, Ordering::AcqRel);
+    let mut task = PALETTE_IDLE_TASK.lock().unwrap_or_else(|poisoned| {
+        tracing::error!("PALETTE_IDLE_TASK lock poisoned; recovering");
+        poisoned.into_inner()
+    });
+    if let Some(handle) = task.take() {
+        handle.abort();
+    }
+}
+
+fn destroy_palette_if_idle(app: &AppHandle, expected_gen: u64) {
+    let _guard = PALETTE_WINDOW_LOCK.lock().unwrap_or_else(|poisoned| {
+        tracing::error!("PALETTE_WINDOW_LOCK poisoned; recovering");
+        poisoned.into_inner()
+    });
+    if PALETTE_IDLE_GEN.load(Ordering::Acquire) != expected_gen {
+        return;
+    }
+    let Some(window) = app.get_webview_window(WindowLabel::Palette.as_str()) else {
+        return;
+    };
+    let is_visible = window.is_visible().unwrap_or(false);
+    if !should_destroy_idle_palette(
+        PALETTE_IDLE_GEN.load(Ordering::Acquire),
+        expected_gen,
+        is_visible,
+    ) {
+        return;
+    }
+    if !PALETTE_DESTROY_BARRIER.begin_destroy() {
+        return;
+    }
+    set_webview_visibility(&window, false);
+    if let Err(err) = window.destroy() {
+        PALETTE_DESTROY_BARRIER.finish_destroy();
+        tracing::warn!(error = %err, "Failed to destroy idle Command Palette window");
+    } else {
+        tracing::debug!("Destroyed idle Command Palette window after inactivity");
+    }
+}
+
+fn schedule_palette_idle_destroy(app: &AppHandle) {
+    let expected_gen = PALETTE_IDLE_GEN
+        .fetch_add(1, Ordering::AcqRel)
+        .wrapping_add(1);
+    let app_handle = app.clone();
+    let handle = tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(PALETTE_IDLE_DESTROY_TIMEOUT).await;
+        if PALETTE_IDLE_GEN.load(Ordering::Acquire) != expected_gen {
+            return;
+        }
+        let blocking_handle = app_handle.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            destroy_palette_if_idle(&blocking_handle, expected_gen);
+        })
+        .await;
+    });
+
+    let mut task = PALETTE_IDLE_TASK.lock().unwrap_or_else(|poisoned| {
+        tracing::error!("PALETTE_IDLE_TASK lock poisoned; recovering");
+        poisoned.into_inner()
+    });
+    if let Some(previous) = task.replace(handle) {
+        previous.abort();
+    }
+}
+
 pub fn is_window_actively_visible(app: &AppHandle, label: WindowLabel) -> bool {
+    if (label == WindowLabel::Mini && MINI_DESTROY_BARRIER.is_destroying())
+        || (label == WindowLabel::Palette && PALETTE_DESTROY_BARRIER.is_destroying())
+    {
+        return false;
+    }
     app.get_webview_window(label.as_str())
         .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
 }
@@ -426,16 +621,30 @@ fn sync_monitor_visibility_on_main(app: &AppHandle) {
     let was_mini_visible = MINI_ACTIVELY_VISIBLE.swap(mini_visible, Ordering::AcqRel);
 
     if main_visible != was_main_visible {
-        let _ = WindowVisibilityEvent {
-            visible: main_visible,
+        if main_visible {
+            if let Some(main_win) = app.get_webview_window(WindowLabel::Main.as_str()) {
+                set_webview_visibility(&main_win, true);
+            }
+            let _ =
+                WindowVisibilityEvent { visible: true }.emit_to(app, WindowLabel::Main.as_str());
+        } else {
+            let _ =
+                WindowVisibilityEvent { visible: false }.emit_to(app, WindowLabel::Main.as_str());
+            if let Some(main_win) = app.get_webview_window(WindowLabel::Main.as_str()) {
+                set_webview_visibility(&main_win, false);
+            }
         }
-        .emit_to(app, WindowLabel::Main.as_str());
     }
     if mini_visible != was_mini_visible {
-        let _ = WindowVisibilityEvent {
-            visible: mini_visible,
+        if mini_visible {
+            let _ =
+                WindowVisibilityEvent { visible: true }.emit_to(app, WindowLabel::Mini.as_str());
+        } else if app.get_webview_window(WindowLabel::Mini.as_str()).is_some()
+            && !MINI_DESTROY_BARRIER.is_destroying()
+        {
+            let _ =
+                WindowVisibilityEvent { visible: false }.emit_to(app, WindowLabel::Mini.as_str());
         }
-        .emit_to(app, WindowLabel::Mini.as_str());
         crate::runtime::tray::sync_tray_state(app);
     }
 
@@ -454,7 +663,7 @@ fn attach_main_window_handlers(window: &WebviewWindow) {
     window.on_window_event(move |event| match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            let _ = window_clone.hide();
+            let _ = hide_webview_window(&window_clone);
             sync_monitor_visibility(window_clone.app_handle());
         }
         WindowEvent::Resized(_) => {
@@ -639,11 +848,17 @@ fn clamp_existing_mini_window(app: &AppHandle, window: &WebviewWindow) {
 fn attach_mini_window_handlers(window: &WebviewWindow) {
     let window_clone = window.clone();
     window.on_window_event(move |event| match event {
-        WindowEvent::CloseRequested { api, .. } => {
-            api.prevent_close();
+        WindowEvent::CloseRequested { .. } => {
+            // Allow native destruction so the Mini Mode WebView2 renderer and transparent
+            // swap chain are immediately reclaimed when dismissed.
             record_mini_window_bounds(&window_clone);
             flush_pending_mini_bounds(window_clone.app_handle());
-            let _ = window_clone.hide();
+            let _ = MINI_DESTROY_BARRIER.begin_destroy();
+            let _ = hide_webview_window(&window_clone);
+            sync_monitor_visibility(window_clone.app_handle());
+        }
+        WindowEvent::Destroyed => {
+            MINI_DESTROY_BARRIER.finish_destroy();
             sync_monitor_visibility(window_clone.app_handle());
         }
         WindowEvent::Moved(_) => {
@@ -657,20 +872,27 @@ fn attach_mini_window_handlers(window: &WebviewWindow) {
     });
 }
 
-fn ensure_mini_window(app: &AppHandle) -> Result<WebviewWindow, AppError> {
-    if let Some(existing) = app.get_webview_window(WindowLabel::Mini.as_str()) {
-        return Ok(existing);
+fn destroy_mini_window(app: &AppHandle, window: &WebviewWindow) -> Result<(), AppError> {
+    record_mini_window_bounds(window);
+    flush_pending_mini_bounds(app);
+    if !MINI_DESTROY_BARRIER.begin_destroy() {
+        let _ = hide_webview_window(window);
+        sync_monitor_visibility(app);
+        return Ok(());
     }
-
-    let _guard = MINI_WINDOW_LOCK.lock().unwrap_or_else(|poisoned| {
-        tracing::error!("MINI_WINDOW_LOCK poisoned; recovering");
-        poisoned.into_inner()
-    });
-
-    if let Some(existing) = app.get_webview_window(WindowLabel::Mini.as_str()) {
-        return Ok(existing);
+    let _ = hide_webview_window(window);
+    if let Err(err) = window.destroy() {
+        MINI_DESTROY_BARRIER.finish_destroy();
+        return Err(
+            AppError::internal(ErrorCode::Internal, "Failed to close Mini Mode window")
+                .with_detail(err.to_string()),
+        );
     }
+    sync_monitor_visibility(app);
+    Ok(())
+}
 
+fn build_mini_window(app: &AppHandle) -> Result<WebviewWindow, AppError> {
     let saved_bounds = app
         .try_state::<AppRuntime>()
         .and_then(|runtime| load_mini_window_bounds(runtime.mini_window_state_path()));
@@ -709,10 +931,163 @@ fn ensure_mini_window(app: &AppHandle) -> Result<WebviewWindow, AppError> {
     Ok(mini_window)
 }
 
+fn toggle_mini_window(app: &AppHandle) -> Result<bool, AppError> {
+    let _guard = MINI_WINDOW_LOCK.lock().unwrap_or_else(|poisoned| {
+        tracing::error!("MINI_WINDOW_LOCK poisoned; recovering");
+        poisoned.into_inner()
+    });
+
+    if !MINI_DESTROY_BARRIER.wait_until_idle(WINDOW_DESTROY_WAIT_TIMEOUT) {
+        return Err(
+            AppError::unavailable("Mini Mode is still closing; try again in a moment")
+                .with_detail(format!("code={:?}", ErrorCode::Unavailable)),
+        );
+    }
+
+    if let Some(existing) = app.get_webview_window(WindowLabel::Mini.as_str()) {
+        if existing.is_visible().unwrap_or(false) {
+            destroy_mini_window(app, &existing)?;
+            return Ok(false);
+        }
+        clamp_existing_mini_window(app, &existing);
+        show_webview_window(&existing).map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Failed to show Mini Mode window")
+                .with_detail(err.to_string())
+        })?;
+        let _ = existing.set_focus();
+        sync_monitor_visibility(app);
+        return Ok(true);
+    }
+
+    let mini_window = build_mini_window(app)?;
+    show_webview_window(&mini_window).map_err(|err| {
+        AppError::internal(ErrorCode::Internal, "Failed to show Mini Mode window")
+            .with_detail(err.to_string())
+    })?;
+    let _ = mini_window.set_focus();
+    sync_monitor_visibility(app);
+    Ok(true)
+}
+
+fn attach_palette_window_handlers(palette_window: &WebviewWindow) {
+    let palette_clone = palette_window.clone();
+    palette_window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            let _ = hide_webview_window(&palette_clone);
+            LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
+            schedule_palette_idle_destroy(palette_clone.app_handle());
+        }
+        WindowEvent::Focused(false) if palette_clone.is_visible().unwrap_or(false) => {
+            LAST_PALETTE_BLUR_MS.store(monotonic_stamp_ms(), Ordering::Release);
+            let _ = hide_webview_window(&palette_clone);
+            schedule_palette_idle_destroy(palette_clone.app_handle());
+        }
+        WindowEvent::Destroyed => {
+            cancel_palette_idle_destroy();
+            PALETTE_DESTROY_BARRIER.finish_destroy();
+        }
+        _ => {}
+    });
+}
+
+fn build_palette_window(app: &AppHandle) -> Result<WebviewWindow, AppError> {
+    let palette_window = WebviewWindowBuilder::new(
+        app,
+        WindowLabel::Palette.as_str(),
+        WebviewUrl::App("index.html?window=palette".into()),
+    )
+    .title("Caliber Command Palette")
+    .inner_size(PALETTE_LOGICAL_WIDTH, PALETTE_LOGICAL_HEIGHT)
+    .center()
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .visible(false)
+    .build()
+    .map_err(|err| {
+        AppError::internal(
+            ErrorCode::Internal,
+            "Failed to create Command Palette window",
+        )
+        .with_detail(err.to_string())
+    })?;
+
+    attach_palette_window_handlers(&palette_window);
+    Ok(palette_window)
+}
+
+fn toggle_palette_window(app: &AppHandle) -> Result<bool, AppError> {
+    let _guard = PALETTE_WINDOW_LOCK.lock().unwrap_or_else(|poisoned| {
+        tracing::error!("PALETTE_WINDOW_LOCK poisoned; recovering");
+        poisoned.into_inner()
+    });
+
+    if !PALETTE_DESTROY_BARRIER.wait_until_idle(WINDOW_DESTROY_WAIT_TIMEOUT) {
+        return Err(
+            AppError::unavailable("Command Palette is resetting; try again in a moment")
+                .with_detail(format!("code={:?}", ErrorCode::Unavailable)),
+        );
+    }
+
+    if let Some(existing) = app.get_webview_window(WindowLabel::Palette.as_str()) {
+        let is_visible = existing.is_visible().map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Failed to query window visibility")
+                .with_detail(err.to_string())
+        })?;
+        if is_visible {
+            hide_webview_window(&existing).map_err(|err| {
+                AppError::internal(ErrorCode::Internal, "Failed to hide window")
+                    .with_detail(err.to_string())
+            })?;
+            LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
+            schedule_palette_idle_destroy(app);
+            return Ok(false);
+        }
+
+        let last_blur = LAST_PALETTE_BLUR_MS.load(Ordering::Acquire);
+        if is_within_palette_blur_debounce(last_blur, monotonic_stamp_ms()) {
+            LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
+            return Ok(false);
+        }
+        LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
+        cancel_palette_idle_destroy();
+        center_palette_on_cursor_monitor(&existing);
+        show_webview_window(&existing).map_err(|err| {
+            AppError::internal(ErrorCode::Internal, "Failed to show window")
+                .with_detail(err.to_string())
+        })?;
+        let _ = existing.set_focus();
+        let seq = next_palette_open_seq();
+        let _ = PaletteOpenedEvent { seq }.emit_to(app, WindowLabel::Palette.as_str());
+        return Ok(true);
+    }
+
+    let last_blur = LAST_PALETTE_BLUR_MS.load(Ordering::Acquire);
+    if is_within_palette_blur_debounce(last_blur, monotonic_stamp_ms()) {
+        LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
+        return Ok(false);
+    }
+    LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
+    cancel_palette_idle_destroy();
+
+    let palette_window = build_palette_window(app)?;
+    center_palette_on_cursor_monitor(&palette_window);
+    show_webview_window(&palette_window).map_err(|err| {
+        AppError::internal(ErrorCode::Internal, "Failed to show Command Palette window")
+            .with_detail(err.to_string())
+    })?;
+    let _ = palette_window.set_focus();
+    let seq = next_palette_open_seq();
+    let _ = PaletteOpenedEvent { seq }.emit_to(app, WindowLabel::Palette.as_str());
+    Ok(true)
+}
+
 pub fn show_and_focus_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(WindowLabel::Main.as_str()) {
-        let _ = window.unminimize();
-        let _ = window.show();
+        let _ = show_webview_window(&window);
         let _ = window.set_focus();
     }
     sync_monitor_visibility(app);
@@ -734,8 +1109,7 @@ pub fn navigate_main_view(
                 .with_detail(format!("code={:?}", ErrorCode::Unavailable))
         })?;
 
-    let _ = main_window.unminimize();
-    main_window.show().map_err(|err| {
+    show_webview_window(&main_window).map_err(|err| {
         AppError::internal(ErrorCode::Internal, "Failed to show main window")
             .with_detail(err.to_string())
     })?;
@@ -759,8 +1133,10 @@ pub fn hide_window(app: &AppHandle, label: WindowLabel) -> Result<(), AppError> 
     }
 
     let Some(window) = app.get_webview_window(label.as_str()) else {
-        if label == WindowLabel::Mini {
-            sync_monitor_visibility(app);
+        if matches!(label, WindowLabel::Mini | WindowLabel::Palette) {
+            if label == WindowLabel::Mini {
+                sync_monitor_visibility(app);
+            }
             return Ok(());
         }
         return Err(
@@ -770,89 +1146,68 @@ pub fn hide_window(app: &AppHandle, label: WindowLabel) -> Result<(), AppError> 
     };
 
     if label == WindowLabel::Mini {
-        record_mini_window_bounds(&window);
-        flush_pending_mini_bounds(app);
+        return destroy_mini_window(app, &window);
     }
 
-    window.hide().map_err(|err| {
+    hide_webview_window(&window).map_err(|err| {
         AppError::internal(ErrorCode::Internal, "Failed to hide window")
             .with_detail(err.to_string())
     })?;
 
     if label == WindowLabel::Palette {
         LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
+        schedule_palette_idle_destroy(app);
+    } else {
+        sync_monitor_visibility(app);
     }
-    sync_monitor_visibility(app);
 
     Ok(())
 }
 
 pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppError> {
-    let window = match label {
-        WindowLabel::Mini => ensure_mini_window(app)?,
-        WindowLabel::Main | WindowLabel::Palette => {
-            app.get_webview_window(label.as_str()).ok_or_else(|| {
-                AppError::unavailable(format!("Window '{}' is not available", label.as_str()))
-                    .with_detail(format!("code={:?}", ErrorCode::Unavailable))
-            })?
-        }
-    };
+    match label {
+        WindowLabel::Mini => toggle_mini_window(app),
+        WindowLabel::Palette => toggle_palette_window(app),
+        WindowLabel::Main => {
+            let window = app
+                .get_webview_window(WindowLabel::Main.as_str())
+                .ok_or_else(|| {
+                    AppError::unavailable("Window 'main' is not available")
+                        .with_detail(format!("code={:?}", ErrorCode::Unavailable))
+                })?;
 
-    if label == WindowLabel::Main && window.is_minimized().unwrap_or(false) {
-        let _ = window.unminimize();
-        window.show().map_err(|err| {
-            AppError::internal(ErrorCode::Internal, "Failed to show window")
-                .with_detail(err.to_string())
-        })?;
-        let _ = window.set_focus();
-        sync_monitor_visibility(app);
-        return Ok(true);
-    }
-
-    let is_visible = window.is_visible().map_err(|err| {
-        AppError::internal(ErrorCode::Internal, "Failed to query window visibility")
-            .with_detail(err.to_string())
-    })?;
-
-    if is_visible {
-        if label == WindowLabel::Mini {
-            record_mini_window_bounds(&window);
-            flush_pending_mini_bounds(app);
-        }
-        window.hide().map_err(|err| {
-            AppError::internal(ErrorCode::Internal, "Failed to hide window")
-                .with_detail(err.to_string())
-        })?;
-        if label == WindowLabel::Palette {
-            LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
-        }
-        sync_monitor_visibility(app);
-        Ok(false)
-    } else {
-        if label == WindowLabel::Palette {
-            let last_blur = LAST_PALETTE_BLUR_MS.load(Ordering::Acquire);
-            if is_within_palette_blur_debounce(last_blur, monotonic_stamp_ms()) {
-                LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
-                return Ok(false);
+            if window.is_minimized().unwrap_or(false) {
+                show_webview_window(&window).map_err(|err| {
+                    AppError::internal(ErrorCode::Internal, "Failed to show window")
+                        .with_detail(err.to_string())
+                })?;
+                let _ = window.set_focus();
+                sync_monitor_visibility(app);
+                return Ok(true);
             }
-            LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
-            center_palette_on_cursor_monitor(&window);
-        } else if label == WindowLabel::Mini {
-            clamp_existing_mini_window(app, &window);
-        }
-        let _ = window.unminimize();
-        window.show().map_err(|err| {
-            AppError::internal(ErrorCode::Internal, "Failed to show window")
-                .with_detail(err.to_string())
-        })?;
-        let _ = window.set_focus();
 
-        if label == WindowLabel::Palette {
-            let seq = next_palette_open_seq();
-            let _ = PaletteOpenedEvent { seq }.emit_to(app, WindowLabel::Palette.as_str());
+            let is_visible = window.is_visible().map_err(|err| {
+                AppError::internal(ErrorCode::Internal, "Failed to query window visibility")
+                    .with_detail(err.to_string())
+            })?;
+
+            if is_visible {
+                hide_webview_window(&window).map_err(|err| {
+                    AppError::internal(ErrorCode::Internal, "Failed to hide window")
+                        .with_detail(err.to_string())
+                })?;
+                sync_monitor_visibility(app);
+                Ok(false)
+            } else {
+                show_webview_window(&window).map_err(|err| {
+                    AppError::internal(ErrorCode::Internal, "Failed to show window")
+                        .with_detail(err.to_string())
+                })?;
+                let _ = window.set_focus();
+                sync_monitor_visibility(app);
+                Ok(true)
+            }
         }
-        sync_monitor_visibility(app);
-        Ok(true)
     }
 }
 
@@ -867,19 +1222,7 @@ pub fn attach_window_handlers(app: &AppHandle) {
     }
 
     if let Some(palette_window) = app.get_webview_window(WindowLabel::Palette.as_str()) {
-        let palette_clone = palette_window.clone();
-        palette_window.on_window_event(move |event| match event {
-            WindowEvent::CloseRequested { api, .. } => {
-                api.prevent_close();
-                let _ = palette_clone.hide();
-                LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
-            }
-            WindowEvent::Focused(false) if palette_clone.is_visible().unwrap_or(false) => {
-                LAST_PALETTE_BLUR_MS.store(monotonic_stamp_ms(), Ordering::Release);
-                let _ = palette_clone.hide();
-            }
-            _ => {}
-        });
+        attach_palette_window_handlers(&palette_window);
     }
 }
 
@@ -1123,5 +1466,42 @@ mod tests {
             DARK_CHASSIS_COLOR
         );
         assert_eq!(chassis_color_for_tauri_theme(None), DARK_CHASSIS_COLOR);
+    }
+
+    #[test]
+    fn destroy_barrier_is_idempotent_and_wakes_waiters_on_finish() {
+        use std::sync::Arc;
+
+        let barrier = Arc::new(DestroyBarrier::new());
+        assert!(!barrier.is_destroying());
+        assert!(barrier.wait_until_idle(Duration::from_millis(5)));
+
+        assert!(barrier.begin_destroy());
+        assert!(!barrier.begin_destroy());
+        assert!(barrier.is_destroying());
+        assert!(!barrier.wait_until_idle(Duration::from_millis(10)));
+
+        let notifier = Arc::clone(&barrier);
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(15));
+            notifier.finish_destroy();
+        });
+
+        assert!(barrier.wait_until_idle(Duration::from_secs(1)));
+        assert!(!barrier.is_destroying());
+        handle.join().unwrap();
+
+        // Subsequent destroy cycle works cleanly after completion.
+        assert!(barrier.begin_destroy());
+        barrier.finish_destroy();
+        assert!(!barrier.is_destroying());
+    }
+
+    #[test]
+    fn idle_palette_teardown_requires_matching_generation_and_hidden_state() {
+        assert!(should_destroy_idle_palette(4, 4, false));
+        assert!(!should_destroy_idle_palette(5, 4, false));
+        assert!(!should_destroy_idle_palette(4, 4, true));
+        assert!(!should_destroy_idle_palette(0, 1, false));
     }
 }

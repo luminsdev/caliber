@@ -581,10 +581,11 @@ pub fn request_app_quit(app_handle: &AppHandle) {
     if QUIT_IN_PROGRESS.swap(true, Ordering::AcqRel) {
         return;
     }
+    crate::runtime::windows::cancel_palette_idle_destroy();
     crate::runtime::windows::capture_mini_window_bounds_if_open(app_handle);
     for label in [WindowLabel::Main, WindowLabel::Mini, WindowLabel::Palette] {
         if let Some(window) = app_handle.get_webview_window(label.as_str()) {
-            let _ = window.hide();
+            crate::runtime::windows::hide_window_for_quit(&window);
         }
     }
     // Offload blocking module teardown off the Windows main UI thread so
@@ -754,10 +755,16 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                     });
                 }
                 TRAY_PALETTE_ID => {
-                    if let Err(err) = toggle_window(app_handle, WindowLabel::Palette) {
-                        tracing::warn!(error = %err, "Failed to toggle Command Palette from tray");
-                        emit_tray_error(app_handle, err);
-                    }
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if QUIT_IN_PROGRESS.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if let Err(err) = toggle_window(&handle, WindowLabel::Palette) {
+                            tracing::warn!(error = %err, "Failed to toggle Command Palette from tray");
+                            emit_tray_error(&handle, err);
+                        }
+                    });
                 }
                 TRAY_QUIT_ID => request_app_quit(app_handle),
                 _ => {}
