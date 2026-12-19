@@ -38,6 +38,11 @@ export function useThemeSync(
     if (meta) {
       meta.content = content;
     }
+    try {
+      window.localStorage.setItem("caliber:theme", theme);
+    } catch {
+      // Ignore storage access errors in restricted webview contexts.
+    }
   }, [theme]);
 
   return systemScheme;

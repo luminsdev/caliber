@@ -1,15 +1,19 @@
+use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{
-    AppHandle, LogicalSize, Manager, Size, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-    WindowEvent,
+    AppHandle, LogicalSize, Manager, Monitor, PhysicalPosition, Position, Size, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent, window::Color,
 };
 use tauri_specta::Event;
 
+use crate::core::atomic_io::{atomic_write_json, ensure_path_not_reparse};
+use crate::core::config::ThemeMode;
 use crate::core::error::{AppError, ErrorCode};
 use crate::ipc::events::{
     MainNavigateEvent, MonitorIncidentsEvent, PaletteOpenedEvent, WindowVisibilityEvent,
@@ -17,11 +21,252 @@ use crate::ipc::events::{
 use crate::runtime::state::AppRuntime;
 
 const PALETTE_BLUR_DEBOUNCE_MS: u64 = 200;
+const PALETTE_LOGICAL_WIDTH: f64 = 640.0;
+const PALETTE_LOGICAL_HEIGHT: f64 = 420.0;
 const MAIN_DEFAULT_WIDTH: f64 = 1200.0;
 const MAIN_DEFAULT_HEIGHT: f64 = 720.0;
 const MAIN_MIN_WIDTH: f64 = 720.0;
 const MAIN_MIN_HEIGHT: f64 = 480.0;
+const MINI_DEFAULT_WIDTH: f64 = 560.0;
+const MINI_DEFAULT_HEIGHT: f64 = 64.0;
+const MINI_MIN_WIDTH: f64 = 420.0;
+const MINI_MAX_WIDTH: f64 = 820.0;
+const MINI_MIN_HEIGHT: f64 = 56.0;
+const MINI_MAX_HEIGHT: f64 = 64.0;
+const MINI_DEFAULT_OFFSET: f64 = 24.0;
+const MINI_BOUNDS_SAVE_DEBOUNCE_MS: u64 = 400;
 const WORK_AREA_MARGIN: f64 = 24.0;
+
+const DARK_CHASSIS_COLOR: Color = Color(9, 10, 12, 255);
+const LIGHT_CHASSIS_COLOR: Color = Color(239, 239, 237, 255);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MonitorRect {
+    x: i32,
+    y: i32,
+    width: u32,
+    height: u32,
+    work_x: i32,
+    work_y: i32,
+    work_width: u32,
+    work_height: u32,
+    scale_factor: f64,
+}
+
+impl MonitorRect {
+    fn from_tauri(monitor: &Monitor) -> Option<Self> {
+        let scale_factor = monitor.scale_factor();
+        if !scale_factor.is_finite() || scale_factor <= 0.0 {
+            return None;
+        }
+        let pos = monitor.position();
+        let size = monitor.size();
+        let work = monitor.work_area();
+        if size.width == 0 || size.height == 0 || work.size.width == 0 || work.size.height == 0 {
+            return None;
+        }
+        Some(Self {
+            x: pos.x,
+            y: pos.y,
+            width: size.width,
+            height: size.height,
+            work_x: work.position.x,
+            work_y: work.position.y,
+            work_width: work.size.width,
+            work_height: work.size.height,
+            scale_factor,
+        })
+    }
+
+    fn contains_point(&self, px: f64, py: f64) -> bool {
+        let left = f64::from(self.x);
+        let top = f64::from(self.y);
+        let right = left + f64::from(self.width);
+        let bottom = top + f64::from(self.height);
+        px >= left && px < right && py >= top && py < bottom
+    }
+
+    fn distance_sq_to_center(&self, px: f64, py: f64) -> f64 {
+        let cx = f64::from(self.x) + f64::from(self.width) / 2.0;
+        let cy = f64::from(self.y) + f64::from(self.height) / 2.0;
+        let dx = px - cx;
+        let dy = py - cy;
+        dx * dx + dy * dy
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MiniWindowBounds {
+    x: i32,
+    y: i32,
+    width: u32,
+}
+
+fn find_monitor_for_point(px: f64, py: f64, monitors: &[MonitorRect]) -> Option<&MonitorRect> {
+    monitors
+        .iter()
+        .find(|m| m.contains_point(px, py))
+        .or_else(|| {
+            monitors.iter().min_by(|a, b| {
+                a.distance_sq_to_center(px, py)
+                    .total_cmp(&b.distance_sq_to_center(px, py))
+            })
+        })
+}
+
+fn compute_centered_palette_position(
+    cursor_x: f64,
+    cursor_y: f64,
+    monitors: &[MonitorRect],
+) -> Option<(i32, i32)> {
+    let monitor = find_monitor_for_point(cursor_x, cursor_y, monitors)?;
+    let scale = monitor.scale_factor;
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+
+    let palette_w = (PALETTE_LOGICAL_WIDTH * scale).round() as i64;
+    let palette_h = (PALETTE_LOGICAL_HEIGHT * scale).round() as i64;
+    let work_x = i64::from(monitor.work_x);
+    let work_y = i64::from(monitor.work_y);
+    let work_w = i64::from(monitor.work_width);
+    let work_h = i64::from(monitor.work_height);
+
+    let max_x = work_x + (work_w - palette_w).max(0);
+    let max_y = work_y + (work_h - palette_h).max(0);
+    let centered_x = work_x + (work_w - palette_w) / 2;
+    let centered_y = work_y + (work_h - palette_h) / 2;
+
+    let clamped_x = centered_x.clamp(work_x, max_x);
+    let clamped_y = centered_y.clamp(work_y, max_y);
+    Some((
+        i32::try_from(clamped_x).unwrap_or(monitor.work_x),
+        i32::try_from(clamped_y).unwrap_or(monitor.work_y),
+    ))
+}
+
+fn clamp_mini_window_bounds(
+    saved: Option<MiniWindowBounds>,
+    monitors: &[MonitorRect],
+) -> Option<(i32, i32, f64)> {
+    let monitor = match saved {
+        Some(bounds) => find_monitor_for_point(f64::from(bounds.x), f64::from(bounds.y), monitors),
+        None => monitors.first(),
+    }?;
+    let scale = monitor.scale_factor;
+    if !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+
+    let work_logical_w = (f64::from(monitor.work_width) / scale).max(1.0);
+    let min_allowed_w = MINI_MIN_WIDTH.min(work_logical_w);
+    let max_allowed_w = MINI_MAX_WIDTH.min(work_logical_w).max(min_allowed_w);
+    let requested_w = saved.map_or(MINI_DEFAULT_WIDTH, |b| f64::from(b.width));
+    let logical_w = requested_w.clamp(min_allowed_w, max_allowed_w).round();
+
+    let phys_w = (logical_w * scale).round() as i64;
+    let phys_h = (MINI_DEFAULT_HEIGHT * scale).round() as i64;
+    let work_x = i64::from(monitor.work_x);
+    let work_y = i64::from(monitor.work_y);
+    let work_w = i64::from(monitor.work_width);
+    let work_h = i64::from(monitor.work_height);
+
+    let default_offset_px = (MINI_DEFAULT_OFFSET * scale).round() as i64;
+    let desired_x = saved.map_or(work_x + default_offset_px, |b| i64::from(b.x));
+    let desired_y = saved.map_or(work_y + default_offset_px, |b| i64::from(b.y));
+
+    let max_x = work_x + (work_w - phys_w).max(0);
+    let max_y = work_y + (work_h - phys_h).max(0);
+    let clamped_x = desired_x.clamp(work_x, max_x);
+    let clamped_y = desired_y.clamp(work_y, max_y);
+
+    Some((
+        i32::try_from(clamped_x).unwrap_or(monitor.work_x),
+        i32::try_from(clamped_y).unwrap_or(monitor.work_y),
+        logical_w,
+    ))
+}
+
+fn load_mini_window_bounds(path: &Path) -> Option<MiniWindowBounds> {
+    if ensure_path_not_reparse(path, true, ErrorCode::ConfigIo).is_err() {
+        return None;
+    }
+    let raw = fs::read_to_string(path).ok()?;
+    let parsed: MiniWindowBounds = serde_json::from_str(&raw).ok()?;
+    Some(parsed)
+}
+
+fn save_mini_window_bounds(path: &Path, bounds: MiniWindowBounds) {
+    if let Err(err) = ensure_path_not_reparse(path, true, ErrorCode::ConfigIo) {
+        tracing::warn!(error = %err, "Refusing to save Mini Mode bounds to non-regular path");
+        return;
+    }
+    if let Err(err) = atomic_write_json(path, &bounds, ErrorCode::ConfigIo) {
+        tracing::warn!(error = %err, "Failed to persist Mini Mode window bounds");
+    }
+}
+
+fn collect_monitor_rects(app: &AppHandle) -> Vec<MonitorRect> {
+    let mut rects: Vec<MonitorRect> = app
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(MonitorRect::from_tauri)
+        .collect();
+    if rects.is_empty()
+        && let Some(primary) = app.primary_monitor().ok().flatten()
+        && let Some(rect) = MonitorRect::from_tauri(&primary)
+    {
+        rects.push(rect);
+    }
+    rects
+}
+
+fn center_palette_on_cursor_monitor(window: &WebviewWindow) {
+    let monitors: Vec<MonitorRect> = window
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(MonitorRect::from_tauri)
+        .collect();
+    let cursor = window.cursor_position().ok();
+    if let Some(pos) = cursor
+        && let Some((x, y)) = compute_centered_palette_position(pos.x, pos.y, &monitors)
+        && window
+            .set_position(Position::Physical(PhysicalPosition::new(x, y)))
+            .is_ok()
+    {
+        return;
+    }
+    let _ = window.center();
+}
+
+pub fn apply_main_window_theme(app: &AppHandle, theme: ThemeMode) {
+    let Some(window) = app.get_webview_window(WindowLabel::Main.as_str()) else {
+        return;
+    };
+    let bg_color = match theme {
+        ThemeMode::Dark => {
+            let _ = window.set_theme(Some(tauri::Theme::Dark));
+            DARK_CHASSIS_COLOR
+        }
+        ThemeMode::Light => {
+            let _ = window.set_theme(Some(tauri::Theme::Light));
+            LIGHT_CHASSIS_COLOR
+        }
+        ThemeMode::System => {
+            let _ = window.set_theme(None);
+            match window.theme().ok() {
+                Some(tauri::Theme::Light) => LIGHT_CHASSIS_COLOR,
+                _ => DARK_CHASSIS_COLOR,
+            }
+        }
+    };
+    if let Err(err) = window.set_background_color(Some(bg_color)) {
+        tracing::debug!(error = %err, "Failed to apply main window background color");
+    }
+}
 
 fn compute_clamped_window_size(
     desired_w: f64,
@@ -96,6 +341,11 @@ static LAST_PALETTE_BLUR_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Monotonic sequence counter for `PaletteOpenedEvent`.
 static PALETTE_OPEN_SEQ: AtomicU32 = AtomicU32::new(0);
+
+/// Pending debounced Mini Mode window bounds awaiting persistence.
+static PENDING_MINI_BOUNDS: Mutex<Option<MiniWindowBounds>> = Mutex::new(None);
+static MINI_BOUNDS_SAVE_GEN: AtomicU64 = AtomicU64::new(0);
+static MINI_BOUNDS_FLUSH_SCHEDULED: AtomicBool = AtomicBool::new(false);
 
 /// Tracks whether the `main` and `mini` windows were actively visible on the previous
 /// visibility sync so hidden/minimized <-> restored transitions emit `WindowVisibilityEvent`
@@ -213,6 +463,160 @@ fn attach_hide_on_close(window: &WebviewWindow) {
     });
 }
 
+fn record_mini_window_bounds(window: &WebviewWindow) {
+    if !window.is_visible().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let Ok(pos) = window.outer_position() else {
+        return;
+    };
+    if pos.x <= -30_000 || pos.y <= -30_000 {
+        return;
+    }
+    let Ok(size) = window.inner_size() else {
+        return;
+    };
+    let scale = window.scale_factor().unwrap_or(1.0);
+    if !scale.is_finite() || scale <= 0.0 {
+        return;
+    }
+    let logical_w = (f64::from(size.width) / scale)
+        .clamp(MINI_MIN_WIDTH, MINI_MAX_WIDTH)
+        .round() as u32;
+    let bounds = MiniWindowBounds {
+        x: pos.x,
+        y: pos.y,
+        width: logical_w,
+    };
+
+    {
+        let mut pending = PENDING_MINI_BOUNDS.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("PENDING_MINI_BOUNDS poisoned; recovering");
+            poisoned.into_inner()
+        });
+        *pending = Some(bounds);
+    }
+
+    MINI_BOUNDS_SAVE_GEN.fetch_add(1, Ordering::AcqRel);
+    if MINI_BOUNDS_FLUSH_SCHEDULED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
+    {
+        let app = window.app_handle().clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            loop {
+                let target_gen = MINI_BOUNDS_SAVE_GEN.load(Ordering::Acquire);
+                std::thread::sleep(Duration::from_millis(MINI_BOUNDS_SAVE_DEBOUNCE_MS));
+                if MINI_BOUNDS_SAVE_GEN.load(Ordering::Acquire) != target_gen {
+                    continue;
+                }
+                flush_pending_mini_bounds_sync(&app);
+                MINI_BOUNDS_FLUSH_SCHEDULED.store(false, Ordering::Release);
+                if MINI_BOUNDS_SAVE_GEN.load(Ordering::Acquire) != target_gen
+                    && MINI_BOUNDS_FLUSH_SCHEDULED
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
+                    continue;
+                }
+                break;
+            }
+        });
+    }
+}
+
+fn flush_pending_mini_bounds_sync(app: &AppHandle) {
+    let bounds = {
+        let mut pending = PENDING_MINI_BOUNDS.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("PENDING_MINI_BOUNDS poisoned; recovering");
+            poisoned.into_inner()
+        });
+        pending.take()
+    };
+    let Some(bounds) = bounds else {
+        return;
+    };
+    let Some(runtime) = app.try_state::<AppRuntime>() else {
+        return;
+    };
+    let path = runtime.mini_window_state_path().to_path_buf();
+    save_mini_window_bounds(&path, bounds);
+}
+
+fn flush_pending_mini_bounds(app: &AppHandle) {
+    let bounds = {
+        let mut pending = PENDING_MINI_BOUNDS.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("PENDING_MINI_BOUNDS poisoned; recovering");
+            poisoned.into_inner()
+        });
+        pending.take()
+    };
+    let Some(bounds) = bounds else {
+        return;
+    };
+    let Some(runtime) = app.try_state::<AppRuntime>() else {
+        return;
+    };
+    let path = runtime.mini_window_state_path().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        save_mini_window_bounds(&path, bounds);
+    });
+}
+
+fn clamp_existing_mini_window(app: &AppHandle, window: &WebviewWindow) {
+    let monitors = collect_monitor_rects(app);
+    if monitors.is_empty() {
+        return;
+    }
+    let current_bounds = match (window.outer_position().ok(), window.inner_size().ok()) {
+        (Some(pos), Some(size)) if pos.x > -30_000 && pos.y > -30_000 => {
+            let scale = window.scale_factor().unwrap_or(1.0);
+            if scale.is_finite() && scale > 0.0 {
+                let width = (f64::from(size.width) / scale)
+                    .clamp(MINI_MIN_WIDTH, MINI_MAX_WIDTH)
+                    .round() as u32;
+                Some(MiniWindowBounds {
+                    x: pos.x,
+                    y: pos.y,
+                    width,
+                })
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let saved = current_bounds.or_else(|| {
+        app.try_state::<AppRuntime>()
+            .and_then(|rt| load_mini_window_bounds(rt.mini_window_state_path()))
+    });
+    if let Some((x, y, width)) = clamp_mini_window_bounds(saved, &monitors) {
+        let _ = window.set_size(Size::Logical(LogicalSize::new(width, MINI_DEFAULT_HEIGHT)));
+        let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+    }
+}
+
+fn attach_mini_window_handlers(window: &WebviewWindow) {
+    let window_clone = window.clone();
+    window.on_window_event(move |event| match event {
+        WindowEvent::CloseRequested { api, .. } => {
+            api.prevent_close();
+            record_mini_window_bounds(&window_clone);
+            flush_pending_mini_bounds(window_clone.app_handle());
+            let _ = window_clone.hide();
+            sync_monitor_visibility(window_clone.app_handle());
+        }
+        WindowEvent::Moved(_) => {
+            record_mini_window_bounds(&window_clone);
+        }
+        WindowEvent::Resized(_) => {
+            record_mini_window_bounds(&window_clone);
+            sync_monitor_visibility(window_clone.app_handle());
+        }
+        _ => {}
+    });
+}
+
 fn ensure_mini_window(app: &AppHandle) -> Result<WebviewWindow, AppError> {
     if let Some(existing) = app.get_webview_window(WindowLabel::Mini.as_str()) {
         return Ok(existing);
@@ -227,17 +631,24 @@ fn ensure_mini_window(app: &AppHandle) -> Result<WebviewWindow, AppError> {
         return Ok(existing);
     }
 
+    let saved_bounds = app
+        .try_state::<AppRuntime>()
+        .and_then(|runtime| load_mini_window_bounds(runtime.mini_window_state_path()));
+    let monitors = collect_monitor_rects(app);
+    let clamped = clamp_mini_window_bounds(saved_bounds, &monitors);
+    let initial_width = clamped.map_or(MINI_DEFAULT_WIDTH, |(_, _, w)| w);
+
     let mini_window = WebviewWindowBuilder::new(
         app,
         WindowLabel::Mini.as_str(),
         WebviewUrl::App("index.html?window=mini".into()),
     )
     .title("Caliber Mini")
-    .inner_size(560.0, 64.0)
-    .min_inner_size(420.0, 56.0)
-    .max_inner_size(820.0, 140.0)
+    .inner_size(initial_width, MINI_DEFAULT_HEIGHT)
+    .min_inner_size(MINI_MIN_WIDTH, MINI_MIN_HEIGHT)
+    .max_inner_size(MINI_MAX_WIDTH, MINI_MAX_HEIGHT)
     .resizable(true)
-    .position(24.0, 24.0)
+    .position(MINI_DEFAULT_OFFSET, MINI_DEFAULT_OFFSET)
     .decorations(false)
     .transparent(true)
     .shadow(false)
@@ -250,7 +661,11 @@ fn ensure_mini_window(app: &AppHandle) -> Result<WebviewWindow, AppError> {
             .with_detail(err.to_string())
     })?;
 
-    attach_hide_on_close(&mini_window);
+    if let Some((x, y, _)) = clamped {
+        let _ = mini_window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+    }
+
+    attach_mini_window_handlers(&mini_window);
     Ok(mini_window)
 }
 
@@ -314,6 +729,11 @@ pub fn hide_window(app: &AppHandle, label: WindowLabel) -> Result<(), AppError> 
         );
     };
 
+    if label == WindowLabel::Mini {
+        record_mini_window_bounds(&window);
+        flush_pending_mini_bounds(app);
+    }
+
     window.hide().map_err(|err| {
         AppError::internal(ErrorCode::Internal, "Failed to hide window")
             .with_detail(err.to_string())
@@ -355,6 +775,10 @@ pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppErr
     })?;
 
     if is_visible {
+        if label == WindowLabel::Mini {
+            record_mini_window_bounds(&window);
+            flush_pending_mini_bounds(app);
+        }
         window.hide().map_err(|err| {
             AppError::internal(ErrorCode::Internal, "Failed to hide window")
                 .with_detail(err.to_string())
@@ -372,7 +796,9 @@ pub fn toggle_window(app: &AppHandle, label: WindowLabel) -> Result<bool, AppErr
                 return Ok(false);
             }
             LAST_PALETTE_BLUR_MS.store(0, Ordering::Release);
-            let _ = window.center();
+            center_palette_on_cursor_monitor(&window);
+        } else if label == WindowLabel::Mini {
+            clamp_existing_mini_window(app, &window);
         }
         let _ = window.unminimize();
         window.show().map_err(|err| {
@@ -397,7 +823,7 @@ pub fn attach_window_handlers(app: &AppHandle) {
     }
 
     if let Some(mini_window) = app.get_webview_window(WindowLabel::Mini.as_str()) {
-        attach_hide_on_close(&mini_window);
+        attach_mini_window_handlers(&mini_window);
     }
 
     if let Some(palette_window) = app.get_webview_window(WindowLabel::Palette.as_str()) {
@@ -495,5 +921,132 @@ mod tests {
             compute_clamped_window_size(1200.0, 720.0, 720.0, 480.0, 800.0, 500.0),
             (776.0, 480.0)
         );
+    }
+
+    #[test]
+    fn centered_palette_position_targets_cursor_monitor_across_dpi_and_offsets() {
+        let monitors = vec![
+            MonitorRect {
+                x: -1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                work_x: -1920,
+                work_y: 0,
+                work_width: 1920,
+                work_height: 1032,
+                scale_factor: 1.0,
+            },
+            MonitorRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                work_x: 0,
+                work_y: 40,
+                work_width: 1920,
+                work_height: 1040,
+                scale_factor: 1.5,
+            },
+        ];
+
+        // Cursor on left negative-X monitor @ 100%: 640x420 inside 1920x1032 work area.
+        assert_eq!(
+            compute_centered_palette_position(-900.0, 300.0, &monitors),
+            Some((-1280, 306))
+        );
+
+        // Cursor on right monitor @ 150% with top taskbar: 960x630 inside 1920x1040 at y=40.
+        assert_eq!(
+            compute_centered_palette_position(400.0, 500.0, &monitors),
+            Some((480, 245))
+        );
+
+        // Cursor outside all monitor rects falls back to nearest monitor center.
+        assert_eq!(
+            compute_centered_palette_position(-2500.0, 400.0, &monitors),
+            Some((-1280, 306))
+        );
+
+        assert_eq!(compute_centered_palette_position(100.0, 100.0, &[]), None);
+    }
+
+    #[test]
+    fn clamp_mini_window_bounds_clamps_width_and_recovers_offscreen_coordinates() {
+        let monitors = vec![
+            MonitorRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+                work_x: 0,
+                work_y: 0,
+                work_width: 1920,
+                work_height: 1032,
+                scale_factor: 1.0,
+            },
+            MonitorRect {
+                x: 1920,
+                y: 0,
+                width: 1280,
+                height: 720,
+                work_x: 1920,
+                work_y: 0,
+                work_width: 1280,
+                work_height: 672,
+                scale_factor: 1.25,
+            },
+        ];
+
+        // No saved bounds uses default width & 24px margin on first monitor.
+        assert_eq!(
+            clamp_mini_window_bounds(None, &monitors),
+            Some((24, 24, 560.0))
+        );
+
+        // Width below minimum clamps to 420; disconnected far-left monitor clamps to x=0.
+        assert_eq!(
+            clamp_mini_window_bounds(
+                Some(MiniWindowBounds {
+                    x: -3500,
+                    y: -200,
+                    width: 200,
+                }),
+                &monitors,
+            ),
+            Some((0, 0, 420.0))
+        );
+
+        // Width above maximum clamps to 820 and keeps right edge inside secondary monitor.
+        assert_eq!(
+            clamp_mini_window_bounds(
+                Some(MiniWindowBounds {
+                    x: 3100,
+                    y: 700,
+                    width: 1400,
+                }),
+                &monitors,
+            ),
+            Some((2175, 592, 820.0))
+        );
+    }
+
+    #[test]
+    fn mini_window_bounds_round_trip_and_ignore_corrupt_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("mini-window.json");
+
+        assert_eq!(load_mini_window_bounds(&path), None);
+
+        let bounds = MiniWindowBounds {
+            x: 120,
+            y: 48,
+            width: 620,
+        };
+        save_mini_window_bounds(&path, bounds);
+        assert_eq!(load_mini_window_bounds(&path), Some(bounds));
+
+        fs::write(&path, "{not-valid-json").unwrap();
+        assert_eq!(load_mini_window_bounds(&path), None);
     }
 }

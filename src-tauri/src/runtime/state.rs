@@ -58,6 +58,7 @@ struct AppRuntimeInner {
     hotkey_update_lock: Mutex<()>,
     session_lock: Mutex<()>,
     active_session_path: PathBuf,
+    mini_window_state_path: PathBuf,
     session_state: RwLock<SessionState>,
     in_flight_undos: Mutex<HashSet<String>>,
     hygiene_scan_gate: Arc<tokio::sync::Semaphore>,
@@ -122,6 +123,7 @@ impl AppRuntime {
         let _ = registry.sync_with_config(&loaded.config.modules, &context);
 
         let active_session_path = data_dir.join("active-session.json");
+        let mini_window_state_path = data_dir.join("mini-window.json");
         let initial_session = load_and_reconcile_recovered_session(
             &active_session_path,
             &loaded.config,
@@ -136,6 +138,7 @@ impl AppRuntime {
             hotkey_update_lock: Mutex::new(()),
             session_lock: Mutex::new(()),
             active_session_path,
+            mini_window_state_path,
             session_state: RwLock::new(initial_session),
             in_flight_undos: Mutex::new(HashSet::new()),
             hygiene_scan_gate: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -313,6 +316,18 @@ impl AppRuntime {
 
     pub(crate) fn active_session_path(&self) -> &Path {
         &self.0.active_session_path
+    }
+
+    pub(crate) fn mini_window_state_path(&self) -> &Path {
+        &self.0.mini_window_state_path
+    }
+
+    pub fn current_theme(&self) -> ThemeMode {
+        self.0
+            .config
+            .read()
+            .map(|cfg| cfg.theme)
+            .unwrap_or_default()
     }
 
     pub(crate) fn store_session_state(&self, next: SessionState) {
