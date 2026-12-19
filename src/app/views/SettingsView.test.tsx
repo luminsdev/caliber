@@ -257,4 +257,26 @@ describe("SettingsView Session Modes", () => {
       expect(onUpdatePaletteShortcut).toHaveBeenCalledWith("Ctrl+Win+Space");
     });
   });
+
+  it("displays legacy Super shortcut as Win initially without rewriting manual input or conflict prose", () => {
+    renderSettings({
+      config: { ...baseConfig, paletteShortcut: "Ctrl+Super+K" },
+      hotkeyStatus: {
+        state: "conflict",
+        shortcut: "Ctrl+Super+K",
+        reason: "Already reserved by Meta Super tool.",
+      },
+    });
+
+    const shortcutInput = screen.getByLabelText(
+      "Custom Command Palette global shortcut",
+    );
+    expect(shortcutInput).toHaveValue("Ctrl+Win+K");
+    expect(
+      screen.getByText(/Already reserved by Meta Super tool\./),
+    ).toBeInTheDocument();
+
+    fireEvent.change(shortcutInput, { target: { value: "Super+K" } });
+    expect(shortcutInput).toHaveValue("Super+K");
+  });
 });

@@ -138,6 +138,20 @@ export function MiniShell() {
     }, 5000);
   };
 
+  const reportUnexpectedError = (fallbackMessage: string, err: unknown) => {
+    const message =
+      err instanceof Error && err.message.trim().length > 0
+        ? err.message
+        : fallbackMessage;
+    reportError({
+      code: "internal",
+      category: "internal",
+      message,
+      detail: null,
+      recoverable: true,
+    });
+  };
+
   const dismissError = () => {
     if (errorTimerRef.current !== null) {
       window.clearTimeout(errorTimerRef.current);
@@ -228,21 +242,27 @@ export function MiniShell() {
 
   const handleHide = () => {
     stopPowerPolling();
-    void Promise.resolve(commands.hideWindow("mini")).then((res) => {
-      if (res?.status === "error") {
-        reportError(res.error);
-      }
-    });
-  };
-
-  const navigateMain = (section: MainSection, query: string | null) => {
-    void Promise.resolve(commands.navigateMainView(section, query)).then(
-      (res) => {
+    void Promise.resolve(commands.hideWindow("mini"))
+      .then((res) => {
         if (res?.status === "error") {
           reportError(res.error);
         }
-      },
-    );
+      })
+      .catch((err: unknown) => {
+        reportUnexpectedError("Failed to hide Mini Mode", err);
+      });
+  };
+
+  const navigateMain = (section: MainSection, query: string | null) => {
+    void Promise.resolve(commands.navigateMainView(section, query))
+      .then((res) => {
+        if (res?.status === "error") {
+          reportError(res.error);
+        }
+      })
+      .catch((err: unknown) => {
+        reportUnexpectedError("Failed to open Caliber window", err);
+      });
   };
 
   const handleEndSession = async () => {
@@ -258,6 +278,8 @@ export function MiniShell() {
       } else {
         reportError(res.error);
       }
+    } catch (err: unknown) {
+      reportUnexpectedError("Failed to end session mode", err);
     } finally {
       busySessionRef.current = false;
       if (mountedRef.current) {

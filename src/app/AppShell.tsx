@@ -511,6 +511,13 @@ export function AppShell() {
       ? formatShortcutDisplay(bootstrap.hotkeyStatus.shortcut.trim())
       : "Ctrl+K";
 
+  const recoverableKnobs =
+    session.status === "recovered"
+      ? session.knobs.filter(
+          (k) => k.status !== "overridden" && k.undoAction !== null,
+        )
+      : [];
+
   return (
     <div className="flex h-full w-full flex-col bg-[var(--chassis)] text-[var(--ink-primary)]">
       {/* Unified Frameless 44px Titlebar */}
@@ -791,38 +798,26 @@ export function AppShell() {
                           : "Session"}{" "}
                       session was interrupted before ending.{" "}
                       <span className="tabular-nums">
-                        {
-                          session.knobs.filter(
-                            (k) =>
-                              k.status !== "overridden" &&
-                              k.undoAction !== null,
-                          ).length
-                        }
+                        {recoverableKnobs.length}
                       </span>{" "}
-                      {session.knobs.filter(
-                        (k) =>
-                          k.status !== "overridden" && k.undoAction !== null,
-                      ).length === 1
-                        ? "setting"
-                        : "settings"}{" "}
+                      {recoverableKnobs.length === 1 ? "setting" : "settings"}{" "}
                       can be restored.
                     </p>
-                    <ul
-                      aria-label="Recoverable session settings"
-                      className="flex flex-wrap gap-1.5 pt-1"
-                    >
-                      {session.knobs
-                        .filter(
-                          (k) =>
-                            k.status !== "overridden" && k.undoAction !== null,
-                        )
-                        .map((knob) => (
+                    {recoverableKnobs.length > 0 ? (
+                      <ul
+                        aria-label="Recoverable session settings"
+                        className="flex flex-wrap gap-1.5 pt-1"
+                      >
+                        {recoverableKnobs.map((knob) => (
                           <li
                             key={knob.id}
                             className="inline-flex items-center gap-1 rounded-md border border-[color-mix(in_oklab,var(--signal-warn)_28%,transparent)] bg-[var(--surface)]/75 px-2 py-0.5 text-xs text-[var(--ink-primary)]"
                           >
                             <span className="font-medium">{knob.label}</span>
-                            <span aria-hidden="true" className="text-[var(--ink-muted)]">
+                            <span
+                              aria-hidden="true"
+                              className="text-[var(--ink-muted)]"
+                            >
                               →
                             </span>
                             <span className="text-[var(--ink-secondary)]">
@@ -832,7 +827,8 @@ export function AppShell() {
                             </span>
                           </li>
                         ))}
-                    </ul>
+                      </ul>
+                    ) : null}
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
