@@ -1,3 +1,4 @@
+import { useRef, useState, type KeyboardEvent } from "react";
 import { cn } from "./cn";
 
 export interface SegmentedOption<T extends string> {
@@ -25,12 +26,44 @@ export function SegmentedControl<T extends string>({
   className,
   size = "default",
 }: SegmentedControlProps<T>) {
+  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
+
   const activeIndex =
     value === null
       ? -1
       : options.findIndex((option) => option.value === value);
   const count = Math.max(1, options.length);
   const isCompact = size === "compact";
+  const focusableIndex =
+    focusedIndex !== null && focusedIndex >= 0 && focusedIndex < options.length
+      ? focusedIndex
+      : activeIndex >= 0
+        ? activeIndex
+        : 0;
+
+  const handleKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ) => {
+    if (options.length === 0) return;
+
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (index + 1) % options.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (index - 1 + options.length) % options.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = options.length - 1;
+    }
+
+    if (nextIndex === null) return;
+    event.preventDefault();
+    setFocusedIndex(nextIndex);
+    buttonRefs.current[nextIndex]?.focus();
+  };
 
   return (
     <div
@@ -45,29 +78,35 @@ export function SegmentedControl<T extends string>({
       {activeIndex >= 0 ? (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-[0.375rem] border border-[var(--border-subtle)] bg-[var(--surface-raised)] shadow-[var(--shadow-control)] transition-transform duration-180 ease-[var(--ease-snappy)]"
+          className="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-[0.375rem] border border-[var(--border-subtle)] bg-[var(--surface-raised)] shadow-[var(--shadow-control)] transition-transform duration-180 ease-[var(--ease-snappy)] forced-colors:hidden"
           style={{
             width: `calc((100% - 4px) / ${count})`,
             transform: `translateX(${activeIndex * 100}%)`,
           }}
         />
       ) : null}
-      {options.map((option) => {
+      {options.map((option, index) => {
         const selected = value !== null && option.value === value;
         return (
           <button
             key={option.value}
+            ref={(el) => {
+              buttonRefs.current[index] = el;
+            }}
             type="button"
+            tabIndex={index === focusableIndex ? 0 : -1}
             aria-pressed={selected}
             disabled={disabled}
             onClick={() => onChange(option.value)}
+            onFocus={() => setFocusedIndex(index)}
+            onKeyDown={(event) => handleKeyDown(event, index)}
             className={cn(
-              "relative z-10 cursor-pointer rounded-[0.375rem] font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50",
+              "relative z-10 cursor-pointer rounded-[0.375rem] border border-transparent font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50",
               isCompact
                 ? "px-2.5 py-1 text-[0.8125rem] whitespace-nowrap"
                 : "flex flex-wrap items-center justify-center gap-x-1 px-2 py-1.5 text-[0.8125rem] leading-tight @2xl:flex-nowrap @2xl:px-3 @2xl:text-[0.875rem] @2xl:whitespace-nowrap",
               selected
-                ? "text-[var(--ink-primary)]"
+                ? "text-[var(--ink-primary)] forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
                 : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]",
             )}
           >
@@ -76,6 +115,7 @@ export function SegmentedControl<T extends string>({
               <span
                 className={cn(
                   "text-xs font-normal text-[var(--ink-muted)]",
+                  selected && "forced-colors:text-[HighlightText]",
                   isCompact && "ml-1",
                 )}
               >

@@ -387,7 +387,7 @@ export function ScannerSettingsPanel({
                 disabled={savingConfig}
                 onChange={(event) => setStaleDaysDraft(event.target.value)}
                 onBlur={() => void handleNumericBlur("staleDays")}
-                className="w-24 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--accent)] disabled:opacity-50"
+                className="w-24 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50"
               />
               <span className="block text-xs text-[var(--ink-muted)]">
                 Range: 1–365 days
@@ -406,7 +406,7 @@ export function ScannerSettingsPanel({
                 disabled={savingConfig}
                 onChange={(event) => setTempMinAgeDraft(event.target.value)}
                 onBlur={() => void handleNumericBlur("tempMinAgeHours")}
-                className="w-24 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--accent)] disabled:opacity-50"
+                className="w-24 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50"
               />
               <span className="block text-xs text-[var(--ink-muted)]">
                 0 includes recent temp files (0–168h)
@@ -425,7 +425,7 @@ export function ScannerSettingsPanel({
                 disabled={savingConfig}
                 onChange={(event) => setRadarThresholdDraft(event.target.value)}
                 onBlur={() => void handleNumericBlur("radarThresholdMb")}
-                className="w-28 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--accent)] disabled:opacity-50"
+                className="w-28 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50"
               />
               <span className="block text-xs text-[var(--ink-muted)]">
                 Range: 50–10,000 MB
@@ -466,7 +466,7 @@ export function ScannerSettingsPanel({
                     if (projectRootNotice) setProjectRootNotice(null);
                   }}
                   placeholder="e.g. C:\Dev\Projects"
-                  className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] disabled:opacity-50"
+                  className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] disabled:opacity-50"
                 />
                 <button
                   type="button"
@@ -559,7 +559,7 @@ export function ScannerSettingsPanel({
                     if (radarRootNotice) setRadarRootNotice(null);
                   }}
                   placeholder="e.g. C:\tmp"
-                  className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] disabled:opacity-50"
+                  className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] disabled:opacity-50"
                 />
                 <button
                   type="button"

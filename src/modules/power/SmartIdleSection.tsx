@@ -329,7 +329,7 @@ export function SmartIdleSection({
                   }))
                 }
                 onBlur={() => normalizeNumericFieldOnBlur("idleMinutes")}
-                className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
+                className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)]"
               />
             </label>
 
@@ -349,7 +349,7 @@ export function SmartIdleSection({
                   }))
                 }
                 onBlur={() => normalizeNumericFieldOnBlur("maxCpuPercent")}
-                className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
+                className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)]"
               />
             </label>
 
@@ -369,7 +369,7 @@ export function SmartIdleSection({
                   }))
                 }
                 onBlur={() => normalizeNumericFieldOnBlur("maxNetKbps")}
-                className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
+                className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)]"
               />
             </label>
           </div>
