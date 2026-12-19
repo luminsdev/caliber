@@ -433,6 +433,12 @@ describe("HygieneView", () => {
       />,
     );
 
+    const scannerToggle = screen.getByRole("button", {
+      name: "Scanner Settings",
+    });
+    expect(scannerToggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(scannerToggle);
+
     const rootInput = screen.getByLabelText("Add project scan directory");
 
     // Duplicate root differing only in case and slashes must not trigger save IPC.
@@ -594,6 +600,8 @@ describe("HygieneView", () => {
 
   it("browses_and_adds_project_and_radar_folders_with_cancel_and_duplicate_guards", async () => {
     render(<HygieneView status={runningStatus} config={defaultConfig} onEnable={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Scanner Settings" }));
 
     const browseProjectBtn = screen.getByRole("button", {
       name: "Browse project scan directory",
@@ -757,6 +765,8 @@ describe("HygieneView", () => {
         onConfigUpdated={onConfigUpdated}
       />,
     );
+
+    fireEvent.click(screen.getByRole("button", { name: "Scanner Settings" }));
 
     // Trigger duplicate notice via Browse.
     mockCommands.pickHygieneProjectRoot.mockResolvedValueOnce({
@@ -3026,5 +3036,121 @@ describe("useHygieneState v2", () => {
     });
     expect(tierGroup.className).toContain("w-full");
     expect(tierGroup.className).toContain("@2xl:w-auto");
+  });
+
+  it("collapses ScannerSettingsPanel by default with inline config summary and supports Startup Manager search and sort", async () => {
+    mockCommands.listStartupEntries.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        entries: [
+          {
+            id: "hkcu:zeta",
+            name: "ZetaHelper",
+            command: "C:\\Tools\\Zeta.exe",
+            location: "HKCU\\Run",
+            source: "hkcu_run" as const,
+            enabled: true,
+            canModify: true,
+            readOnlyKind: null,
+            readOnlyReason: null,
+            packageFamilyName: null,
+          },
+          {
+            id: "hkcu:alpha",
+            name: "AlphaSync",
+            command: "C:\\Tools\\Alpha.exe",
+            location: "HKCU\\Run",
+            source: "user_startup_folder" as const,
+            enabled: false,
+            canModify: true,
+            readOnlyKind: null,
+            readOnlyReason: null,
+            packageFamilyName: null,
+          },
+        ],
+        readOnlyCount: 0,
+        migratedLegacyCount: 0,
+        warnings: [],
+        capturedAt: "2026-12-18T10:00:00Z",
+      },
+    });
+    mockCommands.getStartupBootTax.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        cpuReady: true,
+        footprints: [
+          {
+            entryId: "hkcu:zeta",
+            primaryPid: 111,
+            primaryProcessName: "Zeta.exe",
+            matchedRootPids: [111],
+            processCount: 1,
+            memoryBytes: 50 * 1024 * 1024,
+            cpuUsagePercent: 1.2,
+            accessLimited: false,
+          },
+          {
+            entryId: "hkcu:alpha",
+            primaryPid: 222,
+            primaryProcessName: "Alpha.exe",
+            matchedRootPids: [222],
+            processCount: 1,
+            memoryBytes: 300 * 1024 * 1024,
+            cpuUsagePercent: 0.5,
+            accessLimited: false,
+          },
+        ],
+        uniqueRoots: [],
+        capturedAt: "2026-12-18T10:00:00Z",
+      },
+    });
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    const toggle = screen.getByRole("button", { name: "Scanner Settings" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.getByText(/1 project root · 14d stale · 24h guard · 250 MB radar/),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByLabelText("Add project scan directory"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+    await waitFor(() => {
+      expect(screen.getByText("AlphaSync")).toBeInTheDocument();
+      expect(screen.getByText("ZetaHelper")).toBeInTheDocument();
+    });
+
+    // Default sort is Name (A-Z): AlphaSync appears before ZetaHelper.
+    const orderedByName = () =>
+      screen
+        .getAllByText(/AlphaSync|ZetaHelper/)
+        .map((el) => el.textContent)
+        .filter((txt) => txt === "AlphaSync" || txt === "ZetaHelper");
+    expect(orderedByName()).toEqual(["AlphaSync", "ZetaHelper"]);
+
+    // Sorting by Status puts enabled+running ZetaHelper before disabled AlphaSync.
+    fireEvent.change(screen.getByLabelText("Sort startup apps"), {
+      target: { value: "status" },
+    });
+    expect(orderedByName()).toEqual(["ZetaHelper", "AlphaSync"]);
+
+    // Filtering matches source label and shows empty recovery when unmatched.
+    const searchInput = screen.getByLabelText("Filter startup apps");
+    fireEvent.change(searchInput, { target: { value: "alpha" } });
+    expect(screen.getByText("Showing 1 of 2")).toBeInTheDocument();
+    expect(screen.queryByText("ZetaHelper")).not.toBeInTheDocument();
+
+    fireEvent.change(searchInput, { target: { value: "no-such-startup" } });
+    expect(screen.getByText("No matching startup apps")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByText("ZetaHelper")).toBeInTheDocument();
   });
 });
