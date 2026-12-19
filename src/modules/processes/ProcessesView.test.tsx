@@ -1,4 +1,11 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AuditLogUpdatedEvent,
@@ -2480,5 +2487,111 @@ describe("ProcessesView", () => {
       expect(mockCommands.undoAuditEntry).toHaveBeenCalledWith("audit-tame-1");
       expect(mockCommands.inspectFileLocks).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("renders terminate errors inside TerminateDialog and aggregates all ports for the same PID", async () => {
+    const multiPortSnapshot: ProcessesSnapshot = {
+      ...sampleSnapshot,
+      ports: [
+        {
+          protocol: "tcp",
+          localAddr: "127.0.0.1",
+          localPort: 3000,
+          pid: 4242,
+          processName: "node.exe",
+          exePath: "C:\\Program Files\\nodejs\\node.exe",
+          creationTime: "100",
+          state: "LISTEN",
+          protected: false,
+          protectedReason: null,
+          accessLimited: false,
+        },
+        {
+          protocol: "tcp",
+          localAddr: "127.0.0.1",
+          localPort: 9229,
+          pid: 4242,
+          processName: "node.exe",
+          exePath: "C:\\Program Files\\nodejs\\node.exe",
+          creationTime: "100",
+          state: "LISTEN",
+          protected: false,
+          protectedReason: null,
+          accessLimited: false,
+        },
+      ],
+    };
+    mockCommands.getProcessesSnapshot.mockResolvedValue({
+      status: "ok",
+      data: multiPortSnapshot,
+    });
+    mockCommands.terminateProcess.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "permission_denied",
+        category: "permission",
+        message: "Access denied while terminating node.exe.",
+        detail: null,
+        recoverable: false,
+      },
+    });
+
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Terminate node.exe PID 4242" })[0]!,
+    );
+    const dialog = document.querySelector("dialog.caliber-dialog") as HTMLElement;
+    expect(within(dialog).getByText("3000, 9229")).toBeInTheDocument();
+
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Terminate Process" }),
+    );
+    await waitFor(() => {
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "Access denied while terminating node.exe.",
+      );
+    });
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it("keeps File Locks tab reachable on snapshot loadError and shows accessLimitedCount inline instead of Degraded banner", async () => {
+    mockCommands.getProcessesSnapshot.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "unavailable",
+        message: "Snapshot scan failed.",
+        detail: null,
+        recoverable: true,
+      },
+    });
+
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText("Snapshot scan failed.")).toBeInTheDocument();
+    });
+
+    // Tab switcher stays visible and clickable even when Ports/Processes fails initial load.
+    fireEvent.click(screen.getByRole("button", { name: "File Locks" }));
+    expect(
+      screen.getByText(/Inspect file or folder locks/i),
+    ).toBeInTheDocument();
+
+    // Switch back to Port Finder after Retry succeeds with accessLimitedCount > 0 -> inline summary, no Degraded banner.
+    mockCommands.getProcessesSnapshot.mockResolvedValueOnce({
+      status: "ok",
+      data: { ...sampleSnapshot, accessLimitedCount: 7 },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Port Finder" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(screen.getByText("7")).toBeInTheDocument();
+      expect(screen.getByText(/read-only/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Degraded/i)).not.toBeInTheDocument();
   });
 });
