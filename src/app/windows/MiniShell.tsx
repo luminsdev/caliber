@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { GripVertical, Loader2, RotateCcw, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { AlertCircle, GripVertical, Loader2, RotateCcw, X } from "lucide-react";
 import {
   commands,
   events,
+  type AppError,
   type BatteryTelemetry,
   type FpsSnapshot,
   type MainSection,
@@ -115,11 +116,35 @@ export function MiniShell() {
   const [theme, setTheme] = useState<ThemeMode | null>(null);
   const [session, setSession] = useState<SessionState>(IDLE_SESSION);
   const [busySession, setBusySession] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const liveThemeArrivedRef = useRef(false);
   const liveSessionArrivedRef = useRef(false);
   const busySessionRef = useRef(false);
+  const errorTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
   const windowVisible = useWindowVisibility();
+
+  const reportError = (error: AppError) => {
+    if (!mountedRef.current) return;
+    setActionError(`${error.message} (${error.code})`);
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+    }
+    errorTimerRef.current = window.setTimeout(() => {
+      errorTimerRef.current = null;
+      if (mountedRef.current) {
+        setActionError(null);
+      }
+    }, 5000);
+  };
+
+  const dismissError = () => {
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = null;
+    }
+    setActionError(null);
+  };
 
   const {
     enabled: monitorEnabled,
@@ -173,7 +198,9 @@ export function MiniShell() {
     let active = true;
     const hydrate = async () => {
       const boot = await commands.getAppBootstrap();
-      if (!active || boot.status !== "ok") {
+      if (!active) return;
+      if (boot.status === "error") {
+        reportError(boot.error);
         return;
       }
 
@@ -192,27 +219,30 @@ export function MiniShell() {
     return () => {
       active = false;
       mountedRef.current = false;
+      if (errorTimerRef.current !== null) {
+        window.clearTimeout(errorTimerRef.current);
+        errorTimerRef.current = null;
+      }
     };
   }, [applyMonitorBootstrap, applyPowerBootstrap]);
 
   const handleHide = () => {
     stopPowerPolling();
-    void commands.hideWindow("mini");
+    void Promise.resolve(commands.hideWindow("mini")).then((res) => {
+      if (res?.status === "error") {
+        reportError(res.error);
+      }
+    });
   };
 
   const navigateMain = (section: MainSection, query: string | null) => {
-    void commands.navigateMainView(section, query);
-  };
-
-  const handleMetricKeyDown = (
-    event: KeyboardEvent<HTMLButtonElement>,
-    section: MainSection,
-    query: string | null,
-  ) => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      navigateMain(section, query);
-    }
+    void Promise.resolve(commands.navigateMainView(section, query)).then(
+      (res) => {
+        if (res?.status === "error") {
+          reportError(res.error);
+        }
+      },
+    );
   };
 
   const handleEndSession = async () => {
@@ -221,9 +251,12 @@ export function MiniShell() {
     setBusySession(true);
     try {
       const res = await commands.endSessionMode();
-      if (mountedRef.current && res.status === "ok") {
+      if (!mountedRef.current) return;
+      if (res.status === "ok") {
         liveSessionArrivedRef.current = true;
         setSession(res.data.session);
+      } else {
+        reportError(res.error);
       }
     } finally {
       busySessionRef.current = false;
@@ -285,8 +318,8 @@ export function MiniShell() {
           <div className="flex shrink-0 items-center gap-1.5">
             <div
               data-tauri-drag-region
-              className="flex shrink-0 items-center gap-1.5"
-              title={`Monitor: ${healthDisplay.label}`}
+              className="flex shrink-0 cursor-grab items-center gap-1.5 active:cursor-grabbing"
+              title={`Drag to move · Monitor: ${healthDisplay.label}`}
             >
               <GripVertical
                 aria-hidden="true"
@@ -348,138 +381,147 @@ export function MiniShell() {
             className="h-4 w-px shrink-0 bg-[var(--border-subtle)]"
           />
 
-          <div
-            data-testid="mini-metrics"
-            aria-live="off"
-            className="flex min-w-0 flex-1 items-center justify-between gap-1 overflow-hidden tabular-nums"
-          >
-            <button
-              type="button"
-              data-testid="mini-slot-cpu"
-              title="Double-click to inspect top CPU processes"
-              onDoubleClick={() =>
-                navigateMain("processes", encodeProcessesTopLink("cpu"))
-              }
-              onKeyDown={(event) =>
-                handleMetricKeyDown(
-                  event,
-                  "processes",
-                  encodeProcessesTopLink("cpu"),
-                )
-              }
-              className={METRIC_SLOT_CLASS}
+          {actionError ? (
+            <div
+              role="alert"
+              data-testid="mini-error-banner"
+              className="caliber-no-drag flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_35%,transparent)] bg-[var(--signal-danger-soft)] px-2 py-1 text-xs text-[var(--signal-danger)]"
             >
-              <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
-                CPU
-              </span>
-              <span className="font-mono text-xs font-medium text-[var(--ink-primary)]">
-                {cpuUsage}
-              </span>
-              {cpuTemp ? (
-                <span className="mini-temp-readout truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]">
-                  {cpuTemp}
+              <span className="flex min-w-0 items-center gap-1.5">
+                <AlertCircle
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0"
+                />
+                <span className="truncate" title={actionError}>
+                  {actionError}
                 </span>
-              ) : null}
-            </button>
-
-            <button
-              type="button"
-              data-testid="mini-slot-gpu"
-              title="Double-click to open Monitor"
-              onDoubleClick={() => navigateMain("monitor", null)}
-              onKeyDown={(event) => handleMetricKeyDown(event, "monitor", null)}
-              className={METRIC_SLOT_CLASS}
-            >
-              <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
-                GPU
               </span>
-              <span
-                className={cn(
-                  "font-mono text-xs font-medium",
-                  gpuAvailable
-                    ? "text-[var(--ink-primary)]"
-                    : "text-[var(--ink-muted)]",
-                )}
-              >
-                {gpuUsage}
-              </span>
-              {gpuTemp ? (
-                <span className="mini-temp-readout truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]">
-                  {gpuTemp}
-                </span>
-              ) : null}
-            </button>
-
-            <button
-              type="button"
-              data-testid="mini-slot-ram"
-              title="Double-click to inspect top Memory processes"
-              onDoubleClick={() =>
-                navigateMain("processes", encodeProcessesTopLink("memory"))
-              }
-              onKeyDown={(event) =>
-                handleMetricKeyDown(
-                  event,
-                  "processes",
-                  encodeProcessesTopLink("memory"),
-                )
-              }
-              className={METRIC_SLOT_CLASS}
-            >
-              <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
-                RAM
-              </span>
-              <span className="font-mono text-xs font-medium text-[var(--ink-primary)]">
-                {ramUsage}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              data-testid="mini-slot-fps"
-              title="Double-click to open Monitor"
-              onDoubleClick={() => navigateMain("monitor", null)}
-              onKeyDown={(event) => handleMetricKeyDown(event, "monitor", null)}
-              className={METRIC_SLOT_CLASS}
-            >
-              <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
-                FPS
-              </span>
-              <span
-                className={cn(
-                  "font-mono text-xs font-medium",
-                  fpsDisplay.muted
-                    ? "text-[var(--ink-muted)]"
-                    : "text-[var(--ink-primary)]",
-                )}
-              >
-                {fpsDisplay.value}
-              </span>
-            </button>
-
-            {batteryDisplay ? (
               <button
                 type="button"
-                data-testid="mini-slot-battery"
-                title={`${batteryDisplay.tooltip} · Double-click to open Power`}
-                onDoubleClick={() => navigateMain("power", null)}
-                onKeyDown={(event) => handleMetricKeyDown(event, "power", null)}
+                aria-label="Dismiss Mini Mode error"
+                onClick={dismissError}
+                className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded hover:bg-[var(--surface)]/40"
+              >
+                <X aria-hidden="true" className="h-3 w-3" />
+              </button>
+            </div>
+          ) : (
+            <div
+              data-testid="mini-metrics"
+              aria-live="off"
+              className="flex min-w-0 flex-1 items-center justify-between gap-1 overflow-hidden tabular-nums"
+            >
+              <button
+                type="button"
+                data-testid="mini-slot-cpu"
+                title="Click to inspect top CPU processes"
+                onClick={() =>
+                  navigateMain("processes", encodeProcessesTopLink("cpu"))
+                }
                 className={METRIC_SLOT_CLASS}
               >
                 <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
-                  BAT
+                  CPU
+                </span>
+                <span className="font-mono text-xs font-medium text-[var(--ink-primary)]">
+                  {cpuUsage}
+                </span>
+                {cpuTemp ? (
+                  <span className="mini-temp-readout truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]">
+                    {cpuTemp}
+                  </span>
+                ) : null}
+              </button>
+
+              <button
+                type="button"
+                data-testid="mini-slot-gpu"
+                title="Click to open Monitor"
+                onClick={() => navigateMain("monitor", null)}
+                className={METRIC_SLOT_CLASS}
+              >
+                <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                  GPU
                 </span>
                 <span
                   className={cn(
                     "font-mono text-xs font-medium",
-                    batteryDisplay.toneClass,
+                    gpuAvailable
+                      ? "text-[var(--ink-primary)]"
+                      : "text-[var(--ink-muted)]",
                   )}
                 >
-                  {batteryDisplay.value}
+                  {gpuUsage}
+                </span>
+                {gpuTemp ? (
+                  <span className="mini-temp-readout truncate font-mono text-[0.6875rem] text-[var(--ink-muted)]">
+                    {gpuTemp}
+                  </span>
+                ) : null}
+              </button>
+
+              <button
+                type="button"
+                data-testid="mini-slot-ram"
+                title="Click to inspect top Memory processes"
+                onClick={() =>
+                  navigateMain("processes", encodeProcessesTopLink("memory"))
+                }
+                className={METRIC_SLOT_CLASS}
+              >
+                <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                  RAM
+                </span>
+                <span className="font-mono text-xs font-medium text-[var(--ink-primary)]">
+                  {ramUsage}
                 </span>
               </button>
-            ) : null}
-          </div>
+
+              <button
+                type="button"
+                data-testid="mini-slot-fps"
+                title="Click to open Monitor"
+                onClick={() => navigateMain("monitor", null)}
+                className={METRIC_SLOT_CLASS}
+              >
+                <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                  FPS
+                </span>
+                <span
+                  className={cn(
+                    "font-mono text-xs font-medium",
+                    fpsDisplay.muted
+                      ? "text-[var(--ink-muted)]"
+                      : "text-[var(--ink-primary)]",
+                  )}
+                >
+                  {fpsDisplay.value}
+                </span>
+              </button>
+
+              {batteryDisplay ? (
+                <button
+                  type="button"
+                  data-testid="mini-slot-battery"
+                  title={`${batteryDisplay.tooltip} · Click to open Power`}
+                  onClick={() => navigateMain("power", null)}
+                  className={METRIC_SLOT_CLASS}
+                >
+                  <span className="text-[0.6875rem] font-medium text-[var(--ink-muted)]">
+                    BAT
+                  </span>
+                  <span
+                    className={cn(
+                      "font-mono text-xs font-medium",
+                      batteryDisplay.toneClass,
+                    )}
+                  >
+                    {batteryDisplay.value}
+                  </span>
+                </button>
+              ) : null}
+            </div>
+          )}
         </div>
 
         <button
