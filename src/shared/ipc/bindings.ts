@@ -18,6 +18,7 @@ export const commands = {
 	updateSessionProfiles: (profiles: SessionProfilesConfig, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_session_profiles", { profiles }, options)),
 	toggleWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("toggle_window", { label }, options)),
 	hideWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("hide_window", { label }, options)),
+	quitApp: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("quit_app", undefined, options)),
 	getWindowVisibility: (options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("get_window_visibility", undefined, options)),
 	navigateMainView: (section: MainSection, query: string | null, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("navigate_main_view", { section, query }, options)),
 	updatePaletteShortcut: (shortcut: string, options?: InvokeOptions) => typedError<HotkeyStatus, AppError>(__TAURI_INVOKE("update_palette_shortcut", { shortcut }, options)),
@@ -78,6 +79,7 @@ export const events = {
 	paletteOpenedEvent: makeEvent<PaletteOpenedEvent, PaletteOpenedEvent>("palette-opened-event"),
 	powerStateEvent: makeEvent<PowerStateEvent, PowerStateEvent>("power-state-event"),
 	sessionStateEvent: makeEvent<SessionStateEvent, SessionStateEvent>("session-state-event"),
+	trayActionErrorEvent: makeEvent<TrayActionErrorEvent, TrayActionErrorEvent>("tray-action-error-event"),
 	windowVisibilityEvent: makeEvent<WindowVisibilityEvent, WindowVisibilityEvent>("window-visibility-event"),
 };
 
@@ -851,6 +853,10 @@ export type TopConsumerEntry = {
 };
 
 export type TransportProtocol = "tcp" | "udp";
+
+export type TrayActionErrorEvent = {
+	error: AppError,
+};
 
 export type UndoAction = { kind: "switch_power_plan"; planGuid: string; planName: string } | { kind: "stop_keep_awake" } | { kind: "start_keep_awake"; durationMinutes: number | null; keepDisplayOn: boolean } | { kind: "set_startup_enabled"; entryId: string; entryName: string; enabled: boolean } | { kind: "set_process_priority"; pid: number; processName: string; creationTime: string; priority: ProcessPriority } | { kind: "untame_processes"; targetName: string; targets: PinnedProcessTarget[] } | { kind: "set_module_enabled"; module: ModuleId; enabled: boolean } | { kind: "set_fps_tracking"; enabled: boolean };
 

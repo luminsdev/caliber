@@ -191,6 +191,13 @@ pub fn hide_window(label: WindowLabel, app: tauri::AppHandle) -> Result<(), AppE
 
 #[tauri::command]
 #[specta::specta]
+pub fn quit_app(app: tauri::AppHandle) -> Result<(), AppError> {
+    crate::runtime::tray::request_app_quit(&app);
+    Ok(())
+}
+
+#[tauri::command]
+#[specta::specta]
 pub fn get_window_visibility(window: tauri::WebviewWindow) -> Result<bool, AppError> {
     Ok(window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false))
 }

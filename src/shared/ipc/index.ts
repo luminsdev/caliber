@@ -117,6 +117,7 @@ export type {
   ThemeMode,
   TopConsumerEntry,
   TransportProtocol,
+  TrayActionErrorEvent,
   UndoAction,
   UndoAuditResult,
   WindowLabel,
