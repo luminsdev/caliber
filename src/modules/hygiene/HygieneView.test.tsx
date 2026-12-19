@@ -356,6 +356,9 @@ describe("HygieneView", () => {
     );
     fireEvent.click(permanentCheckbox);
     expect(permanentCheckbox).toBeChecked();
+    expect(
+      screen.getByRole("heading", { name: "Permanently Delete Selected Items?" }),
+    ).toBeInTheDocument();
 
     fireEvent.click(
       screen.getByRole("button", { name: "Delete Permanently" }),
@@ -389,7 +392,9 @@ describe("HygieneView", () => {
 
     await waitFor(() => {
       expect(
-        screen.queryByRole("heading", { name: "Clean Selected Caches?" }),
+        screen.queryByRole("heading", {
+          name: "Permanently Delete Selected Items?",
+        }),
       ).not.toBeInTheDocument();
     });
 
@@ -2796,5 +2801,193 @@ describe("useHygieneState v2", () => {
     expect(
       screen.queryByText("Disk scan interrupted while reading temporary cache"),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows clean failure inside CleanConfirmDialog, lists artifact paths with active badge, and warns on filtered selection", async () => {
+    const scanWithArtifacts = {
+      storageOverview: null,
+      targets: [
+        {
+          id: "cargo_cache",
+          name: "Cargo Registry Cache",
+          description: "Cached crates",
+          impact: "Re-downloads on next build",
+          category: "developer" as const,
+          tier: "safe" as const,
+          rootPath: "C:\\Users\\test\\.cargo\\registry",
+          exists: true,
+          fileCount: 10,
+          totalBytes: 500_000,
+          topEntries: [],
+          reparseSkippedCount: 0,
+          minAgeHours: null,
+          skippedRecentCount: 0,
+        },
+        {
+          id: "browser_cache",
+          name: "Browser Cache",
+          description: "Cached assets",
+          impact: "Re-fetches web assets",
+          category: "browser" as const,
+          tier: "review" as const,
+          rootPath: "C:\\Users\\test\\AppData\\Local\\Browser",
+          exists: true,
+          fileCount: 5,
+          totalBytes: 200_000,
+          topEntries: [],
+          reparseSkippedCount: 0,
+          minAgeHours: null,
+          skippedRecentCount: 0,
+        },
+      ],
+      projectArtifacts: [
+        {
+          path: "C:\\Dev\\active-app\\node_modules",
+          projectName: "active-app",
+          kind: "node_modules" as const,
+          totalBytes: 1_000_000,
+          fileCount: 120,
+          daysSinceModified: 1,
+          isStale: false,
+        },
+      ],
+      spaceRadar: [],
+      totalReclaimableBytes: 700_000,
+      totalSafeBytes: 500_000,
+      totalReviewBytes: 200_000,
+      totalActiveArtifactBytes: 1_000_000,
+      scannedAt: "2026-12-18T10:00:00Z",
+      warnings: [],
+    };
+
+    mockCommands.scanHygieneCaches.mockResolvedValueOnce({
+      status: "ok",
+      data: scanWithArtifacts,
+    });
+    mockCommands.cleanHygieneCaches.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "unavailable",
+        message: "Target folder is locked by another process.",
+        detail: null,
+        recoverable: true,
+      },
+    });
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
+    });
+
+    // Select safe target + show all artifacts and select active artifact.
+    fireEvent.click(screen.getByLabelText("Select Cargo Registry Cache"));
+    fireEvent.click(screen.getByRole("button", { name: /Show all/i }));
+    fireEvent.click(
+      screen.getByLabelText("Select active-app node_modules"),
+    );
+
+    // Filter to Safe -> warns about hidden selected Review artifact.
+    fireEvent.click(screen.getByRole("button", { name: /^Safe\b/i }));
+    expect(
+      screen.getByText(/Includes 1 selected item outside the current filter\./i),
+    ).toBeInTheDocument();
+
+    // Open confirmation dialog -> focuses Cancel (NOT permanent delete checkbox), lists artifact path + Active pill.
+    fireEvent.click(screen.getByRole("button", { name: /Clean Selected/i }));
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    const dialog = document.querySelector("dialog.caliber-dialog") as HTMLElement;
+    expect(
+      within(dialog).getByText("C:\\Dev\\active-app\\node_modules"),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText("Active")).toBeInTheDocument();
+
+    // Failing clean renders error inside the open dialog (not duplicated behind it).
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: "Move to Recycle Bin" }),
+    );
+    await waitFor(() => {
+      expect(within(dialog).getByRole("alert")).toHaveTextContent(
+        "Target folder is locked by another process.",
+      );
+    });
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  });
+
+  it("keeps Cache Cleaner tab accessible when Startup Manager fails to load and shows read-only count inline", async () => {
+    mockCommands.listStartupEntries.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "unavailable",
+        message: "Startup registry query failed.",
+        detail: null,
+        recoverable: true,
+      },
+    });
+
+    const { unmount } = render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+    await waitFor(() => {
+      expect(
+        screen.getByText("Startup registry query failed."),
+      ).toBeInTheDocument();
+    });
+
+    // Tab switcher must stay accessible so the user can return to Cache Cleaner.
+    fireEvent.click(screen.getByRole("button", { name: "Cache Cleaner" }));
+    expect(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    ).toBeInTheDocument();
+
+    // Standard-User readOnlyCount > 0 displays inline, NOT as a degraded banner.
+    mockCommands.listStartupEntries.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        entries: [
+          {
+            id: "hklm-1",
+            name: "SecurityHealth",
+            command: "SecurityHealthSystray.exe",
+            location: "HKLM\\...\\Run",
+            source: "hklm_run" as const,
+            enabled: true,
+            canModify: false,
+            readOnlyKind: "admin_required" as const,
+            readOnlyReason: "Requires administrator privileges",
+            packageFamilyName: null,
+          },
+        ],
+        readOnlyCount: 1,
+        migratedLegacyCount: 0,
+        warnings: [],
+        capturedAt: "2026-12-18T10:00:00Z",
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => {
+      expect(screen.getByText("1 read-only")).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Degraded/i)).not.toBeInTheDocument();
+    unmount();
   });
 });

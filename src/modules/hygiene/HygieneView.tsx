@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { AppConfig, HygieneConfig, ModuleStatus } from "@/shared/ipc";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { ModuleHeader } from "@/shared/ui/ModuleHeader";
-import { ModuleStateView } from "@/shared/ui/ModuleStateView";
+import { ModuleStateView, type UiState } from "@/shared/ui/ModuleStateView";
 import {
   isModuleStatusActive,
   resolveModuleStateAction,
@@ -178,25 +178,18 @@ export function HygieneView({
     onConsumeInitialQuery,
   ]);
 
-  const extraDegradedReason =
-    tab === "startup" &&
-    state.startupSnapshot &&
-    state.startupSnapshot.readOnlyCount > 0
-      ? `${state.startupSnapshot.readOnlyCount} startup ${state.startupSnapshot.readOnlyCount === 1 ? "entry is" : "entries are"} read-only (system-wide or policy-managed).`
-      : undefined;
-
-  const resolvedUi = resolveModuleUiState(status, {
-    loading: tab === "startup" && state.loadingStartup,
-    hasData: tab === "startup" ? state.startupSnapshot !== null : true,
-    loadError: tab === "startup" ? state.startupLoadError : null,
-    degradedReason: extraDegradedReason,
-  });
-
-  const stateAction = resolveModuleStateAction(status, resolvedUi, {
+  const moduleUi = resolveModuleUiState(status, { hasData: true });
+  const moduleAction = resolveModuleStateAction(status, moduleUi, {
     enableLabel: "Enable Hygiene",
     onEnable,
-    onRetry: () => void state.refreshStartup(),
   });
+
+  const startupUiState: UiState =
+    state.loadingStartup && !state.startupSnapshot
+      ? "loading"
+      : state.startupLoadError && !state.startupSnapshot
+        ? "error"
+        : "ready";
 
   const handleTabChange = useCallback(
     (nextTab: HygieneTab) => {
@@ -255,6 +248,19 @@ export function HygieneView({
     [],
   );
 
+  const handleRequestClean = useCallback(
+    (summary: CleanConfirmSummary) => {
+      state.clearActionError();
+      setPendingClean(summary);
+    },
+    [state],
+  );
+
+  const handleCancelClean = useCallback(() => {
+    state.clearActionError();
+    setPendingClean(null);
+  }, [state]);
+
   const handleConfirmClean = async (permanent: boolean) => {
     if (!pendingClean) return;
     const cleanedTargets = new Set(pendingClean.targetIds);
@@ -284,22 +290,22 @@ export function HygieneView({
       />
 
       <ErrorBanner
-        error={state.actionError}
+        error={pendingClean ? null : state.actionError}
         onDismiss={state.clearActionError}
         dismissLabel="Dismiss hygiene error"
       />
 
       <ModuleStateView
-        state={resolvedUi.state}
+        state={moduleUi.state}
         title="Hygiene Module"
-        disabled={resolvedUi.isDisabled}
+        disabled={moduleUi.isDisabled}
         loadingLabel="Loading Windows startup entries..."
         emptyTitle="Hygiene module is disabled"
         emptyDescription="Zero filesystem scanners or startup monitors are active. Enable Hygiene to inspect caches and startup entries."
-        degradedReason={resolvedUi.degradedReason}
-        error={resolvedUi.error}
-        actionLabel={stateAction.actionLabel}
-        onAction={stateAction.onAction}
+        degradedReason={moduleUi.degradedReason}
+        error={moduleUi.error}
+        actionLabel={moduleAction.actionLabel}
+        onAction={moduleAction.onAction}
       >
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -343,7 +349,7 @@ export function HygieneView({
                   includeSpaceRadar,
                 })
               }
-              onRequestClean={setPendingClean}
+              onRequestClean={handleRequestClean}
               onSaveConfig={async (next) => {
                 const updated = await state.updateHygieneConfig(next);
                 if (updated !== null) {
@@ -355,22 +361,35 @@ export function HygieneView({
               onInspectLockedPaths={onInspectLockedPaths}
             />
           ) : (
-            <StartupManagerTab
-              snapshot={state.startupSnapshot}
-              bootTax={state.bootTax}
-              loadingBootTax={state.loadingBootTax}
-              bootTaxError={state.bootTaxError}
-              busyEntryId={state.busyEntryId}
-              refreshing={state.refreshingStartup}
-              onRefresh={() => void state.refreshStartup()}
-              onToggleEntry={(id, enabled) =>
-                void state.toggleStartupEntry(id, enabled)
+            <ModuleStateView
+              state={startupUiState}
+              title="Startup Manager"
+              loadingLabel="Loading Windows startup entries..."
+              error={state.startupLoadError}
+              actionLabel={startupUiState === "error" ? "Retry" : undefined}
+              onAction={
+                startupUiState === "error"
+                  ? () => void state.refreshStartup()
+                  : undefined
               }
-              onInspectProcess={onInspectProcess}
-              onOpenWindowsSettings={() =>
-                void state.openWindowsStartupSettings()
-              }
-            />
+            >
+              <StartupManagerTab
+                snapshot={state.startupSnapshot}
+                bootTax={state.bootTax}
+                loadingBootTax={state.loadingBootTax}
+                bootTaxError={state.bootTaxError}
+                busyEntryId={state.busyEntryId}
+                refreshing={state.refreshingStartup}
+                onRefresh={() => void state.refreshStartup()}
+                onToggleEntry={(id, enabled) =>
+                  void state.toggleStartupEntry(id, enabled)
+                }
+                onInspectProcess={onInspectProcess}
+                onOpenWindowsSettings={() =>
+                  void state.openWindowsStartupSettings()
+                }
+              />
+            </ModuleStateView>
           )}
         </div>
       </ModuleStateView>
@@ -378,7 +397,9 @@ export function HygieneView({
       <CleanConfirmDialog
         summary={pendingClean}
         busy={state.cleaning}
-        onCancel={() => setPendingClean(null)}
+        error={state.actionError}
+        onDismissError={state.clearActionError}
+        onCancel={handleCancelClean}
         onConfirm={(permanent) => void handleConfirmClean(permanent)}
       />
 

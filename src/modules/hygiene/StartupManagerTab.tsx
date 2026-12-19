@@ -322,6 +322,15 @@ export function StartupManagerTab({
               <span>
                 {editable.length} user-editable · {systemOnly.length} system or
                 managed
+                {snapshot && snapshot.readOnlyCount > 0 ? (
+                  <>
+                    {" "}
+                    ·{" "}
+                    <span title="System-wide or policy-managed entries require Administrator privileges">
+                      {snapshot.readOnlyCount} read-only
+                    </span>
+                  </>
+                ) : null}
               </span>
               {!loadingBootTax &&
               !bootTaxError &&
