@@ -78,6 +78,7 @@ function renderSettings(overrides: Partial<SettingsViewProps> = {}) {
     config: baseConfig,
     modules: baseModules,
     hotkeyStatus: { state: "registered", shortcut: "Alt+Space" },
+    hotkeyError: null,
     systemScheme: "dark",
     busyModules: new Set(),
     savingSettings: false,
@@ -88,6 +89,7 @@ function renderSettings(overrides: Partial<SettingsViewProps> = {}) {
     onUpdateShellSettings: vi.fn(),
     onUpdateMonitorConfig: vi.fn().mockResolvedValue(undefined),
     onUpdatePaletteShortcut: vi.fn().mockResolvedValue(true),
+    onDismissHotkeyError: vi.fn(),
     onUpdateSessionProfiles,
     onToggleWindow: vi.fn(),
     onOpenCalibration,
@@ -147,6 +149,7 @@ describe("SettingsView Session Modes", () => {
         }}
         modules={baseModules}
         hotkeyStatus={{ state: "registered", shortcut: "Alt+Space" }}
+        hotkeyError={null}
         systemScheme="dark"
         busyModules={new Set()}
         savingSettings={false}
@@ -157,6 +160,7 @@ describe("SettingsView Session Modes", () => {
         onUpdateShellSettings={vi.fn()}
         onUpdateMonitorConfig={vi.fn().mockResolvedValue(undefined)}
         onUpdatePaletteShortcut={vi.fn().mockResolvedValue(true)}
+        onDismissHotkeyError={vi.fn()}
         onUpdateSessionProfiles={onUpdateSessionProfiles}
         onToggleWindow={vi.fn()}
         onOpenCalibration={vi.fn()}
@@ -200,5 +204,57 @@ describe("SettingsView Session Modes", () => {
     const { onOpenCalibration } = renderSettings();
     fireEvent.click(screen.getByRole("button", { name: "Open Calibration" }));
     expect(onOpenCalibration).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports hotkey key-capture recorder, Win display, inline error, and retry registration", async () => {
+    const onUpdatePaletteShortcut = vi.fn().mockResolvedValue(true);
+    const onDismissHotkeyError = vi.fn();
+    renderSettings({
+      config: { ...baseConfig, paletteShortcut: "Ctrl+Super+K" },
+      hotkeyStatus: {
+        state: "conflict",
+        shortcut: "Ctrl+Super+K",
+        reason: "Already in use by another app.",
+      },
+      hotkeyError: {
+        code: "shortcut_invalid",
+        category: "user",
+        message: "Unsupported shortcut syntax",
+        detail: null,
+        recoverable: true,
+      },
+      onUpdatePaletteShortcut,
+      onDismissHotkeyError,
+    });
+
+    expect(screen.getAllByText(/Ctrl\+Win\+K/).length).toBeGreaterThan(0);
+    expect(
+      screen.getByText(/Unsupported shortcut syntax/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Retry Registration" }));
+    expect(onUpdatePaletteShortcut).toHaveBeenCalledWith("Ctrl+Super+K");
+
+    fireEvent.click(screen.getByRole("button", { name: "Record" }));
+    expect(
+      screen.getByRole("button", { name: "Listening... (Esc)" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    // Bare key displays inline validation message and stays listening.
+    fireEvent.keyDown(window, { key: "k", code: "KeyK" });
+    expect(
+      screen.getByText(/Include at least one modifier key/i),
+    ).toBeInTheDocument();
+
+    // Valid chord captures, displays Win, and calls onUpdatePaletteShortcut immediately.
+    fireEvent.keyDown(window, {
+      key: " ",
+      code: "Space",
+      ctrlKey: true,
+      metaKey: true,
+    });
+    await waitFor(() => {
+      expect(onUpdatePaletteShortcut).toHaveBeenCalledWith("Ctrl+Win+Space");
+    });
   });
 });

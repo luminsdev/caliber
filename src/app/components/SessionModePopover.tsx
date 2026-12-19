@@ -10,7 +10,11 @@ import type {
 import { cn } from "@/shared/ui/cn";
 import { StatusDot } from "@/shared/ui/StatusDot";
 import { ModeReticleMark } from "./ModeReticleMark";
-import { SESSION_MODES, modeMeta } from "./sessionModeMeta";
+import {
+  SESSION_MODES,
+  formatBaselineRestore,
+  modeMeta,
+} from "./sessionModeMeta";
 
 export interface SessionModePopoverProps {
   session: SessionState;
@@ -80,6 +84,11 @@ function KnobList({ knobs }: { knobs: readonly SessionKnobRecord[] }) {
                   {knob.targetSummary}
                 </span>
               </div>
+              {knob.status !== "overridden" && knob.undoAction !== null ? (
+                <p className="text-[var(--ink-muted)]">
+                  Restores: {formatBaselineRestore(knob.undoAction)}
+                </p>
+              ) : null}
               {knob.detail ? (
                 <p className="text-[var(--ink-muted)]">{knob.detail}</p>
               ) : null}
@@ -236,7 +245,7 @@ export function SessionModePopover({
                       }
                     });
                   }}
-                  className="caliber-pressable shrink-0 cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="caliber-pressable shrink-0 cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   End Session
                 </button>
@@ -317,7 +326,7 @@ export function SessionModePopover({
                       }
                     });
                   }}
-                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-50"
+                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Restore Baseline
                 </button>

@@ -26,6 +26,7 @@ export interface UseShellBootstrapResult {
   savingSettings: boolean;
   savingMonitorSettings: boolean;
   savingHotkey: boolean;
+  hotkeyError: AppError | null;
   loadBootstrap: () => Promise<void>;
   toggleModule: (module: ModuleId, enabled: boolean) => Promise<void>;
   updateShellSettings: (
@@ -37,6 +38,7 @@ export interface UseShellBootstrapResult {
   setCalibrationDismissed: (dismissed: boolean) => Promise<void>;
   toggleWindow: (label: WindowLabel) => Promise<void>;
   updatePaletteShortcut: (shortcut: string) => Promise<boolean>;
+  clearHotkeyError: () => void;
   applyConfigUpdate: (config: AppConfig) => void;
 }
 
@@ -58,6 +60,7 @@ export function useShellBootstrap({
   const [savingSettings, setSavingSettings] = useState(false);
   const [savingMonitorSettings, setSavingMonitorSettings] = useState(false);
   const [savingHotkey, setSavingHotkey] = useState(false);
+  const [hotkeyError, setHotkeyError] = useState<AppError | null>(null);
 
   const mountedRef = useRef(true);
   const busyModulesRef = useRef<Set<ModuleId>>(new Set());
@@ -212,6 +215,9 @@ export function useShellBootstrap({
         hotkeyStatus: payload.status,
       };
     }
+    if (payload.status.state !== "conflict") {
+      setHotkeyError(null);
+    }
     setBootstrap((prev) =>
       prev ? { ...prev, hotkeyStatus: payload.status } : prev,
     );
@@ -331,9 +337,13 @@ export function useShellBootstrap({
     }
   };
 
+  const clearHotkeyError = useCallback(() => {
+    setHotkeyError(null);
+  }, []);
+
   const updatePaletteShortcut = async (shortcut: string): Promise<boolean> => {
     setSavingHotkey(true);
-    onActionErrorRef.current(null);
+    setHotkeyError(null);
     try {
       const result = await commands.updatePaletteShortcut(shortcut);
       if (!mountedRef.current) return false;
@@ -357,7 +367,7 @@ export function useShellBootstrap({
         );
         return result.data.state !== "conflict";
       }
-      onActionErrorRef.current(result.error);
+      setHotkeyError(result.error);
       return false;
     } finally {
       if (mountedRef.current) {
@@ -389,6 +399,7 @@ export function useShellBootstrap({
     savingSettings,
     savingMonitorSettings,
     savingHotkey,
+    hotkeyError,
     loadBootstrap,
     toggleModule,
     updateShellSettings,
@@ -397,6 +408,7 @@ export function useShellBootstrap({
     setCalibrationDismissed,
     toggleWindow,
     updatePaletteShortcut,
+    clearHotkeyError,
     applyConfigUpdate,
   };
 }

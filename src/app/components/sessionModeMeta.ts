@@ -1,4 +1,4 @@
-import type { SessionModeId } from "@/shared/ipc";
+import type { SessionModeId, UndoAction } from "@/shared/ipc";
 
 export interface ModeCardMeta {
   id: SessionModeId;
@@ -32,7 +32,7 @@ export const SESSION_MODES: readonly ModeCardMeta[] = [
     id: "battery",
     label: "Battery",
     shortLabel: "Battery",
-    specLine: "Power Saver · Awake Off",
+    specLine: "Power Saver · Awake Off · FPS Off",
     activeToneClass: "text-[var(--mode-battery)]",
     hoverToneClass:
       "group-hover:text-[var(--mode-battery)] group-focus-visible:text-[var(--mode-battery)]",
@@ -51,4 +51,33 @@ export const SESSION_MODES: readonly ModeCardMeta[] = [
 export function modeMeta(mode: SessionModeId | null): ModeCardMeta | null {
   if (!mode) return null;
   return SESSION_MODES.find((m) => m.id === mode) ?? null;
+}
+
+export function formatBaselineRestore(action: UndoAction): string {
+  switch (action.kind) {
+    case "switch_power_plan":
+      return action.planName;
+    case "stop_keep_awake":
+      return "Keep Awake Off";
+    case "start_keep_awake":
+      return action.durationMinutes != null
+        ? `Keep Awake On (${action.durationMinutes}m)`
+        : "Keep Awake On";
+    case "set_fps_tracking":
+      return action.enabled ? "FPS On" : "FPS Off";
+    case "untame_processes": {
+      const count = action.targets.length;
+      return `${action.targetName} normal priority (${count} ${count === 1 ? "process" : "processes"})`;
+    }
+    case "set_startup_enabled":
+      return action.enabled
+        ? `Re-enable ${action.entryName}`
+        : `Disable ${action.entryName}`;
+    case "set_process_priority":
+      return `${action.processName} priority ${action.priority}`;
+    case "set_module_enabled":
+      return action.enabled
+        ? `Enable ${action.module}`
+        : `Disable ${action.module}`;
+  }
 }

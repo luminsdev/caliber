@@ -36,11 +36,16 @@ import {
 } from "@/shared/ui/SegmentedControl";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
 import { Switch } from "@/shared/ui/Switch";
+import {
+  captureShortcutFromKeyEvent,
+  formatShortcutDisplay,
+} from "./shortcutCapture";
 
 export interface SettingsViewProps {
   config: AppConfig;
   modules: ModuleStatus[];
   hotkeyStatus: HotkeyStatus;
+  hotkeyError: AppError | null;
   systemScheme: "dark" | "light";
   busyModules: ReadonlySet<ModuleId>;
   savingSettings: boolean;
@@ -51,6 +56,7 @@ export interface SettingsViewProps {
   onUpdateShellSettings: (theme: ThemeMode, startMinimized: boolean) => void;
   onUpdateMonitorConfig: (next: MonitorConfig) => Promise<void>;
   onUpdatePaletteShortcut: (shortcut: string) => Promise<boolean>;
+  onDismissHotkeyError: () => void;
   onUpdateSessionProfiles: (profiles: SessionProfilesConfig) => Promise<void>;
   onToggleWindow: (label: WindowLabel) => void;
   onOpenCalibration: () => void;
@@ -169,6 +175,7 @@ export function SettingsView({
   config,
   modules,
   hotkeyStatus,
+  hotkeyError,
   systemScheme,
   busyModules,
   savingSettings,
@@ -179,6 +186,7 @@ export function SettingsView({
   onUpdateShellSettings,
   onUpdateMonitorConfig,
   onUpdatePaletteShortcut,
+  onDismissHotkeyError,
   onUpdateSessionProfiles,
   onToggleWindow,
   onOpenCalibration,
@@ -188,6 +196,8 @@ export function SettingsView({
   const [sessionAppDraft, setSessionAppDraft] = useState("");
   const [sessionAppError, setSessionAppError] = useState<string | null>(null);
   const [shortcutOverride, setShortcutOverride] = useState<string | null>(null);
+  const [recordingHotkey, setRecordingHotkey] = useState(false);
+  const [recorderError, setRecorderError] = useState<string | null>(null);
   const shortcutDraft = shortcutOverride ?? config.paletteShortcut;
 
   const [prevPromPort, setPrevPromPort] = useState(
@@ -240,11 +250,48 @@ export function SettingsView({
   })();
 
   const applyShortcut = async (nextShortcut: string) => {
+    setRecorderError(null);
     const saved = await onUpdatePaletteShortcut(nextShortcut);
     if (saved) {
       setShortcutOverride(null);
     }
   };
+
+  const applyShortcutRef = useRef(applyShortcut);
+  useEffect(() => {
+    applyShortcutRef.current = applyShortcut;
+  });
+
+  useEffect(() => {
+    if (!recordingHotkey) return;
+    const handleCaptureKeyDown = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const result = captureShortcutFromKeyEvent(event);
+      if (result.kind === "ignore") {
+        return;
+      }
+      if (result.kind === "cancel") {
+        setRecordingHotkey(false);
+        setRecorderError(null);
+        return;
+      }
+      if (result.kind === "error") {
+        setRecorderError(result.message);
+        return;
+      }
+      setRecordingHotkey(false);
+      setRecorderError(null);
+      setShortcutOverride(result.shortcut);
+      void applyShortcutRef.current(result.shortcut);
+    };
+    window.addEventListener("keydown", handleCaptureKeyDown, { capture: true });
+    return () => {
+      window.removeEventListener("keydown", handleCaptureKeyDown, {
+        capture: true,
+      });
+    };
+  }, [recordingHotkey]);
 
   const handleShortcutSubmit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -1025,22 +1072,51 @@ export function SettingsView({
         {hotkeyStatus.state === "conflict" ? (
           <div
             role="alert"
-            className="flex items-start gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-primary)]"
+            className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-primary)]"
           >
-            <AlertTriangle
-              aria-hidden="true"
-              className="mt-0.5 h-4 w-4 shrink-0 text-[var(--signal-warn)]"
-            />
-            <div className="space-y-0.5">
-              <p className="font-semibold">
-                Global shortcut conflict ({hotkeyStatus.shortcut})
-              </p>
-              <p className="text-[var(--ink-secondary)]">
-                {hotkeyStatus.reason} Pick an alternative preset below; in-app{" "}
-                <Kbd>Ctrl+K</Kbd> still works.
-              </p>
+            <div className="flex min-w-0 flex-1 items-start gap-2.5">
+              <AlertTriangle
+                aria-hidden="true"
+                className="mt-0.5 h-4 w-4 shrink-0 text-[var(--signal-warn)]"
+              />
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-semibold">
+                  Global shortcut conflict (
+                  {formatShortcutDisplay(hotkeyStatus.shortcut)})
+                </p>
+                <p className="text-[var(--ink-secondary)]">
+                  {formatShortcutDisplay(hotkeyStatus.reason)} Pick an
+                  alternative preset below; in-app <Kbd>Ctrl+K</Kbd> still
+                  works.
+                </p>
+              </div>
             </div>
+            <button
+              type="button"
+              disabled={savingHotkey}
+              onClick={() => {
+                void applyShortcut(hotkeyStatus.shortcut);
+              }}
+              className="caliber-pressable shrink-0 cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Retry Registration
+            </button>
           </div>
+        ) : null}
+
+        <ErrorBanner
+          error={hotkeyError}
+          onDismiss={onDismissHotkeyError}
+          dismissLabel="Dismiss shortcut error"
+        />
+
+        {recorderError ? (
+          <p
+            role="alert"
+            className="text-[0.8125rem] font-medium text-[var(--signal-danger)]"
+          >
+            {recorderError}
+          </p>
         ) : null}
 
         <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
@@ -1079,7 +1155,7 @@ export function SettingsView({
                       Command Palette
                     </p>
                     {config.paletteShortcut ? (
-                      <Kbd>{config.paletteShortcut}</Kbd>
+                      <Kbd>{formatShortcutDisplay(config.paletteShortcut)}</Kbd>
                     ) : null}
                     <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
                       <StatusDot tone={hotkeyBadge.tone} />
@@ -1141,16 +1217,37 @@ export function SettingsView({
                 </button>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={recordingHotkey}
+                  data-shortcut-recorder="true"
+                  disabled={savingHotkey}
+                  onClick={() => {
+                    setRecorderError(null);
+                    setRecordingHotkey((prev) => !prev);
+                  }}
+                  className={cn(
+                    "caliber-pressable cursor-pointer rounded-lg border px-2.5 py-1 text-[0.8125rem] font-medium disabled:cursor-not-allowed disabled:opacity-45",
+                    recordingHotkey
+                      ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
+                      : "border-[var(--border-default)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
+                  )}
+                >
+                  {recordingHotkey ? "Listening... (Esc)" : "Record"}
+                </button>
                 <label htmlFor="palette-shortcut-input" className="sr-only">
                   Custom Command Palette global shortcut
                 </label>
                 <input
                   id="palette-shortcut-input"
                   type="text"
-                  value={shortcutDraft}
-                  disabled={savingHotkey}
-                  onChange={(e) => setShortcutOverride(e.target.value)}
+                  value={formatShortcutDisplay(shortcutDraft)}
+                  disabled={savingHotkey || recordingHotkey}
+                  onChange={(e) => {
+                    setRecorderError(null);
+                    setShortcutOverride(e.target.value);
+                  }}
                   placeholder="e.g. Ctrl+Alt+Space"
                   className="w-36 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono text-[0.8125rem] text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
                 />
@@ -1158,9 +1255,11 @@ export function SettingsView({
                   type="submit"
                   disabled={
                     savingHotkey ||
-                    shortcutDraft.trim() === config.paletteShortcut
+                    recordingHotkey ||
+                    (shortcutDraft.trim() === config.paletteShortcut &&
+                      hotkeyStatus.state !== "conflict")
                   }
-                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   Apply
                 </button>
