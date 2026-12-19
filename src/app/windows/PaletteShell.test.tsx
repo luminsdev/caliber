@@ -39,6 +39,7 @@ const mockCommands = vi.hoisted(() => ({
   updateMonitorConfig: vi.fn(),
   startSessionMode: vi.fn(),
   endSessionMode: vi.fn(),
+  quitApp: vi.fn(),
 }));
 
 const mockEvents = vi.hoisted(() => ({
@@ -223,6 +224,7 @@ describe("PaletteShell", () => {
       data: samplePowerSnapshot,
     });
     mockCommands.hideWindow.mockResolvedValue({ status: "ok", data: null });
+    mockCommands.quitApp.mockResolvedValue({ status: "ok", data: null });
     mockCommands.toggleWindow.mockResolvedValue({ status: "ok", data: false });
     mockCommands.navigateMainView.mockResolvedValue({
       status: "ok",
@@ -359,7 +361,11 @@ describe("PaletteShell", () => {
     expect(mockCommands.hideWindow).toHaveBeenCalledTimes(2);
     expect(mockCommands.toggleWindow).not.toHaveBeenCalled();
 
-    // Clicking the close button also calls hideWindow("palette").
+    // Clicking the X button clears the non-empty query first, then closes on empty.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Clear search query" }),
+    );
+    expect(combobox).toHaveValue("");
     fireEvent.click(
       screen.getByRole("button", { name: "Close Command Palette" }),
     );
@@ -827,5 +833,120 @@ describe("PaletteShell", () => {
       expect(mockCommands.endSessionMode).toHaveBeenCalledTimes(1);
       expect(mockCommands.hideWindow).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("supports group headers, query clear button, feedback clearing on type, prefill hints, untruncated errors, executing indicator, and quit", async () => {
+    mockCommands.getAppBootstrap.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        ...sampleBootstrap,
+        hotkeyStatus: { state: "registered", shortcut: "Ctrl+Super+K" },
+      },
+    });
+    render(<PaletteShell />);
+    await waitFor(() => {
+      expect(emitOpened).toBeDefined();
+    });
+
+    act(() => {
+      emitOpened?.({ payload: { seq: 1 } });
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Ctrl+Win+K")).toBeInTheDocument();
+    });
+
+    // Browse mode shows section group headers.
+    expect(screen.getByText("Monitor", { selector: "li" })).toBeInTheDocument();
+    expect(screen.getByText("Power", { selector: "li" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Workbench", { selector: "li" }),
+    ).toBeInTheDocument();
+
+    const combobox = screen.getByRole("combobox", {
+      name: "Command Palette query",
+    });
+
+    // X button clears query when non-empty and closes when empty.
+    fireEvent.change(combobox, { target: { value: "port" } });
+    const clearBtn = screen.getByRole("button", { name: "Clear search query" });
+    fireEvent.click(clearBtn);
+    expect(combobox).toHaveValue("");
+    expect(mockCommands.hideWindow).not.toHaveBeenCalled();
+
+    const closeBtn = screen.getByRole("button", {
+      name: "Close Command Palette",
+    });
+    fireEvent.click(closeBtn);
+    expect(mockCommands.hideWindow).toHaveBeenCalledWith("palette");
+
+    // Hint prefill fills input without closing.
+    fireEvent.change(combobox, { target: { value: "lock" } });
+    const lockHint = screen.getAllByRole("option")[0];
+    expect(lockHint).toHaveTextContent("lock <path>");
+    fireEvent.keyDown(combobox, { key: "Enter" });
+    expect(combobox).toHaveValue("lock ");
+
+    // Session warnings keep palette open and typing clears feedback.
+    let resolveStart!: (val: unknown) => void;
+    mockCommands.startSessionMode.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStart = resolve;
+        }),
+    );
+    fireEvent.change(combobox, { target: { value: "mode focus" } });
+    fireEvent.keyDown(combobox, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.getByText("Running...")).toBeInTheDocument();
+    });
+    await act(async () => {
+      resolveStart({
+        status: "ok",
+        data: {
+          session: {
+            status: "active",
+            mode: "focus",
+            startedAt: "2026-12-15T12:00:00Z",
+            knobs: [],
+            notice: null,
+          },
+          summary: "Started Focus mode.",
+          restoredCount: 0,
+          preservedOverrideCount: 0,
+          skippedCount: 1,
+          warnings: ["Power plan skipped: Modern Standby device."],
+        },
+      });
+    });
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Power plan skipped: Modern Standby device.",
+    );
+    fireEvent.change(combobox, { target: { value: "q" } });
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+
+    // Quit invokes quitApp directly.
+    fireEvent.change(combobox, { target: { value: "quit" } });
+    fireEvent.keyDown(combobox, { key: "Enter" });
+    await waitFor(() => {
+      expect(mockCommands.quitApp).toHaveBeenCalledTimes(1);
+    });
+
+    // Error banner does not truncate long error messages.
+    mockCommands.quitApp.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "internal",
+        category: "internal",
+        message: "Shutdown timed out while stopping background worker thread",
+        detail: null,
+        recoverable: true,
+      },
+    });
+    fireEvent.keyDown(combobox, { key: "Enter" });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Shutdown timed out while stopping background worker thread",
+    );
+    expect(alert.querySelector(".truncate")).toBeNull();
   });
 });

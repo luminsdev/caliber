@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Activity,
@@ -8,9 +15,11 @@ import {
   CornerDownLeft,
   Cpu,
   Layers,
+  Loader2,
   Moon,
   Palette,
   PictureInPicture2,
+  Power,
   Search,
   Sparkles,
   X,
@@ -32,6 +41,7 @@ import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { cn } from "@/shared/ui/cn";
 import { Kbd } from "@/shared/ui/Kbd";
+import { formatShortcutDisplay } from "../views/shortcutCapture";
 import {
   buildPaletteCommands,
   type PaletteCommandItem,
@@ -60,6 +70,8 @@ function iconFor(kind: PaletteIconKind) {
       return Cpu;
     case "hygiene":
       return Sparkles;
+    case "quit":
+      return Power;
   }
 }
 
@@ -95,6 +107,7 @@ export function PaletteShell() {
   );
   const [sessionState, setSessionState] = useState<SessionState | null>(null);
   const [executing, setExecuting] = useState(false);
+  const [executingId, setExecutingId] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<AppError | null>(null);
 
@@ -155,6 +168,7 @@ export function PaletteShell() {
   useTauriEvent(events.paletteOpenedEvent, () => {
     openSeqRef.current += 1;
     setExecuting(false);
+    setExecutingId(null);
     setQuery("");
     setSelectedIndex(0);
     setError(null);
@@ -308,6 +322,7 @@ export function PaletteShell() {
       mountedRef.current && openSeqRef.current === sessionSeq;
 
     setExecuting(true);
+    setExecutingId(item.id);
     setError(null);
     setFeedback(null);
 
@@ -315,7 +330,26 @@ export function PaletteShell() {
       const action = item.action;
       let hideAfter = true;
 
-      if (action.type === "session_start") {
+      if (action.type === "prefill_query") {
+        hideAfter = false;
+        setQuery(action.query);
+        setSelectedIndex(0);
+        queueMicrotask(() => {
+          const input = inputRef.current;
+          if (!input) return;
+          input.focus();
+          const len = action.query.length;
+          input.setSelectionRange(len, len);
+        });
+      } else if (action.type === "quit_app") {
+        hideAfter = false;
+        const res = await commands.quitApp();
+        if (!isCurrentSession()) return;
+        if (res.status === "error") {
+          setError(res.error);
+          return;
+        }
+      } else if (action.type === "session_start") {
         const res = await commands.startSessionMode(action.mode);
         if (!isCurrentSession()) return;
         if (res.status === "error") {
@@ -323,6 +357,12 @@ export function PaletteShell() {
           return;
         }
         setSessionState(res.data.session);
+        if (res.data.warnings.length > 0) {
+          hideAfter = false;
+          setFeedback(
+            `${res.data.summary} — ${res.data.warnings.join(" · ")}`,
+          );
+        }
       } else if (action.type === "session_end") {
         const res = await commands.endSessionMode();
         if (!isCurrentSession()) return;
@@ -331,6 +371,12 @@ export function PaletteShell() {
           return;
         }
         setSessionState(res.data.session);
+        if (res.data.warnings.length > 0) {
+          hideAfter = false;
+          setFeedback(
+            `${res.data.summary} — ${res.data.warnings.join(" · ")}`,
+          );
+        }
       } else if (action.type === "fps_toggle") {
         const res = await commands.setFpsTracking(action.enabled);
         if (!isCurrentSession()) return;
@@ -519,6 +565,7 @@ export function PaletteShell() {
     } finally {
       if (isCurrentSession()) {
         setExecuting(false);
+        setExecutingId(null);
       }
     }
   };
@@ -528,6 +575,7 @@ export function PaletteShell() {
       event.preventDefault();
       openSeqRef.current += 1;
       setExecuting(false);
+      setExecutingId(null);
       void commands.hideWindow("palette");
       return;
     }
@@ -557,18 +605,29 @@ export function PaletteShell() {
 
   const shortcutLabel =
     hotkeyStatus?.state === "registered" && hotkeyStatus.shortcut.trim()
-      ? hotkeyStatus.shortcut.trim()
+      ? formatShortcutDisplay(hotkeyStatus.shortcut.trim())
       : "Ctrl+K";
+  const isBrowsing = query.trim().length === 0;
 
   return (
     <div className="h-full w-full p-1.5" onKeyDown={handleKeyDown}>
-      <main className="caliber-squircle flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_96%,transparent)] shadow-[var(--shadow-overlay)]">
+      <main
+        aria-busy={executing || undefined}
+        className="caliber-squircle flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_96%,transparent)] shadow-[var(--shadow-overlay)]"
+      >
         {/* Search Input Row */}
         <div className="flex h-13 shrink-0 items-center gap-3 border-b border-[var(--border-subtle)] px-4">
-          <Search
-            aria-hidden="true"
-            className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
-          />
+          {executing ? (
+            <Loader2
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 animate-spin text-[var(--accent)]"
+            />
+          ) : (
+            <Search
+              aria-hidden="true"
+              className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
+            />
+          )}
           <label htmlFor="palette-input" className="sr-only">
             Command Palette query
           </label>
@@ -590,14 +649,30 @@ export function PaletteShell() {
               setQuery(event.target.value);
               setSelectedIndex(0);
               setError(null);
+              setFeedback(null);
             }}
-            placeholder="Type a command (e.g. mode focus, fps on, port 3000, awake 2h, clean cargo)..."
+            placeholder="Type a command (e.g. mode focus, port 3000, awake 2h, clean cargo)..."
             className="w-full bg-transparent text-[0.9375rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]"
           />
           <button
             type="button"
-            aria-label="Close Command Palette"
-            onClick={() => void commands.hideWindow("palette")}
+            aria-label={
+              query.length > 0 ? "Clear search query" : "Close Command Palette"
+            }
+            title={
+              query.length > 0 ? "Clear search query" : "Close Command Palette"
+            }
+            onClick={() => {
+              if (query.length > 0) {
+                setQuery("");
+                setSelectedIndex(0);
+                setError(null);
+                setFeedback(null);
+                inputRef.current?.focus();
+              } else {
+                void commands.hideWindow("palette");
+              }
+            }}
             className="caliber-pressable flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             <X aria-hidden="true" className="h-3.5 w-3.5" />
@@ -608,14 +683,14 @@ export function PaletteShell() {
         {error ? (
           <div
             role="alert"
-            className="flex items-center justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-danger)_30%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2 text-[0.8125rem] text-[var(--signal-danger)]"
+            className="flex items-start justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-danger)_30%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2 text-[0.8125rem] text-[var(--signal-danger)]"
           >
-            <span className="flex min-w-0 items-center gap-2">
+            <span className="flex min-w-0 items-start gap-2">
               <AlertCircle
                 aria-hidden="true"
-                className="h-3.5 w-3.5 shrink-0"
+                className="mt-0.5 h-3.5 w-3.5 shrink-0"
               />
-              <span className="truncate">
+              <span className="min-w-0 break-words leading-snug">
                 {error.message}{" "}
                 <code className="font-mono">({error.code})</code>
               </span>
@@ -624,7 +699,7 @@ export function PaletteShell() {
               type="button"
               aria-label="Dismiss palette error"
               onClick={() => setError(null)}
-              className="cursor-pointer rounded p-0.5 hover:bg-[var(--surface)]/50"
+              className="mt-0.5 shrink-0 cursor-pointer rounded p-0.5 hover:bg-[var(--surface)]/50"
             >
               <X aria-hidden="true" className="h-3 w-3" />
             </button>
@@ -632,14 +707,14 @@ export function PaletteShell() {
         ) : feedback ? (
           <div
             role="status"
-            className="flex items-center justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-info)_30%,transparent)] bg-[var(--signal-info-soft)] px-4 py-2 text-[0.8125rem] text-[var(--ink-primary)]"
+            className="flex items-start justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-info)_30%,transparent)] bg-[var(--signal-info-soft)] px-4 py-2 text-[0.8125rem] text-[var(--ink-primary)]"
           >
-            <span className="min-w-0 truncate">{feedback}</span>
+            <span className="min-w-0 break-words leading-snug">{feedback}</span>
             <button
               type="button"
               aria-label="Dismiss feedback"
               onClick={() => setFeedback(null)}
-              className="cursor-pointer rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
+              className="mt-0.5 shrink-0 cursor-pointer rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             >
               <X aria-hidden="true" className="h-3 w-3" />
             </button>
@@ -670,71 +745,100 @@ export function PaletteShell() {
               {filtered.map((item, index) => {
                 const Icon = iconFor(item.icon);
                 const isSelected = index === activeIndex;
+                const isExecutingItem = executingId === item.id;
                 const isItemDisabled = Boolean(item.disabled) || executing;
+                const prevGroup = index > 0 ? filtered[index - 1]?.group : null;
+                const showGroupHeader = isBrowsing && item.group !== prevGroup;
                 return (
-                  <li
-                    key={item.id}
-                    id={`palette-option-${item.id}`}
-                    ref={(node) => {
-                      if (node) {
-                        optionRefs.current.set(item.id, node);
-                      } else {
-                        optionRefs.current.delete(item.id);
-                      }
-                    }}
-                    role="option"
-                    aria-selected={isSelected}
-                    aria-disabled={isItemDisabled || undefined}
-                    onMouseEnter={() => {
-                      if (!item.disabled) {
-                        setSelectedIndex(index);
-                      }
-                    }}
-                    onMouseDown={(event) => {
-                      event.preventDefault();
-                    }}
-                    onClick={() => {
-                      if (!isItemDisabled) {
-                        void runItem(item);
-                      }
-                    }}
-                    className={cn(
-                      "flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors duration-100 select-none",
-                      isItemDisabled
-                        ? "cursor-default opacity-60"
-                        : "cursor-pointer",
-                      isSelected
-                        ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
-                        : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/60",
-                    )}
-                  >
-                    <span className="flex min-w-0 items-center gap-3">
-                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-raised)] text-[var(--ink-secondary)]">
-                        <Icon aria-hidden="true" className="h-3.5 w-3.5" />
-                      </span>
-                      <span className="min-w-0">
-                        <span className="block truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
-                          {item.label}
+                  <Fragment key={item.id}>
+                    {showGroupHeader ? (
+                      <li
+                        role="presentation"
+                        aria-hidden="true"
+                        className={cn(
+                          "px-3 pb-1 text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase",
+                          index === 0 ? "pt-1" : "pt-2.5",
+                        )}
+                      >
+                        {item.group}
+                      </li>
+                    ) : null}
+                    <li
+                      id={`palette-option-${item.id}`}
+                      ref={(node) => {
+                        if (node) {
+                          optionRefs.current.set(item.id, node);
+                        } else {
+                          optionRefs.current.delete(item.id);
+                        }
+                      }}
+                      role="option"
+                      aria-selected={isSelected}
+                      aria-disabled={isItemDisabled || undefined}
+                      onMouseEnter={() => {
+                        if (!item.disabled) {
+                          setSelectedIndex(index);
+                        }
+                      }}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                      }}
+                      onClick={() => {
+                        if (!isItemDisabled) {
+                          void runItem(item);
+                        }
+                      }}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors duration-100 select-none",
+                        isItemDisabled
+                          ? "cursor-default opacity-60"
+                          : "cursor-pointer",
+                        isSelected
+                          ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+                          : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/60",
+                      )}
+                    >
+                      <span className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-raised)] text-[var(--ink-secondary)]">
+                          <Icon aria-hidden="true" className="h-3.5 w-3.5" />
                         </span>
-                        <span className="block truncate text-[0.8125rem] text-[var(--ink-muted)]">
-                          {item.description}
+                        <span className="min-w-0">
+                          <span className="block truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                            {item.label}
+                          </span>
+                          <span className="block truncate text-[0.8125rem] text-[var(--ink-muted)]">
+                            {item.description}
+                          </span>
                         </span>
                       </span>
-                    </span>
 
-                    <span className="flex shrink-0 items-center gap-2">
-                      {item.badge ? (
-                        <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-muted)]">
-                          {item.badge}
-                        </span>
-                      ) : isSelected && !item.disabled ? (
-                        <CornerDownLeft
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5 text-[var(--ink-muted)]"
-                        />
-                      ) : null}
-                    </span>
-                  </li>
+                      <span className="flex shrink-0 items-center gap-2">
+                        {!isBrowsing ? (
+                          <span className="text-xs text-[var(--ink-muted)]">
+                            {item.group}
+                          </span>
+                        ) : null}
+                        {isExecutingItem ? (
+                          <span className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--accent)]">
+                            <Loader2
+                              aria-hidden="true"
+                              className="h-3 w-3 animate-spin"
+                            />
+                            Running...
+                          </span>
+                        ) : item.badge ? (
+                          <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-muted)]">
+                            {item.badge}
+                          </span>
+                        ) : isSelected && !item.disabled ? (
+                          <CornerDownLeft
+                            aria-hidden="true"
+                            className="h-3.5 w-3.5 text-[var(--ink-muted)]"
+                          />
+                        ) : null}
+                      </span>
+                    </li>
+                  </Fragment>
                 );
               })}
             </ul>
