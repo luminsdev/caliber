@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.2] - 2026-12-20
+
+Ships verified manual 1-click **Download & Install** updates in `Settings -> About & Updates` with Ed25519 Minisign verification and publishes the first signed `.exe.sig` Windows NSIS release artifact.
+
+### Added
+
+- **Verified In-App Update Installer (`Settings -> About & Updates`):** Strictly user-initiated 1-click **Download & Install** over native Windows WinHTTP (`Win32_Networking_WinHttp`, zero background requests) with HTTPS-only manual redirect validation, strict GitHub release asset allowlisting, `O(1)`-memory streaming Ed25519 verification via `minisign-verify` with authenticated `version:`/`file:` anti-downgrade checks, live progress and cancellation controls, exclusive `.part` staging with gated startup cache cleanup, graceful `Open Release Page` fallback for unsigned releases, and clean `AppRuntime::shutdown()` + `AuditLog` (`shell` / `update.install`) handoff to the per-user NSIS installer (`/P /UPDATE /R`).
+
+### Changed
+
+- **Signed Release Pipeline (`.github/workflows/release.yml`):** Signs the Windows NSIS installer with Minisign Ed25519 (`pnpm exec tauri signer sign --app-version`) during tagged releases and publishes `<installer>.exe.sig` alongside `SHA256SUMS.txt` and `THIRD_PARTY_NOTICES.md`.
+
 ## [1.1.1] - 2026-12-19
 
 Significantly reduces WebView2 memory footprint across cold start, active use, and system-tray idle states, eliminates redundant background IPC and rendering overhead, and hardens multi-window lifecycle concurrency.
@@ -78,7 +90,8 @@ First stable release of **Caliber** on Windows 10/11 (x64), delivering all four 
 - Protected file cleanup with canonical path allowlisting, junction/symlink rejection, and Windows Recycle Bin deletion by default; contained bundled PresentMon inside a Win32 Job Object.
 - Split `src-tauri/src/core/platform/hygiene/` into zero-`unsafe` catalog/deletion modules (`unsafe_code = "deny"`) and Windows-only Win32 FFI adapters, reducing the `#![allow(unsafe_code)]` surface in platform hygiene by 60.6%.
 
-[Unreleased]: https://github.com/luminsdev/caliber/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/luminsdev/caliber/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/luminsdev/caliber/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/luminsdev/caliber/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/luminsdev/caliber/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/luminsdev/caliber/releases/tag/v1.0.0

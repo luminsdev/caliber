@@ -41,7 +41,7 @@ body:
     attributes:
       label: Environment
       description: Windows version, display resolution/scaling, and Caliber commit or version.
-      placeholder: "Windows 11 24H2, 1920x1080 @ 125%, Caliber 1.1.1"
+      placeholder: "Windows 11 24H2, 1920x1080 @ 125%, Caliber 1.1.2"
     validations:
       required: true
 
