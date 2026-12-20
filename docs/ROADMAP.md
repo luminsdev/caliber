@@ -1,173 +1,174 @@
-# Post-v1.0 Product Strategy & 5-Wave Roadmap
+# Product Strategy & v1.2.0 Roadmap
 
-- **Status:** Active Strategic Roadmap (Approved 2026-12-10)
-- **Baseline:** Milestone 3 Complete (`v0.1.0` core modules `monitor`, `power`, `processes`, `hygiene` verified)
+- **Status:** Active Strategic Roadmap (Updated 2026-12-20)
+- **Baseline:** `v1.1.2` shipped (`v1.0.0` causal workbench + `v1.1.0` manual WinHTTP update checker & ergonomics + `v1.1.1` WebView2 tray/memory lifecycle optimization + `v1.1.2` verified Ed25519 Minisign in-app update installer)
 - **Primary Dogfooding & Ergonomic Target:** Windows 10/11 Laptop (`15.6"` @ `125%–150%` display scaling, hybrid P-core/E-core & battery-aware), scaling cleanly to desktop workstations
-- **Governing ADR:** [ADR-0004](adr/0004-post-v1-causal-workbench-and-zero-write-flight-recorder.md)
+- **Governing ADRs:** [ADR-0004](adr/0004-post-v1-causal-workbench-and-zero-write-flight-recorder.md), [ADR-0005](adr/0005-verified-in-app-update-installer.md)
 
 ---
 
 ## 1. Strategic North Star & Guiding Principles
 
-Caliber's post-Milestone-3 evolution follows a single product thesis: **transform Caliber from a collection of four passive/emergency tabs into a daily causal instrument (*Observe Causally -> Intervene Non-Destructively -> Undo Atomically*)** without ever compromising its security or resource-footprint guarantees.
+Caliber's evolution follows a single product thesis: **deliver a calm, daily-driver Windows causal instrument (*Observe Causally -> Intervene Non-Destructively -> Undo Atomically*)** without ever compromising its security posture or resource-footprint guarantees.
 
 Every proposed capability must pass five filters before entering implementation:
 
-1. **Trustworthy by Design:** 100% Standard User execution by default, zero Ring-0 kernel drivers, `PinnedProcessIdentity` anti-PID-reuse guards, OS-native state compatibility (safe even if Caliber is uninstalled), and local `AuditLog` transparency.
+1. **Trustworthy by Design:** 100% Standard User execution by default (`asInvoker`), zero Ring-0 kernel drivers, `PinnedProcessIdentity` anti-PID-reuse guards, OS-native state compatibility (safe even if Caliber is uninstalled), and local `AuditLog` transparency.
 2. **Resource-Conscious:** `<= 1%` idle CPU, `<= 50 MB` Rust working set, zero threads/handles/allocations for disabled modules, and **zero continuous background disk writes**.
-3. **Local-first & Privacy-first:** Zero accounts, zero telemetry phone-home, and zero implicit outbound lookups (no cloud GeoIP or automatic reverse-DNS queries).
-4. **Insight over Raw Data:** Translate low-level Windows state (Commit Charge saturation, transient frame-time spikes, background startup tax, battery discharge wattage, external sleep locks) into clear causal explanations.
-5. **Quality over Quantity:** Keep the four core vertical modules (`monitor`, `power`, `processes`, `hygiene`); deepen their cross-cutting diagnostic and reversible-control power rather than adding bloated utility tabs.
+3. **Local-first & Privacy-first:** Zero accounts, zero telemetry phone-home, zero background clipboard scraping, and zero implicit outbound lookups (no cloud GeoIP, automatic reverse-DNS, or unsolicited update/version polling).
+4. **Insight over Raw Data:** Translate low-level Windows state (Commit Charge saturation, transient frame-time spikes, background startup tax, battery discharge wattage, external sleep locks, port ownership) into clear causal explanations and safe 1-click actions.
+5. **Quality over Quantity:** Keep the four core vertical modules (`monitor`, `power`, `processes`, `hygiene`) plus the cross-cutting shell; deepen everyday diagnostic and reversible-control power rather than adding bloated utility tabs.
 
 ---
 
 ## 2. Architecture Integration Map
 
-All five waves preserve strict vertical-slice isolation (`AGENTS.md`, `eslint.config.js`). Shared OS primitives live exclusively in `src-tauri/src/core/platform/`, cross-module state flows through `core/event_bus` and `runtime/` orchestration, and frontend deep-links flow through `src/shared/navigation.ts`:
+All planned work preserves strict vertical-slice isolation (`AGENTS.md`, `eslint.config.js`). Shared OS primitives live exclusively in `src-tauri/src/core/platform/`, cross-module coordination flows through `core/event_bus` and `runtime/`, and frontend deep-links flow through `src/shared/navigation.ts`:
 
 ```mermaid
 flowchart TB
     subgraph Shell["App Shell (main + mini + palette + tray)"]
-        Palette["Alt+Space Palette (top, tame, lock, mode)"]
+        Palette["Alt+Space Palette (Quick Answers, Paste to Diagnose, Current App)"]
         Mini["Actionable MiniShell & Event-Driven Tray"]
-        Onboard["First-Run Calibration Checklist (Wave 5)"]
+        Settings["Settings, Autostart, Verified Updater & Calibration"]
     end
 
     subgraph Core["core/ & runtime/"]
         Bus["EventBus"]
-        Audit["AuditLog v2 (Structured UndoAction - Wave 4)"]
-        Session["SessionProfileEngine (active-session.json - Wave 4)"]
+        Audit["AuditLog (Append-Only + 1-Click Undo)"]
+        Session["SessionProfileEngine (active-session.json)"]
         Plat["core/platform/ (Isolated Win32 User-Mode FFI)"]
     end
 
     subgraph Modules["Four Core Vertical Modules"]
-        Mon["monitor: Top Active (W1) + Commit Pressure & RAM Flight Recorder (W3)"]
-        Proc["processes: Spotlight (W1) + EcoQoS Taming, Disk I/O & Lock Inspector (W2)"]
-        Pow["power: Laptop Battery Wattage/Wear & Sleep-Lock Detector (W3)"]
-        Hyg["hygiene: Locked-File Handoff (W2) + Win11 StartupApproved/MSIX & Boot-Tax (W3)"]
+        Mon["monitor: Telemetry, Commit Pressure, Flight Recorder & Causal Diagnostics"]
+        Proc["processes: Port Context, Private Commit, Graceful Close, Diff, EcoQoS & Locks"]
+        Pow["power: Sleep-Lock-Aware Smart Idle, Battery Guardrails & Process-Bound Awake"]
+        Hyg["hygiene: Multi-Drive Storage, Startup Health Check, Win11 Startup Ledger & Radar"]
     end
 
     Palette --> Session & Mon & Proc & Pow & Hyg
     Mini --> Mon & Pow & Session
+    Settings --> Plat & Audit
     Session --> Bus & Audit
     Mon & Proc & Pow & Hyg --> Bus & Audit & Plat
 ```
 
 ---
 
-## 3. The 5-Wave Execution Sequence
+## 3. Active `v1.2.0` Roadmap
 
-Waves are ordered so that each wave reuses architectural primitives delivered by the preceding wave, preventing throwaway code or mid-flight redesigns.
+Planned work is grouped into **four cohesive capability tracks** aligned with Caliber's existing shell and four vertical modules. Each slice ships as focused, independently verified PRs without introducing new top-level modules or violating Standard-User invariants.
 
-### Wave 1 — Causal `Monitor` -> `Processes` Diagnostics Bridge *(Shipped in PR #10)*
+### 3.1 Daily-Driver Shell & Command Palette v2 (`shell`, `runtime/`, `palette`)
 
-- **Delivered:** Merged via [PR #10](https://github.com/luminsdev/caliber/pull/10) (`a0b2df3`)
-- **User Problem Solved:** `Monitor` displays CPU/RAM spikes without naming the culprit, `Inspect Processes` currently lands on `Port Finder` sorted by `Memory` regardless of context, the `FPS` active game badge is non-interactive, and `Alt+Space` lacks `top cpu` / `top ram`.
-- **Core Capabilities:**
-  - On-demand `Top Active` (top-3 rolled-up process groups) inside `FocusLens` (`CPU` and `Memory` channels) while `Monitor` is visible and unpaused (`400ms` cold prime + `2000ms` cadence; `0%` background overhead in tray, Mini Mode, or `GPU`/`FPS` lenses).
-  - Canonical `7 OS_HOST_LAUNCHERS` detached-parent tree rollup (`explorer.exe`, `wininit.exe`, `services.exe`, `svchost.exe`, `winlogon.exe`, `sihost.exe`, `userinit.exe`) shared symmetrically between `culprits.rs` and `processTree.ts`, plus a `10s` `CpuDeltaTracker` stale-baseline guard.
-  - Unified deep-link grammar (`src/shared/navigation.ts`: `port:*`, `top:cpu`, `top:memory`, `focus:<metric>:<pid>:<name>`) with ancestor auto-expand, `400ms` cold-CPU re-center, non-destructive row spotlighting, exited-PID toast notice, disabled-module intent preservation, clickable `FPS` game badge, and `Alt+Space` `top cpu` / `top ram`.
-- **Primitives Unlocked for Later Waves:** Shared `core/platform/` lightweight `ProcessUsageReader`, `CpuDeltaTracker` staleness math, `7 OS_HOST_LAUNCHERS` rollup rules, and `src/shared/navigation.ts`.
+- **Launch at Windows Sign-in (`Settings` + `core/platform/`):**
+  - Manage `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` directly via isolated Win32 registry adapters (zero third-party autostart plugin) synchronized with Windows 11 `StartupApproved\Run`.
+  - Treat OS registry state as the live source of truth so Task Manager or `Hygiene -> Startup Manager` changes never drift from Settings.
+  - Pass an explicit `--autostart` flag so `startMinimized` applies cleanly on sign-in without hiding manual desktop launches; log changes to `AuditLog` with 1-click Undo.
+- **Inspect Current App (`runtime/` + `palette` + `processes`):**
+  - Capture the active foreground window (`GetForegroundWindow` -> `GetWindowThreadProcessId`, unwrapping UWP `ApplicationFrameHost.exe` child `CoreWindow` owners) immediately *before* focusing `palette` (**0% background polling**).
+  - Surface instant context and actions for that app inside `Alt+Space` (`current` / `app`): live CPU/RAM/Commit/Disk I/O, listening ports, `Tame`, `Keep awake until exit`, `Graceful Close`, and deep-link inspection.
+- **Quick Answers in Command Palette (`palette`):**
+  - Provide deterministic inline readouts inside `Alt+Space` for high-frequency queries (`port <n>`, `battery`, `commit`, `cpu`, `temp`, `sleep`, `awake`) sourced from existing cached snapshots with instant Enter actions and zero extra polling.
+- **Paste to Diagnose (`palette`):**
+  - Pure deterministic parser triggered **strictly on explicit user paste/input** (never background clipboard monitoring) recognizing common developer error strings (`EADDRINUSE :::3000`, `localhost:<port>`, `os error 32` / locked file paths, `PID <n>`) and routing directly to Port Finder, Lock Inspector, or Process Inspection.
 
----
+### 3.2 Laptop-Safe Power Automation & Process-Bound Keep Awake (`power`, `core/platform/`)
 
-### Wave 2 — Non-Destructive Process Control (`EcoQoS` & Disk I/O) + Zero-Driver Lock Inspector *(Shipped in PR #13)*
+- **Smart Idle Sleep-Lock Awareness (`power`):**
+  - Integrate existing `SleepLockStatus` (`ES_SYSTEM_REQUIRED` / `ES_DISPLAY_REQUIRED` / away mode) into `SmartIdleEngine` behind a configurable `respect_external_sleep_locks` option (`AppConfig` schema migration), introducing `SmartIdlePhase::PausedByExternalLock` and surfacing lock inhibition clearly in `Dry Run` so video playback, calls, or active downloads are not interrupted.
+- **Keep Awake Auto-Stop on Unplug (`power`):**
+  - Add an orthogonal laptop guardrail (*"Auto-stop when unplugged"*, reacting on `AC -> Battery` transition) applicable across all Keep Awake modes so laptops pulled off AC power never cook inside a backpack.
+  - Automatically hidden on desktops without a battery; records explicit `unplugged` auto-stop entries in `AuditLog` and respects intentional on-battery activations with a non-blocking notice.
+- **Keep Awake Until Process Exits (`power` + `core/platform/`):**
+  - Extend `KeepAwakeMode` with a process-bound stop condition pinned by `PinnedProcessIdentity` (`pid` + `creation_time`), watching process exit via `OpenProcess(SYNCHRONIZE)` + `WaitForSingleObject` (~0% CPU, with a light polling fallback if `SYNCHRONIZE` is restricted).
+  - Expose shared process-wait primitives in `core/platform/` (preserving strict `power` <-> `processes` isolation) and wire entry points from `Power`, `Processes` (via `src/shared/navigation.ts` / `runtime/`), and `Alt+Space` (`awake until <process>`).
 
-- **Delivered:** Merged via [PR #13](https://github.com/luminsdev/caliber/pull/13) (`8286a38`)
-- **User Problem Solved:**
-  1. Landing on a resource hog in `Processes` currently offers only blunt `Terminate` (losing browser tabs/work) or legacy `PriorityClass` (which fails to keep noisy Electron/browser/indexer apps off laptop P-cores), and `Processes` is blind to per-process Disk I/O saturation.
-  2. Developers hit Windows `ERROR_SHARING_VIOLATION` (`os error 32`) daily on `target/`, `node_modules/`, and `.git`, and `Hygiene` cache cleanup reports `"X locked skipped"` without revealing *which* process holds the lock.
-- **Core Capabilities:**
-  - **Per-Process Disk I/O Attribution:** Live `Disk I/O (MB/s)` column and sort option in `Processes` (`ReadTransferCount + WriteTransferCount` delta tracker mirroring `CpuDeltaTracker`).
-  - **Reversible Process Taming (`EcoQoS` / Efficiency Mode):** 1-click `Tame` toggle in `Processes` and `Alt+Space` (`tame <name>`) applying Windows `EcoQoS` (`PROCESS_POWER_THROTTLING_EXECUTION_SPEED`) + `MEMORY_PRIORITY_VERY_LOW` to park noisy user-owned background apps onto E-cores and efficient voltage curves without killing them. Protected by `PinnedProcessIdentity`, logged to `AuditLog`, and 1-click reversible (`Untame`).
-  - **Zero-Driver File & Folder Lock Inspector:** On-demand `lock <path>` in `Alt+Space`, dedicated inspector mode in `Processes`, and direct 1-click *"Inspect Locked Files"* handoff from `Hygiene` partial cleanups (`src/shared/navigation.ts`, zero cross-module imports).
-- **Verified Standard-User Win32 APIs:**
-  - `GetProcessIoCounters` via `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)`.
-  - `SetProcessInformation(ProcessPowerThrottling)` & `SetProcessInformation(ProcessMemoryPriority)` via `OpenProcess(PROCESS_SET_INFORMATION)` on user-owned processes.
-  - Windows Restart Manager (`RmStartSession`, `RmRegisterResources`, `RmGetList`, `RmEndSession` in `Rstrtmgr.dll` via `windows` feature `Win32_System_RestartManager`) wrapped in an infallible RAII `RmSessionGuard`.
-- **Key Trade-Offs:**
-  - *Performance:* `0%` background CPU (Disk I/O only sampled while `Processes` is active; `RmGetList` strictly on-demand with `<= 64` representative files per query so latency stays `< 150 ms`).
-  - *Security & Privilege Honesty:* `RmGetList` under Standard User sees all processes in the user's security context (~99% of dev toolchain locks: `node`, `rust-analyzer`, `cargo`, `Code`, `pwsh`) without loading Ring-0 drivers (`PROCEXP152.SYS`) or risking `NtQueryObject` pipe deadlocks. Locks held by `SYSTEM`/elevated services render an explicit `degraded` explanation rather than prompting for UAC.
+### 3.3 Deeper, Safer Process & Port Control (`processes`, `main` shell)
 
----
+- **Port Owner Context (`processes`):**
+  - Enrich `PortBinding` with `command_line` and parent process context from the already-captured `ProcessesSnapshot` (**zero additional Win32 syscalls**) plus a direct jump-to-process action so developers can distinguish multiple `node.exe` / `python.exe` listeners at a glance.
+- **Per-Process Commit Memory (`processes` + `monitor`):**
+  - Sample private committed memory (`PROCESS_MEMORY_COUNTERS_EX::PrivateUsage`) via existing `PROCESS_QUERY_LIMITED_INFORMATION` handles (returning `None` for `access_limited` system/PPL processes rather than synthetic zeroes), closing the diagnostic loop with `Monitor`'s Commit Charge alerts and Flight Recorder culprits.
+- **Graceful Close Before Terminate (`processes`):**
+  - Add a non-destructive `Close Window` action sending non-blocking `PostMessageW(hwnd, WM_CLOSE, 0, 0)` to verified top-level windows (`PinnedProcessIdentity`) before resorting to `TerminateProcess`.
+  - Handle windowless CLI/background processes and tray-minimizing apps transparently (showing follow-up `Force Terminate` guidance if the PID remains alive) with distinct `AuditLog` actions.
+- **Inline Action Impact Preview (`processes` + `sessions`):**
+  - Surface concrete impact details inline inside existing confirmation dialogs and popovers—listening ports held, child process count, and estimated RAM/Commit freed before Terminate; exact knob changes and matched `tameApps` before activating a Session Mode—without adding extra confirmation clicks to routine single-step actions.
+- **In-Memory Process Snapshot Comparison (`processes`):**
+  - Pin a single RAM-only baseline snapshot (`0` disk writes, `0` background loops) matched by `(pid, creation_time)` to diff newly spawned/exited processes alongside `+Δ RAM`, `+Δ Commit`, and `+Δ Disk I/O` for fast leak and regression triage.
+- **Explorer Drag & Drop (`main` window -> `processes` & `hygiene`):**
+  - Enable Tauri v2 native `onDragDropEvent` on `main` (kept disabled on `mini` and `palette`) for 1-drop File Lock Inspection and Hygiene `project_scan_roots` addition—strictly non-destructive (never drop-to-delete) with canonical path and reparse-point validation.
+- **Read-Only `svchost.exe` Service Attribution *(optional polish inside `processes`)*:**
+  - Map `svchost.exe` PIDs to hosted Windows service display names via Standard-User `EnumServicesStatusExW` plus a shortcut to `services.msc`, resolving `svchost` resource mystery without UAC elevation.
 
-### Wave 3 — Bottleneck Intelligence (Commit & RAM Flight Recorder), Laptop Energy & Win11 Startup Ledger *(Complete — `monitor`, `power` & `hygiene`)*
+### 3.4 Causal Diagnostics, Curated Timeline & Multi-Drive Hygiene (`monitor`, `hygiene`, `core/audit`)
 
-*(Laptop battery telemetry is prioritized directly in Wave 3 per confirmed primary laptop dogfooding hardware.)*
+- **Manual Incident Capture (`monitor`):**
+  - Add `FlightIncidentKind::ManualCapture` (with optional short note) triggered from `Monitor`, `MiniShell`, or `Alt+Space` (`capture`) to snapshot current telemetry and top CPU/RAM/Commit culprits into the existing `< 256 KB` ring buffer and Markdown/JSON export pipeline even when metrics stay below automatic trigger thresholds.
+- **"What Just Happened?" Causal Diagnostics & Curated System Timeline *(ADR required before implementation)*:**
+  - Pure-Rust deterministic diagnosis engine correlating multi-signal telemetry—Commit/pagefile pressure (folding in `.wslconfig` / `vmmemWSL` retention advice), CPU contention vs thermal/power throttling, Disk I/O saturation, GPU/frame-time collapse, and laptop battery drain anomalies—paired with 1-click remediations (`Inspect`, `Tame`, `Power Plan`, `Undo`).
+  - Curated on-demand timeline merging `AuditLog`, `FlightRecorder` incidents, and **narrowly allowlisted Standard-User Windows Event Log queries (`EvtQuery`)** covering high-signal events only: Application Crash (`1000`), Application Hang (`1002`), GPU Driver Reset/TDR (`4101`), and Sleep/Wake/Unexpected Shutdown (`Power-Troubleshooter 1`, `Kernel-Power 41/42/107`). Never queries `Security` logs and never runs background Event Log subscriptions.
+- **Multi-Drive Storage Awareness (`hygiene`):**
+  - Enumerate local fixed volumes (`GetLogicalDriveStringsW` + `GetDriveTypeW == DRIVE_FIXED` + `GetDiskFreeSpaceExW` + per-drive `SHQueryRecycleBinW`, intentionally skipping network/removable drives) and break down reclaimable caches, project artifacts, and Space Radar totals per drive.
+- **Startup Health Check (`hygiene`):**
+  - Deterministic Standard-User checks identifying genuinely broken/missing executable or `.lnk` targets (using strict Windows `CreateProcess`-compatible command-line resolution so unquoted spaces, `%ENV%`, `rundll32`, and MSIX tasks never produce false positives), duplicate registrations across startup sources, and high live boot-tax entries.
+  - Remediation stays strictly reversible (`StartupApproved` disablement or Recycle Bin for broken `.lnk` shortcuts)—never direct registry key deletion.
 
-- **Delivery Progress:**
-  - **`monitor` (Commit Pressure & Flight Recorder):** Merged via [PR #14](https://github.com/luminsdev/caliber/pull/14) (`2c2c211`)
-  - **`power` (Battery Wattage/Wear & External Sleep-Lock):** Merged via [PR #15](https://github.com/luminsdev/caliber/pull/15) (`f900ab9`)
-  - **`hygiene` (Win11 `StartupApproved`/MSIX & Boot-Tax):** Merged via [PR #20](https://github.com/luminsdev/caliber/pull/20) (`7190ffd`)
-- **User Problem Solved:**
-  1. Compiler/game/WSL2 OOM crashes happen at 65% physical RAM due to invisible Windows Commit Charge exhaustion, and transient 3-second stutters vanish before the user can `Alt+Tab` to inspect culprits.
-  2. Laptop users cannot see real-time battery discharge wattage (`Watts`), true battery wear (`Wh` health %), or why an external app is preventing Windows from sleeping.
-  3. `Hygiene -> Startup Manager` misses Windows 11 MSIX packaged startup apps, diverges from Task Manager's `StartupApproved` registry flags, and shows static registry strings instead of live RAM/CPU boot drag.
-- **Core Capabilities:**
-  - **Commit Pressure & Zero-Write In-Memory Flight Recorder (`monitor`):**
-    - Expose `CommitTotal / CommitLimit` (`Commit %`), `CommitPeak`, and `SystemCache` alongside Physical RAM in `MonitorView` (`Memory` lens), distinguishing healthy cache from imminent pagefile/OOM exhaustion.
-    - Bounded `< 256 KB` RAM ring buffer (`<= 16` incident capsules per session, **zero background disk writes**) triggered with hysteresis on `Commit >= 90%`, `1% Low` FPS collapse, sustained thermal/clock throttling, or extreme CPU spikes—capturing a lightweight top-3 culprit snapshot (`ProcessUsageReader`) at the exact second of the anomaly, surfaced as clickable markers on `TelemetryScope` with on-demand local Markdown export.
-  - **Laptop Energy, Battery Wear & External Sleep-Lock Telemetry (`power`):**
-    - Real-time discharge/charge rate in `Watts` (`-11.4 W` -> immediate feedback after taming a rogue app), estimated remaining runtime under current load, `FullChargedCapacity / DesignedCapacity` wear percentage, and `CycleCount` (gracefully hidden on desktop PCs without a battery; optional compact `-11.4W` slot in `MiniShell` while on DC battery).
-    - External Sleep-Lock indicator detecting active system-wide `ES_SYSTEM_REQUIRED` / `ES_DISPLAY_REQUIRED` flags held outside Caliber.
-  - **Windows 11 True Startup Ledger & Live Boot-Tax (`hygiene`):**
-    - Migrate `HKCU` Run & Startup Folder enable/disable mutations to Windows Explorer's native `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\{Run,StartupFolder}` binary state keys (transparently migrating existing `%APPDATA%\Caliber\startup-backup.json` entries so Task Manager stays 1:1 synchronized and state survives Caliber uninstallation).
-    - Discover packaged Windows 11 MSIX `StartupTask` entries under `HKCU\Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData\*\*\State` (defaulting unfamiliar state encodings to safe `read-only` + `ms-settings:startupapps` link).
-    - On-demand **Live Always-On Tax** banner correlating startup entries against currently running user process trees (e.g., *"8 startup apps active · 2.1 GB RAM · 2.4% CPU"*).
-- **Verified Standard-User Win32 APIs:**
-  - `K32GetPerformanceInfo` (`PERFORMANCE_INFORMATION` — zero PDH group permissions required).
-  - `SetupDiGetClassDevsW(&GUID_DEVICE_BATTERY)` + `CreateFileW` + `DeviceIoControl` (`IOCTL_BATTERY_QUERY_TAG`, `IOCTL_BATTERY_QUERY_INFORMATION`, `IOCTL_BATTERY_QUERY_STATUS`) and `CallNtPowerInformation(SystemExecutionState)`.
-  - `HKCU\...\Explorer\StartupApproved\*` & `HKCU\...\AppModel\SystemAppData\*`.
+### Governance Gate for Structural Slices
 
----
+Per [docs/ENGINEERING_RULES.md](ENGINEERING_RULES.md) and [docs/adr/README.md](adr/README.md), draft and approve an ADR before writing code for:
+1. **Curated Windows Event Log & Causal Diagnostics** (Event ID allowlist, Standard-User query bounds, zero-subscription guarantees, and privacy boundaries).
+2. **Process-Bound Keep Awake & Power Config Extensions** if cross-module runtime contracts, `AppConfig` schema migrations, or `active-session.json` recovery semantics change materially.
 
-### Wave 4 — Executable 1-Click `AuditLog` Undo & Transactional Session Modes *(Complete — PR #28, PR #32, PR #33)*
-
-- **Delivery Progress:**
-  - **Executable 1-Click `AuditLog` Undo:** Merged via [PR #28](https://github.com/luminsdev/caliber/pull/28) (`5692ed3`)
-  - **Transactional Session Modes & Crash Recovery:** Merged via [PR #32](https://github.com/luminsdev/caliber/pull/32) (`4135acf`)
-  - **Event-Driven Tray & Actionable `MiniShell`:** Merged via [PR #33](https://github.com/luminsdev/caliber/pull/33) (`06a69ea`)
-- **User Problem Solved:**
-  1. `AuditLog` currently displays static human-readable `undoHint` text (`"Switch back to Balanced"`), forcing manual navigation to undo changes.
-  2. Users manually toggle 4–5 knobs before gaming, compiling, presenting, or working on laptop battery—and forget to revert them afterward.
-  3. When minimized to the tray, Caliber's tray menu/tooltip is static and `MiniShell` metrics are non-clickable.
-- **Core Capabilities:**
-  - **Executable 1-Click Undo (`core/audit.rs` + Toast & `AuditLogView`):** Backward-compatible `Option<UndoAction>` metadata on `AuditEntry` enabling verified 1-click reversal for Power Plan switches, Keep Awake, Startup toggles, and PID+creation-time-verified CPU priority / `EcoQoS` taming changes.
-  - **Transactional Session Modes (`runtime/` + `active-session.json`):** `Alt+Space` (`mode focus`, `mode game`, `mode battery`, `mode present`, `mode off`) captures an atomic baseline snapshot via `core/atomic_io.rs`, applies the profile's cross-module actions, tracks manual mid-session overrides (*Manual Override Wins*), recovers cleanly after unexpected host/OS restarts, and restores baseline state in 1 click. *(Optional passive auto-trigger uses slow 3s–5s `GetForegroundWindow` polling only—never `SetWindowsHookEx` hooks.)*
-  - **Event-Driven Tray & Actionable `MiniShell`:** Update tray tooltip/menu items strictly on `EventBus` state transitions (0% polling) to show active Session Mode / Keep Awake countdowns and quick actions; allow double-clicking `MiniShell` `CPU`/`RAM` slots to focus `main` on the corresponding culprit view.
+Localized enhancements without new privilege boundaries or persistence models (e.g., Port Owner Context, Per-Process Commit, Manual Incident Capture, Paste to Diagnose, Multi-Drive Storage, Explorer Drag & Drop) proceed directly from scoped review plans and TDD.
 
 ---
 
-### Wave 5 — First-Run System Calibration & `v1.0.0` Release Readiness *(Complete — First-Run Calibration in PR #34, CI & Release Hardening in PR #35, `v1.0.0` Release Ready)*
+## 4. Intentionally Deferred Candidates (Post-v1.2 Backlog)
 
-- **Delivery Progress:**
-  - **First-Run System Calibration & Hygiene Folder Picker:** Merged via [PR #34](https://github.com/luminsdev/caliber/pull/34) (`3501029`)
-  - **CI & Tag-Only Release Hardening:** MSRV `1.93` Windows build check, bundled Windows `rust-lld` CI linking, and tag-only (`v*.*.*`) NSIS release pipeline publishing `SHA256SUMS.txt`, unsigned SmartScreen disclosure, and `v1.0.0` version cut across all manifests and `CHANGELOG.md`.
-- **User Problem Solved:** New open-source users need immediate confidence in Caliber's `Standard User · Zero Drivers` security posture and clear, jargon-free setup for optional capabilities within the first 60 seconds.
-- **Core Capabilities:**
-  - Calm, re-openable calibration checklist verifying `Alt+Space` global hotkey registration, explaining optional read-only HWiNFO64 shared memory and `Performance Log Users` ETW FPS membership without Win32 jargon, configuring `Hygiene` `project_scan_roots`, and letting users experience the complete *Observe -> Act -> Undo* loop firsthand.
-
----
-
-## 4. Intentionally Deferred Candidates (Post-v1.1 Backlog)
-
-To uphold **Quality over Quantity**, the following researched capabilities are intentionally held out of Waves 1–5 until daily dogfooding proves they are needed:
+To uphold **Quality over Quantity**, the following researched capabilities remain intentionally deferred until daily dogfooding justifies them:
 
 | Candidate | Value & Standard-User Mechanism | Why Deferred |
 | :--- | :--- | :--- |
-| **Read-Only `.wslconfig` & `vmmemWSL` Memory Advisor** | Inspect `%USERPROFILE%\.wslconfig` (`memory=`, `autoMemoryReclaim=`) alongside `.vhdx` Space Radar items to explain `vmmemWSL` RAM retention and copy `wsl --shutdown` / config snippets. | Lightweight additive card; can be folded opportunistically into `Hygiene` Space Radar or post-Wave 3 polish without blocking core waves. |
-| **On-Demand Per-PID Outbound Connection Drawer** | `GetExtendedTcpTable(TCP_TABLE_OWNER_PID_CONNECTIONS)` loaded *only* when inspecting a single process row in `Processes` (strictly local IP classification, zero reverse-DNS/GeoIP). | `Port Finder` + `Lock Inspector` + `EcoQoS` cover higher-frequency daily workflows; keeping connection tables out of the main loop preserves snapshot speed. |
-| **Orphaned Dev Toolchain Worker Detection** | Graph heuristic flagging detached, windowless, idle `node` / `rust-analyzer` / `msbuild` / `java` workers holding large working sets after parent IDEs exit. | Requires careful false-positive tuning against legitimate background daemons (`adb`, `ssh-agent`, Docker helpers); `Top Active` + `EcoQoS Taming` solve 90% of the pain deterministically first. |
+| **Standalone `.wslconfig` & `vmmemWSL` Memory Advisor** | Inspect `%USERPROFILE%\.wslconfig` (`memory=`, `autoMemoryReclaim=`) alongside `.vhdx` Space Radar items to explain `vmmemWSL` RAM retention and copy `wsl --shutdown` / config snippets. | Lightweight additive rule; expected to fold cleanly into Track 3.4 Causal Diagnostics or Hygiene Space Radar without a separate surface. |
+| **On-Demand Per-PID Outbound Connection Drawer** | `GetExtendedTcpTable(TCP_TABLE_OWNER_PID_CONNECTIONS)` loaded *only* when inspecting a single process row in `Processes` (strictly local IP classification, zero reverse-DNS/GeoIP). | `Port Owner Context` + `Lock Inspector` + `Graceful Close` cover higher-frequency workflows first; keeping connection tables out of the main loop preserves snapshot speed. |
+| **Orphaned Dev Toolchain Worker Detection** | Graph heuristic flagging detached, windowless, idle `node` / `rust-analyzer` / `msbuild` / `java` workers holding large working sets after parent IDEs exit. | Requires careful false-positive tuning against legitimate background daemons (`adb`, `ssh-agent`, Docker helpers); `Per-Process Commit` + `Snapshot Comparison` + `EcoQoS` address most pain deterministically first. |
+| **Read-Only Installed Apps Inventory (`Hygiene`)** | Enumerate Win32/MSI (`Uninstall` registry keys) and Store/MSIX (`PackageManager`) metadata read-only with links to native Windows uninstallers. | Secondary to core cleanup/diagnostics; must remain strictly read-only without registry leftover scanning, unused-app guessing, or online version checks. |
+| **Project Resource Inspector (`processes` + `hygiene`)** | Unified per-repo view correlating running processes, listening ports, RAM/Commit, and disk artifacts per configured `project_scan_roots` entry. | Windows offers no simple Standard-User API for another process's CWD without `ReadProcessMemory` PEB inspection (32/64-bit fragility + AV/EDR sensitivity). Validate `command_line`/parent attribution after `Port Owner Context` ships before deciding. |
+| **Optional Multi-Provider CPU Sensors** | Read-only `MSI Afterburner SHM` or strictly opt-in localhost `LibreHardwareMonitor` (`127.0.0.1:8085/data.json`) sensor adapters. | Only consider if HWiNFO64 SHM + ACPI fallback prove insufficient for target user hardware. |
 
 ---
 
 ## 5. Explicitly Rejected Anti-Features (Permanent Non-Goals)
 
-In addition to `PRODUCT.md` Non-Goals, the following industry-common features were evaluated and **permanently rejected**:
+In addition to [PRODUCT.md](../PRODUCT.md) Non-Goals, the following industry-common features were evaluated and **permanently rejected**:
 
-1. **"RAM Booster / One-Click Free Memory" (`EmptyWorkingSet` / `SetSystemFileCacheSize`):** Forcing active working sets to page out creates deceptive short-lived "free RAM" numbers followed by severe hard page-fault stalls and unnecessary SSD writes. Caliber addresses memory honestly via Commit telemetry, `EcoQoS` `MEMORY_PRIORITY_VERY_LOW`, and safe process termination.
-2. **Continuous 24/7 SQLite Telemetry Recording:** Sustained background database writes violate Caliber's SSD/IO footprint ethics. Replaced permanently by Wave 3's `< 256 KB` **In-Memory Incident Flight Recorder** + on-demand Markdown/JSON export.
+1. **"RAM Booster / One-Click Free Memory" (`EmptyWorkingSet` / `SetSystemFileCacheSize`):** Forcing active working sets to page out creates deceptive short-lived "free RAM" numbers followed by severe hard page-fault stalls and unnecessary SSD writes. Caliber addresses memory honestly via Commit telemetry, `EcoQoS` `MEMORY_PRIORITY_VERY_LOW`, and safe process control.
+2. **Continuous 24/7 SQLite Telemetry Recording:** Sustained background database writes violate Caliber's SSD/IO footprint ethics. Replaced permanently by the `< 256 KB` **In-Memory Incident Flight Recorder** + on-demand Markdown/JSON export.
 3. **Full-Drive Raw-MFT Disk Scanners (WizTree-style):** Raw NTFS MFT reads (`\\.\C:`) require UAC Administrator elevation, while unprivileged full-drive `C:\` recursion is slow and flooded with `Access Denied` noise. Caliber's `3-Tier Hygiene + Scoped Space Radar` ([ADR-0002](adr/0002-three-tier-hygiene-and-space-radar.md)) remains the right trust boundary.
 4. **Continuous Per-PID Network Bandwidth Sniffing & Cloud GeoIP / Reverse-DNS:** `SetPerTcpConnectionEStats` and kernel network ETW require Administrator privileges, packet drivers (Npcap/WFP) violate Zero-Kernel-Drivers, and automatic GeoIP/PTR lookups generate outbound network traffic from Caliber itself.
 5. **Fan Curves, CPU Undervolting & OEM Battery Charge-Threshold Writes:** Require Ring-0 EC/SMBus/MSR drivers or proprietary OEM WMI/ACPI write interfaces (`IOCTL_BATTERY_SET_INFORMATION`), carrying unacceptable hardware and anti-cheat risk.
 6. **Registry Cleaners:** Zero measurable performance benefit on Windows 10/11 with high COM/shell corruption risk.
+7. **Full-Disk Instant File Search (Everything-style):** Sub-50ms system-wide file search requires a privileged `SYSTEM` service reading raw NTFS MFT/USN Journals plus large persistent RAM/disk indexes; unprivileged Standard-User full-drive crawling is slow, `Access Denied`-noisy, burns SSD I/O, and sits outside Caliber's System Workbench scope.
+8. **Full Windows Service Manager (`Start`/`Stop`/`Disable` SCM Controller):** Mutating Windows services requires UAC Administrator elevation for ~99% of system services and carries high OS breakage risk with poor reversibility. Caliber limits service visibility to read-only `svchost.exe` attribution in `Processes` plus a shortcut to `services.msc`.
+9. **Aggressive App Uninstaller / Registry Leftover Cleaner & Unsolicited Outdated-App Scanners:** Heuristic post-uninstall registry or AppData cleanup risks corrupting shared COM registrations and sibling apps (and hits `HKLM`/`ProgramData` UAC walls), Windows lacks a reliable Standard-User "last launched" timestamp for unused-app guesses, and background version checks violate zero implicit outbound traffic.
+10. **Background Clipboard Monitoring:** Never passively read or poll the Windows clipboard in the background; `Paste to Diagnose` operates strictly on explicit user paste/input inside the Command Palette.
+
+---
+
+## 6. Shipped Foundation Archive (`v1.0.0` – `v1.1.2`)
+
+For historical traceability with [ADR-0004](adr/0004-post-v1-causal-workbench-and-zero-write-flight-recorder.md) and [ADR-0005](adr/0005-verified-in-app-update-installer.md), the following baseline capabilities are shipped and active on `main`:
+
+| Release / Origin | Shipped Capabilities |
+| :--- | :--- |
+| **`v1.0.0`** *(ADR-0004 Wave 1 — [PR #10](https://github.com/luminsdev/caliber/pull/10))* | Causal `Monitor` -> `Processes` bridge (`Top Active` 7-launcher tree rollup, `CpuDeltaTracker`, unified `src/shared/navigation.ts` deep links, clickable FPS badge, `Alt+Space` `top cpu` / `top ram`). |
+| **`v1.0.0`** *(ADR-0004 Wave 2 — [PR #13](https://github.com/luminsdev/caliber/pull/13))* | Per-PID Disk I/O (`GetProcessIoCounters`), reversible Windows `EcoQoS` Efficiency Mode (`Tame`/`Untame`), and zero-driver File & Folder Lock Inspector via Windows Restart Manager (`Rstrtmgr.dll`) with Hygiene locked-file handoff. |
+| **`v1.0.0`** *(ADR-0004 Wave 3 — [PR #14](https://github.com/luminsdev/caliber/pull/14), [PR #15](https://github.com/luminsdev/caliber/pull/15), [PR #20](https://github.com/luminsdev/caliber/pull/20))* | Commit Charge telemetry (`K32GetPerformanceInfo`) + `< 256 KB` Zero-Write In-Memory Flight Recorder; laptop battery wattage/wear/cycles & external sleep-lock detection; Windows 11 `StartupApproved` & MSIX `StartupTask` ledger with Live Boot-Tax. |
+| **`v1.0.0`** *(ADR-0004 Wave 4 — [PR #28](https://github.com/luminsdev/caliber/pull/28), [PR #32](https://github.com/luminsdev/caliber/pull/32), [PR #33](https://github.com/luminsdev/caliber/pull/33))* | Executable 1-click `AuditLog` Undo (`UndoAction`), crash-recoverable transactional Session Modes (`active-session.json`, *Manual Override Wins*), and event-driven Tray + actionable `MiniShell`. |
+| **`v1.0.0`** *(ADR-0004 Wave 5 — [PR #34](https://github.com/luminsdev/caliber/pull/34), [PR #35](https://github.com/luminsdev/caliber/pull/35))* | First-Run System Calibration (`AppConfig` v7), native Hygiene folder picker, MSRV `1.93` CI parity, and tag-only NSIS release packaging. |
+| **`v1.1.0`** | Strictly user-initiated GitHub Releases update checker over native Windows WinHTTP, Command Palette fuzzy fallback/syntax hints/quit, tray Keep Awake submenu, interactive hotkey recorder, `720px` responsive snap layouts, and native `popover="auto"` top-layer transitions. |
+| **`v1.1.1`** | WebView2 visibility synchronization, `TrySuspend` tray idle suspension, lazy Command Palette creation + 5-minute teardown, Mini Mode immediate destroy with `mini-window.json`, visibility-gated telemetry routing, and UI-thread-safe window concurrency. |
+| **`v1.1.2`** *([ADR-0005](adr/0005-verified-in-app-update-installer.md))* | Verified manual 1-click **Download & Install** in-app updater over WinHTTP with streaming Ed25519 `minisign-verify` signature & anti-downgrade trusted comments, signed `.exe.sig` release pipeline, and `Open Release Page` fallback for unsigned releases. |
