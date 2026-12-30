@@ -757,7 +757,8 @@ export function SettingsView({
                   Mini Mode Overlay
                 </p>
                 <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                  Always-on-top compact telemetry pill docked to your desktop.
+                  An always-on-top readout. Its pointer button lets clicks pass
+                  through to the app below, and shows the shortcut to undo that.
                 </p>
               </div>
             </div>

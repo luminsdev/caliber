@@ -11,7 +11,7 @@ use crate::modules::hygiene::types::HygieneScanProgress;
 use crate::modules::monitor::types::{FlightIncident, FpsSnapshot, MonitorTelemetryTick};
 use crate::modules::power::types::PowerSnapshot;
 use crate::runtime::session::SessionState;
-use crate::runtime::windows::MainSection;
+use crate::runtime::windows::{MainSection, MiniOverlayState};
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
 #[serde(rename_all = "camelCase")]
@@ -54,6 +54,12 @@ pub struct PowerStateEvent {
 #[serde(rename_all = "camelCase")]
 pub struct HotkeyStatusUpdatedEvent {
     pub status: HotkeyStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct MiniOverlayStateEvent {
+    pub state: MiniOverlayState,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]

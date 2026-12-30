@@ -171,7 +171,7 @@ The primary target is a 15.6-inch laptop: `1920×1080` at `125%–150%` scaling.
 - **Navigation rail:** modules at the top, Audit Log and Settings pinned to the bottom, then the Standard User footer. It collapses to icons below `840px`.
 - **Sheet:** a container query context (`workspace`). Use container variants for component layout, not viewport breakpoints. The measure is capped at `1400px`.
 - **`palette`:** `640×420`, centered.
-- **`mini`:** `640×64` by default, `480–820px` wide.
+- **`mini`:** `664×64` by default, `500–820px` wide.
 
 Rows that share a kind of value share a column. Header labels, values, and rules align with the page heading. A numeric column is right-aligned.
 
@@ -226,7 +226,8 @@ Yellow track with a dark thumb when on. Outlined track when off, so state does n
 ### Mini Mode (`MiniShell`)
 
 - CPU and GPU show load, temperature, and power. Memory shows its share and used/total. FPS and battery follow.
-- When the pill gets narrower, text leaves in a fixed order: names, temperatures, the memory total, then the memory amount. Load, power, and FPS always stay.
+- Click-through mode removes every button, thins the background, and shows the shortcut that turns it off.
+- When the pill gets narrower, text leaves in a fixed order: names, temperatures, the memory total, the memory amount, then the battery. Load, power, and FPS always stay.
 
 ### States (`ModuleStateView`)
 

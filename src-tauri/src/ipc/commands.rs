@@ -40,8 +40,11 @@ use crate::runtime::session::{SessionModeId, SessionState, SessionTransitionResu
 use crate::runtime::state::{AppBootstrap, AppRuntime};
 use crate::runtime::undo::UndoAuditResult;
 use crate::runtime::windows::{
-    MainSection, WindowLabel, hide_window as runtime_hide_window, main_was_actively_visible,
-    navigate_main_view as runtime_navigate_main_view, toggle_window as runtime_toggle_window,
+    MainSection, MiniOverlayState, WindowLabel, hide_window as runtime_hide_window,
+    main_was_actively_visible, mini_overlay_state,
+    navigate_main_view as runtime_navigate_main_view,
+    set_mini_click_through as runtime_set_mini_click_through,
+    toggle_window as runtime_toggle_window,
 };
 
 async fn run_blocking<T, F>(label: &'static str, f: F) -> Result<T, AppError>
@@ -197,6 +200,24 @@ pub async fn toggle_window(label: WindowLabel, app: tauri::AppHandle) -> Result<
 #[specta::specta]
 pub async fn hide_window(label: WindowLabel, app: tauri::AppHandle) -> Result<(), AppError> {
     run_blocking("Window hide", move || runtime_hide_window(&app, label)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn get_mini_overlay_state() -> Result<MiniOverlayState, AppError> {
+    Ok(mini_overlay_state())
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_mini_click_through(
+    enabled: bool,
+    app: tauri::AppHandle,
+) -> Result<MiniOverlayState, AppError> {
+    run_blocking("Mini Mode click-through", move || {
+        runtime_set_mini_click_through(&app, enabled)
+    })
+    .await
 }
 
 #[tauri::command]

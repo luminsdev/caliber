@@ -256,9 +256,10 @@ a {
 }
 
 /* As the pill narrows it drops the least useful text first: names, then temperatures,
-   then the RAM total, then the RAM amount. Load, power and FPS always stay. A battery
-   slot or an active session takes room, so with either one text drops sooner. */
-@container mini (max-width: 620px) {
+   then the RAM total, then the RAM amount, then the battery slot. Load, power and FPS
+   always stay. A battery slot or an active session takes room, so with either one text
+   drops sooner. */
+@container mini (max-width: 644px) {
   .mini-optional-label {
     display: none;
   }
@@ -269,75 +270,99 @@ a {
   }
 }
 
-@container mini (max-width: 550px) {
+@container mini (max-width: 574px) {
   .mini-temp-readout {
     display: none;
   }
 }
 
-@container mini (max-width: 490px) {
+@container mini (max-width: 572px) {
   .mini-ram-total {
     display: none;
   }
 }
 
-@container mini (max-width: 740px) {
+@container mini (max-width: 528px) {
+  .mini-ram-amount {
+    display: none;
+  }
+}
+
+@container mini (max-width: 764px) {
   [data-mini-extras="session"] .mini-temp-readout {
     display: none;
   }
 }
 
-@container mini (max-width: 680px) {
+@container mini (max-width: 704px) {
   [data-mini-extras="session"] .mini-mode-label {
     display: none;
   }
 }
 
-@container mini (max-width: 570px) {
+@container mini (max-width: 594px) {
   [data-mini-extras="session"] .mini-ram-total {
     display: none;
   }
 }
 
-@container mini (max-width: 520px) {
+@container mini (max-width: 544px) {
   [data-mini-extras="session"] .mini-ram-amount {
     display: none;
   }
 }
 
-@container mini (max-width: 760px) {
+@container mini (max-width: 784px) {
   [data-mini-extras="battery"] .mini-temp-readout {
     display: none;
   }
 }
 
-@container mini (max-width: 640px) {
+@container mini (max-width: 664px) {
   [data-mini-extras="battery"] .mini-ram-total {
     display: none;
   }
 }
 
-@container mini (max-width: 580px) {
+@container mini (max-width: 604px) {
   [data-mini-extras="battery"] .mini-ram-amount {
     display: none;
   }
 }
 
-@container mini (max-width: 790px) {
+@container mini (max-width: 552px) {
+  [data-mini-extras="battery"] .mini-battery-slot {
+    display: none;
+  }
+}
+
+@container mini (max-width: 814px) {
   [data-mini-extras="both"] :is(.mini-temp-readout, .mini-mode-label) {
     display: none;
   }
 }
 
-@container mini (max-width: 690px) {
+@container mini (max-width: 714px) {
   [data-mini-extras="both"] .mini-ram-total {
     display: none;
   }
 }
 
-@container mini (max-width: 620px) {
+@container mini (max-width: 644px) {
   [data-mini-extras="both"] .mini-ram-amount {
     display: none;
+  }
+}
+
+@container mini (max-width: 584px) {
+  [data-mini-extras="both"] .mini-battery-slot {
+    display: none;
+  }
+}
+
+@container mini (max-width: 508px) {
+  :is([data-mini-extras="session"], [data-mini-extras="both"]) .mini-slot {
+    padding-inline: 0.125rem;
   }
 }
 

@@ -18,6 +18,8 @@ export const commands = {
 	updateSessionProfiles: (profiles: SessionProfilesConfig, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_session_profiles", { profiles }, options)),
 	toggleWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("toggle_window", { label }, options)),
 	hideWindow: (label: WindowLabel, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("hide_window", { label }, options)),
+	getMiniOverlayState: (options?: InvokeOptions) => typedError<MiniOverlayState, AppError>(__TAURI_INVOKE("get_mini_overlay_state", undefined, options)),
+	setMiniClickThrough: (enabled: boolean, options?: InvokeOptions) => typedError<MiniOverlayState, AppError>(__TAURI_INVOKE("set_mini_click_through", { enabled }, options)),
 	quitApp: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("quit_app", undefined, options)),
 	getWindowVisibility: (options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("get_window_visibility", undefined, options)),
 	navigateMainView: (section: MainSection, query: string | null, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("navigate_main_view", { section, query }, options)),
@@ -78,6 +80,7 @@ export const events = {
 	hotkeyStatusUpdatedEvent: makeEvent<HotkeyStatusUpdatedEvent, HotkeyStatusUpdatedEvent>("hotkey-status-updated-event"),
 	hygieneScanProgressEvent: makeEvent<HygieneScanProgressEvent, HygieneScanProgressEvent>("hygiene-scan-progress-event"),
 	mainNavigateEvent: makeEvent<MainNavigateEvent, MainNavigateEvent>("main-navigate-event"),
+	miniOverlayStateEvent: makeEvent<MiniOverlayStateEvent, MiniOverlayStateEvent>("mini-overlay-state-event"),
 	moduleHealthEvent: makeEvent<ModuleHealthEvent, ModuleHealthEvent>("module-health-event"),
 	monitorFpsEvent: makeEvent<MonitorFpsEvent, MonitorFpsEvent>("monitor-fps-event"),
 	monitorIncidentsEvent: makeEvent<MonitorIncidentsEvent, MonitorIncidentsEvent>("monitor-incidents-event"),
@@ -464,6 +467,20 @@ export type MainNavigateEvent = {
 };
 
 export type MainSection = "monitor" | "power" | "processes" | "hygiene" | "audit" | "settings" | "calibration";
+
+/**  Live state of the Mini Mode overlay, shared by the pill and the tray menu. */
+export type MiniOverlayState = {
+	clickThrough: boolean,
+	/**
+	 *  The shortcut Caliber holds now. `None` when other apps own every candidate; the tray item
+	 *  still works.
+	 */
+	shortcut: string | null,
+};
+
+export type MiniOverlayStateEvent = {
+	state: MiniOverlayState,
+};
 
 export type ModuleHealth = { state: "disabled" } | { state: "running" } | { state: "degraded"; reason: string } | { state: "error"; code: ErrorCode; message: string };
 
