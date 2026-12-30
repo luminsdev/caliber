@@ -53,15 +53,19 @@ Caliber v1.0 locks on **four cohesive modules** plus **three cross-cutting shell
 - **Persistent Settings:** Versioned JSON configuration in `%APPDATA%\Caliber\config.json` with per-module enable/disable toggles (**disabled module = zero background threads and zero CPU**).
 - **Local Action Audit Log:** Human-readable log of every mutating system action (process termination, priority change, power plan switch, startup toggle, file cleanup) with timestamps, targets, outcomes, and undo context where applicable.
 
-## Post-v1.0 Evolution Roadmap (5-Wave Architecture)
+## Shipped Since the Core Modules
 
-With the four v1.0 core modules implemented, post-Milestone-3 evolution follows a compounding **5-Wave Roadmap** governed by [ADR-0004](docs/adr/0004-post-v1-causal-workbench-and-zero-write-flight-recorder.md) and detailed in [docs/ROADMAP.md](docs/ROADMAP.md) (*Observe Causally -> Intervene Non-Destructively -> Undo Atomically*, calibrated primarily for Windows 10/11 laptops without sacrificing desktop depth):
+The causal workbench defined in [ADR-0004](docs/adr/0004-post-v1-causal-workbench-and-zero-write-flight-recorder.md) (*Observe Causally -> Intervene Non-Destructively -> Undo Atomically*) shipped in `v1.0.0` and extends the core scope above:
 
-1. **Wave 1 — Causal `Monitor` -> `Processes` Bridge:** On-demand `Top Active` process-tree rollup in `Monitor`, clickable FPS game jump, contextual sorting/spotlighting in `Processes`, and `top cpu` / `top ram` in `Alt+Space`.
-2. **Wave 2 — Non-Destructive Control & Lock Rescue:** Per-PID Disk I/O (`GetProcessIoCounters`), reversible Windows `EcoQoS` process taming (`tame <app>`), and zero-driver File & Folder Lock Inspection via Windows Restart Manager (`Rstrtmgr.dll`, `lock <path>`, and `Hygiene` locked-file handoffs).
-3. **Wave 3 — Bottleneck Intelligence, Laptop Energy & Win11 Startup Ledger:** Windows Commit Charge telemetry (`K32GetPerformanceInfo`) + `< 256 KB` zero-disk-write **In-Memory Incident Flight Recorder** (permanently replacing continuous SQLite telemetry logging), Standard-User laptop battery wattage/wear & external sleep-lock detection, and Windows 11 `StartupApproved`/MSIX parity with live Boot-Tax attribution.
-4. **Wave 4 — Executable 1-Click `AuditLog` Undo & Transactional Session Modes:** Structured `UndoAction` rollback tokens powering atomic, crash-recoverable `Focus / Game / Battery / Presentation` Session Modes (`active-session.json`) and event-driven Tray/`MiniShell` ergonomics.
-5. **Wave 5 — First-Run System Calibration & Readiness:** Re-openable readiness checklist verifying `Alt+Space`, optional HWiNFO64 / `Performance Log Users` FPS setup, Hygiene scan roots, and the live *Observe -> Act -> Undo* loop prior to broad `v1.0.0` release.
+- **Causal diagnostics:** `Top Active` process rollups that link Monitor to Processes, Commit Charge telemetry, and a zero-disk-write in-memory Flight Recorder.
+- **Non-destructive control:** Per-process Disk I/O, reversible Efficiency Mode, and a zero-driver File & Folder Lock Inspector.
+- **Laptop and startup insight:** Battery wattage and wear, external sleep-lock detection, and Windows 11 startup parity with live Boot-Tax attribution.
+- **Reversible workflows:** 1-click Audit Log Undo, crash-recoverable Session Modes, and an actionable tray and Mini Mode.
+- **First-run readiness:** A re-openable System Calibration checklist.
+
+Later `v1.1.x` releases added user-initiated, signature-verified in-app updates ([ADR-0005](docs/adr/0005-verified-in-app-update-installer.md)) and reduced the WebView2 memory footprint.
+
+The next release scope, unscheduled candidates, and evaluated anti-features are tracked in [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Design & Accessibility Principles
 
