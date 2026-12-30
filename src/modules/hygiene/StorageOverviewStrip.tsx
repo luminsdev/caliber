@@ -138,8 +138,8 @@ export function StorageOverviewStrip({
             className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
           />
           <span className="min-w-0 break-words">
-            Drive storage overview is currently unavailable ({error}). You can
-            still measure folders below.
+            The drive capacity could not be read. {error} You can still measure
+            folders below.
           </span>
         </div>
         <button

@@ -394,7 +394,10 @@ export function AppShell() {
         query !== null ? 0 : (scrollPositionsRef.current[next] ?? 0);
 
       const doc = document as Document & {
-        startViewTransition?: (cb: () => void) => { finished: Promise<void> };
+        startViewTransition?: (cb: () => void) => {
+          ready: Promise<void>;
+          finished: Promise<void>;
+        };
       };
 
       const routeFocus = () => {
@@ -414,6 +417,8 @@ export function AppShell() {
             mainRef.current.scrollTop = targetScrollTop;
           }
         });
+        // Rejects when the window is hidden. The section still changes, only without animation.
+        transition.ready.catch(() => {});
         void transition.finished.finally(routeFocus);
       } else {
         setActive(next);
@@ -508,8 +513,7 @@ export function AppShell() {
       health: { state: "disabled" },
     };
 
-  const enabledCount =
-    bootstrap?.modules.filter((m) => m.enabled).length ?? 0;
+  const enabledCount = bootstrap?.modules.filter((m) => m.enabled).length;
 
   const paletteShortcutBadge =
     bootstrap?.hotkeyStatus.state === "registered" &&
@@ -667,7 +671,7 @@ export function AppShell() {
                     isCurrent={active === item.id}
                     railCollapsed={railCollapsed}
                     healthTone={
-                      mod ? resolveModuleHealthBadge(mod).tone : "disabled"
+                      mod ? resolveModuleHealthBadge(mod).tone : undefined
                     }
                     onSelect={navigateTo}
                   />
@@ -724,7 +728,7 @@ export function AppShell() {
                   </span>
                 )}
               </span>
-              {!railCollapsed ? (
+              {!railCollapsed && enabledCount !== undefined ? (
                 <span
                   className={cn(
                     "shrink-0 tabular-nums",

@@ -168,7 +168,7 @@ describe("PowerView", () => {
     await waitFor(() => {
       expect(screen.getByText("Power API failed")).toBeInTheDocument();
     });
-    expect(screen.getByText("power_api_failed")).toBeInTheDocument();
+    expect(screen.getByText("Power API error")).toBeInTheDocument();
 
     mockCommands.getPowerState.mockResolvedValueOnce({
       status: "ok",

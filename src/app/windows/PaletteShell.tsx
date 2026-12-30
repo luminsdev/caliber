@@ -783,7 +783,7 @@ export function PaletteShell() {
                           ? "cursor-default opacity-60"
                           : "cursor-pointer",
                         isSelected
-                          ? "bg-[var(--surface-hover)] text-[var(--ink-primary)]"
+                          ? "bg-[var(--surface-hover)] text-[var(--ink-primary)] forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]"
                           : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/60",
                       )}
                     >

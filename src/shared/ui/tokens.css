@@ -155,18 +155,21 @@ a {
   font-variant-numeric: tabular-nums;
 }
 
-/* Focus ring: ink, so it also shows around the yellow plate */
-:where(
-  a:any-link,
-  button,
-  input,
-  select,
-  textarea,
-  summary,
-  [tabindex="0"]
-):focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+/* Focus ring: ink, so it also shows around the yellow plate. It sits in a layer, so that
+   `outline-none` can remove it where the surroundings show the focus, as in the Palette. */
+@layer base {
+  :where(
+    a:any-link,
+    button,
+    input,
+    select,
+    textarea,
+    summary,
+    [tabindex="0"]
+  ):focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
 }
 
 /* Scrollbar Theming & Stability */
