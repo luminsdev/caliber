@@ -3,7 +3,7 @@
 - **Status:** Active (Updated 2026-12-30)
 - **Baseline:** `v1.1.2`
 - **Primary target:** Windows 10/11 laptop (`15.6"` @ `125%–150%` display scaling, hybrid P-core/E-core, battery-aware), scaling cleanly to desktop workstations
-- **Governing ADRs:** [ADR-0004](adr/0004-post-v1-causal-workbench-and-zero-write-flight-recorder.md), [ADR-0005](adr/0005-verified-in-app-update-installer.md)
+- **Governing ADRs:** [ADR-0004](adr/0004-post-v1-causal-workbench-and-zero-write-flight-recorder.md), [ADR-0005](adr/0005-verified-in-app-update-installer.md), [ADR-0006](adr/0006-read-only-space-explorer-and-cancellable-scans.md)
 
 This document records **what** is next and **why**. Implementation detail belongs in ADRs and PR descriptions; module boundaries belong in [ARCHITECTURE.md](ARCHITECTURE.md).
 
@@ -24,7 +24,7 @@ Caliber is a calm, daily-driver Windows instrument: *Observe Causally -> Interve
 
 ## 2. Next Release: `v1.2.0`
 
-Four items, in order. Each ships as its own focused PR.
+The goal is a dependable daily driver before any later version is planned. Known defects come first, then Hygiene, then the remaining workflow items. Each change ships as its own focused PR.
 
 ### 2.1 Smart Idle Respects External Sleep Locks (`power`)
 
@@ -32,23 +32,48 @@ Four items, in order. Each ships as its own focused PR.
 - **Outcome:** Sleep never triggers while another app holds a system, display, or away-mode lock. Display-off never triggers while another app holds a display lock, but background audio alone does not block it.
 - **Boundaries:** Always on, with no new setting or config migration. Status and Dry Run explain the pause. An unreadable lock state is reported as unknown, never treated as clear.
 
-### 2.2 Launch at Windows Sign-in (`shell`)
+### 2.2 Reliable Process Tables and Honest Hygiene Results (`processes`, `hygiene`)
 
-- **Problem:** Caliber lives in the tray and supports `startMinimized`, but users must start it manually after every sign-in.
-- **Outcome:** An opt-in Settings toggle, off by default. Sign-in launches go to the tray; manual launches keep following `startMinimized`.
-- **Boundaries:** Per-user registration only, without a new plugin. Windows remains the source of truth, so Task Manager, Startup Manager, and Settings always agree. Changes are audited and undoable, and uninstalling leaves no dead entry.
+- **Problem:** Process actions are cut off at the default window size. Hygiene counts hard-linked uv and pnpm data as reclaimable, and cleanup and targeted scans disrupt the existing report.
+- **Outcome:** Actions stay visible from `720px` upward. Reclaimable totals exclude known shared storage. Targeted scans update only their own results, and the cleanup dialog closes when deletion ends.
+- **Boundaries:** Deletion rules do not become broader. Shared stores point to the owning tool's prune command.
 
-### 2.3 Graceful Close Before Terminate (`processes`)
+### 2.3 Space Explorer and Cancellable Scans (`hygiene`)
 
-- **Problem:** Forced termination is the only way to end a process, so unsaved work is lost.
-- **Outcome:** Apps with a window offer `Close`, which lets them save or prompt first. `Terminate` remains a separate, explicit fallback if the process stays alive.
-- **Boundaries:** Never escalate from close to terminate automatically. Windowless processes offer only `Terminate`. The confirmation dialog keeps its listening-port list and adds the child process count.
+- **Problem:** Space Radar shows that a folder is large but not why. Scans report no progress, cannot be canceled, and do not disclose every gap.
+- **Outcome:** Hygiene is split into `Clean Up`, `Space`, and `Startup`. `Space` shows fixed-drive capacity, live scan results, folder drill-down, growth since the last scan, and locations that were not measured.
+- **Boundaries:** `Space` never deletes and never scans a full drive or runs in the background. See [ADR-0006](adr/0006-read-only-space-explorer-and-cancellable-scans.md).
 
 ### 2.4 Port Owner Context (`processes`)
 
 - **Problem:** Port Finder shows a process name and path, which cannot distinguish several `node.exe` or `python.exe` listeners.
 - **Outcome:** Each listener shows its command line and parent process, with a direct jump to the process row.
 - **Boundaries:** Reuse data already captured in the process snapshot. Missing or access-limited values are labeled as unavailable.
+
+### 2.5 Graceful Close Before Terminate (`processes`)
+
+- **Problem:** Forced termination is the only way to end a process, so unsaved work is lost.
+- **Outcome:** Apps with a window offer `Close`, which lets them save or prompt first. `Terminate` remains a separate, explicit fallback if the process stays alive.
+- **Boundaries:** Never escalate from close to terminate automatically. Windowless processes offer only `Terminate`. The confirmation dialog keeps its listening-port list and adds the child process count.
+
+### 2.6 Launch at Windows Sign-in (`shell`)
+
+- **Problem:** Caliber lives in the tray and supports `startMinimized`, but users must start it manually after every sign-in.
+- **Outcome:** An opt-in Settings toggle, off by default. Sign-in launches go to the tray; manual launches keep following `startMinimized`.
+- **Boundaries:** Per-user registration only, without a new plugin. Windows remains the source of truth, so Task Manager, Startup Manager, and Settings always agree. Changes are audited and undoable, and uninstalling leaves no dead entry.
+
+### 2.7 Monitor and Layout Readability (`monitor`, `shell`)
+
+- **Problem:** A missing GPU reading has no explanation, some Monitor text is clipped, and module headers repeat status already shown in the navigation rail.
+- **Outcome:** Missing readings state why, values fit at supported window sizes, and headers use less space.
+- **Boundaries:** Keep the existing visual system and navigation.
+
+### Release Criteria
+
+- All CI checks pass, and no defect listed above remains open.
+- Scans finish or stop correctly after cancel, minimize and restore, module disable, and quit.
+- Idle CPU and memory stay within the budgets in section 1.
+- The release build completes one week of daily use without a new defect.
 
 ---
 
@@ -72,7 +97,7 @@ Candidates have no version or commitment. After `v1.2.0` ships, use it daily for
 | **Keep Awake Auto-Stop on Unplug** | Saves battery, but does it conflict with intentional use on battery? |
 | **System Event Timeline** | Is a chronological view of audit entries, incidents, and allowlisted crash/hang/GPU-reset/power events useful without automatic root-cause claims? |
 | **Manual Incident Capture** | Is the existing Flight Recorder used often enough to need a manual trigger? |
-| **Multi-Drive Storage Awareness** | Do target users regularly clean more than one fixed drive? |
+| **Multi-Drive Cleanup** | Do target users regularly clean more than one fixed drive? |
 | **Quick Answers in Command Palette** | What does it add beyond Mini Mode, the tray, and existing commands? |
 | **Process Snapshot Comparison** | Is comparing process state over time a recurring need? |
 | **Startup Health Check** | Can broken entries be detected without false positives? |

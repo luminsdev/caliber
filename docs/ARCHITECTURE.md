@@ -70,7 +70,8 @@ caliber/
 │       ├── 0002-three-tier-hygiene-and-space-radar.md
 │       ├── 0003-native-rust-monitor-and-fps-containment.md
 │       ├── 0004-post-v1-causal-workbench-and-zero-write-flight-recorder.md
-│       └── 0005-verified-in-app-update-installer.md
+│       ├── 0005-verified-in-app-update-installer.md
+│       └── 0006-read-only-space-explorer-and-cancellable-scans.md
 ├── src/                              # React 19 + TypeScript frontend
 │   ├── app/                          # Shell, Navigation Rail, Command Palette, MiniShell, Settings, Window Router
 │   ├── shared/

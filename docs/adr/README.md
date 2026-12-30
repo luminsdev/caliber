@@ -11,6 +11,7 @@ This directory tracks significant architectural decisions for **Caliber**.
 | [0003](0003-native-rust-monitor-and-fps-containment.md) | Native Rust Monitor & FPS Engine with Win32 Job Object Containment | Accepted | 2026-12-09 |
 | [0004](0004-post-v1-causal-workbench-and-zero-write-flight-recorder.md) | Post-v1.0 Causal Workbench Evolution, Zero-Write Flight Recorder & Non-Destructive Controls | Accepted | 2026-12-10 |
 | [0005](0005-verified-in-app-update-installer.md) | Verified Manual In-App Update Installer over Native WinHTTP and Minisign | Accepted | 2026-12-20 |
+| [0006](0006-read-only-space-explorer-and-cancellable-scans.md) | Read-Only Space Explorer and Cancellable Hygiene Scans | Accepted | 2026-12-30 |
 
 ## Creating a New ADR
 

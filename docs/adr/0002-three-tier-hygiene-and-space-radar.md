@@ -100,6 +100,7 @@ Option 2 achieves the highest real-world reliability without compromising Calibe
 ## Related Decisions
 
 - [ADR-0001: Rebrand and Rebuild as a Modular Windows System Workbench](0001-modular-workbench-architecture.md)
+- Extended by [ADR-0006: Read-Only Space Explorer and Cancellable Hygiene Scans](0006-read-only-space-explorer-and-cancellable-scans.md)
 - [PRODUCT.md](../../PRODUCT.md)
 - [docs/ARCHITECTURE.md](../ARCHITECTURE.md)
 - [docs/ENGINEERING_RULES.md](../ENGINEERING_RULES.md)
