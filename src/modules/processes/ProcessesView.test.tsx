@@ -2595,7 +2595,7 @@ describe("ProcessesView", () => {
     expect(screen.queryByText(/Degraded/i)).not.toBeInTheDocument();
   });
 
-  it("exposes keyboard-scrollable named region and minimum width on ProcessExplorer table", async () => {
+  it("exposes a keyboard-scrollable named region on the ProcessExplorer table", async () => {
     render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
     await waitFor(() => {
       expect(screen.getByText(":3000")).toBeInTheDocument();
@@ -2604,7 +2604,6 @@ describe("ProcessesView", () => {
     fireEvent.click(screen.getByRole("button", { name: "Processes" }));
 
     const table = screen.getByRole("table");
-    expect(table.className).toContain("min-w-[740px]");
     const region = screen.getByRole("region", {
       name: /Active processes with PID, CPU usage/i,
     });
@@ -2662,5 +2661,65 @@ describe("ProcessesView", () => {
     expect(portHeader).not.toHaveAttribute("aria-sort");
     expect(processHeader).toHaveAttribute("aria-sort", "ascending");
     expect(rowPorts()).toEqual([":3000", ":445"]);
+  });
+
+  it("pins the Actions column in both process tables so row actions stay reachable", async () => {
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    const expectPinnedActions = () => {
+      expect(screen.getByRole("columnheader", { name: "Actions" })).toHaveClass(
+        "caliber-pinned-actions",
+      );
+      const terminateButtons = screen.getAllByRole("button", {
+        name: /^Terminate /,
+      });
+      expect(terminateButtons.length).toBeGreaterThan(0);
+      for (const button of terminateButtons) {
+        expect(button.closest("td")).toHaveClass("caliber-pinned-actions");
+      }
+    };
+
+    expectPinnedActions();
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+    expectPinnedActions();
+  });
+
+  it("drops I/O before PID as the workspace narrows, but never the sorted column", async () => {
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+
+    const hideRule = (name: string): string | undefined => {
+      const header = screen.getByRole<HTMLTableCellElement>("columnheader", {
+        name,
+      });
+      const cell = screen
+        .getByRole("button", { name: "Terminate Code.exe PID 1000" })
+        .closest("tr")?.cells[header.cellIndex];
+      const rule = (el: Element | undefined) =>
+        Array.from(el?.classList ?? []).find((c) => c.endsWith(":hidden"));
+      // Header and body must hide together or the columns fall out of line.
+      expect(rule(cell)).toBe(rule(header));
+      return rule(header);
+    };
+
+    expect(hideRule("I/O")).toBe("@max-[860px]:hidden");
+    expect(hideRule("PID")).toBe("@max-[760px]:hidden");
+    for (const name of ["Process", "CPU", "Memory", "Priority", "Actions"]) {
+      expect(hideRule(name)).toBeUndefined();
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "I/O" }));
+    expect(hideRule("I/O")).toBeUndefined();
+    expect(hideRule("PID")).toBe("@max-[760px]:hidden");
+
+    fireEvent.click(screen.getByRole("button", { name: "PID" }));
+    expect(hideRule("I/O")).toBe("@max-[860px]:hidden");
+    expect(hideRule("PID")).toBeUndefined();
   });
 });

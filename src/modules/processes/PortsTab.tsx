@@ -12,6 +12,9 @@ const collator = new Intl.Collator(undefined, {
   sensitivity: "base",
 });
 
+// PID drops out as the workspace narrows, unless the table is sorted by it.
+const PID_COLUMN_HIDE_CLASS = "@max-[800px]:hidden";
+
 const SORT_LABELS: Record<PortSortKey, string> = {
   port: "Port",
   address: "Address",
@@ -209,7 +212,7 @@ export function PortsTab({
         }}
         className="caliber-table-region caliber-scroll max-h-[min(64vh,640px)] overflow-x-auto overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
       >
-        <table className="w-full min-w-[640px] border-collapse text-left text-[0.8125rem]">
+        <table className="w-full border-collapse text-left text-[0.8125rem]">
           <caption id={captionId} className="sr-only">
             Active listening TCP and UDP ports with address, owner process, PID,
             and actions
@@ -225,7 +228,7 @@ export function PortsTab({
                       : "descending"
                     : undefined
                 }
-                className="bg-[var(--well)] px-3.5 py-2.5"
+                className="bg-[var(--well)] px-3.5 py-2.5 @max-[1000px]:px-2"
               >
                 <button
                   type="button"
@@ -246,7 +249,7 @@ export function PortsTab({
                       : "descending"
                     : undefined
                 }
-                className="bg-[var(--well)] px-3.5 py-2.5"
+                className="bg-[var(--well)] px-3.5 py-2.5 @max-[1000px]:px-2"
               >
                 <button
                   type="button"
@@ -267,7 +270,7 @@ export function PortsTab({
                       : "descending"
                     : undefined
                 }
-                className="min-w-[190px] max-w-[300px] bg-[var(--well)] px-3.5 py-2.5"
+                className="w-full max-w-0 min-w-[190px] bg-[var(--well)] px-3.5 py-2.5 @max-[1000px]:px-2 @max-[730px]:min-w-[160px]"
               >
                 <button
                   type="button"
@@ -288,7 +291,9 @@ export function PortsTab({
                       : "descending"
                     : undefined
                 }
-                className="bg-[var(--well)] px-3.5 py-2.5 text-right"
+                className={`bg-[var(--well)] px-3.5 py-2.5 text-right @max-[1000px]:px-2 ${
+                  sortKey === "pid" ? "" : PID_COLUMN_HIDE_CLASS
+                }`}
               >
                 <button
                   type="button"
@@ -300,7 +305,10 @@ export function PortsTab({
                   {renderSortIcon("pid")}
                 </button>
               </th>
-              <th scope="col" className="bg-[var(--well)] px-3.5 py-2.5 text-right">
+              <th
+                scope="col"
+                className="caliber-pinned-actions px-3.5 py-2.5 text-right @max-[1000px]:px-2"
+              >
                 Actions
               </th>
             </tr>
@@ -320,7 +328,7 @@ export function PortsTab({
                   key={key}
                   className="transition-colors duration-100 hover:bg-[var(--surface-hover)]/50"
                 >
-                  <td className="whitespace-nowrap px-3.5 py-2.5">
+                  <td className="whitespace-nowrap px-3.5 py-2.5 @max-[1000px]:px-2">
                     <div className="flex items-center gap-2">
                       <span className="font-mono text-[0.875rem] font-medium tabular-nums text-[var(--ink-primary)]">
                         :{binding.localPort}
@@ -330,10 +338,13 @@ export function PortsTab({
                       </span>
                     </div>
                   </td>
-                  <td className="whitespace-nowrap px-3.5 py-2.5 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
+                  <td
+                    title={binding.localAddr}
+                    className="max-w-[330px] truncate px-3.5 py-2.5 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-secondary)] @max-[1000px]:max-w-[250px] @max-[1000px]:px-2 @max-[900px]:max-w-[140px]"
+                  >
                     {binding.localAddr}
                   </td>
-                  <td className="min-w-[190px] max-w-[300px] px-3.5 py-2.5">
+                  <td className="w-full max-w-0 min-w-[190px] px-3.5 py-2.5 @max-[1000px]:px-2 @max-[730px]:min-w-[160px]">
                     <div className="flex min-w-0 items-center gap-2">
                       <ProcessIcon
                         name={binding.processName}
@@ -341,30 +352,32 @@ export function PortsTab({
                         protectedProcess={binding.protected}
                       />
                       <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate font-medium text-[var(--ink-primary)]">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="max-w-full shrink-0 truncate font-medium text-[var(--ink-primary)]">
                             {binding.processName}
                           </span>
-                          {binding.protected ? (
-                            <span
-                              title={
-                                binding.protectedReason ??
-                                "Protected system process"
-                              }
-                              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
-                            >
-                              <Shield aria-hidden="true" className="h-2.5 w-2.5" />
-                              Protected
-                            </span>
-                          ) : binding.accessLimited ? (
-                            <span
-                              title="Requires administrator privileges to modify"
-                              className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
-                            >
-                              <Lock aria-hidden="true" className="h-2.5 w-2.5" />
-                              Read-only
-                            </span>
-                          ) : null}
+                          <div className="caliber-badge-run">
+                            {binding.protected ? (
+                              <span
+                                title={
+                                  binding.protectedReason ??
+                                  "Protected system process"
+                                }
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
+                              >
+                                <Shield aria-hidden="true" className="h-2.5 w-2.5" />
+                                Protected
+                              </span>
+                            ) : binding.accessLimited ? (
+                              <span
+                                title="Requires administrator privileges to modify"
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
+                              >
+                                <Lock aria-hidden="true" className="h-2.5 w-2.5" />
+                                Read-only
+                              </span>
+                            ) : null}
+                          </div>
                         </div>
                         {binding.exePath ? (
                           <p
@@ -377,10 +390,14 @@ export function PortsTab({
                       </div>
                     </div>
                   </td>
-                  <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
+                  <td
+                    className={`whitespace-nowrap px-3.5 py-2.5 text-right font-mono tabular-nums text-[var(--ink-secondary)] @max-[1000px]:px-2 ${
+                      sortKey === "pid" ? "" : PID_COLUMN_HIDE_CLASS
+                    }`}
+                  >
                     {binding.pid}
                   </td>
-                  <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
+                  <td className="caliber-pinned-actions whitespace-nowrap px-3.5 py-2.5 text-right @max-[1000px]:px-2">
                     <div className="inline-flex items-center gap-1.5">
                       <button
                         type="button"

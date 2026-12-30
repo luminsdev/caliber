@@ -385,7 +385,10 @@ export function FileLocksTab({
                     <th scope="col" className="px-3 py-2.5">
                       Type
                     </th>
-                    <th scope="col" className="px-3.5 py-2.5 text-right">
+                    <th
+                      scope="col"
+                      className="caliber-pinned-actions px-3.5 py-2.5 text-right"
+                    >
                       Actions
                     </th>
                   </tr>
@@ -406,7 +409,7 @@ export function FileLocksTab({
                         key={`${holder.pid}-${holder.creationTime ?? "none"}`}
                         className="hover:bg-[var(--surface-hover)]/50"
                       >
-                        <td className="max-w-[420px] px-3.5 py-2.5">
+                        <td className="w-full max-w-0 min-w-[200px] px-3.5 py-2.5">
                           <div className="flex min-w-0 items-center gap-2">
                             <ProcessIcon
                               name={holder.processName}
@@ -483,7 +486,7 @@ export function FileLocksTab({
                         <td className="whitespace-nowrap px-3 py-2.5 text-[var(--ink-secondary)]">
                           {typeLabel}
                         </td>
-                        <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
+                        <td className="caliber-pinned-actions whitespace-nowrap px-3.5 py-2.5 text-right">
                           <div className="inline-flex items-center justify-end gap-1.5">
                             <button
                               type="button"

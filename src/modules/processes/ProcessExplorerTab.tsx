@@ -84,6 +84,10 @@ const PRIORITY_HEADER_TOOLTIP =
 const IO_HEADER_TOOLTIP =
   "Live read and write I/O throughput (files, pipes, and local IPC) sampled under Standard User privileges.";
 
+// Columns drop out as the workspace narrows, unless the table is sorted by them.
+const PID_COLUMN_HIDE_CLASS = "@max-[760px]:hidden";
+const IO_COLUMN_HIDE_CLASS = "@max-[860px]:hidden";
+
 const ROW_HEIGHT_PX = 54;
 const WINDOW_OVERSCAN = 6;
 const SPOTLIGHT_DURATION_MS = 6000;
@@ -178,6 +182,7 @@ interface ProcessRowProps {
   row: DisplayProcessRow;
   ioReady: boolean;
   viewMode: ExplorerMode;
+  sortKey: ProcessSortKey;
   isBusy: boolean;
   isSpotlighted: boolean;
   iconSrc: string | null;
@@ -204,6 +209,7 @@ const ProcessRow = memo(function ProcessRow({
   row,
   ioReady,
   viewMode,
+  sortKey,
   isBusy,
   isSpotlighted,
   iconSrc,
@@ -279,7 +285,7 @@ const ProcessRow = memo(function ProcessRow({
           : "hover:bg-[var(--surface-hover)]/50"
       } ${isSearchContext ? "opacity-65" : ""}`}
     >
-      <td className="min-w-[220px] max-w-[380px] px-3.5 py-1.5">
+      <td className="w-full max-w-0 min-w-[220px] px-3.5 py-1.5 @max-[730px]:min-w-[160px]">
         <div
           style={
             depth > 0 ? { paddingLeft: `${depth * 16 + 4}px` } : undefined
@@ -332,56 +338,58 @@ const ProcessRow = memo(function ProcessRow({
 
           <div className="flex h-[42px] min-w-0 flex-1 flex-col justify-center overflow-hidden">
             <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-              <span className="truncate leading-tight font-medium text-[var(--ink-primary)]">
+              <span className="max-w-full shrink-0 truncate leading-tight font-medium text-[var(--ink-primary)]">
                 {proc.name}
               </span>
-              {hasChildren ? (
-                <span
-                  title={`${descendantCount} child ${childLabel}`}
-                  className="shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
-                >
-                  {descendantCount + 1}
-                </span>
-              ) : null}
-              {proc.listeningPorts.slice(0, 3).map((port) => (
-                <span
-                  key={port}
-                  className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
-                >
-                  :{port}
-                </span>
-              ))}
-              {proc.listeningPorts.length > 3 ? (
-                <span className="shrink-0 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)]">
-                  +{proc.listeningPorts.length - 3}
-                </span>
-              ) : null}
-              {showEfficiencyPill ? (
-                <span
-                  title="Running in Windows Efficiency mode (reversible)"
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_32%,transparent)] bg-[var(--signal-ok-soft)] px-1.5 py-0.5 text-xs leading-none font-medium tabular-nums text-[var(--signal-ok)]"
-                >
-                  <Leaf aria-hidden="true" className="h-2.5 w-2.5" />
-                  {efficiencyPillLabel}
-                </span>
-              ) : null}
-              {proc.protected ? (
-                <span
-                  title={disabledReason}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
-                >
-                  <Shield aria-hidden="true" className="h-2.5 w-2.5" />
-                  Protected
-                </span>
-              ) : proc.accessLimited ? (
-                <span
-                  title={disabledReason}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
-                >
-                  <Lock aria-hidden="true" className="h-2.5 w-2.5" />
-                  Read-only
-                </span>
-              ) : null}
+              <div className="caliber-badge-run">
+                {hasChildren ? (
+                  <span
+                    title={`${descendantCount} child ${childLabel}`}
+                    className="shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
+                  >
+                    {descendantCount + 1}
+                  </span>
+                ) : null}
+                {proc.listeningPorts.slice(0, 3).map((port) => (
+                  <span
+                    key={port}
+                    className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
+                  >
+                    :{port}
+                  </span>
+                ))}
+                {proc.listeningPorts.length > 3 ? (
+                  <span className="shrink-0 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)]">
+                    +{proc.listeningPorts.length - 3}
+                  </span>
+                ) : null}
+                {showEfficiencyPill ? (
+                  <span
+                    title="Running in Windows Efficiency mode (reversible)"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_32%,transparent)] bg-[var(--signal-ok-soft)] px-1.5 py-0.5 text-xs leading-none font-medium tabular-nums text-[var(--signal-ok)]"
+                  >
+                    <Leaf aria-hidden="true" className="h-2.5 w-2.5" />
+                    {efficiencyPillLabel}
+                  </span>
+                ) : null}
+                {proc.protected ? (
+                  <span
+                    title={disabledReason}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
+                  >
+                    <Shield aria-hidden="true" className="h-2.5 w-2.5" />
+                    Protected
+                  </span>
+                ) : proc.accessLimited ? (
+                  <span
+                    title={disabledReason}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
+                  >
+                    <Lock aria-hidden="true" className="h-2.5 w-2.5" />
+                    Read-only
+                  </span>
+                ) : null}
+              </div>
             </div>
             {proc.commandLine || proc.exePath ? (
               <p
@@ -394,7 +402,11 @@ const ProcessRow = memo(function ProcessRow({
           </div>
         </div>
       </td>
-      <td className="whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
+      <td
+        className={`whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums text-[var(--ink-secondary)] @max-[1000px]:px-2 ${
+          sortKey === "pid" ? "" : PID_COLUMN_HIDE_CLASS
+        }`}
+      >
         <div className="flex h-[42px] flex-col justify-center overflow-hidden">
           {proc.pid}
         </div>
@@ -405,7 +417,7 @@ const ProcessRow = memo(function ProcessRow({
             ? `Combined CPU across ${descendantCount + 1} processes in this group`
             : undefined
         }
-        className={`whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums ${cpuToneClass(
+        className={`whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums @max-[1000px]:px-2 ${cpuToneClass(
           displayCpuTenths,
         )}`}
       >
@@ -419,7 +431,7 @@ const ProcessRow = memo(function ProcessRow({
             ? `Combined memory across ${descendantCount + 1} processes in this group`
             : undefined
         }
-        className="whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums text-[var(--ink-secondary)]"
+        className="whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums text-[var(--ink-secondary)] @max-[1000px]:px-2"
       >
         <div className="flex h-[42px] flex-col justify-center overflow-hidden">
           {formatMemoryKb(displayMemoryKb)}
@@ -431,16 +443,16 @@ const ProcessRow = memo(function ProcessRow({
             ? `Combined read/write I/O across ${descendantCount + 1} processes in this group`
             : undefined
         }
-        className={`whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums ${ioToneClass(
+        className={`whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums @max-[1000px]:px-2 ${ioToneClass(
           displayIoBytesPerSec,
           ioReady,
-        )}`}
+        )} ${sortKey === "io" ? "" : IO_COLUMN_HIDE_CLASS}`}
       >
         <div className="flex h-[42px] flex-col justify-center overflow-hidden">
           {formatIoRate(displayIoBytesPerSec, ioReady)}
         </div>
       </td>
-      <td className="whitespace-nowrap px-3 py-1.5">
+      <td className="whitespace-nowrap px-3 py-1.5 @max-[1000px]:px-2">
         <div className="-mx-1 flex h-[42px] flex-col justify-center overflow-hidden px-1">
           <select
             aria-label={`CPU priority for ${proc.name} PID ${proc.pid}`}
@@ -465,7 +477,7 @@ const ProcessRow = memo(function ProcessRow({
           </select>
         </div>
       </td>
-      <td className="whitespace-nowrap px-3.5 py-1.5 text-right">
+      <td className="caliber-pinned-actions whitespace-nowrap px-3.5 py-1.5 text-right @max-[1000px]:px-2">
         <div className="-mx-1 flex h-[42px] items-center justify-end gap-1.5 overflow-hidden px-1">
           <button
             type="button"
@@ -1076,7 +1088,7 @@ export function ProcessExplorerTab({
         }}
         className="caliber-scroll max-h-[min(64vh,640px)] overflow-x-auto overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
       >
-        <table className="w-full min-w-[740px] border-collapse text-left text-[0.8125rem]">
+        <table className="w-full border-collapse text-left text-[0.8125rem]">
           <caption id={captionId} className="sr-only">
             Active processes with PID, CPU usage, memory usage, I/O throughput,
             priority, and actions
@@ -1085,7 +1097,7 @@ export function ProcessExplorerTab({
             <tr className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
               <th
                 scope="col"
-                className="min-w-[220px] max-w-[380px] bg-[var(--well)] px-3.5 py-2.5"
+                className="w-full max-w-0 min-w-[220px] bg-[var(--well)] px-3.5 py-2.5 @max-[730px]:min-w-[160px]"
                 aria-sort={
                   sortKey === "name"
                     ? sortDir === "asc"
@@ -1105,7 +1117,9 @@ export function ProcessExplorerTab({
               </th>
               <th
                 scope="col"
-                className="bg-[var(--well)] px-3 py-2.5 text-right"
+                className={`bg-[var(--well)] px-3 py-2.5 text-right @max-[1000px]:px-2 ${
+                  sortKey === "pid" ? "" : PID_COLUMN_HIDE_CLASS
+                }`}
                 aria-sort={
                   sortKey === "pid"
                     ? sortDir === "asc"
@@ -1125,7 +1139,7 @@ export function ProcessExplorerTab({
               </th>
               <th
                 scope="col"
-                className="bg-[var(--well)] px-3 py-2.5 text-right"
+                className="bg-[var(--well)] px-3 py-2.5 text-right @max-[1000px]:px-2"
                 aria-sort={
                   sortKey === "cpu"
                     ? sortDir === "asc"
@@ -1145,7 +1159,7 @@ export function ProcessExplorerTab({
               </th>
               <th
                 scope="col"
-                className="bg-[var(--well)] px-3 py-2.5 text-right"
+                className="bg-[var(--well)] px-3 py-2.5 text-right @max-[1000px]:px-2"
                 aria-sort={
                   sortKey === "memory"
                     ? sortDir === "asc"
@@ -1165,7 +1179,9 @@ export function ProcessExplorerTab({
               </th>
               <th
                 scope="col"
-                className="bg-[var(--well)] px-3 py-2.5 text-right"
+                className={`bg-[var(--well)] px-3 py-2.5 text-right @max-[1000px]:px-2 ${
+                  sortKey === "io" ? "" : IO_COLUMN_HIDE_CLASS
+                }`}
                 aria-sort={
                   sortKey === "io"
                     ? sortDir === "asc"
@@ -1184,7 +1200,10 @@ export function ProcessExplorerTab({
                   {renderSortIcon("io")}
                 </button>
               </th>
-              <th scope="col" className="bg-[var(--well)] px-3 py-2.5">
+              <th
+                scope="col"
+                className="bg-[var(--well)] px-3 py-2.5 @max-[1000px]:px-2"
+              >
                 <span
                   title={PRIORITY_HEADER_TOOLTIP}
                   className="inline-flex items-center gap-1"
@@ -1198,7 +1217,7 @@ export function ProcessExplorerTab({
               </th>
               <th
                 scope="col"
-                className="bg-[var(--well)] px-3.5 py-2.5 text-right"
+                className="caliber-pinned-actions px-3.5 py-2.5 text-right @max-[1000px]:px-2"
               >
                 Actions
               </th>
@@ -1220,6 +1239,7 @@ export function ProcessExplorerTab({
                 row={row}
                 ioReady={ioReady}
                 viewMode={viewMode}
+                sortKey={sortKey}
                 isBusy={isBusy}
                 isSpotlighted={spotlightPid === row.proc.pid}
                 iconSrc={getIcon ? getIcon(row.proc.exePath) : null}
