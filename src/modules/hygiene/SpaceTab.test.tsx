@@ -472,6 +472,20 @@ describe("SpaceTab folder explorer", () => {
     expect(mockCommands.analyzeHygieneFolder).toHaveBeenCalledTimes(1);
   });
 
+  it("measures nothing when the folder is chosen after the tab has closed", async () => {
+    let choose: (result: unknown) => void = () => {};
+    mockCommands.pickHygieneSpaceFolder.mockReturnValue(
+      new Promise((resolve) => {
+        choose = resolve;
+      }),
+    );
+    const { unmount } = renderSpaceTab();
+    await press("Analyze Folder...");
+    unmount();
+    await act(async () => choose(ok("D:\\Videos")));
+    expect(mockCommands.analyzeHygieneFolder).not.toHaveBeenCalled();
+  });
+
   it("says why a size can be too low", async () => {
     mockCommands.analyzeHygieneFolder.mockResolvedValue(
       ok({

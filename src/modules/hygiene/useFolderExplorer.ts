@@ -98,7 +98,10 @@ export function useFolderExplorer(): FolderExplorer {
 
   const pickAndOpen = useCallback(async () => {
     setError(null);
+    const request = ++requestRef.current;
     const res = await commands.pickHygieneSpaceFolder();
+    // The tab can close while the dialog is open. Nothing would free an analysis started then.
+    if (requestRef.current !== request) return;
     if (res.status === "error") {
       setError(res.error);
     } else if (res.data !== null) {
