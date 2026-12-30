@@ -293,10 +293,10 @@ const ProcessRow = memo(function ProcessRow({
     <tr
       data-spotlight={isSpotlighted ? "true" : undefined}
       onClick={() => onSelectRow(proc.pid)}
-      className={`h-[54px] border-b border-[var(--border-subtle)] transition-colors duration-100 ${
+      className={`h-[54px] border-b transition-colors duration-100 ${
         isSpotlighted
-          ? "bg-[color-mix(in_oklab,var(--accent)_12%,transparent)] shadow-[inset_0_0_0_1px_color-mix(in_oklab,var(--accent)_35%,transparent)] forced-colors:outline forced-colors:outline-1 forced-colors:-outline-offset-1 forced-colors:outline-[Highlight]"
-          : "hover:bg-[var(--surface-hover)]/50"
+          ? "border-[var(--accent-border)] bg-[color-mix(in_srgb,var(--accent-solid)_16%,var(--surface))] shadow-[inset_0_0_0_1px_var(--accent-border)] forced-colors:outline forced-colors:outline-1 forced-colors:-outline-offset-1 forced-colors:outline-[Highlight]"
+          : "border-[var(--border-subtle)] hover:bg-[var(--surface-hover)]/50"
       } ${isSearchContext ? "opacity-65" : ""}`}
     >
       <td className="w-full max-w-0 min-w-[220px] px-3.5 py-1.5 @max-[730px]:min-w-[160px]">

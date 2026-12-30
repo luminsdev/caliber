@@ -1,6 +1,19 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { ArrowDown, ArrowUp, FolderOpen, Lock, Shield, Skull } from "lucide-react";
-import type { PortBinding } from "@/shared/ipc";
+import {
+  ArrowDown,
+  ArrowUp,
+  Crosshair,
+  FolderOpen,
+  Lock,
+  Shield,
+  Skull,
+} from "lucide-react";
+import type { PortBinding, ProcessInfo } from "@/shared/ipc";
+import {
+  createPortOwnerLookup,
+  describePortOwnerParent,
+  type PortOwner,
+} from "./portOwner";
 import { ProcessIcon } from "./ProcessIcon";
 import { revealFocusedControl } from "./revealFocusedControl";
 import type { TerminateTarget } from "./TerminateDialog";
@@ -25,23 +38,32 @@ const SORT_LABELS: Record<PortSortKey, string> = {
 
 export interface PortsTabProps {
   ports: PortBinding[];
+  processes: ProcessInfo[];
   query: string;
   busyAction: string | null;
   getIcon?: (exePath: string | null | undefined) => string | null;
   onRequestIcons?: (exePaths: readonly (string | null | undefined)[]) => void;
+  onFocusProcess: (pid: number, processName: string) => void;
   onRevealFolder: (pid: number) => void;
   onRequestTerminate: (target: TerminateTarget) => void;
   onInteractionPauseChange?: (paused: boolean) => void;
 }
 
 function matchesPortTokens(
+  owner: PortOwner,
   binding: PortBinding,
   tokens: readonly string[],
 ): boolean {
   if (tokens.length === 0) return true;
-  const haystack =
+  const identity =
     `${binding.localPort} ${binding.protocol} ${binding.localAddr} ${binding.pid} ${binding.processName} ${binding.exePath ?? ""}`.toLowerCase();
-  return tokens.every((tok) => haystack.includes(tok));
+  const context =
+    `${owner.commandLine ?? ""} ${owner.parent.kind === "running" ? owner.parent.name : ""}`.toLowerCase();
+  // A bare number asks for a port or PID, so it must not match command arguments.
+  return tokens.every(
+    (tok) =>
+      identity.includes(tok) || (!/^\d+$/.test(tok) && context.includes(tok)),
+  );
 }
 
 function comparePortBindings(
@@ -80,10 +102,12 @@ function comparePortBindings(
 
 export function PortsTab({
   ports,
+  processes,
   query,
   busyAction,
   getIcon,
   onRequestIcons,
+  onFocusProcess,
   onRevealFolder,
   onRequestTerminate,
   onInteractionPauseChange,
@@ -115,24 +139,30 @@ export function PortsTab({
   const keyedRows = useMemo(() => {
     const tokens = normalized ? normalized.split(/\s+/).filter(Boolean) : [];
     const seen = new Map<string, number>();
-    const filtered: Array<{ key: string; binding: PortBinding }> = [];
+    const filtered: Array<{
+      key: string;
+      binding: PortBinding;
+      owner: PortOwner;
+    }> = [];
+    const findOwner = createPortOwnerLookup(processes);
 
     for (const binding of ports) {
-      if (tokens.length > 0 && !matchesPortTokens(binding, tokens)) {
+      const owner = findOwner(binding);
+      if (!matchesPortTokens(owner, binding, tokens)) {
         continue;
       }
       const baseKey = `${binding.protocol}-${binding.localAddr}-${binding.localPort}-${binding.pid}-${binding.state}`;
       const count = seen.get(baseKey) ?? 0;
       seen.set(baseKey, count + 1);
       const key = count === 0 ? baseKey : `${baseKey}#${count}`;
-      filtered.push({ key, binding });
+      filtered.push({ key, binding, owner });
     }
 
     filtered.sort((a, b) =>
       comparePortBindings(a.binding, b.binding, sortKey, sortDir),
     );
     return filtered;
-  }, [ports, normalized, sortKey, sortDir]);
+  }, [ports, processes, normalized, sortKey, sortDir]);
 
   const handleSort = (nextKey: PortSortKey) => {
     const nextDir: SortDirection =
@@ -216,8 +246,8 @@ export function PortsTab({
       >
         <table className="w-full border-collapse text-left text-[0.8125rem]">
           <caption id={captionId} className="sr-only">
-            Active listening TCP and UDP ports with address, owner process, PID,
-            and actions
+            Active listening TCP and UDP ports with address, owner process and
+            its command line and parent, PID, and actions
           </caption>
           <thead className="sticky top-0 z-10 bg-[var(--surface)] shadow-[inset_0_-1px_0_var(--border-subtle)]">
             <tr className="text-[0.8125rem] font-medium text-[var(--ink-muted)] [&>th]:font-medium">
@@ -316,7 +346,8 @@ export function PortsTab({
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--border-subtle)]">
-            {keyedRows.map(({ key, binding }) => {
+            {keyedRows.map(({ key, binding, owner }) => {
+              const ownerDetail = owner.commandArguments ?? binding.exePath;
               const cannotTerminate =
                 binding.protected || binding.accessLimited || busyAction !== null;
               const terminateTitle = binding.protected
@@ -390,14 +421,20 @@ export function PortsTab({
                             ) : null}
                           </div>
                         </div>
-                        {binding.exePath ? (
+                        {ownerDetail ? (
                           <p
-                            className="mt-0.5 truncate font-mono text-xs text-[var(--ink-muted)]"
-                            title={binding.exePath}
+                            className="mt-0.5 line-clamp-2 font-mono text-xs break-all text-[var(--ink-secondary)]"
+                            title={owner.commandLine ?? ownerDetail}
                           >
-                            {binding.exePath}
+                            {ownerDetail}
                           </p>
                         ) : null}
+                        <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                          {owner.commandLine === null
+                            ? "Command line unavailable · "
+                            : null}
+                          {describePortOwnerParent(owner.parent)}
+                        </p>
                       </div>
                     </div>
                   </td>
@@ -410,6 +447,17 @@ export function PortsTab({
                   </td>
                   <td className="caliber-pinned-actions whitespace-nowrap px-3.5 py-2.5 text-right @max-[1000px]:px-2">
                     <div className="inline-flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        title={`Focus ${binding.processName} (PID ${binding.pid}) in Processes`}
+                        aria-label={`Focus ${binding.processName} PID ${binding.pid} in Processes`}
+                        onClick={() =>
+                          onFocusProcess(binding.pid, binding.processName)
+                        }
+                        className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
+                      >
+                        <Crosshair aria-hidden="true" className="h-3.5 w-3.5" />
+                      </button>
                       <button
                         type="button"
                         disabled={!binding.exePath || busyAction !== null}

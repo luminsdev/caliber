@@ -493,6 +493,70 @@ describe("ProcessesView", () => {
     expect(screen.queryByText("Held while editing")).not.toBeInTheDocument();
   });
 
+  it("tells listeners with the same name apart by command line and parent, and jumps to the process row", async () => {
+    const node = sampleSnapshot.processes[2]!;
+    const nodePort = sampleSnapshot.ports[0]!;
+    mockCommands.getProcessesSnapshot.mockResolvedValue({
+      status: "ok",
+      data: {
+        ...sampleSnapshot,
+        processes: [
+          ...sampleSnapshot.processes,
+          {
+            ...node,
+            pid: 5380,
+            parentPid: 7777,
+            commandLine: `"${node.exePath}" storybook.js --proxy 3000`,
+            listeningPorts: [6006],
+          },
+        ],
+        ports: [
+          ...sampleSnapshot.ports,
+          { ...nodePort, localPort: 6006, pid: 5380 },
+        ],
+      },
+    });
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+    const rowFor = (text: string) => screen.getByText(text).closest("tr")!;
+    await screen.findByText(":3000");
+    expect(rowFor(":3000")).toHaveTextContent("dev-server.js");
+    expect(rowFor(":3000")).toHaveTextContent("Started by Code.exe (PID 1000)");
+    expect(rowFor(":6006")).toHaveTextContent("storybook.js --proxy 3000");
+    expect(rowFor(":6006")).toHaveTextContent(
+      "Started by a process that has exited",
+    );
+    expect(rowFor(":445")).toHaveTextContent(
+      "Command line unavailable · Parent process unavailable",
+    );
+
+    const filter = screen.getByLabelText("Filter processes and ports");
+    // Words search the command line and parent; a number still means a port or PID.
+    fireEvent.change(filter, { target: { value: "storybook" } });
+    expect(screen.queryByText(":3000")).not.toBeInTheDocument();
+    expect(screen.getByText(":6006")).toBeInTheDocument();
+    fireEvent.change(filter, { target: { value: "code.exe" } });
+    expect(screen.getByText(":3000")).toBeInTheDocument();
+    expect(screen.queryByText(":6006")).not.toBeInTheDocument();
+    fireEvent.change(filter, { target: { value: "3000" } });
+    expect(screen.getByText(":3000")).toBeInTheDocument();
+    expect(screen.queryByText(":6006")).not.toBeInTheDocument();
+
+    const jump = screen.getByRole("button", {
+      name: "Focus node.exe PID 3120 in Processes",
+    });
+    jump.focus();
+    fireEvent.click(jump);
+
+    await waitFor(() => {
+      expect(
+        document.querySelector('tr[data-spotlight="true"]'),
+      ).toHaveTextContent("node dev-server.js");
+    });
+    expect(filter).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Processes" })).toHaveFocus();
+  });
+
   it("lazily_fetches_and_renders_native_app_icons_in_ports_processes_and_terminate_dialog", async () => {
     const codeUri = "data:image/png;base64,Q09ERUlDT04=";
     const nodeUri = "data:image/png;base64,Tk9ERUlDT04=";
