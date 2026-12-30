@@ -1,6 +1,7 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::SystemTime;
 
 use jiff::Timestamp;
 
@@ -15,6 +16,7 @@ use crate::core::platform::hygiene::{
 pub mod artifacts;
 pub mod boot_tax;
 pub mod cache;
+mod explorer;
 pub mod path_guard;
 pub mod radar;
 mod scan;
@@ -23,10 +25,11 @@ pub mod types;
 pub mod walker;
 
 use crate::modules::hygiene::cache::CleanOutcome;
+use crate::modules::hygiene::explorer::FolderIndex;
 pub use crate::modules::hygiene::scan::ScanTicket;
 use crate::modules::hygiene::scan::{ActiveScans, run_scan};
 use crate::modules::hygiene::types::{
-    CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview,
+    CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview, FolderListing,
     HygieneScanProgress, StartupBootTaxSnapshot, StartupEntry, StartupSnapshot,
 };
 use crate::modules::hygiene::walker::CancelToken;
@@ -38,6 +41,8 @@ pub struct HygieneModule {
     active_scans: Arc<ActiveScans>,
     /// Set while `stop()` waits for `op_gate`, so running scans and cleanups end early.
     stopping: Arc<AtomicBool>,
+    /// The folder that is open in the explorer. Freed when it is closed or the module stops.
+    explored: Mutex<Option<FolderIndex>>,
     platform: Arc<dyn HygienePlatform>,
     process_reader: Arc<dyn StartupProcessReader>,
     config: RwLock<HygieneConfig>,
@@ -75,6 +80,7 @@ impl HygieneModule {
             scan_lock: Mutex::new(()),
             active_scans: Arc::default(),
             stopping: Arc::default(),
+            explored: Mutex::default(),
             platform,
             process_reader,
             config: RwLock::new(config.sanitized()),
@@ -158,6 +164,78 @@ impl HygieneModule {
         self.scan_caches_with_progress(&options, &ticket, &mut |_| true)
     }
 
+    /// Measures the folder at `raw_path` for the read-only explorer and returns its contents, or
+    /// `None` if the analysis was cancelled. It replaces the folder that was open before.
+    ///
+    /// The ticket's id becomes the id of the analysis.
+    pub fn analyze_folder(
+        &self,
+        raw_path: &str,
+        ticket: &ScanTicket,
+        on_progress: &mut dyn FnMut(HygieneScanProgress) -> bool,
+    ) -> Result<Option<FolderListing>, AppError> {
+        let _scan = self.lock_scan();
+        let _op = self.read_op_gate();
+        self.lifecycle.ensure_active("Hygiene")?;
+        let root = path_guard::validate_explorer_root(Path::new(raw_path.trim()))?;
+        // Freed first, so two indexes never share memory.
+        self.lock_explored().take();
+
+        let Some(index) = FolderIndex::build(self.platform.as_ref(), root, ticket, on_progress)
+        else {
+            return Ok(None);
+        };
+        let listing = self.read_listing(&index, FolderIndex::ROOT)?;
+
+        let mut explored = self.lock_explored();
+        // `close_folder_analysis` cancels before it takes this lock, so a closed analysis is
+        // never kept.
+        if ticket.cancel_token().is_cancelled() {
+            return Ok(None);
+        }
+        *explored = Some(index);
+        Ok(Some(listing))
+    }
+
+    /// Contents of one folder of the open analysis.
+    pub fn list_analyzed_folder(
+        &self,
+        analysis_id: &str,
+        folder: u32,
+    ) -> Result<FolderListing, AppError> {
+        let _op = self.read_op_gate();
+        self.lifecycle.ensure_active("Hygiene")?;
+        let explored = self.lock_explored();
+        let index = explored
+            .as_ref()
+            .filter(|index| index.id() == analysis_id)
+            .ok_or_else(|| {
+                AppError::user(
+                    ErrorCode::Unavailable,
+                    "This folder analysis is closed. Open the folder again.",
+                )
+            })?;
+        self.read_listing(index, folder)
+    }
+
+    /// Cancels the analysis if it is still running and frees its memory.
+    pub fn close_folder_analysis(&self, analysis_id: &str) {
+        self.active_scans.cancel(analysis_id);
+        self.lock_explored()
+            .take_if(|index| index.id() == analysis_id);
+    }
+
+    fn read_listing(&self, index: &FolderIndex, folder: u32) -> Result<FolderListing, AppError> {
+        index
+            .listing(self.platform.as_ref(), folder, SystemTime::now())
+            .ok_or_else(|| {
+                AppError::user(
+                    ErrorCode::InvalidInput,
+                    "This folder is not in the analysis.",
+                )
+            })
+    }
+
     pub fn reveal_path(&self, raw_path: &str) -> Result<(), AppError> {
         let _op = self.read_op_gate();
         self.lifecycle.ensure_active("Hygiene")?;
@@ -166,6 +244,18 @@ impl HygieneModule {
                 ErrorCode::PathNotAllowed,
                 "Refused reveal target: path is empty.",
             ));
+        }
+
+        // Everything inside the folder that the user opened in the explorer can be shown.
+        let explored_root = self
+            .lock_explored()
+            .as_ref()
+            .map(|index| index.root().to_path_buf());
+        if let Some(root) = explored_root
+            && let Ok(canonical) =
+                path_guard::validate_reveal_path_in_scope(Path::new(raw_path), &[root], &[])
+        {
+            return self.platform.reveal_path_in_explorer(&canonical);
         }
 
         let cfg = self.current_config()?;
@@ -412,6 +502,13 @@ impl HygieneModule {
         })
     }
 
+    fn lock_explored(&self) -> MutexGuard<'_, Option<FolderIndex>> {
+        self.explored.lock().unwrap_or_else(|poisoned| {
+            tracing::error!("Hygiene explorer lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
     fn lock_startup(&self) -> MutexGuard<'_, ()> {
         self.startup_lock.lock().unwrap_or_else(|poisoned| {
             tracing::error!("Hygiene startup lock poisoned; recovering");
@@ -439,6 +536,7 @@ impl Module for HygieneModule {
         let _guard = self.lock_startup();
         self.lifecycle.stop();
         self.process_reader.reset();
+        self.lock_explored().take();
         // Reset before the gate opens. Operations that waited for it find the module inactive.
         self.stopping.store(false, Ordering::Relaxed);
         Ok(())
@@ -1765,6 +1863,196 @@ mod tests {
     const SLOW_ITEMS: usize = 100;
 
     /// One quick cache plus a Space Radar store that takes about 10 seconds to measure.
+    fn explorer_module(dir: &Path) -> (Arc<MockHygienePlatform>, HygieneModule) {
+        let platform = Arc::new(MockHygienePlatform::empty());
+        let module = HygieneModule::with_platform(
+            platform.clone(),
+            HygieneConfig::default(),
+            dir.join("data"),
+        );
+        module.start(&test_context(dir)).unwrap();
+        (platform, module)
+    }
+
+    fn analyze(module: &HygieneModule, id: &str, root: &Path) -> Option<FolderListing> {
+        let ticket = module.begin_scan(id);
+        module
+            .analyze_folder(&root.to_string_lossy(), &ticket, &mut |_| true)
+            .unwrap()
+    }
+
+    fn write_sized(path: &Path, len: usize) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, vec![7_u8; len]).unwrap();
+    }
+
+    #[test]
+    fn folder_analysis_ranks_contents_and_opens_subfolders_without_measuring_again() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        write_sized(&root.join("top.bin"), 10);
+        write_sized(&root.join("small").join("a.bin"), 100);
+        write_sized(&root.join("big").join("deep").join("b.bin"), 4_000);
+        write_sized(&root.join("big").join("c.bin"), 1_000);
+        fs::create_dir_all(root.join("empty")).unwrap();
+        let (_, module) = explorer_module(dir.path());
+
+        let top = analyze(&module, "first", &root).unwrap();
+        assert_eq!(top.analysis_id, "first");
+        assert_eq!(
+            (top.bytes, top.file_count, top.folder_count),
+            (5_110.0, 4, 4)
+        );
+        assert_eq!((top.direct_bytes, top.direct_file_count), (10.0, 1));
+        let rows: Vec<_> = top
+            .folders
+            .iter()
+            .map(|row| (row.name.as_str(), row.bytes, row.file_count))
+            .collect();
+        assert_eq!(
+            rows,
+            [("big", 5_000.0, 2), ("small", 100.0, 1), ("empty", 0.0, 0)]
+        );
+        assert_eq!(top.folders[0].days_since_modified, Some(0));
+        assert_eq!(top.folders[2].days_since_modified, None);
+        assert_eq!(top.files.unwrap()[0].name, "top.bin");
+        assert!(!top.capped && !top.has_unindexed_folders);
+
+        // Files are read when a folder is listed. Folder totals stay as they were measured.
+        write_sized(&root.join("big").join("new.bin"), 2_000);
+        let big = module
+            .list_analyzed_folder("first", top.folders[0].folder)
+            .unwrap();
+        assert_eq!(big.bytes, 5_000.0);
+        assert_eq!(big.path, top.folders[0].path);
+        let crumbs: Vec<_> = big.crumbs.iter().map(|crumb| crumb.name.as_str()).collect();
+        assert_eq!(crumbs, ["root", "big"]);
+        assert_eq!(big.folders[0].name, "deep");
+        let files: Vec<_> = big
+            .files
+            .unwrap()
+            .into_iter()
+            .map(|file| (file.name, file.bytes))
+            .collect();
+        assert_eq!(
+            files,
+            [
+                ("new.bin".to_string(), 2_000.0),
+                ("c.bin".to_string(), 1_000.0)
+            ]
+        );
+
+        fs::remove_dir_all(root.join("small")).unwrap();
+        let removed = module
+            .list_analyzed_folder("first", top.folders[1].folder)
+            .unwrap();
+        assert_eq!(removed.files, None);
+        assert_eq!(
+            module.list_analyzed_folder("first", 99).unwrap_err().code,
+            ErrorCode::InvalidInput
+        );
+    }
+
+    #[test]
+    fn folder_analysis_lists_only_the_largest_folders_and_files() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        for index in 1..=205 {
+            write_sized(&root.join(format!("d{index}")).join("f"), index);
+        }
+        for index in 1..=25 {
+            write_sized(&root.join(format!("f{index}")), index);
+        }
+        let (_, module) = explorer_module(dir.path());
+
+        let listing = analyze(&module, "many", &root).unwrap();
+        assert_eq!(listing.folders.len(), 200);
+        assert_eq!(listing.folders[0].name, "d205");
+        assert_eq!(listing.unlisted_folder_count, 5);
+        assert_eq!(listing.unlisted_folder_bytes, 15.0);
+        let files = listing.files.unwrap();
+        assert_eq!(files.len(), 20);
+        assert_eq!((files[0].name.as_str(), files[19].bytes), ("f25", 6.0));
+        assert_eq!(listing.direct_file_count, 25);
+    }
+
+    #[test]
+    fn closing_replacing_and_stopping_free_the_folder_analysis() {
+        let dir = TempDir::new().unwrap();
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        write_sized(&first.join("a.bin"), 1);
+        write_sized(&second.join("b.bin"), 2);
+        let (_, module) = explorer_module(dir.path());
+
+        analyze(&module, "first", &first).unwrap();
+        analyze(&module, "second", &second).unwrap();
+        assert_eq!(
+            module.list_analyzed_folder("first", 0).unwrap_err().code,
+            ErrorCode::Unavailable
+        );
+        // A late close of the first analysis leaves the second one open.
+        module.close_folder_analysis("first");
+        assert_eq!(module.list_analyzed_folder("second", 0).unwrap().bytes, 2.0);
+        module.close_folder_analysis("second");
+        assert!(module.lock_explored().is_none());
+
+        analyze(&module, "third", &first).unwrap();
+        module.stop().unwrap();
+        assert!(module.lock_explored().is_none());
+        assert_eq!(
+            module.list_analyzed_folder("third", 0).unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+    }
+
+    #[test]
+    fn closing_a_running_folder_analysis_ends_it_and_keeps_nothing() {
+        let dir = TempDir::new().unwrap();
+        let module = slow_scan_module(dir.path());
+        let root = dir.path().join("uv-cache");
+        let ticket = module.begin_scan("slow");
+        let mut closed_at = None;
+
+        let listing = module
+            .analyze_folder(&root.to_string_lossy(), &ticket, &mut |progress| {
+                assert_eq!(progress.scan_id, "slow");
+                assert_eq!(progress.current_location, "uv-cache");
+                closed_at.get_or_insert_with(|| {
+                    module.close_folder_analysis("slow");
+                    Instant::now()
+                });
+                true
+            })
+            .unwrap();
+
+        assert_eq!(listing, None);
+        assert!(closed_at.unwrap().elapsed() < Duration::from_secs(1));
+        assert!(module.lock_explored().is_none());
+    }
+
+    #[test]
+    fn explored_files_can_be_shown_in_file_explorer_only_while_the_folder_is_open() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("root");
+        let file = root.join("sub").join("a.bin");
+        let outside = dir.path().join("outside.bin");
+        write_sized(&file, 1);
+        write_sized(&outside, 1);
+        let (platform, module) = explorer_module(dir.path());
+        let reveal = |path: &Path| module.reveal_path(&path.to_string_lossy());
+
+        assert!(reveal(&file).is_err());
+        analyze(&module, "open", &root).unwrap();
+        reveal(&file).unwrap();
+        assert!(reveal(&outside).is_err());
+        module.close_folder_analysis("open");
+        assert!(reveal(&file).is_err());
+        assert_eq!(
+            *platform.revealed_paths.lock().unwrap(),
+            [fs::canonicalize(&file).unwrap()]
+        );
+    }
+
     fn slow_scan_module(dir: &Path) -> Arc<HygieneModule> {
         let cache = dir.join("cache");
         let store = dir.join("uv-cache");

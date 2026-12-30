@@ -143,6 +143,7 @@ const wslDisk: SpaceRadarItem = {
   id: "radar:wsl",
   name: "WSL Ubuntu Disk",
   path: "C:\\Users\\Test\\AppData\\Local\\Packages\\Ubuntu\\ext4.vhdx",
+  isFolder: false,
   bytes: 8_589_934_592,
   fileCount: 1,
   kind: "virtual_disk",
@@ -1705,6 +1706,7 @@ describe("HygieneView", () => {
             id: "radar:docker",
             name: "Docker Desktop Disk Image",
             path: "C:\\Users\\Test\\AppData\\Local\\Docker\\wsl\\disk\\docker_data.vhdx",
+            isFolder: false,
             bytes: 12_884_901_888,
             fileCount: 1,
             kind: "virtual_disk",
@@ -1717,6 +1719,7 @@ describe("HygieneView", () => {
             id: "radar:installer",
             name: "CUDAInstaller.exe",
             path: "C:\\Users\\Test\\Downloads\\CUDAInstaller.exe",
+            isFolder: false,
             bytes: 3_221_225_472,
             fileCount: 1,
             kind: "large_installer",
@@ -1787,7 +1790,7 @@ describe("HygieneView", () => {
 
       // Open folder calls revealHygienePath.
       fireEvent.click(
-        screen.getByRole("button", { name: "Open CUDAInstaller.exe folder" }),
+        screen.getByRole("button", { name: "Show CUDAInstaller.exe in folder" }),
       );
       await waitFor(() => {
         expect(mockCommands.revealHygienePath).toHaveBeenCalledWith(

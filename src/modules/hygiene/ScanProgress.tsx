@@ -15,10 +15,12 @@ export function ScanProgress({
   onCancel,
 }: ScanProgressProps) {
   const percent =
-    progress && progress.totalLocations > 0
+    // One location is either measured or not, so its share says nothing.
+    progress && progress.totalLocations > 1
       ? Math.round((progress.finishedLocations / progress.totalLocations) * 100)
       : null;
-  const locations = progress
+  const locations =
+    percent !== null && progress
     ? `${progress.finishedLocations.toLocaleString()} of ${progress.totalLocations.toLocaleString()} locations`
     : undefined;
 
@@ -35,7 +37,8 @@ export function ScanProgress({
         <div className="flex shrink-0 items-center gap-2.5">
           {progress ? (
             <span className="text-xs tabular-nums text-[var(--ink-muted)]">
-              {locations} · {progress.scannedItems.toLocaleString()} items ·{" "}
+              {locations ? `${locations} · ` : ""}
+              {progress.scannedItems.toLocaleString()} items ·{" "}
               {formatBytes(progress.measuredBytes)}
             </span>
           ) : null}

@@ -63,6 +63,16 @@ pub struct ScanTicket {
     scans: Arc<ActiveScans>,
 }
 
+impl ScanTicket {
+    pub(crate) fn scan_id(&self) -> &str {
+        &self.scan_id
+    }
+
+    pub(crate) fn cancel_token(&self) -> &CancelToken {
+        &self.cancel
+    }
+}
+
 impl Drop for ScanTicket {
     fn drop(&mut self) {
         self.scans
@@ -72,7 +82,7 @@ impl Drop for ScanTicket {
 }
 
 #[derive(Default)]
-struct RowsByKind {
+pub(crate) struct RowsByKind {
     targets: Vec<CacheTargetSummary>,
     project_artifacts: Vec<ProjectArtifactSummary>,
     space_radar: Vec<SpaceRadarItem>,
@@ -92,8 +102,11 @@ impl FromIterator<ScanRow> for RowsByKind {
     }
 }
 
-fn to_progress(scan_id: &str, progress: &WalkProgress<'_, ScanRow>) -> HygieneScanProgress {
-    let rows: RowsByKind = progress.rows.iter().cloned().collect();
+pub(crate) fn to_progress<R>(
+    scan_id: &str,
+    progress: &WalkProgress<'_, R>,
+    rows: RowsByKind,
+) -> HygieneScanProgress {
     HygieneScanProgress {
         scan_id: scan_id.to_string(),
         finished_locations: progress.finished,
@@ -145,7 +158,8 @@ pub(crate) fn run_scan(
     }
 
     let outcome = run_units(units, &ticket.cancel, &mut |progress| {
-        on_progress(to_progress(&ticket.scan_id, &progress))
+        let rows = progress.rows.iter().cloned().collect();
+        on_progress(to_progress(&ticket.scan_id, &progress, rows))
     });
     let incomplete = outcome.is_incomplete();
     let rows: RowsByKind = outcome.rows.into_iter().collect();

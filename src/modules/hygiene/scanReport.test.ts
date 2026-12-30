@@ -69,6 +69,7 @@ const previous: CacheScanReport = {
       id: "radar:a",
       name: "a",
       path: "C:\\a",
+      isFolder: true,
       bytes: 900,
       fileCount: 1,
       kind: "app_data",

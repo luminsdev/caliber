@@ -341,6 +341,8 @@ export function HygieneView({
             />
           ) : tab === "space" ? (
             <SpaceTab
+              // A new link to this tab closes the folder that was open in it.
+              key={prevNav.nonce}
               config={config}
               scan={state.space}
               storageOverview={state.storageOverview}

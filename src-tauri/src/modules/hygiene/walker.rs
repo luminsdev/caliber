@@ -13,7 +13,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::core::platform::hygiene::HygienePlatform;
 use crate::modules::hygiene::path_guard::{metadata_is_cloud_or_reparse, normalize_comparable};
@@ -64,6 +64,42 @@ pub(crate) struct WalkRules<'a> {
     pub accepts_file: Option<fn(&Path) -> bool>,
     /// Measures allocated size, which differs for sparse and compressed files.
     pub physical_sizes: Option<&'a dyn HygienePlatform>,
+    /// Is told about every folder that is read, for callers that need more than one total.
+    pub visitor: Option<&'a dyn FolderVisitor>,
+}
+
+/// Receives the folders of a walk one by one, from several threads and in no fixed order. A folder
+/// is always reported before its subfolders.
+pub(crate) trait FolderVisitor: Sync {
+    /// Returns the ids under which the subfolders will be reported.
+    fn visit(&self, report: DirectoryReport<'_>) -> SubfolderIds;
+}
+
+pub(crate) struct DirectoryReport<'r> {
+    /// Id that the visitor chose for this folder. The walked folder itself has id 0.
+    pub id: u32,
+    /// Totals of the files directly inside the folder.
+    pub files: FolderTotals,
+    pub newest_file: Option<SystemTime>,
+    pub unreadable: bool,
+    pub subfolders: &'r [PathBuf],
+}
+
+pub(crate) enum SubfolderIds {
+    /// Ids that count up in the order of the reported subfolders.
+    StartingAt(u32),
+    AllSame(u32),
+}
+
+impl SubfolderIds {
+    fn get(&self, index: usize) -> u32 {
+        match self {
+            Self::StartingAt(first) => {
+                first.saturating_add(u32::try_from(index).unwrap_or(u32::MAX))
+            }
+            Self::AllSame(id) => *id,
+        }
+    }
 }
 
 pub(crate) struct WalkFolder<'a> {
@@ -212,7 +248,14 @@ enum Task<'a, R> {
         folder: usize,
         path: PathBuf,
         depth: usize,
+        /// Id for [`WalkRules::visitor`].
+        id: u32,
     },
+}
+
+struct Subfolders {
+    paths: Vec<PathBuf>,
+    ids: SubfolderIds,
 }
 
 impl<R> Task<'_, R> {
@@ -305,7 +348,8 @@ impl<'a, R: Send + 'a> WalkPool<'a, '_, R> {
                     folder,
                     path,
                     depth,
-                } => self.read(&unit, folder, &path, depth),
+                    id,
+                } => self.read(&unit, folder, &path, depth, id),
             };
             self.record(step);
         }
@@ -345,6 +389,7 @@ impl<'a, R: Send + 'a> WalkPool<'a, '_, R> {
                     folder,
                     path,
                     depth: 0,
+                    id: 0,
                 })
                 .collect(),
             discovered: plan.discovered,
@@ -358,14 +403,16 @@ impl<'a, R: Send + 'a> WalkPool<'a, '_, R> {
         folder: usize,
         path: &Path,
         depth: usize,
+        id: u32,
     ) -> Step<'a, R> {
-        let Some(children) = self.read_directory(&unit.folders[folder], path, depth) else {
+        let Some(children) = self.read_directory(&unit.folders[folder], path, depth, id) else {
             return Step::interrupted();
         };
 
         // Children are added before this directory is removed, so the count cannot reach zero
         // while part of the unit is still queued.
-        unit.pending.fetch_add(children.len(), Ordering::Relaxed);
+        unit.pending
+            .fetch_add(children.paths.len(), Ordering::Relaxed);
         let finished = (unit.pending.fetch_sub(1, Ordering::AcqRel) == 1).then(|| {
             let totals: Vec<FolderTotals> =
                 unit.folders.iter().map(FolderCounters::totals).collect();
@@ -378,12 +425,15 @@ impl<'a, R: Send + 'a> WalkPool<'a, '_, R> {
         });
         Step {
             tasks: children
+                .paths
                 .into_iter()
-                .map(|path| Task::Directory {
+                .enumerate()
+                .map(|(index, path)| Task::Directory {
                     unit: Arc::clone(unit),
                     folder,
                     path,
                     depth: depth + 1,
+                    id: children.ids.get(index),
                 })
                 .collect(),
             discovered: Vec::new(),
@@ -398,17 +448,34 @@ impl<'a, R: Send + 'a> WalkPool<'a, '_, R> {
         counters: &FolderCounters<'_>,
         dir: &Path,
         depth: usize,
-    ) -> Option<Vec<PathBuf>> {
+        id: u32,
+    ) -> Option<Subfolders> {
         let rules = counters.rules;
         let mut subfolders = Vec::new();
+        let report = |files, newest_file, unreadable, subfolders: Vec<PathBuf>| {
+            let ids = rules.visitor.map_or(SubfolderIds::AllSame(0), |visitor| {
+                visitor.visit(DirectoryReport {
+                    id,
+                    files,
+                    newest_file,
+                    unreadable,
+                    subfolders: &subfolders,
+                })
+            });
+            Some(Subfolders {
+                paths: subfolders,
+                ids,
+            })
+        };
         if counters.capped.load(Ordering::Relaxed) {
-            return Some(subfolders);
+            return report(FolderTotals::default(), None, false, subfolders);
         }
         let Ok(entries) = fs::read_dir(dir) else {
-            return Some(subfolders);
+            return report(FolderTotals::default(), None, true, subfolders);
         };
 
         let mut totals = FolderTotals::default();
+        let mut newest_file = None;
         let mut entry_count: u64 = 0;
         for entry in entries.flatten() {
             if self.cancel.is_cancelled() {
@@ -464,12 +531,15 @@ impl<'a, R: Send + 'a> WalkPool<'a, '_, R> {
                 totals.bytes += meta.len();
             }
             totals.file_count += 1;
+            if rules.visitor.is_some() {
+                newest_file = newest_file.max(meta.modified().ok());
+            }
         }
 
         counters.add(totals);
         self.entries.fetch_add(entry_count, Ordering::Relaxed);
         self.bytes.fetch_add(totals.bytes, Ordering::Relaxed);
-        Some(subfolders)
+        report(totals, newest_file, false, subfolders)
     }
 
     fn record(&self, step: Step<'a, R>) {

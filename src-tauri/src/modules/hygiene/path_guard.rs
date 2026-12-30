@@ -153,13 +153,13 @@ fn matches_guard_root(candidate: &Path, guard_path: &Path, subtree: bool) -> boo
     }
 }
 
-/// Checks whether a canonicalized path is a high-risk OS or profile root that must never be cleaned.
-pub fn is_forbidden_root(canonical: &Path) -> bool {
+/// Checks whether a canonicalized path is a drive root, or is inside Windows or Program Files.
+fn is_system_location(canonical: &Path) -> bool {
     if is_drive_relative(canonical) || is_filesystem_or_share_root(canonical) {
         return true;
     }
 
-    // Subtree-forbidden OS roots: neither the directory nor any descendant may be cleaned.
+    // Neither the directory nor any descendant may be used.
     #[cfg(windows)]
     {
         let windir = non_empty_env_path("WINDIR");
@@ -181,6 +181,15 @@ pub fn is_forbidden_root(canonical: &Path) -> bool {
         {
             return true;
         }
+    }
+
+    false
+}
+
+/// Checks whether a canonicalized path is a high-risk OS or profile root that must never be cleaned.
+pub fn is_forbidden_root(canonical: &Path) -> bool {
+    if is_system_location(canonical) {
+        return true;
     }
 
     // Exact-root-only protected roots: cleaning the directory itself is forbidden,
@@ -303,6 +312,56 @@ pub fn validate_allowlisted_root(root: &Path) -> Result<PathBuf, AppError> {
         ));
     }
 
+    Ok(canonical)
+}
+
+/// Validates and canonicalizes a folder that the user opens in the read-only folder explorer.
+///
+/// Personal folders are accepted, because the explorer cannot modify anything. Never use this for a
+/// path that will be cleaned; [`validate_allowlisted_root`] is the stricter check for that.
+pub fn validate_explorer_root(root: &Path) -> Result<PathBuf, AppError> {
+    let refuse = |reason: &str| {
+        AppError::user(
+            ErrorCode::PathNotAllowed,
+            format!("Caliber cannot look into '{}': {reason}", root.display()),
+        )
+    };
+
+    if is_unc_path(root) {
+        return Err(refuse("network and device paths are not supported."));
+    }
+    if !root.is_absolute() || has_parent_traversal(root) {
+        return Err(refuse("it is not a full path to a local folder."));
+    }
+
+    let clean_root = path_for_symlink_metadata(root);
+    for folder in clean_root
+        .ancestors()
+        .take_while(|folder| !is_filesystem_or_share_root(folder))
+    {
+        let meta = fs::symlink_metadata(folder).map_err(|err| {
+            refuse("it does not exist or cannot be read.").with_detail(err.to_string())
+        })?;
+        if metadata_is_cloud_or_reparse(&meta) {
+            return Err(refuse("it is a link or cloud folder, or is inside one."));
+        }
+    }
+
+    let canonical = fs::canonicalize(&clean_root).map_err(|err| {
+        refuse("it does not exist or cannot be read.").with_detail(err.to_string())
+    })?;
+    // A mapped network drive looks local until it is resolved.
+    if is_unc_path(&canonical) {
+        return Err(refuse("network and device paths are not supported."));
+    }
+    if !canonical.is_dir() {
+        return Err(refuse("it is not a folder."));
+    }
+    if is_system_location(&canonical) {
+        return Err(refuse(
+            "whole drives, Windows, and Program Files are left out.",
+        ));
+    }
     Ok(canonical)
 }
 
@@ -1174,6 +1233,69 @@ mod tests {
 
         let validated = validate_candidate_under_root(&root, &child).unwrap();
         assert!(validated.ends_with("entry.tmp"));
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn explorer_root_refuses_system_locations_links_and_anything_but_a_local_folder() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("folder");
+        let file = folder.join("file.bin");
+        fs::create_dir_all(folder.join("inside")).unwrap();
+        fs::write(&file, b"x").unwrap();
+        let link = dir.path().join("link");
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link.to_string_lossy(),
+                &folder.to_string_lossy(),
+            ])
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J should succeed");
+
+        assert_eq!(
+            validate_explorer_root(&folder).unwrap(),
+            fs::canonicalize(&folder).unwrap()
+        );
+
+        let windows = PathBuf::from(std::env::var_os("WINDIR").unwrap());
+        let program_files = PathBuf::from(std::env::var_os("PROGRAMFILES").unwrap());
+        let drive = windows.ancestors().last().unwrap().to_path_buf();
+        for refused in [
+            PathBuf::new(),
+            drive,
+            windows.join("System32"),
+            windows,
+            program_files.join("Common Files"),
+            program_files,
+            PathBuf::from("C:"),
+            PathBuf::from("folder"),
+            PathBuf::from(r"\\server\share\folder"),
+            PathBuf::from(r"\\.\C:\folder"),
+            folder.join("..").join("folder"),
+            folder.join("missing"),
+            file,
+            link.join("inside"),
+            link,
+        ] {
+            let err = validate_explorer_root(&refused).unwrap_err();
+            assert_eq!(err.code, ErrorCode::PathNotAllowed, "{}", refused.display());
+        }
+    }
+
+    #[test]
+    fn personal_folders_can_be_explored_but_still_not_cleaned() {
+        // Only looks at the location. The profile of the account that runs the tests is not read.
+        let profile = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
+        let documents = profile.join("Documents");
+        for personal in [&profile, &documents] {
+            assert!(!is_system_location(personal));
+            assert!(is_forbidden_root(personal));
+        }
     }
 
     #[test]
