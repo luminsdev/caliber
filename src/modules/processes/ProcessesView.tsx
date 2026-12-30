@@ -104,6 +104,8 @@ export function ProcessesView({
   const primedNonceRef = useRef<number | null>(null);
   const handledLockNonceRef = useRef<number | null>(null);
   const lockRecheckTimerRef = useRef<number | null>(null);
+  const tabSwitcherRef = useRef<HTMLDivElement | null>(null);
+  const focusTabSwitcherRef = useRef(false);
 
   // Render-time deep-link sync runs before hooks that depend on `tab` so landing
   // directly on a `lock:` / `locks:` link sets `localTab = "locks"` before
@@ -414,8 +416,8 @@ export function ProcessesView({
     [revealProcessFolder],
   );
 
-  const handleFocusLockHolder = useCallback(
-    (holder: FileLockHolder) => {
+  const handleFocusProcess = useCallback(
+    (pid: number, processName: string) => {
       const nextNonce = navRequestSeq + 1;
       setNavRequestSeq(nextNonce);
       setQuery("");
@@ -423,8 +425,8 @@ export function ProcessesView({
       setPendingPrimeRequest(null);
       if (snapshot !== null) {
         setSpotlightRequest({
-          pid: holder.pid,
-          processName: holder.processName,
+          pid,
+          processName,
           metric: "memory",
           nonce: nextNonce,
           minSnapshotVersion: snapshotVersion + 1,
@@ -432,16 +434,27 @@ export function ProcessesView({
         void refresh();
       } else {
         setSpotlightRequest({
-          pid: holder.pid,
-          processName: holder.processName,
+          pid,
+          processName,
           metric: "memory",
           nonce: nextNonce,
         });
       }
+      focusTabSwitcherRef.current = true;
       handleTabChange("processes");
     },
     [navRequestSeq, snapshot, snapshotVersion, refresh, handleTabChange],
   );
+
+  // The jump unmounts the button that had focus, so keyboard focus moves to the
+  // selected tab. Focusing the table instead would pause live updates.
+  useEffect(() => {
+    if (!focusTabSwitcherRef.current) return;
+    focusTabSwitcherRef.current = false;
+    tabSwitcherRef.current
+      ?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')
+      ?.focus({ preventScroll: true });
+  }, [effectiveTab]);
 
   const handleToggleLockHolderTame = useCallback(
     (holder: FileLockHolder) => {
@@ -544,12 +557,14 @@ export function ProcessesView({
         <div className="space-y-4">
           {/* Tab Switcher + Live Process Controls (hidden on File Locks) */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <SegmentedControl
-              options={TAB_OPTIONS}
-              value={effectiveTab}
-              ariaLabel="Processes view mode"
-              onChange={handleTabChange}
-            />
+            <div ref={tabSwitcherRef} className="flex max-w-full">
+              <SegmentedControl
+                options={TAB_OPTIONS}
+                value={effectiveTab}
+                ariaLabel="Processes view mode"
+                onChange={handleTabChange}
+              />
+            </div>
 
             {effectiveTab !== "locks" && snapshot ? (
               <div className="flex w-full flex-wrap items-center justify-between gap-2 @3xl:w-auto @3xl:flex-1 @3xl:justify-end">
@@ -565,7 +580,7 @@ export function ProcessesView({
                     onChange={(event) => setQuery(event.target.value)}
                     placeholder={
                       effectiveTab === "ports"
-                        ? "Filter by port, protocol, or process..."
+                        ? "Filter by port, process, or command..."
                         : "Filter by name, PID, or command..."
                     }
                     className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] py-1.5 pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
@@ -717,7 +732,9 @@ export function ProcessesView({
               onRecheck={() => void fileLocks.recheck()}
               onClearBatch={fileLocks.clearBatch}
               onClearError={fileLocks.clearError}
-              onFocusProcess={handleFocusLockHolder}
+              onFocusProcess={(holder) =>
+                handleFocusProcess(holder.pid, holder.processName)
+              }
               onToggleTame={handleToggleLockHolderTame}
               onRevealFolder={handleRevealFolder}
               onRequestTerminate={handleRequestTerminate}
@@ -735,10 +752,12 @@ export function ProcessesView({
               {effectiveTab === "ports" && snapshot ? (
                 <PortsTab
                   ports={snapshot.ports}
+                  processes={snapshot.processes}
                   query={query}
                   busyAction={busyAction}
                   getIcon={getIcon}
                   onRequestIcons={requestIcons}
+                  onFocusProcess={handleFocusProcess}
                   onRevealFolder={handleRevealFolder}
                   onRequestTerminate={handleRequestTerminate}
                   onInteractionPauseChange={setInteractionPaused}
