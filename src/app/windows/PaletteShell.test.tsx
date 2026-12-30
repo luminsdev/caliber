@@ -928,6 +928,10 @@ describe("PaletteShell", () => {
     await waitFor(() => {
       expect(mockCommands.quitApp).toHaveBeenCalledTimes(1);
     });
+    // Enter is ignored until the first run has ended.
+    await waitFor(() => {
+      expect(screen.queryByText("Running...")).not.toBeInTheDocument();
+    });
 
     // Error banner does not truncate long error messages.
     mockCommands.quitApp.mockResolvedValueOnce({
