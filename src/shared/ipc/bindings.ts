@@ -728,7 +728,7 @@ export type SmartIdleDryRunResult = {
 	summary: string,
 };
 
-export type SmartIdlePhase = { state: "disabled" } | { state: "monitoring" } | { state: "paused_by_keep_awake" } | { state: "counting_down"; secondsRemaining: number } | { state: "triggered" };
+export type SmartIdlePhase = { state: "disabled" } | { state: "monitoring" } | { state: "paused_by_keep_awake" } | { state: "paused_by_external_lock" } | { state: "paused_by_unknown_lock" } | { state: "counting_down"; secondsRemaining: number } | { state: "triggered" };
 
 export type SmartIdleStatus = {
 	config: SmartIdleConfig,

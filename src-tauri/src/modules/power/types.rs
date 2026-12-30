@@ -96,6 +96,10 @@ pub enum SmartIdlePhase {
     Disabled,
     Monitoring,
     PausedByKeepAwake,
+    // Another app holds a sleep lock that conflicts with the configured action.
+    PausedByExternalLock,
+    // Windows did not report sleep locks, so acting could override another app.
+    PausedByUnknownLock,
     CountingDown {
         #[serde(rename = "secondsRemaining")]
         seconds_remaining: u32,

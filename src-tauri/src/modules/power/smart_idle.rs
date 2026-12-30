@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use crate::core::config::{SmartIdleAction, SmartIdleConfig};
 use crate::core::error::AppError;
-use crate::core::platform::power::{IdleMetricsSample, PowerPlatform};
+use crate::core::platform::power::{IdleMetricsSample, PowerPlatform, RawExecutionState};
 use crate::core::stoppable_thread::StoppableThread;
 use crate::modules::power::types::{SmartIdleDryRunResult, SmartIdlePhase, SmartIdleStatus};
 
@@ -48,6 +48,71 @@ fn evaluate_thresholds(config: &SmartIdleConfig, sample: IdleMetricsSample) -> T
         cpu_ok,
         net_ok,
     }
+}
+
+/// What currently forbids Smart Idle from acting, regardless of thresholds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Inhibitor {
+    KeepAwake,
+    ExternalLock,
+    UnknownLock,
+}
+
+impl Inhibitor {
+    /// `sleep_locks` is `None` when Windows did not report them. Caliber holds no lock of its
+    /// own while Keep Awake is off, so any flag seen past that check belongs to another app.
+    fn resolve(
+        action: SmartIdleAction,
+        keep_awake_active: bool,
+        sleep_locks: Option<RawExecutionState>,
+    ) -> Option<Self> {
+        if keep_awake_active {
+            return Some(Self::KeepAwake);
+        }
+        let Some(locks) = sleep_locks else {
+            return Some(Self::UnknownLock);
+        };
+        let blocked = match action {
+            SmartIdleAction::Sleep => {
+                locks.system_required || locks.display_required || locks.away_mode_required
+            }
+            // Background audio holds only a system lock and keeps playing with the display off.
+            SmartIdleAction::DisplayOff => locks.display_required,
+        };
+        blocked.then_some(Self::ExternalLock)
+    }
+
+    fn phase(self) -> SmartIdlePhase {
+        match self {
+            Self::KeepAwake => SmartIdlePhase::PausedByKeepAwake,
+            Self::ExternalLock => SmartIdlePhase::PausedByExternalLock,
+            Self::UnknownLock => SmartIdlePhase::PausedByUnknownLock,
+        }
+    }
+
+    fn summary(self, action: SmartIdleAction) -> &'static str {
+        match (self, action) {
+            (Self::KeepAwake, _) => {
+                "Inhibited: Keep Awake is currently active and overrides Smart Idle."
+            }
+            (Self::ExternalLock, SmartIdleAction::Sleep) => {
+                "Inhibited: another app is keeping this PC or its display awake."
+            }
+            (Self::ExternalLock, SmartIdleAction::DisplayOff) => {
+                "Inhibited: another app is keeping the display on."
+            }
+            (Self::UnknownLock, _) => {
+                "Inhibited: Windows did not report sleep locks, so another app may need this PC awake."
+            }
+        }
+    }
+}
+
+fn read_sleep_locks(platform: &dyn PowerPlatform) -> Option<RawExecutionState> {
+    platform
+        .read_system_execution_state()
+        .inspect_err(|err| tracing::debug!(error = %err, "Smart Idle sleep-lock read failed"))
+        .ok()
 }
 
 /// Pure, clock-independent Smart Idle hysteresis & countdown state machine.
@@ -124,6 +189,7 @@ impl SmartIdleEngine {
         &mut self,
         sample: IdleMetricsSample,
         keep_awake_active: bool,
+        sleep_locks: Option<RawExecutionState>,
         tick_seconds: u32,
     ) -> SmartIdleDecision {
         let idle_secs = sample.user_idle_seconds;
@@ -162,9 +228,12 @@ impl SmartIdleEngine {
             self.canceled_at_idle_secs = None;
         }
 
-        if keep_awake_active {
-            let changed = self.phase != SmartIdlePhase::PausedByKeepAwake;
-            self.phase = SmartIdlePhase::PausedByKeepAwake;
+        if let Some(inhibitor) =
+            Inhibitor::resolve(self.config.action, keep_awake_active, sleep_locks)
+        {
+            let paused = inhibitor.phase();
+            let changed = self.phase != paused;
+            self.phase = paused;
             self.consecutive_idle_samples = 0;
             return if changed {
                 SmartIdleDecision::StateChanged
@@ -219,7 +288,9 @@ impl SmartIdleEngine {
             }
             SmartIdlePhase::Disabled
             | SmartIdlePhase::Monitoring
-            | SmartIdlePhase::PausedByKeepAwake => {
+            | SmartIdlePhase::PausedByKeepAwake
+            | SmartIdlePhase::PausedByExternalLock
+            | SmartIdlePhase::PausedByUnknownLock => {
                 self.consecutive_idle_samples = self.consecutive_idle_samples.saturating_add(1);
                 if self.consecutive_idle_samples >= REQUIRED_CONSECUTIVE_IDLE_SAMPLES {
                     self.phase = SmartIdlePhase::CountingDown {
@@ -244,15 +315,17 @@ pub fn evaluate_dry_run(
     config: &SmartIdleConfig,
     sample: IdleMetricsSample,
     keep_awake_active: bool,
+    sleep_locks: Option<RawExecutionState>,
 ) -> SmartIdleDryRunResult {
     let sanitized = config.sanitized();
     let eval = evaluate_thresholds(&sanitized, sample);
     let user_idle_seconds = u32::try_from(sample.user_idle_seconds).unwrap_or(u32::MAX);
     let required_idle_seconds = u32::try_from(eval.required_idle_seconds).unwrap_or(u32::MAX);
-    let would_trigger = !keep_awake_active && eval.meets_all();
+    let inhibitor = Inhibitor::resolve(sanitized.action, keep_awake_active, sleep_locks);
+    let would_trigger = inhibitor.is_none() && eval.meets_all();
 
-    let summary = if keep_awake_active {
-        "Inhibited: Keep Awake is currently active and overrides Smart Idle.".to_string()
+    let summary = if let Some(inhibitor) = inhibitor {
+        inhibitor.summary(sanitized.action).to_string()
     } else if sample.cpu_percent.is_none() || sample.net_kbps.is_none() {
         "Baseline captured: run Dry Run again after a second to compare CPU & network deltas."
             .to_string()
@@ -348,13 +421,19 @@ impl SmartIdleController {
 
     pub fn dry_run(&self, keep_awake_active: bool) -> Result<SmartIdleDryRunResult, AppError> {
         let sample = self.platform.sample_idle_metrics_dry_run()?;
+        let sleep_locks = read_sleep_locks(self.platform.as_ref());
         let config = self
             .engine
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .status()
             .config;
-        Ok(evaluate_dry_run(&config, sample, keep_awake_active))
+        Ok(evaluate_dry_run(
+            &config,
+            sample,
+            keep_awake_active,
+            sleep_locks,
+        ))
     }
 
     pub fn start_watcher(
@@ -409,12 +488,14 @@ impl SmartIdleController {
                 subsec_remainder = elapsed.saturating_sub(Duration::from_secs(whole_secs));
                 let tick_secs = u32::try_from(whole_secs).unwrap_or(u32::MAX);
 
+                // Read after Keep Awake: if it starts in between, its own lock only causes a pause.
                 let keep_awake = is_keep_awake_active();
+                let sleep_locks = read_sleep_locks(platform_clone.as_ref());
                 let decision = {
                     let mut eng = engine_clone
                         .write()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    eng.evaluate(sample, keep_awake, tick_secs)
+                    eng.evaluate(sample, keep_awake, sleep_locks, tick_secs)
                 };
 
                 match decision {
@@ -452,6 +533,12 @@ impl Drop for SmartIdleController {
 mod tests {
     use super::*;
 
+    const NO_LOCKS: Option<RawExecutionState> = Some(RawExecutionState {
+        system_required: false,
+        display_required: false,
+        away_mode_required: false,
+    });
+
     fn idle_sample(idle_secs: u64, cpu: Option<u8>, net: Option<u32>) -> IdleMetricsSample {
         IdleMetricsSample {
             user_idle_seconds: idle_secs,
@@ -473,14 +560,14 @@ mod tests {
 
         // First qualifying tick arms hysteresis but does not start countdown yet
         assert_eq!(
-            engine.evaluate(idle_sample(300, Some(5), Some(20)), false, 5),
+            engine.evaluate(idle_sample(300, Some(5), Some(20)), false, NO_LOCKS, 5),
             SmartIdleDecision::None
         );
         assert_eq!(engine.status().phase, SmartIdlePhase::Monitoring);
 
         // Second consecutive qualifying tick starts the 30s grace countdown
         assert_eq!(
-            engine.evaluate(idle_sample(305, Some(4), Some(10)), false, 5),
+            engine.evaluate(idle_sample(305, Some(4), Some(10)), false, NO_LOCKS, 5),
             SmartIdleDecision::StateChanged
         );
         assert_eq!(
@@ -493,7 +580,7 @@ mod tests {
         // Advance countdown until trigger
         for expected_rem in [25, 20, 15, 10, 5] {
             assert_eq!(
-                engine.evaluate(idle_sample(320, Some(3), Some(5)), false, 5),
+                engine.evaluate(idle_sample(320, Some(3), Some(5)), false, NO_LOCKS, 5),
                 SmartIdleDecision::StateChanged
             );
             assert_eq!(
@@ -506,14 +593,14 @@ mod tests {
 
         // Final tick triggers action
         assert_eq!(
-            engine.evaluate(idle_sample(335, Some(2), Some(5)), false, 5),
+            engine.evaluate(idle_sample(335, Some(2), Some(5)), false, NO_LOCKS, 5),
             SmartIdleDecision::Trigger(SmartIdleAction::DisplayOff)
         );
         assert_eq!(engine.status().phase, SmartIdlePhase::Triggered);
 
         // Staying idle after trigger does not repeatedly fire
         assert_eq!(
-            engine.evaluate(idle_sample(340, Some(2), Some(5)), false, 5),
+            engine.evaluate(idle_sample(340, Some(2), Some(5)), false, NO_LOCKS, 5),
             SmartIdleDecision::None
         );
     }
@@ -529,8 +616,8 @@ mod tests {
         };
         let mut engine = SmartIdleEngine::new(cfg);
 
-        engine.evaluate(idle_sample(60, Some(2), Some(0)), false, 5);
-        engine.evaluate(idle_sample(65, Some(2), Some(0)), false, 5);
+        engine.evaluate(idle_sample(60, Some(2), Some(0)), false, NO_LOCKS, 5);
+        engine.evaluate(idle_sample(65, Some(2), Some(0)), false, NO_LOCKS, 5);
         assert!(matches!(
             engine.status().phase,
             SmartIdlePhase::CountingDown { .. }
@@ -538,16 +625,94 @@ mod tests {
 
         // Keep Awake overrides immediately
         assert_eq!(
-            engine.evaluate(idle_sample(70, Some(2), Some(0)), true, 5),
+            engine.evaluate(idle_sample(70, Some(2), Some(0)), true, NO_LOCKS, 5),
             SmartIdleDecision::StateChanged
         );
         assert_eq!(engine.status().phase, SmartIdlePhase::PausedByKeepAwake);
 
         // Re-enter countdown and cancel manually
-        engine.evaluate(idle_sample(75, Some(2), Some(0)), false, 5);
-        engine.evaluate(idle_sample(80, Some(2), Some(0)), false, 5);
+        engine.evaluate(idle_sample(75, Some(2), Some(0)), false, NO_LOCKS, 5);
+        engine.evaluate(idle_sample(80, Some(2), Some(0)), false, NO_LOCKS, 5);
         assert!(engine.cancel_countdown());
         assert_eq!(engine.status().phase, SmartIdlePhase::Monitoring);
+    }
+
+    #[test]
+    fn external_sleep_locks_stop_a_running_countdown_until_released() {
+        let system_only = Some(RawExecutionState {
+            system_required: true,
+            ..RawExecutionState::default()
+        });
+        let display_only = Some(RawExecutionState {
+            display_required: true,
+            ..RawExecutionState::default()
+        });
+        let away_only = Some(RawExecutionState {
+            away_mode_required: true,
+            ..RawExecutionState::default()
+        });
+        let external = SmartIdlePhase::PausedByExternalLock;
+        let unknown = SmartIdlePhase::PausedByUnknownLock;
+
+        let cases = [
+            (SmartIdleAction::Sleep, system_only, Some(external.clone())),
+            (SmartIdleAction::Sleep, display_only, Some(external.clone())),
+            (SmartIdleAction::Sleep, away_only, Some(external.clone())),
+            (SmartIdleAction::Sleep, None, Some(unknown.clone())),
+            (SmartIdleAction::DisplayOff, display_only, Some(external)),
+            (SmartIdleAction::DisplayOff, None, Some(unknown)),
+            (SmartIdleAction::DisplayOff, system_only, None),
+            (SmartIdleAction::DisplayOff, away_only, None),
+        ];
+
+        for (action, locks, paused_phase) in cases {
+            let mut engine = SmartIdleEngine::new(SmartIdleConfig {
+                enabled: true,
+                idle_minutes: 1,
+                max_cpu_percent: 10,
+                max_net_kbps: 50,
+                action,
+            });
+            let sample = idle_sample(600, Some(2), Some(0));
+            engine.evaluate(sample, false, NO_LOCKS, 5);
+            engine.evaluate(sample, false, NO_LOCKS, 5);
+            assert!(matches!(
+                engine.status().phase,
+                SmartIdlePhase::CountingDown { .. }
+            ));
+
+            let Some(paused_phase) = paused_phase else {
+                assert_eq!(
+                    engine.evaluate(sample, false, locks, 30),
+                    SmartIdleDecision::Trigger(action),
+                    "action={action:?} locks={locks:?}"
+                );
+                continue;
+            };
+
+            // Even a tick long enough to finish the countdown must pause instead of acting.
+            assert_eq!(
+                engine.evaluate(sample, false, locks, 30),
+                SmartIdleDecision::StateChanged,
+                "action={action:?} locks={locks:?}"
+            );
+            assert_eq!(engine.status().phase, paused_phase);
+            assert_eq!(
+                engine.evaluate(sample, false, locks, 30),
+                SmartIdleDecision::None
+            );
+
+            // Releasing the lock restarts hysteresis and the full grace countdown.
+            engine.evaluate(sample, false, NO_LOCKS, 5);
+            assert_eq!(engine.status().phase, SmartIdlePhase::Monitoring);
+            engine.evaluate(sample, false, NO_LOCKS, 5);
+            assert_eq!(
+                engine.status().phase,
+                SmartIdlePhase::CountingDown {
+                    seconds_remaining: SMART_IDLE_GRACE_SECONDS
+                }
+            );
+        }
     }
 
     #[test]
@@ -560,17 +725,18 @@ mod tests {
             action: SmartIdleAction::DisplayOff,
         };
 
-        let blocked = evaluate_dry_run(&cfg, idle_sample(120, Some(35), Some(200)), false);
+        let blocked =
+            evaluate_dry_run(&cfg, idle_sample(120, Some(35), Some(200)), false, NO_LOCKS);
         assert!(!blocked.would_trigger);
         assert!(blocked.summary.contains("user idle"));
         assert!(blocked.summary.contains("CPU 35%"));
         assert!(blocked.summary.contains("network 200 KB/s"));
 
-        let inhibited = evaluate_dry_run(&cfg, idle_sample(900, Some(2), Some(0)), true);
+        let inhibited = evaluate_dry_run(&cfg, idle_sample(900, Some(2), Some(0)), true, NO_LOCKS);
         assert!(!inhibited.would_trigger);
         assert!(inhibited.keep_awake_inhibiting);
 
-        let ready = evaluate_dry_run(&cfg, idle_sample(900, Some(2), Some(0)), false);
+        let ready = evaluate_dry_run(&cfg, idle_sample(900, Some(2), Some(0)), false, NO_LOCKS);
         assert!(ready.would_trigger);
     }
 
@@ -587,60 +753,75 @@ mod tests {
 
         // Arm hysteresis (2 ticks) and count down 30s to Triggered.
         assert_eq!(
-            engine.evaluate(idle_sample(60, Some(2), Some(5)), false, 5),
+            engine.evaluate(idle_sample(60, Some(2), Some(5)), false, NO_LOCKS, 5),
             SmartIdleDecision::None
         );
         assert_eq!(
-            engine.evaluate(idle_sample(65, Some(2), Some(5)), false, 5),
+            engine.evaluate(idle_sample(65, Some(2), Some(5)), false, NO_LOCKS, 5),
             SmartIdleDecision::StateChanged
         );
         for step in 0..5 {
             assert_eq!(
-                engine.evaluate(idle_sample(70 + step * 5, Some(2), Some(5)), false, 5),
+                engine.evaluate(
+                    idle_sample(70 + step * 5, Some(2), Some(5)),
+                    false,
+                    NO_LOCKS,
+                    5
+                ),
                 SmartIdleDecision::StateChanged
             );
         }
         assert_eq!(
-            engine.evaluate(idle_sample(100, Some(2), Some(5)), false, 5),
+            engine.evaluate(idle_sample(100, Some(2), Some(5)), false, NO_LOCKS, 5),
             SmartIdleDecision::Trigger(SmartIdleAction::DisplayOff)
         );
         assert_eq!(engine.status().phase, SmartIdlePhase::Triggered);
 
         // Background CPU spike while user is still idle must keep phase Triggered.
         assert_eq!(
-            engine.evaluate(idle_sample(105, Some(85), Some(5)), false, 5),
+            engine.evaluate(idle_sample(105, Some(85), Some(5)), false, NO_LOCKS, 5),
             SmartIdleDecision::None
         );
         assert_eq!(engine.status().phase, SmartIdlePhase::Triggered);
 
         // Background network spike while user is still idle must also keep phase Triggered.
         assert_eq!(
-            engine.evaluate(idle_sample(110, Some(2), Some(500)), false, 5),
+            engine.evaluate(idle_sample(110, Some(2), Some(500)), false, NO_LOCKS, 5),
             SmartIdleDecision::None
         );
         assert_eq!(engine.status().phase, SmartIdlePhase::Triggered);
 
         // Dropping CPU/network low again for 60s must never fire a second Trigger.
         for step in 0..12 {
-            let decision = engine.evaluate(idle_sample(115 + step * 5, Some(2), Some(5)), false, 5);
+            let decision = engine.evaluate(
+                idle_sample(115 + step * 5, Some(2), Some(5)),
+                false,
+                NO_LOCKS,
+                5,
+            );
             assert_eq!(decision, SmartIdleDecision::None);
             assert_eq!(engine.status().phase, SmartIdlePhase::Triggered);
         }
 
         // Keep Awake toggling false -> true -> false without user input must not re-arm or trigger.
         assert_eq!(
-            engine.evaluate(idle_sample(180, Some(2), Some(5)), true, 5),
+            engine.evaluate(idle_sample(180, Some(2), Some(5)), true, NO_LOCKS, 5),
             SmartIdleDecision::StateChanged
         );
         assert_eq!(engine.status().phase, SmartIdlePhase::PausedByKeepAwake);
         assert_eq!(
-            engine.evaluate(idle_sample(185, Some(2), Some(5)), false, 5),
+            engine.evaluate(idle_sample(185, Some(2), Some(5)), false, NO_LOCKS, 5),
             SmartIdleDecision::StateChanged
         );
         assert_eq!(engine.status().phase, SmartIdlePhase::Triggered);
         for step in 0..8 {
             assert_eq!(
-                engine.evaluate(idle_sample(190 + step * 5, Some(2), Some(5)), false, 5),
+                engine.evaluate(
+                    idle_sample(190 + step * 5, Some(2), Some(5)),
+                    false,
+                    NO_LOCKS,
+                    5
+                ),
                 SmartIdleDecision::None
             );
             assert_eq!(engine.status().phase, SmartIdlePhase::Triggered);
@@ -648,7 +829,7 @@ mod tests {
 
         // Actual user input (idle_seconds = 0 < required) returns phase to Monitoring.
         assert_eq!(
-            engine.evaluate(idle_sample(0, Some(2), Some(5)), false, 5),
+            engine.evaluate(idle_sample(0, Some(2), Some(5)), false, NO_LOCKS, 5),
             SmartIdleDecision::StateChanged
         );
         assert_eq!(engine.status().phase, SmartIdlePhase::Monitoring);
@@ -666,8 +847,8 @@ mod tests {
         let mut engine = SmartIdleEngine::new(cfg.clone());
 
         // Enter CountingDown at user_idle_seconds = 65.
-        engine.evaluate(idle_sample(60, Some(2), Some(0)), false, 5);
-        engine.evaluate(idle_sample(65, Some(2), Some(0)), false, 5);
+        engine.evaluate(idle_sample(60, Some(2), Some(0)), false, NO_LOCKS, 5);
+        engine.evaluate(idle_sample(65, Some(2), Some(0)), false, NO_LOCKS, 5);
         assert!(matches!(
             engine.status().phase,
             SmartIdlePhase::CountingDown { .. }
@@ -679,7 +860,7 @@ mod tests {
         // Subsequent idle samples before canceled_at + required_idle (65 + 60 = 125) must not re-arm.
         for idle_secs in [70, 75, 80, 100, 120] {
             assert_eq!(
-                engine.evaluate(idle_sample(idle_secs, Some(2), Some(0)), false, 5),
+                engine.evaluate(idle_sample(idle_secs, Some(2), Some(0)), false, NO_LOCKS, 5),
                 SmartIdleDecision::None
             );
             assert_eq!(engine.status().phase, SmartIdlePhase::Monitoring);
@@ -687,11 +868,11 @@ mod tests {
 
         // Reaching a full reset interval (125 = 65 + 60) clears the cooldown and allows re-arming.
         assert_eq!(
-            engine.evaluate(idle_sample(125, Some(2), Some(0)), false, 5),
+            engine.evaluate(idle_sample(125, Some(2), Some(0)), false, NO_LOCKS, 5),
             SmartIdleDecision::None
         );
         assert_eq!(
-            engine.evaluate(idle_sample(130, Some(2), Some(0)), false, 5),
+            engine.evaluate(idle_sample(130, Some(2), Some(0)), false, NO_LOCKS, 5),
             SmartIdleDecision::StateChanged
         );
         assert!(matches!(
@@ -702,22 +883,22 @@ mod tests {
         // Cancel again and verify user input clears the watermark.
         assert!(engine.cancel_countdown());
         assert_eq!(
-            engine.evaluate(idle_sample(135, Some(2), Some(0)), false, 5),
+            engine.evaluate(idle_sample(135, Some(2), Some(0)), false, NO_LOCKS, 5),
             SmartIdleDecision::None
         );
         assert_eq!(engine.status().phase, SmartIdlePhase::Monitoring);
 
         // User input resets idle time (< 130).
         assert_eq!(
-            engine.evaluate(idle_sample(0, Some(2), Some(0)), false, 5),
+            engine.evaluate(idle_sample(0, Some(2), Some(0)), false, NO_LOCKS, 5),
             SmartIdleDecision::None
         );
         assert_eq!(
-            engine.evaluate(idle_sample(60, Some(2), Some(0)), false, 5),
+            engine.evaluate(idle_sample(60, Some(2), Some(0)), false, NO_LOCKS, 5),
             SmartIdleDecision::None
         );
         assert_eq!(
-            engine.evaluate(idle_sample(65, Some(2), Some(0)), false, 5),
+            engine.evaluate(idle_sample(65, Some(2), Some(0)), false, NO_LOCKS, 5),
             SmartIdleDecision::StateChanged
         );
         assert!(matches!(
@@ -728,18 +909,18 @@ mod tests {
         // Cancel again and verify update_config clears the cancel watermark immediately.
         assert!(engine.cancel_countdown());
         assert_eq!(
-            engine.evaluate(idle_sample(70, Some(2), Some(0)), false, 5),
+            engine.evaluate(idle_sample(70, Some(2), Some(0)), false, NO_LOCKS, 5),
             SmartIdleDecision::None
         );
         assert_eq!(engine.status().phase, SmartIdlePhase::Monitoring);
 
         engine.update_config(cfg);
         assert_eq!(
-            engine.evaluate(idle_sample(75, Some(2), Some(0)), false, 5),
+            engine.evaluate(idle_sample(75, Some(2), Some(0)), false, NO_LOCKS, 5),
             SmartIdleDecision::None
         );
         assert_eq!(
-            engine.evaluate(idle_sample(80, Some(2), Some(0)), false, 5),
+            engine.evaluate(idle_sample(80, Some(2), Some(0)), false, NO_LOCKS, 5),
             SmartIdleDecision::StateChanged
         );
         assert!(matches!(
@@ -759,8 +940,8 @@ mod tests {
         };
         let mut engine = SmartIdleEngine::new(cfg);
 
-        engine.evaluate(idle_sample(60, Some(2), Some(0)), false, 5);
-        engine.evaluate(idle_sample(65, Some(2), Some(0)), false, 5);
+        engine.evaluate(idle_sample(60, Some(2), Some(0)), false, NO_LOCKS, 5);
+        engine.evaluate(idle_sample(65, Some(2), Some(0)), false, NO_LOCKS, 5);
         assert_eq!(
             engine.status().phase,
             SmartIdlePhase::CountingDown {
@@ -769,7 +950,7 @@ mod tests {
         );
 
         assert_eq!(
-            engine.evaluate(idle_sample(65, Some(2), Some(0)), false, 0),
+            engine.evaluate(idle_sample(65, Some(2), Some(0)), false, NO_LOCKS, 0),
             SmartIdleDecision::None
         );
         assert_eq!(
@@ -789,6 +970,7 @@ mod tests {
         struct EvalStep {
             sample: IdleMetricsSample,
             keep_awake_active: bool,
+            sleep_locks: Option<RawExecutionState>,
             tick_secs: u32,
             cancel_before_eval: bool,
         }
@@ -858,6 +1040,17 @@ mod tests {
                 7 => (0_u32..=max_net).prop_map(Some),
                 1 => (max_net.saturating_add(1)..=max_net.saturating_add(5_000)).prop_map(Some),
             ];
+            let locks_strat = prop_oneof![
+                16 => Just(NO_LOCKS),
+                1 => Just(None),
+                3 => any::<(bool, bool, bool)>().prop_map(|(system, display, away)| {
+                    Some(RawExecutionState {
+                        system_required: system,
+                        display_required: display,
+                        away_mode_required: away,
+                    })
+                }),
+            ];
             let tick_strat = prop_oneof![
                 1 => Just(0_u32),
                 3 => Just(5_u32),
@@ -871,6 +1064,7 @@ mod tests {
                 cpu_strat,
                 net_strat,
                 prop::bool::weighted(0.12),
+                locks_strat,
                 tick_strat,
                 prop::bool::weighted(0.10),
             )
@@ -880,6 +1074,7 @@ mod tests {
                         cpu_percent,
                         net_kbps,
                         keep_awake_active,
+                        sleep_locks,
                         tick_secs,
                         cancel_before_eval,
                     )| EvalStep {
@@ -889,6 +1084,7 @@ mod tests {
                             net_kbps,
                         },
                         keep_awake_active,
+                        sleep_locks,
                         tick_secs,
                         cancel_before_eval,
                     },
@@ -944,7 +1140,7 @@ mod tests {
                     }
 
                     let decision =
-                        engine.evaluate(step.sample, step.keep_awake_active, step.tick_secs);
+                        engine.evaluate(step.sample, step.keep_awake_active, step.sleep_locks, step.tick_secs);
                     let phase = engine.status().phase;
                     oracle_last_idle = Some(step.sample.user_idle_seconds);
 
@@ -987,6 +1183,25 @@ mod tests {
                             "Smart Idle must never trigger while Keep Awake is active"
                         );
                         prop_assert_eq!(phase, SmartIdlePhase::PausedByKeepAwake);
+                        oracle_consec = 0;
+                        oracle_countdown = None;
+                        continue;
+                    }
+
+                    let lock_pause = match (step.sleep_locks, cfg.action) {
+                        (None, _) => Some(SmartIdlePhase::PausedByUnknownLock),
+                        (Some(locks), SmartIdleAction::DisplayOff) if !locks.display_required => {
+                            None
+                        }
+                        (locks, _) if locks == NO_LOCKS => None,
+                        _ => Some(SmartIdlePhase::PausedByExternalLock),
+                    };
+                    if let Some(expected) = lock_pause {
+                        prop_assert!(
+                            !matches!(decision, SmartIdleDecision::Trigger(_)),
+                            "Smart Idle must never override or guess about another app's sleep lock"
+                        );
+                        prop_assert_eq!(phase, expected);
                         oracle_consec = 0;
                         oracle_countdown = None;
                         continue;

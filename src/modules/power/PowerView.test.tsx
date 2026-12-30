@@ -324,6 +324,39 @@ describe("PowerView", () => {
     });
   });
 
+  it.each([
+    [
+      "sleep",
+      "paused_by_external_lock",
+      "Paused · Another app is keeping this PC awake",
+    ],
+    [
+      "display_off",
+      "paused_by_external_lock",
+      "Paused · Another app is keeping the display on",
+    ],
+    ["sleep", "paused_by_unknown_lock", "Paused · Sleep-lock state unknown"],
+  ] as const)(
+    "explains why Smart Idle %s is %s",
+    async (action, state, label) => {
+      mockCommands.getPowerState.mockResolvedValueOnce({
+        status: "ok",
+        data: {
+          ...baseSnapshot,
+          smartIdle: {
+            ...baseSnapshot.smartIdle,
+            config: { ...baseSnapshot.smartIdle.config, enabled: true, action },
+            phase: { state },
+          },
+        },
+      });
+      render(
+        <PowerView status={runningStatus} onEnable={vi.fn()} />,
+      );
+      expect(await screen.findByText(label)).toBeInTheDocument();
+    },
+  );
+
   it("renders loading skeleton (not blank ready state) when Power transitions from disabled to enabled", async () => {
     type PowerResult = { status: "ok"; data: PowerSnapshot };
     let resolvePower!: (value: PowerResult) => void;
