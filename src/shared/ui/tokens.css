@@ -844,6 +844,13 @@ tbody tr[data-spotlight="true"] > .caliber-pinned-actions {
     color: HighlightText;
   }
 
+  /* The same plate would hide every label on a solid fill, such as primary buttons.
+     All colors in use here are system colors, so opting out changes nothing else. */
+  [class*="text-[var(--accent-on-solid)]"],
+  [class*="text-[var(--signal-danger-on-solid)]"] {
+    forced-color-adjust: none;
+  }
+
   /* Fills are flattened here, so controls need their outline back. */
   .caliber-pressable {
     outline: 1px solid ButtonBorder;

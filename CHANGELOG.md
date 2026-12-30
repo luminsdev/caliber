@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **An Idle Laptop GPU Can Sleep:** Caliber read the NVIDIA GPU every second, which woke it again and again, even from the tray, and used battery for nothing. It now asks Windows for the power state first and leaves a sleeping GPU alone. Monitor and Mini Mode show **Asleep**, and the readings return within a few seconds after an app starts to use the GPU.
+- **Readable Buttons in Windows Contrast Themes:** With a contrast theme turned on, the text of primary buttons such as **Clean Selected** and **Close App** was hidden behind a plate in the background color.
 - **GPU Readings Without a Load Value:** The driver of an idle laptop GPU reports temperature and power but no load. Mini Mode now keeps showing what it reports, and Monitor says why the load is missing.
 - **Nothing Cut Off in Small Windows:** The Audit Log shows the result and the Undo button of every action without scrolling sideways. The load per thread in Monitor fills even rows for any number of threads.
 - **Process Groups Ignore Reused PIDs:** Windows gives the PID of a closed process to a new one. An app left behind by a closed parent no longer appears under the unrelated process that got its PID, and is no longer counted in its CPU and memory or put into Efficiency Mode with it. This applies to the process tree, Top Active in Monitor, and startup app footprints.
