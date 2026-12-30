@@ -17,7 +17,6 @@ import {
   Leaf,
   Lock,
   Shield,
-  Skull,
 } from "lucide-react";
 import type { ProcessInfo, ProcessPriority } from "@/shared/ipc";
 import {
@@ -35,6 +34,7 @@ import {
   type ProcessSortKey,
   type SortDirection,
 } from "./processTree";
+import { EndProcessButton } from "./EndProcessButton";
 import { ProcessIcon } from "./ProcessIcon";
 import { revealFocusedControl } from "./revealFocusedControl";
 import type { TerminateTarget } from "./TerminateDialog";
@@ -533,26 +533,19 @@ const ProcessRow = memo(function ProcessRow({
           >
             <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
-          <button
-            type="button"
+          <EndProcessButton
+            target={{
+              pid: proc.pid,
+              name: proc.name,
+              creationTime: proc.creationTime,
+              exePath: proc.exePath,
+              ports: proc.listeningPorts,
+              hasWindow: proc.hasWindow,
+            }}
             disabled={readOnly || isBusy}
-            title={
-              disabledReason ?? `Terminate ${proc.name} (PID ${proc.pid})`
-            }
-            aria-label={`Terminate ${proc.name} PID ${proc.pid}`}
-            onClick={() =>
-              onRequestTerminate({
-                pid: proc.pid,
-                name: proc.name,
-                creationTime: proc.creationTime,
-                exePath: proc.exePath,
-                ports: proc.listeningPorts,
-              })
-            }
-            className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md forced-colors:border bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--signal-danger-soft)] hover:text-[var(--signal-danger)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
-          >
-            <Skull aria-hidden="true" className="h-3.5 w-3.5" />
-          </button>
+            disabledReason={disabledReason}
+            onRequest={onRequestTerminate}
+          />
         </div>
       </td>
     </tr>

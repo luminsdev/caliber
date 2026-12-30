@@ -213,26 +213,12 @@ interface SubtreeStats {
   hasMatchInSubtree: boolean;
 }
 
-export function buildCollapsibleTreeRows(
-  processes: ProcessInfo[],
-  normalizedQuery: string,
-  sortKey: ProcessSortKey,
-  sortDir: SortDirection,
-  defaultCollapsed: boolean,
-  toggledPids: ReadonlySet<number>,
-): {
-  rows: DisplayProcessRow[];
-  parentPids: number[];
-  effectiveParent: ReadonlyMap<number, number | null>;
-} {
-  const byPid = new Map<number, ProcessInfo>();
-  for (const proc of processes) {
-    byPid.set(proc.pid, proc);
-  }
-
-  const uniqueProcs = Array.from(byPid.values());
+/** Links each process to the parent it is shown under, or null for a root. */
+function buildEffectiveParents(
+  byPid: ReadonlyMap<number, ProcessInfo>,
+): Map<number, number | null> {
   const effectiveParent = new Map<number, number | null>();
-  for (const proc of uniqueProcs) {
+  for (const proc of byPid.values()) {
     const parent =
       proc.parentPid !== null && proc.parentPid !== proc.pid
         ? byPid.get(proc.parentPid)
@@ -249,7 +235,7 @@ export function buildCollapsibleTreeRows(
   // O(N) iterative 3-color (0=unvisited, 1=visiting, 2=done) functional-graph pass.
   // Detaches the minimum PID in each cycle to produce a shuffle-invariant spanning forest.
   const color = new Map<number, 1 | 2>();
-  for (const proc of uniqueProcs) {
+  for (const proc of byPid.values()) {
     if (color.get(proc.pid) === 2) continue;
 
     const path: number[] = [];
@@ -279,6 +265,46 @@ export function buildCollapsibleTreeRows(
       }
     }
   }
+
+  return effectiveParent;
+}
+
+/** Counts the processes shown below `pid` in the process tree. */
+export function countDescendants(
+  processes: readonly ProcessInfo[],
+  pid: number,
+): number {
+  const effectiveParent = buildEffectiveParents(
+    new Map(processes.map((proc) => [proc.pid, proc])),
+  );
+  let count = 0;
+  for (const candidate of effectiveParent.keys()) {
+    if (collectAncestorPids(effectiveParent, candidate).includes(pid)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export function buildCollapsibleTreeRows(
+  processes: ProcessInfo[],
+  normalizedQuery: string,
+  sortKey: ProcessSortKey,
+  sortDir: SortDirection,
+  defaultCollapsed: boolean,
+  toggledPids: ReadonlySet<number>,
+): {
+  rows: DisplayProcessRow[];
+  parentPids: number[];
+  effectiveParent: ReadonlyMap<number, number | null>;
+} {
+  const byPid = new Map<number, ProcessInfo>();
+  for (const proc of processes) {
+    byPid.set(proc.pid, proc);
+  }
+
+  const uniqueProcs = Array.from(byPid.values());
+  const effectiveParent = buildEffectiveParents(byPid);
 
   const roots: ProcessInfo[] = [];
   const childrenMap = new Map<number, ProcessInfo[]>();

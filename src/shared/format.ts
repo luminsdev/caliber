@@ -203,6 +203,7 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
   "smart_idle.trigger": "Smart Idle trigger",
   "smart_idle.cancel": "Cancel Smart Idle",
   "process.terminate": "Terminate process",
+  "process.close": "Ask app to close",
   "process.priority": "Set CPU priority",
   "process.tame": "Enable Efficiency mode",
   "process.tame_group": "Tame process group",

@@ -36,6 +36,8 @@ export const commands = {
 	getProcessesSnapshot: (options?: InvokeOptions) => typedError<ProcessesSnapshot, AppError>(__TAURI_INVOKE("get_processes_snapshot", undefined, options)),
 	findPortBindings: (port: number, options?: InvokeOptions) => typedError<PortBinding[], AppError>(__TAURI_INVOKE("find_port_bindings", { port }, options)),
 	terminateProcess: (pid: number, expectedName: string, expectedCreationTime: string | null, options?: InvokeOptions) => typedError<TerminateResult, AppError>(__TAURI_INVOKE("terminate_process", { pid, expectedName, expectedCreationTime }, options)),
+	closeProcess: (pid: number, expectedName: string, expectedCreationTime: string | null, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("close_process", { pid, expectedName, expectedCreationTime }, options)),
+	isProcessRunning: (pid: number, expectedCreationTime: string | null, options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("is_process_running", { pid, expectedCreationTime }, options)),
 	setProcessPriority: (pid: number, expectedName: string, expectedCreationTime: string | null, priority: ProcessPriority, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("set_process_priority", { pid, expectedName, expectedCreationTime, priority }, options)),
 	revealProcessFolder: (pid: number, options?: InvokeOptions) => typedError<string, AppError>(__TAURI_INVOKE("reveal_process_folder", { pid }, options)),
 	getProcessIcons: (exePaths: string[], options?: InvokeOptions) => typedError<{ [key in string]: string | null }, AppError>(__TAURI_INVOKE("get_process_icons", { exePaths }, options)),
@@ -336,6 +338,8 @@ export type FileLockHolder = {
 	protected: boolean,
 	protectedReason: string | null,
 	accessLimited: boolean,
+	/**  Whether the process has a window that a user could close. */
+	hasWindow: boolean,
 	tamed: boolean,
 };
 
@@ -677,6 +681,8 @@ export type ProcessInfo = {
 	protected: boolean,
 	protectedReason: string | null,
 	accessLimited: boolean,
+	/**  Whether the process has a window that a user could close. */
+	hasWindow: boolean,
 	tamed: boolean,
 	listeningPorts: number[],
 };

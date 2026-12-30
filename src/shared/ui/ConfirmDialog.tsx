@@ -8,7 +8,16 @@ import {
   supportsTopLayerExitTransition,
 } from "./topLayerTransition";
 
-export type ConfirmTone = "danger" | "primary";
+export type ConfirmTone = "danger" | "primary" | "neutral";
+
+const CONFIRM_TONE_CLASS: Record<ConfirmTone, string> = {
+  danger:
+    "bg-[var(--signal-danger-solid)] text-[var(--signal-danger-on-solid)] hover:bg-[var(--signal-danger-solid-hover)]",
+  primary:
+    "bg-[var(--accent-solid)] text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]",
+  neutral:
+    "bg-[var(--fill)] text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]",
+};
 
 export interface ConfirmDialogProps {
   open: boolean;
@@ -16,7 +25,10 @@ export interface ConfirmDialogProps {
   description?: ReactNode;
   confirmLabel: string;
   busyLabel?: string;
-  cancelLabel?: string;
+  /** `null` hides the button. Escape and the backdrop still cancel. */
+  cancelLabel?: string | null;
+  /** A destructive alternative to the confirm button. */
+  secondaryAction?: { label: string; onClick: () => void };
   confirmTone?: ConfirmTone;
   confirmDisabled?: boolean;
   icon?: ReactNode;
@@ -36,6 +48,7 @@ export function ConfirmDialog({
   confirmLabel,
   busyLabel,
   cancelLabel = "Cancel",
+  secondaryAction,
   confirmTone = "danger",
   confirmDisabled = false,
   icon,
@@ -51,6 +64,8 @@ export function ConfirmDialog({
   const descriptionId = useId();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
+  const confirmButtonRef = useRef<HTMLButtonElement | null>(null);
+  const wasBusyRef = useRef(busy);
   const [prevOpen, setPrevOpen] = useState(open);
   const [exiting, setExiting] = useState(false);
 
@@ -83,6 +98,19 @@ export function ConfirmDialog({
       }
     }
   }, [open]);
+
+  // Buttons are disabled while busy, so the one that started the work loses focus.
+  useEffect(() => {
+    const finishedWork = wasBusyRef.current && !busy;
+    wasBusyRef.current = busy;
+    if (
+      open &&
+      finishedWork &&
+      !dialogRef.current?.contains(document.activeElement)
+    ) {
+      (cancelButtonRef.current ?? confirmButtonRef.current)?.focus();
+    }
+  }, [open, busy]);
 
   useEffect(() => {
     if (open || !exiting) return;
@@ -199,24 +227,35 @@ export function ConfirmDialog({
           ) : null}
 
           <div className="flex items-center justify-end gap-2 pt-1">
+            {cancelLabel !== null ? (
+              <button
+                ref={cancelButtonRef}
+                type="button"
+                disabled={busy}
+                onClick={onCancel}
+                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {cancelLabel}
+              </button>
+            ) : null}
+            {secondaryAction ? (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={secondaryAction.onClick}
+                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--signal-danger)] hover:bg-[var(--signal-danger-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {secondaryAction.label}
+              </button>
+            ) : null}
             <button
-              ref={cancelButtonRef}
-              type="button"
-              disabled={busy}
-              onClick={onCancel}
-              className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {cancelLabel}
-            </button>
-            <button
+              ref={confirmButtonRef}
               type="button"
               disabled={busy || confirmDisabled}
               onClick={onConfirm}
               className={cn(
                 "caliber-pressable cursor-pointer rounded-lg px-3.5 py-1.5 text-[0.8125rem] font-medium disabled:cursor-not-allowed disabled:opacity-50",
-                confirmTone === "danger"
-                  ? "bg-[var(--signal-danger-solid)] text-[var(--signal-danger-on-solid)] hover:bg-[var(--signal-danger-solid-hover)]"
-                  : "bg-[var(--accent-solid)] text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]",
+                CONFIRM_TONE_CLASS[confirmTone],
               )}
             >
               {busy && busyLabel ? busyLabel : confirmLabel}

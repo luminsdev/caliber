@@ -34,6 +34,7 @@ const sampleReport: FileLockReport = {
       protected: false,
       protectedReason: null,
       accessLimited: false,
+      hasWindow: false,
       tamed: false,
     },
   ],

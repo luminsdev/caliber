@@ -8,6 +8,7 @@
     reason = "Isolated Win32 process and IP Helper FFI adapter for processes"
 )]
 
+use std::collections::HashSet;
 use std::net::Ipv6Addr;
 use std::path::Path;
 
@@ -137,6 +138,23 @@ pub trait ProcessesPlatform: Send + Sync {
         pid: u32,
         validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
     ) -> Result<String, AppError>;
+    /// PIDs with a window that a user could close. Empty when Windows reports none.
+    fn list_app_window_pids(&self) -> HashSet<u32> {
+        HashSet::new()
+    }
+    /// Asks every app window of the verified process to close, and returns the process name.
+    /// Never ends the process itself.
+    fn request_close_verified(
+        &self,
+        pid: u32,
+        validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+    ) -> Result<String, AppError>;
+    /// Whether the process with this PID and start time is still running.
+    fn is_process_running(
+        &self,
+        pid: u32,
+        expected_creation_time: Option<&str>,
+    ) -> Result<bool, AppError>;
     fn set_process_priority_verified(
         &self,
         pid: u32,
@@ -238,12 +256,13 @@ where
 
 #[cfg(windows)]
 mod win32_impl {
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashMap;
     use std::ffi::c_void;
     use std::mem::{align_of, size_of};
     use std::net::Ipv4Addr;
     use std::sync::Mutex;
 
+    use crate::core::platform::app_windows::{CloseRequest, app_window_pids, request_close};
     use crate::core::platform::cpu_tracker::{CpuDeltaTracker, CpuTickContext, ProcessCacheKey};
     use crate::core::platform::file_dialog::pick_path_dialog;
     use crate::core::platform::io_tracker::IoDeltaTracker;
@@ -256,7 +275,7 @@ mod win32_impl {
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER,
         ERROR_NO_MORE_FILES, ERROR_NO_MORE_ITEMS, FILETIME, HANDLE, NO_ERROR, RPC_E_CHANGED_MODE,
         STATUS_BUFFER_OVERFLOW, STATUS_BUFFER_TOO_SMALL, STATUS_INFO_LENGTH_MISMATCH,
-        UNICODE_STRING,
+        UNICODE_STRING, WAIT_OBJECT_0,
     };
     use windows::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, GetExtendedUdpTable, MIB_TCP_STATE_LISTEN, MIB_TCP6ROW_OWNER_PID,
@@ -279,9 +298,10 @@ mod win32_impl {
         NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_ACCESS_RIGHTS, PROCESS_BASIC_INFORMATION,
         PROCESS_CREATION_FLAGS, PROCESS_NAME_WIN32, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
         PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
-        ProcessMemoryPriority, ProcessPowerThrottling, QueryFullProcessImageNameW,
-        SetPriorityClass, SetProcessInformation, TerminateProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SYNCHRONIZE,
+        PROCESS_TERMINATE, ProcessMemoryPriority, ProcessPowerThrottling,
+        QueryFullProcessImageNameW, SetPriorityClass, SetProcessInformation, TerminateProcess,
+        WaitForSingleObject,
     };
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems};
@@ -961,6 +981,72 @@ mod win32_impl {
                 .map_err(|err| map_win32_process_err(pid, "terminate", err))?;
 
             Ok(identity.name)
+        }
+
+        fn list_app_window_pids(&self) -> HashSet<u32> {
+            app_window_pids()
+        }
+
+        fn request_close_verified(
+            &self,
+            pid: u32,
+            validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+        ) -> Result<String, AppError> {
+            // The open handle keeps Windows from reusing the PID while its windows are asked.
+            let Some((_handle, identity)) = open_and_pin_for_mutation(
+                self,
+                pid,
+                PROCESS_QUERY_LIMITED_INFORMATION,
+                "close",
+                validator,
+            )?
+            else {
+                return Err(AppError::user(
+                    ErrorCode::ProcessNotFound,
+                    format!("Process (PID {pid}) is no longer running."),
+                ));
+            };
+
+            match request_close(pid).map_err(|err| map_win32_process_err(pid, "close", err))? {
+                CloseRequest::Sent => Ok(identity.name),
+                CloseRequest::BlockedByDialog => Err(AppError::user(
+                    ErrorCode::Unavailable,
+                    format!(
+                        "{} has a dialog open. Answer it first, then try again.",
+                        identity.name
+                    ),
+                )),
+                CloseRequest::NoWindow => Err(AppError::user(
+                    ErrorCode::Unavailable,
+                    format!("{} has no open window to close.", identity.name),
+                )),
+            }
+        }
+
+        fn is_process_running(
+            &self,
+            pid: u32,
+            expected_creation_time: Option<&str>,
+        ) -> Result<bool, AppError> {
+            let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+            // SAFETY: `OpenProcess` takes plain integer arguments and returns an owned HANDLE on success.
+            let handle = match unsafe { OpenProcess(access, false, pid) } {
+                Ok(h) => HandleGuard(h),
+                Err(err) if err.code() == ERROR_INVALID_PARAMETER.to_hresult() => return Ok(false),
+                Err(err) => return Err(map_win32_process_err(pid, "check", err)),
+            };
+            // An exited process stays openable while any other program holds a handle to it.
+            // SAFETY: `handle.0` was opened with `PROCESS_SYNCHRONIZE`; a zero timeout never waits.
+            if unsafe { WaitForSingleObject(handle.0, 0) } == WAIT_OBJECT_0 {
+                return Ok(false);
+            }
+            let creation_time = query_process_times(handle.0)
+                .and_then(|(creation, _)| creation)
+                .map(|creation| creation.to_string());
+            Ok(match (expected_creation_time, creation_time.as_deref()) {
+                (Some(expected), Some(actual)) => expected.trim() == actual,
+                _ => true,
+            })
         }
 
         fn set_process_priority_verified(
@@ -1944,6 +2030,22 @@ impl ProcessesPlatform for Win32ProcessesPlatform {
         ))
     }
 
+    fn request_close_verified(
+        &self,
+        _pid: u32,
+        _validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+    ) -> Result<String, AppError> {
+        Err(AppError::unavailable("Closing apps requires Windows"))
+    }
+
+    fn is_process_running(
+        &self,
+        _pid: u32,
+        _expected_creation_time: Option<&str>,
+    ) -> Result<bool, AppError> {
+        Err(AppError::unavailable("Process inspection requires Windows"))
+    }
+
     fn set_process_priority_verified(
         &self,
         _pid: u32,
@@ -2131,6 +2233,25 @@ mod tests {
             ),
             InspectionOpenResult::AccessDenied
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn running_check_sees_an_exit_even_while_a_handle_keeps_the_pid() {
+        let platform = Win32ProcessesPlatform::new();
+        let self_pid = std::process::id();
+        let created = platform.inspect_process(self_pid).unwrap().unwrap();
+        let created = created.creation_time.as_deref();
+        assert!(platform.is_process_running(self_pid, created).unwrap());
+        assert!(!platform.is_process_running(self_pid, Some("1")).unwrap());
+
+        // `child` holds a handle, so Windows keeps the PID of the exited process reserved.
+        let mut child = std::process::Command::new("cmd.exe")
+            .args(["/d", "/c", "exit 0"])
+            .spawn()
+            .unwrap();
+        child.wait().unwrap();
+        assert!(!platform.is_process_running(child.id(), None).unwrap());
     }
 
     #[cfg(windows)]

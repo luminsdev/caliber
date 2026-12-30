@@ -12,12 +12,14 @@ export interface PortOwner {
   /** Command line without the leading executable, or null when there is nothing after it. */
   commandArguments: string | null;
   parent: PortOwnerParent;
+  hasWindow: boolean;
 }
 
 const UNKNOWN_OWNER: PortOwner = {
   commandLine: null,
   commandArguments: null,
   parent: { kind: "unavailable" },
+  hasWindow: false,
 };
 
 function resolveParent(
@@ -89,6 +91,7 @@ export function createPortOwnerLookup(
         ? commandArguments(commandLine, proc.name, proc.exePath)
         : null,
       parent: resolveParent(proc, byPid),
+      hasWindow: proc.hasWindow,
     };
   };
 }

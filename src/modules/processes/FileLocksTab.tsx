@@ -12,7 +12,6 @@ import {
   RefreshCw,
   Search,
   Shield,
-  Skull,
   X,
 } from "lucide-react";
 import type {
@@ -22,6 +21,7 @@ import type {
   LockAppType,
 } from "@/shared/ipc";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
+import { EndProcessButton } from "./EndProcessButton";
 import { ProcessIcon } from "./ProcessIcon";
 import type { TerminateTarget } from "./TerminateDialog";
 
@@ -544,30 +544,19 @@ export function FileLocksTab({
                                 className="h-3.5 w-3.5"
                               />
                             </button>
-                            <button
-                              type="button"
+                            <EndProcessButton
+                              target={{
+                                pid: holder.pid,
+                                name: holder.processName,
+                                creationTime: holder.creationTime,
+                                exePath: holder.exePath,
+                                ports: [],
+                                hasWindow: holder.hasWindow,
+                              }}
                               disabled={readOnly || isBusy}
-                              title={
-                                disabledReason ??
-                                `Terminate ${holder.processName} (PID ${holder.pid})`
-                              }
-                              aria-label={`Terminate ${holder.processName} PID ${holder.pid}`}
-                              onClick={() =>
-                                onRequestTerminate({
-                                  pid: holder.pid,
-                                  name: holder.processName,
-                                  creationTime: holder.creationTime,
-                                  exePath: holder.exePath,
-                                  ports: [],
-                                })
-                              }
-                              className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md forced-colors:border bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--signal-danger-soft)] hover:text-[var(--signal-danger)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
-                            >
-                              <Skull
-                                aria-hidden="true"
-                                className="h-3.5 w-3.5"
-                              />
-                            </button>
+                              disabledReason={disabledReason}
+                              onRequest={onRequestTerminate}
+                            />
                           </div>
                         </td>
                       </tr>

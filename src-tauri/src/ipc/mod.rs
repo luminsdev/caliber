@@ -59,6 +59,8 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::get_processes_snapshot,
             commands::find_port_bindings,
             commands::terminate_process,
+            commands::close_process,
+            commands::is_process_running,
             commands::set_process_priority,
             commands::reveal_process_folder,
             commands::get_process_icons,

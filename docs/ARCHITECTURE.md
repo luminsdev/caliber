@@ -180,6 +180,7 @@ Caliber manages three distinct Tauri windows, each with minimal capabilities in 
 2. **Read-Only External Providers:** HWiNFO64 and RTSS shared memory are opened read-only; Caliber never installs, modifies, or launches them.
 3. **Destructive Action Safeguards:**
    - Process termination refuses critical Windows system processes (PID 0/4, protected/system paths) and requires confirmation.
+   - Close requests (`core/platform/app_windows.rs`) pass the same guard, then post `WM_CLOSE` to the visible, unowned, titled windows of the pinned process. Desktop, taskbar, and Store app frame windows are left out, and a window that waits for a dialog is not asked. A close request never turns into a termination.
    - Cache/file cleanup always executes a **scan/preview** phase first, defaults to **Recycle Bin** (`trash` crate), validates canonical paths against allowlisted root scopes (preventing symlink/path-traversal escapes), and logs every deletion in `AuditLog`.
    - Startup disablement records the exact original registry/shortcut entry so the user can restore it cleanly.
 4. **Localhost-Only Networking:** The optional Prometheus exporter binds strictly to `127.0.0.1` (default port `9464`) and refuses non-loopback binds unless an explicit future ADR introduces authenticated LAN mode.

@@ -20,6 +20,8 @@ pub struct ProcessInfo {
     pub protected: bool,
     pub protected_reason: Option<String>,
     pub access_limited: bool,
+    /// Whether the process has a window that a user could close.
+    pub has_window: bool,
     pub tamed: bool,
     pub listening_ports: Vec<u16>,
 }
@@ -83,6 +85,8 @@ pub struct FileLockHolder {
     pub protected: bool,
     pub protected_reason: Option<String>,
     pub access_limited: bool,
+    /// Whether the process has a window that a user could close.
+    pub has_window: bool,
     pub tamed: bool,
 }
 

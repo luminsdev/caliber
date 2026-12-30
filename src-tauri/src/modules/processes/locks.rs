@@ -542,6 +542,7 @@ mod tests {
                 protected: true,
                 protected_reason: Some("Core".to_string()),
                 access_limited: true,
+                has_window: false,
                 tamed: false,
             },
             FileLockHolder {
@@ -556,6 +557,7 @@ mod tests {
                 protected: false,
                 protected_reason: None,
                 access_limited: false,
+                has_window: false,
                 tamed: false,
             },
             FileLockHolder {
@@ -570,6 +572,7 @@ mod tests {
                 protected: false,
                 protected_reason: None,
                 access_limited: false,
+                has_window: false,
                 tamed: false,
             },
         ];

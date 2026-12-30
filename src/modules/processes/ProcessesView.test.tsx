@@ -6,7 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AuditLogUpdatedEvent,
   ModuleStatus,
@@ -18,6 +18,8 @@ const mockCommands = vi.hoisted(() => ({
   getProcessesSnapshot: vi.fn(),
   getProcessIcons: vi.fn(),
   terminateProcess: vi.fn(),
+  closeProcess: vi.fn(),
+  isProcessRunning: vi.fn(),
   setProcessPriority: vi.fn(),
   setProcessTamed: vi.fn(),
   tameProcessesByName: vi.fn(),
@@ -106,6 +108,7 @@ const sampleSnapshot: ProcessesSnapshot = {
       protected: true,
       protectedReason: "Core Windows kernel process",
       accessLimited: true,
+      hasWindow: false,
       tamed: false,
       listeningPorts: [445],
     },
@@ -123,6 +126,7 @@ const sampleSnapshot: ProcessesSnapshot = {
       protected: false,
       protectedReason: null,
       accessLimited: false,
+      hasWindow: false,
       tamed: false,
       listeningPorts: [],
     },
@@ -140,6 +144,7 @@ const sampleSnapshot: ProcessesSnapshot = {
       protected: false,
       protectedReason: null,
       accessLimited: false,
+      hasWindow: false,
       tamed: false,
       listeningPorts: [3000],
     },
@@ -557,6 +562,166 @@ describe("ProcessesView", () => {
     expect(screen.getByRole("button", { name: "Processes" })).toHaveFocus();
   });
 
+  describe("closing an app with a window", () => {
+    const openCloseDialog = async () => {
+      mockCommands.getProcessesSnapshot.mockResolvedValue({
+        status: "ok",
+        data: {
+          ...sampleSnapshot,
+          processes: sampleSnapshot.processes.map((proc) => ({
+            ...proc,
+            hasWindow: proc.name === "Code.exe",
+          })),
+        },
+      });
+      mockCommands.closeProcess.mockResolvedValue({ status: "ok", data: null });
+      mockCommands.isProcessRunning.mockResolvedValue({
+        status: "ok",
+        data: true,
+      });
+      render(
+        <ProcessesView
+          status={runningStatus}
+          onEnable={vi.fn()}
+          activeTab="processes"
+          onTabChange={vi.fn()}
+        />,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Close Code.exe PID 1000" }),
+      );
+    };
+    const press = async (name: string) => {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    };
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("asks first, waits for the app, and reports when it has closed", async () => {
+      await openCloseDialog();
+      expect(
+        screen.getByRole("heading", { name: "Close Code.exe?" }),
+      ).toBeInTheDocument();
+      expect(screen.getByText(/Child processes:/)).toHaveTextContent(
+        "Child processes: 1. Terminate does not end them.",
+      );
+
+      await press("Close App");
+      expect(mockCommands.closeProcess).toHaveBeenCalledWith(
+        1000,
+        "Code.exe",
+        "133800000000000001",
+      );
+      expect(
+        screen.getByRole("heading", { name: "Waiting for Code.exe to close" }),
+      ).toBeInTheDocument();
+
+      // The app shows its own save prompt for a long time: nothing else happens.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(mockCommands.isProcessRunning).toHaveBeenLastCalledWith(
+        1000,
+        "133800000000000001",
+      );
+      expect(mockCommands.terminateProcess).not.toHaveBeenCalled();
+      expect(mockCommands.closeProcess).toHaveBeenCalledTimes(1);
+
+      mockCommands.isProcessRunning.mockResolvedValue({
+        status: "ok",
+        data: false,
+      });
+      const refreshes = mockCommands.getProcessesSnapshot.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(
+        screen.queryByRole("heading", { name: /Code\.exe/ }),
+      ).not.toBeInTheDocument();
+      // Shown in the toast and repeated in its live region.
+      expect(
+        screen.getAllByText("Closed Code.exe (PID 1000).").length,
+      ).toBeGreaterThan(0);
+      expect(mockCommands.getProcessesSnapshot.mock.calls.length).toBe(
+        refreshes + 1,
+      );
+
+      const checks = mockCommands.isProcessRunning.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(mockCommands.isProcessRunning).toHaveBeenCalledTimes(checks);
+    });
+
+    it("terminates only when the user asks for it", async () => {
+      await openCloseDialog();
+      await press("Close App");
+      await press("Terminate");
+      expect(mockCommands.terminateProcess).toHaveBeenCalledWith(
+        1000,
+        "Code.exe",
+        "133800000000000001",
+      );
+    });
+
+    it("stops checking when the user stops waiting", async () => {
+      await openCloseDialog();
+      await press("Close App");
+      await press("Stop Waiting");
+      const checks = mockCommands.isProcessRunning.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(mockCommands.isProcessRunning).toHaveBeenCalledTimes(checks);
+      expect(mockCommands.terminateProcess).not.toHaveBeenCalled();
+    });
+
+    it("keeps the choice open when the app has a dialog in the way", async () => {
+      await openCloseDialog();
+      mockCommands.closeProcess.mockResolvedValue({
+        status: "error",
+        error: {
+          code: "unavailable",
+          category: "user",
+          message: "Code.exe has a dialog open. Answer it first, then try again.",
+          detail: null,
+          recoverable: true,
+        },
+      });
+      await press("Close App");
+      expect(screen.getByText(/has a dialog open/)).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Close App" }),
+      ).toBeEnabled();
+      expect(mockCommands.isProcessRunning).not.toHaveBeenCalled();
+    });
+
+    it("offers only Terminate to a process without a window", async () => {
+      await openCloseDialog();
+      await press("Cancel");
+      await press("Expand all");
+      await press("Terminate node.exe PID 3120");
+      expect(
+        screen.getByRole("heading", { name: "Terminate node.exe?" }),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByRole("button", { name: "Close App" }),
+      ).not.toBeInTheDocument();
+      expect(screen.queryByText(/Child processes:/)).not.toBeInTheDocument();
+    });
+  });
+
   it("lazily_fetches_and_renders_native_app_icons_in_ports_processes_and_terminate_dialog", async () => {
     const codeUri = "data:image/png;base64,Q09ERUlDT04=";
     const nodeUri = "data:image/png;base64,Tk9ERUlDT04=";
@@ -799,6 +964,7 @@ describe("ProcessesView", () => {
         protected: false,
         protectedReason: null,
         accessLimited: false,
+        hasWindow: false,
         tamed: false,
         listeningPorts: [],
       })),
@@ -1099,6 +1265,7 @@ describe("ProcessesView", () => {
         protected: false,
         protectedReason: null,
         accessLimited: false,
+        hasWindow: false,
         tamed: false,
         listeningPorts: [],
       })),
@@ -1403,6 +1570,7 @@ describe("ProcessesView", () => {
             protected: false,
             protectedReason: null,
             accessLimited: false,
+            hasWindow: false,
             tamed: false,
             listeningPorts: [],
           });
@@ -1422,6 +1590,7 @@ describe("ProcessesView", () => {
           protected: false,
           protectedReason: null,
           accessLimited: false,
+          hasWindow: false,
           tamed: false,
           listeningPorts: [],
         });
@@ -1703,6 +1872,7 @@ describe("ProcessesView", () => {
           protected: false,
           protectedReason: null,
           accessLimited: false,
+          hasWindow: false,
           tamed: false,
           listeningPorts: [],
         });
@@ -1722,6 +1892,7 @@ describe("ProcessesView", () => {
             protected: false,
             protectedReason: null,
             accessLimited: false,
+            hasWindow: false,
             tamed: false,
             listeningPorts: [],
           });
@@ -2021,6 +2192,7 @@ describe("ProcessesView", () => {
             protected: false,
             protectedReason: null,
             accessLimited: false,
+            hasWindow: false,
             tamed: false,
           },
         ],
@@ -2070,6 +2242,7 @@ describe("ProcessesView", () => {
               protected: false,
               protectedReason: null,
               accessLimited: false,
+              hasWindow: false,
               tamed: false,
             },
           ],
@@ -2270,6 +2443,7 @@ describe("ProcessesView", () => {
           protected: false,
           protectedReason: null,
           accessLimited: false,
+          hasWindow: false,
           tamed: false,
           listeningPorts: [],
         },
@@ -2303,6 +2477,7 @@ describe("ProcessesView", () => {
             protected: false,
             protectedReason: null,
             accessLimited: false,
+            hasWindow: false,
             tamed: false,
           },
         ],
@@ -2465,6 +2640,7 @@ describe("ProcessesView", () => {
             protected: false,
             protectedReason: null,
             accessLimited: false,
+            hasWindow: false,
             tamed: false,
           },
         ],
@@ -2755,6 +2931,7 @@ describe("ProcessesView", () => {
             protected: false,
             protectedReason: null,
             accessLimited: false,
+            hasWindow: false,
             tamed: false,
           },
         ],
