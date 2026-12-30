@@ -122,7 +122,7 @@ function HardwareStatusBarImpl({
         <button
           type="button"
           popoverTarget={specsPopoverId}
-          aria-label="System hardware specifications"
+          title="System hardware specifications"
           style={{ anchorName: specsAnchorName } as CSSProperties}
           className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
         >

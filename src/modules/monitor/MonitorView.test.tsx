@@ -728,7 +728,7 @@ describe("MonitorView", () => {
 
     // Verify Specs popover also uses native [popover="auto"] with distinct ID
     const specsTrigger = screen.getByRole("button", {
-      name: /System hardware specifications/i,
+      name: "Specs",
     });
     const specsId = specsTrigger.getAttribute("popovertarget");
     expect(specsId).toBeTruthy();

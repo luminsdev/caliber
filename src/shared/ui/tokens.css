@@ -253,6 +253,12 @@ a {
 
 .caliber-mini-pill {
   container: mini / inline-size;
+  /* The pill is translucent. In the light theme, a dark game behind it takes contrast away
+     from the series colors, so its labels move toward the ink. */
+  --label-cpu: color-mix(in oklab, var(--series-cpu) 80%, var(--ink-primary));
+  --label-gpu: color-mix(in oklab, var(--series-gpu) 80%, var(--ink-primary));
+  --label-memory: color-mix(in oklab, var(--series-memory) 80%, var(--ink-primary));
+  --label-fps: color-mix(in oklab, var(--series-fps) 80%, var(--ink-primary));
 }
 
 /* As the pill narrows it drops the least useful text first: names, then temperatures,

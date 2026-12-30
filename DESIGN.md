@@ -232,6 +232,7 @@ Yellow track with a dark thumb when on. Outlined track when off, so state does n
 - CPU and GPU show load, temperature, and power. Memory shows its share and used/total. FPS and battery follow.
 - A GPU that Windows powered down shows `Asleep` in the muted ink instead of its values.
 - Click-through mode removes every button, thins the background, and shows the shortcut that turns it off.
+- The pill can lie on any game, so its text must keep 4.5:1 over black and over white. The background stays at least 88% opaque, and the labels use `--label-*`: the series color with 20% ink.
 - When the pill gets narrower, text leaves in a fixed order: names, temperatures, the memory total, the memory amount, then the battery. Load, power, and FPS always stay.
 
 ### States (`ModuleStateView`)
