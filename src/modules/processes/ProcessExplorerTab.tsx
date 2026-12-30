@@ -362,7 +362,7 @@ const ProcessRow = memo(function ProcessRow({
                 {showEfficiencyPill ? (
                   <span
                     title="Running in Windows Efficiency mode (reversible)"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_32%,transparent)] bg-[var(--signal-ok-soft)] px-1.5 py-0.5 text-xs leading-none font-medium tabular-nums text-[var(--signal-ok)]"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full forced-colors:border bg-[var(--signal-ok-soft)] px-1.5 py-0.5 text-xs leading-none font-medium tabular-nums text-[var(--signal-ok)]"
                   >
                     <Leaf aria-hidden="true" className="h-2.5 w-2.5" />
                     {efficiencyPillLabel}
@@ -371,7 +371,7 @@ const ProcessRow = memo(function ProcessRow({
                 {proc.protected ? (
                   <span
                     title={disabledReason}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--fill)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
                   >
                     <Shield aria-hidden="true" className="h-2.5 w-2.5" />
                     Protected
@@ -379,7 +379,7 @@ const ProcessRow = memo(function ProcessRow({
                 ) : proc.accessLimited ? (
                   <span
                     title={disabledReason}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--fill)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
                   >
                     <Lock aria-hidden="true" className="h-2.5 w-2.5" />
                     Read-only
@@ -388,7 +388,7 @@ const ProcessRow = memo(function ProcessRow({
                 {hasChildren ? (
                   <span
                     title={`${descendantCount} child ${childLabel}`}
-                    className="shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
+                    className="shrink-0 rounded-full bg-[var(--fill)] px-1.5 py-0.5 text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
                   >
                     {descendantCount + 1}
                   </span>
@@ -396,13 +396,13 @@ const ProcessRow = memo(function ProcessRow({
                 {proc.listeningPorts.slice(0, 3).map((port) => (
                   <span
                     key={port}
-                    className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
+                    className="shrink-0 rounded bg-[var(--fill)] px-1 py-0.5 text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
                   >
                     :{port}
                   </span>
                 ))}
                 {proc.listeningPorts.length > 3 ? (
-                  <span className="shrink-0 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)]">
+                  <span className="shrink-0 text-xs leading-none tabular-nums text-[var(--ink-muted)]">
                     +{proc.listeningPorts.length - 3}
                   </span>
                 ) : null}
@@ -420,7 +420,7 @@ const ProcessRow = memo(function ProcessRow({
         </div>
       </td>
       <td
-        className={`whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums text-[var(--ink-secondary)] @max-[1000px]:px-2 ${
+        className={`whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-[var(--ink-secondary)] @max-[1000px]:px-2 ${
           sortKey === "pid" ? "" : PID_COLUMN_HIDE_CLASS
         }`}
       >
@@ -434,7 +434,7 @@ const ProcessRow = memo(function ProcessRow({
             ? `Combined CPU across ${descendantCount + 1} processes in this group`
             : undefined
         }
-        className={`whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums @max-[1000px]:px-2 ${cpuToneClass(
+        className={`whitespace-nowrap px-3 py-1.5 text-right tabular-nums @max-[1000px]:px-2 ${cpuToneClass(
           displayCpuTenths,
         )}`}
       >
@@ -448,7 +448,7 @@ const ProcessRow = memo(function ProcessRow({
             ? `Combined memory across ${descendantCount + 1} processes in this group`
             : undefined
         }
-        className="whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums text-[var(--ink-secondary)] @max-[1000px]:px-2"
+        className="whitespace-nowrap px-3 py-1.5 text-right tabular-nums text-[var(--ink-secondary)] @max-[1000px]:px-2"
       >
         <div className="flex h-[42px] flex-col justify-center overflow-hidden">
           {formatMemoryKb(displayMemoryKb)}
@@ -460,7 +460,7 @@ const ProcessRow = memo(function ProcessRow({
             ? `Combined read/write I/O across ${descendantCount + 1} processes in this group`
             : undefined
         }
-        className={`whitespace-nowrap px-3 py-1.5 text-right font-mono tabular-nums @max-[1000px]:px-2 ${ioToneClass(
+        className={`whitespace-nowrap px-3 py-1.5 text-right tabular-nums @max-[1000px]:px-2 ${ioToneClass(
           displayIoBytesPerSec,
           ioReady,
         )} ${sortKey === "io" ? "" : IO_COLUMN_HIDE_CLASS}`}
@@ -513,8 +513,8 @@ const ProcessRow = memo(function ProcessRow({
             }
             className={
               isTamedActive
-                ? "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--signal-ok)_38%,transparent)] bg-[var(--signal-ok-soft)] text-[var(--signal-ok)] hover:bg-[color-mix(in_oklab,var(--signal-ok)_20%,transparent)] disabled:cursor-not-allowed disabled:opacity-45"
-                : "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                ? "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md forced-colors:border bg-[var(--signal-ok-soft)] text-[var(--signal-ok)] hover:bg-[color-mix(in_oklab,var(--signal-ok)_20%,transparent)] disabled:cursor-not-allowed disabled:opacity-45"
+                : "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
             }
           >
             <Leaf aria-hidden="true" className="h-3.5 w-3.5" />
@@ -529,7 +529,7 @@ const ProcessRow = memo(function ProcessRow({
             }
             aria-label={`Open folder for ${proc.name} PID ${proc.pid}`}
             onClick={() => onRevealFolder(proc.pid)}
-            className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
           >
             <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
@@ -549,7 +549,7 @@ const ProcessRow = memo(function ProcessRow({
                 ports: proc.listeningPorts,
               })
             }
-            className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_35%,transparent)] bg-[var(--signal-danger-soft)] text-[var(--signal-danger)] hover:bg-[color-mix(in_oklab,var(--signal-danger)_20%,transparent)] disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--well)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
+            className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md forced-colors:border bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--signal-danger-soft)] hover:text-[var(--signal-danger)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
           >
             <Skull aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
@@ -994,7 +994,7 @@ export function ProcessExplorerTab({
 
   if (orderedRows.length === 0) {
     return (
-      <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-10 text-center">
+      <div className="border-y border-[var(--border-subtle)] px-6 py-10 text-center">
         <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
           No matching processes
         </p>
@@ -1104,18 +1104,18 @@ export function ProcessExplorerTab({
             onPauseChangeRef.current?.(false);
           }
         }}
-        className="caliber-scroll max-h-[min(64vh,640px)] overflow-x-auto overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
+        className="caliber-scroll max-h-[min(64vh,640px)] overflow-x-auto overflow-y-auto border-y border-[var(--border-subtle)]"
       >
         <table className="w-full border-collapse text-left text-[0.8125rem]">
           <caption id={captionId} className="sr-only">
             Active processes with PID, CPU usage, memory usage, I/O throughput,
             priority, and actions
           </caption>
-          <thead className="sticky top-0 z-10 bg-[var(--well)] shadow-[inset_0_-1px_0_var(--border-subtle)]">
-            <tr className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+          <thead className="sticky top-0 z-10 bg-[var(--surface)] shadow-[inset_0_-1px_0_var(--border-subtle)]">
+            <tr className="text-[0.8125rem] font-medium text-[var(--ink-muted)] [&>th]:font-medium">
               <th
                 scope="col"
-                className="w-full max-w-0 min-w-[220px] bg-[var(--well)] px-3.5 py-2.5 @max-[730px]:min-w-[160px]"
+                className="w-full max-w-0 min-w-[220px] bg-[var(--surface)] px-3.5 py-2.5 @max-[730px]:min-w-[160px]"
                 aria-sort={
                   sortKey === "name"
                     ? sortDir === "asc"
@@ -1135,7 +1135,7 @@ export function ProcessExplorerTab({
               </th>
               <th
                 scope="col"
-                className={`bg-[var(--well)] px-3 py-2.5 text-right @max-[1000px]:px-2 ${
+                className={`bg-[var(--surface)] px-3 py-2.5 text-right @max-[1000px]:px-2 ${
                   sortKey === "pid" ? "" : PID_COLUMN_HIDE_CLASS
                 }`}
                 aria-sort={
@@ -1157,7 +1157,7 @@ export function ProcessExplorerTab({
               </th>
               <th
                 scope="col"
-                className="bg-[var(--well)] px-3 py-2.5 text-right @max-[1000px]:px-2"
+                className="bg-[var(--surface)] px-3 py-2.5 text-right @max-[1000px]:px-2"
                 aria-sort={
                   sortKey === "cpu"
                     ? sortDir === "asc"
@@ -1177,7 +1177,7 @@ export function ProcessExplorerTab({
               </th>
               <th
                 scope="col"
-                className="bg-[var(--well)] px-3 py-2.5 text-right @max-[1000px]:px-2"
+                className="bg-[var(--surface)] px-3 py-2.5 text-right @max-[1000px]:px-2"
                 aria-sort={
                   sortKey === "memory"
                     ? sortDir === "asc"
@@ -1197,7 +1197,7 @@ export function ProcessExplorerTab({
               </th>
               <th
                 scope="col"
-                className={`bg-[var(--well)] px-3 py-2.5 text-right @max-[1000px]:px-2 ${
+                className={`bg-[var(--surface)] px-3 py-2.5 text-right @max-[1000px]:px-2 ${
                   sortKey === "io" ? "" : IO_COLUMN_HIDE_CLASS
                 }`}
                 aria-sort={
@@ -1220,7 +1220,7 @@ export function ProcessExplorerTab({
               </th>
               <th
                 scope="col"
-                className="bg-[var(--well)] px-3 py-2.5 @max-[1000px]:px-2"
+                className="bg-[var(--surface)] px-3 py-2.5 @max-[1000px]:px-2"
               >
                 <span
                   title={PRIORITY_HEADER_TOOLTIP}

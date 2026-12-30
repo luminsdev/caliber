@@ -17,6 +17,7 @@ import type { AppError, AuditEntry, AuditOutcome } from "@/shared/ipc";
 import { cn } from "@/shared/ui/cn";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { ModuleStateView, type UiState } from "@/shared/ui/ModuleStateView";
+import { SegmentedControl } from "@/shared/ui/SegmentedControl";
 
 export interface AuditLogViewProps {
   entries: AuditEntry[];
@@ -132,18 +133,18 @@ export function AuditLogView({
 
   return (
     <div className="space-y-5">
-      <header className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
+      <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1.5">
           <h1
             tabIndex={-1}
-            className="text-[1.25rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
+            className="text-[1.625rem] leading-tight font-semibold tracking-[-0.025em] text-[var(--ink-primary)] outline-none"
           >
             Audit Log
           </h1>
           <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
             Append-only local record of every mutating system or configuration
             action in{" "}
-            <code className="rounded bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)]">
+            <code className="rounded bg-[var(--fill)] px-1.5 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)]">
               %APPDATA%\Caliber\audit.jsonl
             </code>
             .
@@ -153,7 +154,7 @@ export function AuditLogView({
           type="button"
           onClick={onRefresh}
           disabled={loading}
-          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50"
         >
           <RefreshCw
             aria-hidden="true"
@@ -184,35 +185,17 @@ export function AuditLogView({
         <div className="space-y-3">
           {/* Inline Filter & Search Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
-            <div
-              role="group"
-              aria-label="Filter by outcome"
-              className="flex flex-wrap items-center gap-1"
-            >
-              {OUTCOME_FILTERS.map((item) => {
-                const count = outcomeCounts[item.value];
-                const active = filterOutcome === item.value;
-                return (
-                  <button
-                    key={item.value}
-                    type="button"
-                    aria-pressed={active}
-                    onClick={() => setFilterOutcome(item.value)}
-                    className={cn(
-                      "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[0.8125rem] font-medium",
-                      active
-                        ? "border-[var(--border-default)] bg-[var(--surface-raised)] text-[var(--ink-primary)] shadow-[var(--shadow-control)]"
-                        : "border-transparent text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]",
-                    )}
-                  >
-                    <span>{item.label}</span>
-                    <span className="font-mono text-xs tabular-nums opacity-75">
-                      {count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <SegmentedControl
+              size="compact"
+              ariaLabel="Filter by outcome"
+              value={filterOutcome}
+              onChange={setFilterOutcome}
+              options={OUTCOME_FILTERS.map((item) => ({
+                value: item.value,
+                label: item.label,
+                hint: String(outcomeCounts[item.value]),
+              }))}
+            />
 
             <div className="relative min-w-[200px] flex-1 @lg:max-w-[260px]">
               <Search
@@ -228,13 +211,13 @@ export function AuditLogView({
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
                 placeholder="Filter action or target..."
-                className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--well)]/70 pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] transition-colors duration-150 placeholder:text-[var(--ink-muted)] hover:border-[var(--border-default)] focus:border-[var(--accent)] focus:bg-[var(--surface-raised)]"
+                className="h-8 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] transition-colors duration-150 placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
               />
             </div>
           </div>
 
           {filteredEntries.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/40 px-4 py-8 text-center">
+            <div className="flex flex-col items-center justify-center border-y border-[var(--border-subtle)] px-4 py-8 text-center">
               <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                 No matching audit entries
               </p>
@@ -247,7 +230,7 @@ export function AuditLogView({
                   setFilterOutcome("all");
                   setSearchQuery("");
                 }}
-                className="caliber-pressable mt-3 cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                className="caliber-pressable mt-3 cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
               >
                 Clear filters
               </button>
@@ -257,30 +240,30 @@ export function AuditLogView({
               tabIndex={0}
               role="region"
               aria-labelledby={captionId}
-              className="caliber-scroll max-h-[min(64vh,640px)] overflow-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
+              className="caliber-scroll [scrollbar-gutter:auto]! max-h-[min(64vh,640px)] overflow-auto border-y border-[var(--border-subtle)]"
             >
               <table className="w-full min-w-[680px] border-collapse text-left text-[0.875rem]">
                 <caption id={captionId} className="sr-only">
                   Recent local mutating system actions
                 </caption>
-                <thead className="sticky top-0 z-10 bg-[var(--well)] text-xs tracking-[0.04em] text-[var(--ink-muted)] uppercase shadow-[inset_0_-1px_0_var(--border-subtle)]">
+                <thead className="sticky top-0 z-10 bg-[var(--surface)] text-[0.8125rem] text-[var(--ink-muted)] shadow-[inset_0_-1px_0_var(--border-subtle)]">
                   <tr>
-                    <th scope="col" className="bg-[var(--well)] px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
                       Time
                     </th>
-                    <th scope="col" className="bg-[var(--well)] px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
                       Module
                     </th>
-                    <th scope="col" className="bg-[var(--well)] px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
                       Action
                     </th>
-                    <th scope="col" className="bg-[var(--well)] px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
                       Target
                     </th>
-                    <th scope="col" className="bg-[var(--well)] px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
                       Outcome
                     </th>
-                    <th scope="col" className="bg-[var(--well)] px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
                       Undo
                     </th>
                   </tr>
@@ -301,7 +284,7 @@ export function AuditLogView({
                         key={entry.id}
                         className="transition-colors duration-100 hover:bg-[var(--surface-hover)]/60"
                       >
-                        <td className="px-3.5 py-2.5 font-mono text-[0.8125rem] whitespace-nowrap tabular-nums text-[var(--ink-muted)]">
+                        <td className="px-3.5 py-2.5 text-[0.8125rem] whitespace-nowrap tabular-nums text-[var(--ink-muted)]">
                           <time
                             dateTime={entry.timestamp}
                             title={entry.timestamp}
@@ -309,7 +292,7 @@ export function AuditLogView({
                             {formatLocalTimestamp(entry.timestamp)}
                           </time>
                         </td>
-                        <td className="px-3.5 py-2.5 font-medium whitespace-nowrap text-[var(--ink-primary)]">
+                        <td className="px-3.5 py-2.5 text-[0.8125rem] font-medium whitespace-nowrap text-[var(--ink-primary)]">
                           {moduleLabel}
                         </td>
                         <td
@@ -330,7 +313,7 @@ export function AuditLogView({
                         <td className="max-w-[240px] px-3.5 py-2.5 text-[0.8125rem] whitespace-nowrap text-[var(--ink-muted)]">
                           {isReverted ? (
                             <span
-                              className="inline-flex items-center gap-1 rounded-full bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
+                              className="inline-flex items-center gap-1 rounded-full bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
                               title={entry.undoHint ?? "Reverted"}
                             >
                               <RotateCcw
@@ -350,7 +333,7 @@ export function AuditLogView({
                               }
                               title={entry.undoHint ?? undefined}
                               onClick={() => onUndoEntry(entry)}
-                              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               {isUndoing ? (
                                 <Loader2

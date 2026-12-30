@@ -7,6 +7,7 @@ import {
   type BatteryTelemetry,
   type FpsSnapshot,
   type MainSection,
+  type RamTelemetry,
   type SessionState,
   type ThemeMode,
 } from "@/shared/ipc";
@@ -31,8 +32,12 @@ const IDLE_SESSION: SessionState = {
   notice: null,
 };
 
+const BYTES_PER_GIB = 1024 ** 3;
+
 const METRIC_SLOT_CLASS =
-  "caliber-no-drag caliber-pressable flex min-w-0 cursor-pointer items-baseline gap-1 whitespace-nowrap rounded-md px-1.5 py-1 transition-colors duration-150 hover:bg-[var(--surface-hover)]";
+  "mini-slot caliber-no-drag caliber-pressable flex shrink-0 cursor-pointer items-baseline gap-1.5 whitespace-nowrap rounded-md px-1.5 py-1 text-xs transition-colors duration-150 hover:bg-[var(--fill)]";
+const SLOT_VALUE_CLASS = "text-[0.8125rem] font-semibold tracking-[-0.01em]";
+const SLOT_DETAIL_CLASS = "text-[var(--ink-secondary)]";
 
 function formatPercent(value: number | null | undefined): string {
   if (value == null || !Number.isFinite(value)) return "—";
@@ -42,6 +47,27 @@ function formatPercent(value: number | null | undefined): string {
 function formatTemperature(value: number | null | undefined): string | null {
   if (value == null || !Number.isFinite(value)) return null;
   return `${Math.round(value)}°C`;
+}
+
+function formatWatts(value: number | null | undefined): string | null {
+  if (value == null || !Number.isFinite(value) || value < 0) return null;
+  return `${Math.round(value)}W`;
+}
+
+function formatMemoryPair(ram: RamTelemetry): { used: string; total: string } | null {
+  if (
+    ram.usedBytes == null ||
+    ram.totalBytes == null ||
+    !Number.isFinite(ram.usedBytes) ||
+    !Number.isFinite(ram.totalBytes) ||
+    ram.totalBytes <= 0
+  ) {
+    return null;
+  }
+  return {
+    used: (ram.usedBytes / BYTES_PER_GIB).toFixed(1),
+    total: (ram.totalBytes / BYTES_PER_GIB).toFixed(1),
+  };
 }
 
 function resolveFpsDisplay(
@@ -318,7 +344,10 @@ export function MiniShell() {
     Number.isFinite(tick.gpu.usagePercent);
   const gpuUsage = gpuAvailable ? formatPercent(tick.gpu?.usagePercent) : "—";
   const gpuTemp = gpuAvailable ? formatTemperature(tick.gpu?.temperatureC) : null;
+  const cpuPower = monitorEnabled && tick ? formatWatts(tick.cpu.powerWatts) : null;
+  const gpuPower = gpuAvailable ? formatWatts(tick.gpu?.powerWatts) : null;
   const ramUsage = monitorEnabled && tick ? formatPercent(tick.ram.usagePercent) : "—";
+  const ramAmount = monitorEnabled && tick ? formatMemoryPair(tick.ram) : null;
   const fpsDisplay = resolveFpsDisplay(monitorEnabled, fps);
   const showBatterySlot =
     powerEnabled &&
@@ -334,9 +363,20 @@ export function MiniShell() {
       <main
         data-tauri-drag-region
         data-session-mode={activeSessionModeAttr}
-        className="mini-drag-region caliber-mini-pill caliber-squircle group flex h-full w-full items-center justify-between gap-2 rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_92%,transparent)] px-3 text-[var(--ink-primary)] shadow-[inset_0_1px_0_var(--specular-top)]"
+        className="mini-drag-region caliber-mini-pill caliber-squircle group flex h-full w-full items-center justify-between gap-2 rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_94%,transparent)] px-3 text-[var(--ink-primary)]"
       >
-        <div className="flex min-w-0 flex-1 items-center gap-2">
+        <div
+          data-mini-extras={
+            batteryDisplay && showSessionAction
+              ? "both"
+              : batteryDisplay
+                ? "battery"
+                : showSessionAction
+                  ? "session"
+                  : undefined
+          }
+          className="flex min-w-0 flex-1 items-center gap-2"
+        >
           <div className="flex shrink-0 items-center gap-1.5">
             <div
               data-tauri-drag-region
@@ -356,21 +396,21 @@ export function MiniShell() {
                     mode={activeModeMeta.id}
                     className={activeModeMeta.activeToneClass}
                   />
-                  <span className="text-xs font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                  <span className="mini-mode-label text-xs font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
                     {activeModeMeta.shortLabel}
                   </span>
                 </>
               ) : session.status === "recovered" ? (
                 <>
                   <StatusDot tone="degraded" />
-                  <span className="text-xs font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                  <span className="mini-mode-label text-xs font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
                     Recovered
                   </span>
                 </>
               ) : (
                 <>
                   <StatusDot tone={healthDisplay.tone} />
-                  <span className="text-xs font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                  <span className="mini-optional-label text-xs font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
                     Mini
                   </span>
                 </>
@@ -407,7 +447,7 @@ export function MiniShell() {
             <div
               role="alert"
               data-testid="mini-error-banner"
-              className="caliber-no-drag flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_35%,transparent)] bg-[var(--signal-danger-soft)] px-2 py-1 text-xs text-[var(--signal-danger)]"
+              className="caliber-no-drag flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md bg-[var(--signal-danger-soft)] forced-colors:border px-2 py-1 text-xs text-[var(--signal-danger)]"
             >
               <span className="flex min-w-0 items-center gap-1.5">
                 <AlertCircle
@@ -431,7 +471,7 @@ export function MiniShell() {
             <div
               data-testid="mini-metrics"
               aria-live="off"
-              className="flex min-w-0 flex-1 items-center justify-between gap-1 overflow-hidden tabular-nums"
+              className="flex min-w-0 flex-1 items-center justify-between overflow-hidden tabular-nums"
             >
               <button
                 type="button"
@@ -442,16 +482,17 @@ export function MiniShell() {
                 }
                 className={METRIC_SLOT_CLASS}
               >
-                <span className="text-xs font-medium text-[var(--ink-muted)]">
+                <span className="font-medium text-[var(--series-cpu)]">
                   CPU
                 </span>
-                <span className="font-mono text-xs font-medium text-[var(--ink-primary)]">
-                  {cpuUsage}
-                </span>
+                <span className={SLOT_VALUE_CLASS}>{cpuUsage}</span>
                 {cpuTemp ? (
-                  <span className="mini-temp-readout truncate font-mono text-xs text-[var(--ink-muted)]">
+                  <span className={cn("mini-temp-readout", SLOT_DETAIL_CLASS)}>
                     {cpuTemp}
                   </span>
+                ) : null}
+                {cpuPower ? (
+                  <span className={SLOT_DETAIL_CLASS}>{cpuPower}</span>
                 ) : null}
               </button>
 
@@ -462,23 +503,24 @@ export function MiniShell() {
                 onClick={() => navigateMain("monitor", null)}
                 className={METRIC_SLOT_CLASS}
               >
-                <span className="text-xs font-medium text-[var(--ink-muted)]">
+                <span className="font-medium text-[var(--series-gpu)]">
                   GPU
                 </span>
                 <span
                   className={cn(
-                    "font-mono text-xs font-medium",
-                    gpuAvailable
-                      ? "text-[var(--ink-primary)]"
-                      : "text-[var(--ink-muted)]",
+                    SLOT_VALUE_CLASS,
+                    !gpuAvailable && "text-[var(--ink-muted)]",
                   )}
                 >
                   {gpuUsage}
                 </span>
                 {gpuTemp ? (
-                  <span className="mini-temp-readout truncate font-mono text-xs text-[var(--ink-muted)]">
+                  <span className={cn("mini-temp-readout", SLOT_DETAIL_CLASS)}>
                     {gpuTemp}
                   </span>
+                ) : null}
+                {gpuPower ? (
+                  <span className={SLOT_DETAIL_CLASS}>{gpuPower}</span>
                 ) : null}
               </button>
 
@@ -491,12 +533,16 @@ export function MiniShell() {
                 }
                 className={METRIC_SLOT_CLASS}
               >
-                <span className="text-xs font-medium text-[var(--ink-muted)]">
+                <span className="font-medium text-[var(--series-memory)]">
                   RAM
                 </span>
-                <span className="font-mono text-xs font-medium text-[var(--ink-primary)]">
-                  {ramUsage}
-                </span>
+                <span className={SLOT_VALUE_CLASS}>{ramUsage}</span>
+                {ramAmount ? (
+                  <span className={cn("mini-ram-amount", SLOT_DETAIL_CLASS)}>
+                    {ramAmount.used}
+                    <span className="mini-ram-total">/{ramAmount.total}</span> GB
+                  </span>
+                ) : null}
               </button>
 
               <button
@@ -506,15 +552,13 @@ export function MiniShell() {
                 onClick={() => navigateMain("monitor", null)}
                 className={METRIC_SLOT_CLASS}
               >
-                <span className="text-xs font-medium text-[var(--ink-muted)]">
+                <span className="font-medium text-[var(--series-fps)]">
                   FPS
                 </span>
                 <span
                   className={cn(
-                    "font-mono text-xs font-medium",
-                    fpsDisplay.muted
-                      ? "text-[var(--ink-muted)]"
-                      : "text-[var(--ink-primary)]",
+                    SLOT_VALUE_CLASS,
+                    fpsDisplay.muted && "text-[var(--ink-muted)]",
                   )}
                 >
                   {fpsDisplay.value}
@@ -529,12 +573,12 @@ export function MiniShell() {
                   onClick={() => navigateMain("power", null)}
                   className={METRIC_SLOT_CLASS}
                 >
-                  <span className="text-xs font-medium text-[var(--ink-muted)]">
+                  <span className="font-medium text-[var(--ink-muted)]">
                     BAT
                   </span>
                   <span
                     className={cn(
-                      "font-mono text-xs font-medium",
+                      SLOT_VALUE_CLASS,
                       batteryDisplay.toneClass,
                     )}
                   >

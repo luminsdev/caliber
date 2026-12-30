@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useId, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowUpRight,
   ChevronDown,
@@ -25,6 +25,7 @@ import {
   formatFps,
   formatPercent,
   formatTemperature,
+  formatUsedOfTotalGb,
 } from "../monitorFormatting";
 
 export interface FlightRecorderPanelProps {
@@ -104,17 +105,17 @@ function CulpritChipGroup({
                     encodeProcessesFocusLink(metric, entry.pid, entry.name),
                   )
                 }
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--well)]/75 px-2 py-1 text-xs hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:opacity-75"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-1 text-xs hover:bg-[var(--fill-hover)] disabled:cursor-default disabled:opacity-75"
               >
                 <span className="max-w-[18ch] truncate font-medium text-[var(--ink-primary)]">
                   {entry.name}
                 </span>
                 {entry.processCount > 1 ? (
-                  <span className="font-mono tabular-nums text-[var(--ink-muted)]">
+                  <span className="tabular-nums text-[var(--ink-muted)]">
                     ({entry.processCount})
                   </span>
                 ) : null}
-                <span className="font-mono font-medium tabular-nums text-[var(--ink-secondary)]">
+                <span className="font-medium tabular-nums text-[var(--ink-secondary)]">
                   {metricDisplay}
                 </span>
                 <ArrowUpRight
@@ -145,6 +146,12 @@ export function FlightRecorderPanel({
   const exportPopoverId = useId();
   const exportAnchorName = toAnchorIdent(exportPopoverId);
   const exportPopoverRef = useRef<PopoverElement | null>(null);
+  const panelRef = useRef<HTMLElement | null>(null);
+
+  // The panel mounts when the user opens it, often below the visible part of the page.
+  useEffect(() => {
+    panelRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, []);
 
   const selected =
     incidents.find((inc) => inc.id === selectedIncidentId) ??
@@ -161,9 +168,10 @@ export function FlightRecorderPanel({
 
   return (
     <section
+      ref={panelRef}
       data-testid="flight-recorder-panel"
       aria-label="Flight Recorder"
-      className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
+      className="scroll-mt-6 scroll-mb-6 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface)]"
     >
       {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5">
@@ -171,11 +179,11 @@ export function FlightRecorderPanel({
           <h2 className="text-[0.9375rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
             Flight Recorder
           </h2>
-          <span className="rounded-md bg-[var(--well)] px-2 py-0.5 text-xs text-[var(--ink-muted)]">
+          <span className="rounded-md bg-[var(--fill)] px-2 py-0.5 text-xs text-[var(--ink-muted)]">
             In-memory · Zero disk writes
           </span>
           {incidents.length > 0 ? (
-            <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+            <span className="text-xs tabular-nums text-[var(--ink-muted)]">
               {incidents.length} / 16
             </span>
           ) : null}
@@ -193,7 +201,7 @@ export function FlightRecorderPanel({
                     anchorName: exportAnchorName,
                   } as CSSProperties
                 }
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Download aria-hidden="true" className="h-3.5 w-3.5" />
                 Export Session
@@ -255,7 +263,7 @@ export function FlightRecorderPanel({
                 type="button"
                 disabled={busy}
                 onClick={() => setConfirmClearOpen(true)}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
                 Clear
@@ -276,7 +284,7 @@ export function FlightRecorderPanel({
 
       {/* Empty State vs. Populated Inspector */}
       {incidents.length === 0 || !selected ? (
-        <div className="bg-[var(--well)]/45 px-4 py-6 text-center">
+        <div className="bg-[var(--fill)] px-4 py-6 text-center">
           <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
             No anomalies recorded in this session
           </p>
@@ -318,7 +326,7 @@ export function FlightRecorderPanel({
                         {incident.title}
                       </span>
                     </span>
-                    <span className="shrink-0 font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+                    <span className="shrink-0 text-xs tabular-nums text-[var(--ink-muted)]">
                       {timeLabel}
                     </span>
                   </div>
@@ -326,7 +334,7 @@ export function FlightRecorderPanel({
                   <div className="flex items-center justify-between gap-2 pl-3.5 text-xs">
                     <span
                       className={cn(
-                        "font-mono font-medium tabular-nums",
+                        "font-medium tabular-nums",
                         isCritical
                           ? "text-[var(--signal-danger)]"
                           : "text-[var(--signal-warn)]",
@@ -334,7 +342,7 @@ export function FlightRecorderPanel({
                     >
                       {incident.triggerValueLabel}
                     </span>
-                    <span className="font-mono tabular-nums text-[var(--ink-muted)]">
+                    <span className="tabular-nums text-[var(--ink-muted)]">
                       #{incident.id}
                     </span>
                   </div>
@@ -364,7 +372,7 @@ export function FlightRecorderPanel({
                   <h3 className="text-[0.9375rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
                     {selected.title}
                   </h3>
-                  <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+                  <span className="text-xs tabular-nums text-[var(--ink-muted)]">
                     #{selected.id} · {formatIncidentTime(selected.timestampMs)}
                   </span>
                 </div>
@@ -379,7 +387,7 @@ export function FlightRecorderPanel({
                   type="button"
                   disabled={busy}
                   onClick={() => onCopyReport(selected.id, "markdown")}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Copy aria-hidden="true" className="h-3 w-3" />
                   Copy Markdown
@@ -388,7 +396,7 @@ export function FlightRecorderPanel({
                   type="button"
                   disabled={busy}
                   onClick={() => onSaveReport(selected.id, "markdown")}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Download aria-hidden="true" className="h-3 w-3" />
                   Save .md
@@ -397,7 +405,7 @@ export function FlightRecorderPanel({
                   type="button"
                   disabled={busy}
                   onClick={() => onSaveReport(selected.id, "json")}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Download aria-hidden="true" className="h-3 w-3" />
                   Save .json
@@ -409,7 +417,7 @@ export function FlightRecorderPanel({
             <dl className="grid grid-cols-2 gap-x-5 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[0.8125rem] sm:grid-cols-4">
               <div className="space-y-0.5">
                 <dt className="text-[var(--ink-muted)]">CPU</dt>
-                <dd className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
+                <dd className="font-medium tabular-nums text-[var(--ink-primary)]">
                   {formatPercent(selected.metrics.cpuUsagePercent)}
                   {selected.metrics.cpuTemperatureC != null ? (
                     <span className="ml-1 text-[var(--ink-muted)]">
@@ -421,7 +429,7 @@ export function FlightRecorderPanel({
 
               <div className="space-y-0.5">
                 <dt className="text-[var(--ink-muted)]">Physical RAM</dt>
-                <dd className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
+                <dd className="font-medium tabular-nums text-[var(--ink-primary)]">
                   {formatPercent(selected.metrics.ramUsagePercent)}
                   <span className="ml-1 text-[var(--ink-muted)]">
                     ({formatBytesGb(selected.metrics.ramUsedBytes)})
@@ -431,15 +439,17 @@ export function FlightRecorderPanel({
 
               <div className="space-y-0.5">
                 <dt className="text-[var(--ink-muted)]">Committed</dt>
-                <dd className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
+                <dd className="font-medium tabular-nums text-[var(--ink-primary)]">
                   {selected.metrics.commitUsagePercent != null ? (
                     <>
                       {formatPercent(selected.metrics.commitUsagePercent)}
                       {selected.metrics.commitUsedBytes != null &&
                       selected.metrics.commitLimitBytes != null ? (
                         <span className="ml-1 text-[var(--ink-muted)]">
-                          ({formatBytesGb(selected.metrics.commitUsedBytes)} /{" "}
-                          {formatBytesGb(selected.metrics.commitLimitBytes)})
+                          {`(${formatUsedOfTotalGb(
+                            selected.metrics.commitUsedBytes,
+                            selected.metrics.commitLimitBytes,
+                          )})`}
                         </span>
                       ) : null}
                     </>
@@ -453,7 +463,7 @@ export function FlightRecorderPanel({
                 <dt className="text-[var(--ink-muted)]">
                   {selected.metrics.fps != null ? "Frame Pacing" : "GPU"}
                 </dt>
-                <dd className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
+                <dd className="font-medium tabular-nums text-[var(--ink-primary)]">
                   {selected.metrics.fps != null ? (
                     <>
                       {formatFps(selected.metrics.fps)}
@@ -504,7 +514,7 @@ export function FlightRecorderPanel({
         description={
           <>
             This removes all{" "}
-            <strong className="font-mono tabular-nums text-[var(--ink-primary)]">
+            <strong className="tabular-nums text-[var(--ink-primary)]">
               {incidents.length}
             </strong>{" "}
             in-memory {incidents.length === 1 ? "incident" : "incidents"} from

@@ -371,7 +371,7 @@ export function ScannerSettingsPanel({
       {expanded ? (
         <div
           id="scanner-settings-body"
-          className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] text-[0.8125rem]"
+          className="caliber-ledger text-[0.8125rem]"
         >
           {/* Numeric Thresholds */}
           <div className="grid gap-4 p-4 @lg:grid-cols-3">
@@ -387,7 +387,7 @@ export function ScannerSettingsPanel({
                 disabled={savingConfig}
                 onChange={(event) => setStaleDaysDraft(event.target.value)}
                 onBlur={() => void handleNumericBlur("staleDays")}
-                className="w-24 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50"
+                className="w-24 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50"
               />
               <span className="block text-xs text-[var(--ink-muted)]">
                 Range: 1–365 days
@@ -406,7 +406,7 @@ export function ScannerSettingsPanel({
                 disabled={savingConfig}
                 onChange={(event) => setTempMinAgeDraft(event.target.value)}
                 onBlur={() => void handleNumericBlur("tempMinAgeHours")}
-                className="w-24 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50"
+                className="w-24 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50"
               />
               <span className="block text-xs text-[var(--ink-muted)]">
                 0 includes recent temp files (0–168h)
@@ -425,7 +425,7 @@ export function ScannerSettingsPanel({
                 disabled={savingConfig}
                 onChange={(event) => setRadarThresholdDraft(event.target.value)}
                 onBlur={() => void handleNumericBlur("radarThresholdMb")}
-                className="w-28 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50"
+                className="w-28 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50"
               />
               <span className="block text-xs text-[var(--ink-muted)]">
                 Range: 50–10,000 MB
@@ -477,7 +477,7 @@ export function ScannerSettingsPanel({
                     config.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX
                   }
                   onClick={() => void handleBrowseProjectRoot()}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
                   Browse
@@ -489,7 +489,7 @@ export function ScannerSettingsPanel({
                     !newProjectRoot.trim() ||
                     config.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX
                   }
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />
                   Add Folder
@@ -507,7 +507,7 @@ export function ScannerSettingsPanel({
                 {config.projectScanRoots.map((root) => (
                   <li
                     key={root}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-1 font-mono text-xs text-[var(--ink-secondary)]"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-1 font-mono text-xs text-[var(--ink-secondary)]"
                   >
                     <span>{root}</span>
                     <button
@@ -570,7 +570,7 @@ export function ScannerSettingsPanel({
                     config.radarExtraRoots.length >= RADAR_EXTRA_ROOTS_MAX
                   }
                   onClick={() => void handleBrowseRadarRoot()}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
                   Browse
@@ -582,7 +582,7 @@ export function ScannerSettingsPanel({
                     !newRadarRoot.trim() ||
                     config.radarExtraRoots.length >= RADAR_EXTRA_ROOTS_MAX
                   }
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />
                   Add Radar Folder
@@ -600,7 +600,7 @@ export function ScannerSettingsPanel({
                 {config.radarExtraRoots.map((root) => (
                   <li
                     key={root}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-1 font-mono text-xs text-[var(--ink-secondary)]"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-1 font-mono text-xs text-[var(--ink-secondary)]"
                   >
                     <span>{root}</span>
                     <button

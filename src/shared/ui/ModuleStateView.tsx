@@ -67,7 +67,7 @@ export function ModuleStateView({
           <div className="caliber-skeleton h-24 rounded-lg" />
         </div>
 
-        <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-raised)] p-4">
+        <div className="space-y-2 border-t border-[var(--border-subtle)] pt-4">
           <div className="caliber-skeleton h-4 w-2/5 rounded" />
           <div className="caliber-skeleton h-9 w-full rounded-md" />
           <div className="caliber-skeleton h-9 w-full rounded-md" />
@@ -82,12 +82,12 @@ export function ModuleStateView({
       <section
         role="alert"
         className={cn(
-          "rounded-xl border border-[color-mix(in_oklab,var(--signal-danger)_32%,transparent)] bg-[var(--signal-danger-soft)] p-5",
+          "rounded-xl forced-colors:border bg-[var(--signal-danger-soft)] p-5",
           className,
         )}
       >
         <div className="flex items-start gap-3.5">
-          <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[color-mix(in_oklab,var(--signal-danger)_30%,transparent)] bg-[var(--surface)] text-[var(--signal-danger)]">
+          <div className="mt-1 shrink-0 text-[var(--signal-danger)]">
             <AlertOctagon aria-hidden="true" className="h-4 w-4" />
           </div>
           <div className="min-w-0 flex-1 space-y-2">
@@ -96,7 +96,7 @@ export function ModuleStateView({
                 {error?.message ?? `${title} encountered an error`}
               </h2>
               {error ? (
-                <span className="rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_28%,transparent)] bg-[var(--surface)] px-1.5 py-0.5 font-mono text-xs text-[var(--signal-danger)]">
+                <span className="rounded-md bg-[var(--surface)] px-1.5 py-0.5 font-mono text-xs text-[var(--signal-danger)]">
                   {error.code}
                 </span>
               ) : null}
@@ -127,8 +127,8 @@ export function ModuleStateView({
   if (state === "degraded") {
     return (
       <section className={cn("space-y-4", className)}>
-        <div className="flex items-start gap-3.5 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_32%,transparent)] bg-[var(--signal-warn-soft)] px-4 py-3.5">
-          <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[color-mix(in_oklab,var(--signal-warn)_28%,transparent)] bg-[var(--surface)] text-[var(--signal-warn)]">
+        <div className="flex items-start gap-3.5 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-3.5">
+          <div className="mt-1 shrink-0 text-[var(--signal-warn)]">
             <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5" />
           </div>
           <div className="min-w-0 flex-1 space-y-1">
@@ -136,7 +136,7 @@ export function ModuleStateView({
               <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                 {title}
               </h2>
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-[color-mix(in_oklab,var(--signal-warn)_30%,transparent)] bg-[var(--surface)] px-2 py-0.5 text-xs font-medium text-[var(--signal-warn)]">
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-2 py-0.5 text-xs font-medium text-[var(--signal-warn)]">
                 Degraded
               </span>
             </div>
@@ -148,7 +148,7 @@ export function ModuleStateView({
                 <button
                   type="button"
                   onClick={onAction}
-                  className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
                 >
                   {actionLabel}
                 </button>
@@ -164,11 +164,11 @@ export function ModuleStateView({
   return (
     <section
       className={cn(
-        "flex min-h-56 flex-col items-center justify-center rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/45 px-6 py-10 text-center",
+        "flex min-h-56 flex-col items-center justify-center border-y border-[var(--border-subtle)] px-6 py-12 text-center",
         className,
       )}
     >
-      <div className="caliber-squircle mb-3.5 flex h-11 w-11 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] text-[var(--ink-muted)] shadow-[var(--shadow-control)]">
+      <div className="mb-3 text-[var(--ink-muted)]">
         {disabled ? (
           <PowerOff aria-hidden="true" className="h-5 w-5" />
         ) : (
@@ -176,7 +176,7 @@ export function ModuleStateView({
         )}
       </div>
 
-      <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+      <h2 className="text-[1.0625rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
         {emptyTitle}
       </h2>
       <p className="mt-1.5 max-w-[46ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
@@ -184,7 +184,7 @@ export function ModuleStateView({
       </p>
 
       {disabled ? (
-        <span className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]">
+        <span className="mt-2 text-[0.8125rem] text-[var(--ink-muted)]">
           Zero threads · Zero timers · Zero OS handles
         </span>
       ) : null}

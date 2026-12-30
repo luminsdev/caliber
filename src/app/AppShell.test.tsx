@@ -487,7 +487,7 @@ describe("AppShell", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
     });
 
@@ -526,7 +526,7 @@ describe("AppShell", () => {
     render(<AppShell />);
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
     });
 
@@ -579,7 +579,7 @@ describe("AppShell", () => {
     render(<AppShell />);
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
     });
 
@@ -735,7 +735,7 @@ describe("AppShell", () => {
     render(<AppShell />);
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
       expect(emitAudit).toBeDefined();
     });
@@ -784,7 +784,7 @@ describe("AppShell", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
       expect(emitNavigate).toBeDefined();
     });
@@ -798,7 +798,7 @@ describe("AppShell", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Processes & Ports" }),
+        screen.getByRole("heading", { name: "Processes" }),
       ).toBeInTheDocument();
       expect(screen.getByText(":3000")).toBeInTheDocument();
     });
@@ -857,7 +857,7 @@ describe("AppShell", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
     });
 
@@ -1000,7 +1000,7 @@ describe("AppShell", () => {
 
       await waitFor(() => {
         expect(
-          screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+          screen.getByRole("heading", { name: "Monitor" }),
         ).toBeInTheDocument();
       });
 
@@ -1019,7 +1019,7 @@ describe("AppShell", () => {
 
       fireEvent.click(within(nav).getByRole("button", { name: "Monitor" }));
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
 
       fireEvent.click(within(nav).getByRole("button", { name: "Processes" }));
@@ -1239,7 +1239,7 @@ describe("AppShell", () => {
 
       await waitFor(() => {
         expect(
-          screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+          screen.getByRole("heading", { name: "Monitor" }),
         ).toBeInTheDocument();
       });
 
@@ -1330,7 +1330,7 @@ describe("AppShell", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
     });
 
@@ -1748,12 +1748,12 @@ describe("AppShell", () => {
     render(<AppShell />);
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: /^Hygiene/i }));
-    await screen.findByRole("heading", { name: "System Hygiene & Startup" });
+    await screen.findByRole("heading", { name: "Hygiene" });
     fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
 
     const inspectBtn = await screen.findByRole("button", {
@@ -1763,7 +1763,7 @@ describe("AppShell", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Processes & Ports" }),
+        screen.getByRole("heading", { name: "Processes" }),
       ).toBeInTheDocument();
     });
     await waitFor(() => {
@@ -1807,7 +1807,7 @@ describe("AppShell", () => {
     render(<AppShell />);
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
     });
 
@@ -1866,7 +1866,7 @@ describe("AppShell", () => {
     render(<AppShell />);
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
     });
 
@@ -1909,7 +1909,7 @@ describe("AppShell", () => {
         status: "ok",
         data: {
           id: "power",
-          name: "Power & Keep Awake",
+          name: "Power",
           enabled: false,
           health: { state: "disabled" },
         },
@@ -1975,7 +1975,7 @@ describe("AppShell", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
     });
 
@@ -2068,7 +2068,7 @@ describe("AppShell", () => {
     render(<AppShell />);
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
     });
 
@@ -2125,10 +2125,10 @@ describe("AppShell", () => {
     render(<AppShell />);
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
     });
-    expect(screen.getByText("3/4")).toBeInTheDocument();
+    expect(screen.getByText("3 of 4 on")).toBeInTheDocument();
 
     act(() => {
       emitConfig?.({
@@ -2140,7 +2140,7 @@ describe("AppShell", () => {
         },
       });
     });
-    expect(screen.getByText("4/4")).toBeInTheDocument();
+    expect(screen.getByText("4 of 4 on")).toBeInTheDocument();
 
     act(() => {
       emitConfig?.({
@@ -2152,7 +2152,7 @@ describe("AppShell", () => {
         },
       });
     });
-    expect(screen.getByText("3/4")).toBeInTheDocument();
+    expect(screen.getByText("3 of 4 on")).toBeInTheDocument();
   });
 
   it("controls Session Modes from the titlebar popover, syncs sessionStateEvent, and handles Recovered banner actions", async () => {
@@ -2229,7 +2229,7 @@ describe("AppShell", () => {
     render(<AppShell />);
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
       expect(emitSession).toBeDefined();
     });
@@ -2401,7 +2401,7 @@ describe("AppShell", () => {
 
     // 2. Open from sidebar trust footer button
     fireEvent.click(
-      screen.getByRole("button", { name: /Standard User · 0 Drivers/i }),
+      screen.getByRole("button", { name: /Standard User/i }),
     );
     await waitFor(() => {
       expect(
@@ -2503,7 +2503,7 @@ describe("AppShell", () => {
     render(<AppShell />);
     await waitFor(() => {
       expect(
-        screen.getByRole("heading", { name: "Hardware & FPS Monitor" }),
+        screen.getByRole("heading", { name: "Monitor" }),
       ).toBeInTheDocument();
       expect(emitTrayError).toBeDefined();
     });
@@ -2585,7 +2585,7 @@ describe("AppShell", () => {
       });
 
       render(<AppShell />);
-      await screen.findByRole("heading", { name: "Hardware & FPS Monitor" });
+      await screen.findByRole("heading", { name: "Monitor" });
 
       // Active sidebar item and its StatusDot carry Forced Colors high-contrast styling.
       const monitorNav = screen.getByRole("button", { name: "Monitor" });

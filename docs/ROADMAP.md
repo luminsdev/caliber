@@ -66,7 +66,7 @@ The goal is a dependable daily driver before any later version is planned. Known
 
 - **Problem:** A missing GPU reading has no explanation, some Monitor text is clipped, and module headers repeat status already shown in the navigation rail.
 - **Outcome:** Missing readings state why, values fit at supported window sizes, and headers use less space.
-- **Boundaries:** Keep the existing visual system and navigation.
+- **Boundaries:** Follow the Graphic Timetable system in [DESIGN.md](../DESIGN.md). Keep the navigation items and their names.
 
 ### Release Criteria
 

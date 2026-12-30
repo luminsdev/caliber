@@ -994,7 +994,7 @@ export function buildPaletteCommands(
     {
       id: "open-processes",
       label: "open processes",
-      description: "Focus Caliber and navigate to Processes & Ports",
+      description: "Focus Caliber and navigate to Processes",
       keywords: "open view navigate processes ports pid kill",
       group: "Workbench",
       icon: "processes",
@@ -1003,7 +1003,7 @@ export function buildPaletteCommands(
     {
       id: "open-hygiene",
       label: "open hygiene",
-      description: "Focus Caliber and navigate to System Hygiene & Startup",
+      description: "Focus Caliber and navigate to Hygiene",
       keywords: "open view navigate hygiene clean cache startup",
       group: "Workbench",
       icon: "hygiene",
@@ -1012,7 +1012,7 @@ export function buildPaletteCommands(
     {
       id: "open-power",
       label: "open power",
-      description: "Focus Caliber and navigate to Power & Keep Awake",
+      description: "Focus Caliber and navigate to Power",
       keywords: "open view navigate power awake",
       group: "Workbench",
       icon: "power",
@@ -1021,7 +1021,7 @@ export function buildPaletteCommands(
     {
       id: "open-monitor",
       label: "open monitor",
-      description: "Focus Caliber and navigate to Hardware & FPS Monitor",
+      description: "Focus Caliber and navigate to Monitor",
       keywords: "open view navigate monitor cpu gpu fps",
       group: "Workbench",
       icon: "monitor",
@@ -1077,7 +1077,7 @@ export function buildPaletteCommands(
     {
       id: "theme-dark",
       label: "theme dark",
-      description: "Switch Caliber surfaces to Mineral Basalt dark mode",
+      description: "Use the dark theme",
       keywords: "theme dark color scheme basalt",
       group: "Workbench",
       icon: "theme",
@@ -1086,7 +1086,7 @@ export function buildPaletteCommands(
     {
       id: "theme-light",
       label: "theme light",
-      description: "Switch Caliber surfaces to Warm Stone light mode",
+      description: "Use the light theme",
       keywords: "theme light color scheme stone",
       group: "Workbench",
       icon: "theme",

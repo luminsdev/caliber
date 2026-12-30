@@ -33,7 +33,7 @@ function PowerSkeleton() {
       {/* Keep Awake skeleton */}
       <div className="space-y-2.5">
         <div className="caliber-skeleton h-5 w-32 rounded" />
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+        <div className="caliber-ledger">
           <div className="flex items-center justify-between gap-3 px-4 py-3.5">
             <div className="space-y-1.5">
               <div className="caliber-skeleton h-4 w-36 rounded" />
@@ -61,7 +61,7 @@ function PowerSkeleton() {
           </div>
           <div className="caliber-skeleton h-8 w-24 rounded-lg" />
         </div>
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+        <div className="caliber-ledger">
           {[0, 1, 2].map((idx) => (
             <div
               key={idx}
@@ -80,7 +80,7 @@ function PowerSkeleton() {
       {/* Smart Idle skeleton */}
       <div className="space-y-2.5">
         <div className="caliber-skeleton h-5 w-28 rounded" />
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+        <div className="caliber-ledger">
           <div className="flex items-center justify-between gap-3 px-4 py-3.5">
             <div className="space-y-1.5">
               <div className="caliber-skeleton h-4 w-40 rounded" />
@@ -126,8 +126,8 @@ export function PowerView({ status, onEnable }: PowerViewProps) {
   return (
     <div className="space-y-6">
       <ModuleHeader
-        title="Power & Keep Awake"
-        description="Timed or indefinite Keep Awake, native Windows Power Plan switching, laptop battery telemetry, and Smart Idle automation."
+        title="Power"
+        description="Keep the PC awake, switch Windows power plans, and check battery health."
         status={status}
       />
 

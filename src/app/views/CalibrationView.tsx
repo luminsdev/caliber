@@ -89,7 +89,7 @@ function CalibrationSkeleton() {
     <div
       aria-label="Checking system calibration"
       aria-busy="true"
-      className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
+      className="caliber-ledger"
     >
       {Array.from({ length: 5 }, (_, index) => (
         <div
@@ -485,17 +485,17 @@ export function CalibrationView({
 
   return (
     <div className="space-y-6">
-      <header className="space-y-2 border-b border-[var(--border-subtle)] pb-4">
+      <header className="space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <h1
               tabIndex={-1}
-              className="text-[1.25rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
+              className="text-[1.625rem] leading-tight font-semibold tracking-[-0.025em] text-[var(--ink-primary)] outline-none"
             >
               System Calibration
             </h1>
             {snapshot ? (
-              <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
+              <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-0.5 text-xs tabular-nums text-[var(--ink-secondary)]">
                 <StatusDot tone={readyCount === 5 ? "running" : "degraded"} />
                 {readyCount}/5 ready
               </span>
@@ -507,7 +507,7 @@ export function CalibrationView({
               type="button"
               aria-busy={loading}
               onClick={() => void runProbe(config.modules.power)}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
             >
               <RefreshCw
                 aria-hidden="true"
@@ -518,7 +518,7 @@ export function CalibrationView({
             <button
               type="button"
               onClick={() => onNavigate("monitor")}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
             >
               <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
               Back to Workbench
@@ -528,7 +528,7 @@ export function CalibrationView({
                 type="button"
                 disabled={markingDone}
                 onClick={() => void handleMarkDone()}
-                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
               >
                 Mark Done
               </button>
@@ -568,11 +568,11 @@ export function CalibrationView({
             onDismiss={() => setProbeError(null)}
           />
 
-          <ol className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+          <ol className="caliber-ledger">
             {/* 1. Security Posture */}
             <li className="flex flex-wrap items-start justify-between gap-3 px-4 py-4">
               <div className="flex min-w-0 flex-1 items-start gap-3">
-                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                <div className="mt-0.5 flex h-8 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
                   <ShieldCheck aria-hidden="true" className="h-4 w-4" />
                 </div>
                 <div className="min-w-0 space-y-1">
@@ -606,7 +606,7 @@ export function CalibrationView({
             <li className="space-y-3 px-4 py-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex min-w-0 flex-1 items-start gap-3">
-                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                  <div className="mt-0.5 flex h-8 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
                     <Command aria-hidden="true" className="h-4 w-4" />
                   </div>
                   <div className="min-w-0 space-y-1">
@@ -640,7 +640,7 @@ export function CalibrationView({
                       aria-expanded={showShortcutPresets}
                       aria-controls="calibration-hotkey-presets"
                       onClick={() => setShowShortcutPresets((prev) => !prev)}
-                      className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+                      className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
                     >
                       {showShortcutPresets ? "Hide presets" : "Change shortcut"}
                     </button>
@@ -652,7 +652,7 @@ export function CalibrationView({
                       onClick={() =>
                         void onUpdatePaletteShortcut(hotkeyStatus.shortcut)
                       }
-                      className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       Retry Registration
                     </button>
@@ -660,7 +660,7 @@ export function CalibrationView({
                   <button
                     type="button"
                     onClick={() => onToggleWindow("palette")}
-                    className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
                   >
                     Test Palette
                   </button>
@@ -693,10 +693,10 @@ export function CalibrationView({
                         disabled={savingHotkey}
                         onClick={() => void onUpdatePaletteShortcut(preset)}
                         className={cn(
-                          "cursor-pointer rounded-md border px-2 py-1 font-mono text-xs transition-colors duration-100 disabled:cursor-not-allowed disabled:opacity-50",
+                          "cursor-pointer rounded-md px-2 py-1 text-xs transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50",
                           isCurrent
-                            ? "border-[var(--accent)] bg-[var(--accent-soft)] font-medium text-[var(--accent)]"
-                            : "border-[var(--border-subtle)] bg-[var(--well)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)]",
+                            ? "bg-[var(--accent-solid)] font-medium text-[var(--accent-on-solid)] forced-colors:border forced-colors:border-[Highlight]"
+                            : "bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]",
                         )}
                       >
                         {preset}
@@ -711,7 +711,7 @@ export function CalibrationView({
             <li className="space-y-4 px-4 py-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex min-w-0 flex-1 items-start gap-3">
-                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                  <div className="mt-0.5 flex h-8 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
                     <Sparkles aria-hidden="true" className="h-4 w-4" />
                   </div>
                   <div className="min-w-0 space-y-1">
@@ -740,7 +740,7 @@ export function CalibrationView({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
                     Project Scan Roots{" "}
-                    <span className="font-mono text-xs font-normal tabular-nums text-[var(--ink-muted)]">
+                    <span className="text-xs font-normal tabular-nums text-[var(--ink-muted)]">
                       ({projectRoots.length}/{MAX_PROJECT_SCAN_ROOTS})
                     </span>
                   </p>
@@ -749,7 +749,7 @@ export function CalibrationView({
                       type="button"
                       disabled={pickingFolder || savingRoots}
                       onClick={() => void handleBrowseFolder()}
-                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
                       Browse Folder
@@ -759,7 +759,7 @@ export function CalibrationView({
                       type="button"
                       disabled={busyModules.has("hygiene")}
                       onClick={() => void onToggleModule("hygiene", true)}
-                      className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       Enable Hygiene
                     </button>
@@ -795,7 +795,7 @@ export function CalibrationView({
                       <button
                         type="submit"
                         disabled={savingRoots}
-                        className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                        className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <Plus aria-hidden="true" className="h-3.5 w-3.5" />
                         Add
@@ -822,7 +822,7 @@ export function CalibrationView({
                         {projectRoots.map((root) => (
                           <li
                             key={root}
-                            className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-1 font-mono text-xs text-[var(--ink-primary)]"
+                            className="inline-flex items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-1 font-mono text-xs text-[var(--ink-primary)]"
                           >
                             <span className="max-w-[320px] truncate">{root}</span>
                             <button
@@ -849,7 +849,7 @@ export function CalibrationView({
                 </p>
 
                 {!config.modules.power ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--well)]/60 px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--fill)] px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
                     <span>
                       Power module is disabled (Zero Cost). Enable Power to test
                       a safe 15-minute Keep Awake toggle and 1-click Undo.
@@ -858,13 +858,13 @@ export function CalibrationView({
                       type="button"
                       disabled={busyModules.has("power")}
                       onClick={() => void onToggleModule("power", true)}
-                      className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                      className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50"
                     >
                       Enable Power
                     </button>
                   </div>
                 ) : sessionActive ? (
-                  <div className="flex items-start gap-2 rounded-lg bg-[var(--well)]/60 px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
+                  <div className="flex items-start gap-2 rounded-lg bg-[var(--fill)] px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
                     <AlertTriangle
                       aria-hidden="true"
                       className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--signal-warn)]"
@@ -877,7 +877,7 @@ export function CalibrationView({
                   </div>
                 ) : keepAwakeActiveExternal &&
                   effectiveTryoutPhase === "idle" ? (
-                  <div className="flex items-start gap-2 rounded-lg bg-[var(--well)]/60 px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
+                  <div className="flex items-start gap-2 rounded-lg bg-[var(--fill)] px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
                     <AlertTriangle
                       aria-hidden="true"
                       className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--signal-warn)]"
@@ -888,7 +888,7 @@ export function CalibrationView({
                     </span>
                   </div>
                 ) : effectiveTryoutPhase === "verified" ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--well)]/60 px-3 py-2.5 text-xs text-[var(--ink-primary)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--fill)] px-3 py-2.5 text-xs text-[var(--ink-primary)]">
                     <span className="inline-flex items-center gap-1.5">
                       <CheckCircle2
                         aria-hidden="true"
@@ -900,13 +900,13 @@ export function CalibrationView({
                     <button
                       type="button"
                       onClick={() => onNavigate("audit")}
-                      className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+                      className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
                     >
                       View Audit Log
                     </button>
                   </div>
                 ) : effectiveTryoutPhase === "active" ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--well)]/60 px-3 py-2.5 text-xs text-[var(--ink-primary)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--fill)] px-3 py-2.5 text-xs text-[var(--ink-primary)]">
                     <span className="flex min-w-0 items-center gap-2">
                       <StatusDot tone="running" />
                       <span>
@@ -919,14 +919,14 @@ export function CalibrationView({
                       type="button"
                       disabled={tryoutBusy || !effectiveTryoutEntry}
                       onClick={() => void handleUndoTryout()}
-                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
                     >
                       <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
                       Undo Action
                     </button>
                   </div>
                 ) : (
-                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--well)]/60 px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--fill)] px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
                     <span>
                       Run a harmless 15-minute Keep Awake lock, inspect the
                       recorded Audit Log entry, and revert it in one click.
@@ -935,7 +935,7 @@ export function CalibrationView({
                       type="button"
                       disabled={tryoutBusy}
                       onClick={() => void handleStartTryout()}
-                      className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       Try Keep Awake (15m)
                     </button>
@@ -947,7 +947,7 @@ export function CalibrationView({
             {/* 4. Optional Hardware Sensors (HWiNFO64) */}
             <li className="flex flex-wrap items-start justify-between gap-3 px-4 py-4">
               <div className="flex min-w-0 flex-1 items-start gap-3">
-                <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                <div className="mt-0.5 flex h-8 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
                   <Activity aria-hidden="true" className="h-4 w-4" />
                 </div>
                 <div className="min-w-0 space-y-1">
@@ -1031,7 +1031,7 @@ export function CalibrationView({
                   type="button"
                   disabled={busyModules.has("monitor")}
                   onClick={() => void onToggleModule("monitor", true)}
-                  className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   Enable Monitor
                 </button>
@@ -1042,7 +1042,7 @@ export function CalibrationView({
             <li className="space-y-2.5 px-4 py-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex min-w-0 flex-1 items-start gap-3">
-                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                  <div className="mt-0.5 flex h-8 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
                     <Gamepad2 aria-hidden="true" className="h-4 w-4" />
                   </div>
                   <div className="min-w-0 space-y-1">
@@ -1108,13 +1108,13 @@ export function CalibrationView({
               {!fpsReady && snapshot.presentmonAvailable ? (
                 <div className="space-y-1.5 pl-0 @xl:pl-11">
                   <div className="flex flex-wrap items-center gap-2">
-                    <code className="rounded-md bg-[var(--well)] px-2.5 py-1.5 font-mono text-xs text-[var(--ink-primary)]">
+                    <code className="rounded-md bg-[var(--fill)] px-2.5 py-1.5 font-mono text-xs text-[var(--ink-primary)]">
                       {PERF_LOG_USERS_COMMAND}
                     </code>
                     <button
                       type="button"
                       onClick={() => void handleCopyCommand()}
-                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
                     >
                       {copiedCommand ? (
                         <>

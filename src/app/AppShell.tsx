@@ -161,7 +161,7 @@ function CaliberMark() {
         strokeWidth="1.5"
         strokeLinecap="round"
       />
-      <circle cx="10" cy="10" r="2" fill="var(--accent)" />
+      <circle cx="10" cy="10" r="2.25" fill="var(--accent-solid)" />
     </svg>
   );
 }
@@ -197,13 +197,11 @@ function SidebarNavItem({
         }
         onClick={() => onSelect(item.id)}
         className={cn(
-          "caliber-pressable group relative flex w-full cursor-pointer items-center rounded-lg border text-left text-[0.875rem]",
-          railCollapsed
-            ? "justify-center px-0 py-2"
-            : "justify-between px-2.5 py-[0.4375rem]",
+          "caliber-pressable group relative flex h-9 w-full cursor-pointer items-center rounded-lg text-left text-[0.875rem]",
+          railCollapsed ? "justify-center px-0" : "justify-between px-3",
           isCurrent
-            ? "border-[var(--border-subtle)] bg-[var(--surface-raised)] font-medium text-[var(--ink-primary)] shadow-[var(--shadow-control)] forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
-            : "border-transparent text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/70 hover:text-[var(--ink-primary)] forced-colors:hover:border-[Highlight]",
+            ? "bg-[var(--accent-solid)] font-semibold text-[var(--accent-on-solid)] forced-colors:border forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+            : "font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill)] hover:text-[var(--ink-primary)] forced-colors:hover:border-[Highlight]",
         )}
       >
         <span className="flex min-w-0 items-center gap-2.5">
@@ -212,7 +210,7 @@ function SidebarNavItem({
             className={cn(
               "h-4 w-4 shrink-0 transition-colors duration-150",
               isCurrent
-                ? "text-[var(--ink-primary)] forced-colors:text-[HighlightText]"
+                ? "text-current forced-colors:text-[HighlightText]"
                 : "text-[var(--ink-muted)] group-hover:text-[var(--ink-secondary)]",
             )}
           />
@@ -223,7 +221,8 @@ function SidebarNavItem({
           )}
         </span>
 
-        {healthTone ? (
+        {/* A module that runs normally needs no marker; the plate shows where you are. */}
+        {healthTone && healthTone !== "running" ? (
           !railCollapsed ? (
             <StatusDot
               tone={healthTone}
@@ -243,7 +242,7 @@ function SidebarNavItem({
         ) : !railCollapsed && badgeCount && badgeCount > 0 ? (
           <span
             className={cn(
-              "rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)]",
+              "rounded-md bg-[var(--fill)] px-1.5 py-0.5 text-xs leading-none tabular-nums text-[var(--ink-muted)]",
               isCurrent &&
                 "forced-colors:border forced-colors:border-[HighlightText] forced-colors:bg-transparent forced-colors:text-[HighlightText]",
             )}
@@ -544,7 +543,7 @@ export function AppShell() {
           <span className="truncate text-[0.875rem] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
             Caliber
           </span>
-          <span className="hidden rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)] md:inline-block">
+          <span className="hidden text-xs leading-none tabular-nums text-[var(--ink-muted)] md:inline-block">
             v{bootstrap?.appVersion ?? "1.1.2"}
           </span>
           <button
@@ -571,13 +570,15 @@ export function AppShell() {
           type="button"
           onClick={() => void toggleWindow("palette")}
           aria-label="Open Command Palette"
-          className="caliber-no-drag caliber-pressable flex h-8 w-full min-w-0 max-w-[400px] cursor-pointer items-center justify-between gap-2 justify-self-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)]/90 px-3 text-left text-[0.8125rem] text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:bg-[var(--surface-raised)] hover:text-[var(--ink-secondary)]"
+          className="caliber-no-drag caliber-pressable flex h-8 w-full min-w-0 max-w-[400px] cursor-pointer items-center justify-between gap-2 justify-self-center rounded-lg bg-[var(--surface)] px-3 text-left text-[0.8125rem] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
         >
           <span className="flex min-w-0 items-center gap-2">
             <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Search commands, ports, power...</span>
+            <span className="truncate">Search commands, ports, power</span>
           </span>
-          <Kbd className="shrink-0">{paletteShortcutBadge}</Kbd>
+          <Kbd className="shrink-0 bg-transparent px-0 text-[var(--ink-muted)]">
+            {paletteShortcutBadge}
+          </Kbd>
         </button>
 
         {/* Right Controls: Session Mode + Mini Mode + Window Caption Controls */}
@@ -602,15 +603,10 @@ export function AppShell() {
             <span className="hidden lg:inline">Mini</span>
           </button>
 
-          <span
-            aria-hidden="true"
-            className="mx-1 h-4 w-px bg-[var(--border-subtle)]"
-          />
-
           <div
             role="group"
             aria-label="Window controls"
-            className="caliber-no-drag flex items-center gap-0.5"
+            className="caliber-no-drag ml-1.5 flex items-center gap-0.5"
           >
             <button
               type="button"
@@ -641,7 +637,7 @@ export function AppShell() {
               aria-label="Close to tray"
               title="Close to tray"
               onClick={windowControls.close}
-              className="flex h-8 w-9 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--signal-danger)] hover:text-white forced-colors:hover:bg-[Highlight] forced-colors:hover:text-[HighlightText]"
+              className="flex h-8 w-9 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--signal-danger-solid)] hover:text-[var(--signal-danger-on-solid)] forced-colors:hover:bg-[Highlight] forced-colors:hover:text-[HighlightText]"
             >
               <X aria-hidden="true" className="h-3.5 w-3.5" />
             </button>
@@ -649,72 +645,52 @@ export function AppShell() {
         </div>
       </header>
 
-      {/* Recessed Shell Body */}
-      <div className="flex min-h-0 flex-1 gap-2 px-2 pb-2">
+      <div className="flex min-h-0 flex-1">
         {/* Collapsible Navigation Rail */}
         <aside
           className={cn(
-            "flex shrink-0 flex-col justify-between",
-            railCollapsed ? "w-12" : "w-56",
+            "flex shrink-0 flex-col px-2 pt-1 pb-2",
+            railCollapsed ? "w-14" : "w-52",
           )}
         >
           <nav
             aria-label="Workbench"
-            className="caliber-scroll flex flex-1 flex-col gap-4 py-1"
+            className="flex min-h-0 flex-1 flex-col justify-between gap-4 overflow-y-auto"
           >
-            <div className="space-y-0.5">
-              {!railCollapsed ? (
-                <p className="px-2.5 pb-1 text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
-                  Workbench
-                </p>
-              ) : null}
-              <ul className="space-y-0.5">
-                {WORKBENCH_ITEMS.map((item) => {
-                  const mod = isModuleSection(item.id)
-                    ? bootstrap?.modules.find((m) => m.id === item.id)
-                    : undefined;
-                  return (
-                    <SidebarNavItem
-                      key={item.id}
-                      item={item}
-                      isCurrent={active === item.id}
-                      railCollapsed={railCollapsed}
-                      healthTone={
-                        mod ? resolveModuleHealthBadge(mod).tone : "disabled"
-                      }
-                      onSelect={navigateTo}
-                    />
-                  );
-                })}
-              </ul>
-            </div>
-
-            <div className="space-y-0.5">
-              {!railCollapsed ? (
-                <p className="px-2.5 pb-1 text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
-                  System
-                </p>
-              ) : (
-                <div
-                  aria-hidden="true"
-                  className="mx-2 my-1 h-px bg-[var(--border-subtle)]"
-                />
-              )}
-              <ul className="space-y-0.5">
-                {SYSTEM_ITEMS.map((item) => (
+            <ul aria-label="Modules" className="space-y-0.5">
+              {WORKBENCH_ITEMS.map((item) => {
+                const mod = isModuleSection(item.id)
+                  ? bootstrap?.modules.find((m) => m.id === item.id)
+                  : undefined;
+                return (
                   <SidebarNavItem
                     key={item.id}
                     item={item}
                     isCurrent={active === item.id}
                     railCollapsed={railCollapsed}
-                    badgeCount={
-                      item.id === "audit" ? auditEntries.length : undefined
+                    healthTone={
+                      mod ? resolveModuleHealthBadge(mod).tone : "disabled"
                     }
                     onSelect={navigateTo}
                   />
-                ))}
-              </ul>
-            </div>
+                );
+              })}
+            </ul>
+
+            <ul aria-label="System" className="space-y-0.5">
+              {SYSTEM_ITEMS.map((item) => (
+                <SidebarNavItem
+                  key={item.id}
+                  item={item}
+                  isCurrent={active === item.id}
+                  railCollapsed={railCollapsed}
+                  badgeCount={
+                    item.id === "audit" ? auditEntries.length : undefined
+                  }
+                  onSelect={navigateTo}
+                />
+              ))}
+            </ul>
           </nav>
 
           {/* Interactive Trust Footer (re-opens System Calibration) */}
@@ -725,23 +701,25 @@ export function AppShell() {
               aria-current={active === "calibration" ? "page" : undefined}
               title="Open System Calibration · Standard User · Zero Kernel Drivers"
               className={cn(
-                "caliber-pressable flex w-full cursor-pointer items-center gap-2 rounded-lg border py-2 text-left text-xs transition-colors duration-100",
-                railCollapsed ? "justify-center px-0" : "justify-between px-2.5",
+                "caliber-pressable flex h-9 w-full cursor-pointer items-center gap-2 rounded-lg text-left text-xs",
+                railCollapsed ? "justify-center px-0" : "justify-between px-3",
                 active === "calibration"
-                  ? "border-[var(--border-default)] bg-[var(--surface-raised)] font-medium text-[var(--ink-primary)] shadow-[var(--shadow-control)] forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
-                  : "border-[var(--border-subtle)] bg-[var(--well)]/60 text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)]/70 hover:text-[var(--ink-primary)]",
+                  ? "bg-[var(--accent-solid)] font-semibold text-[var(--accent-on-solid)] forced-colors:border forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+                  : "text-[var(--ink-muted)] hover:bg-[var(--fill)] hover:text-[var(--ink-primary)]",
               )}
             >
-              <span className="flex min-w-0 items-center gap-1.5">
+              <span className="flex min-w-0 items-center gap-2.5">
                 <ShieldCheck
                   aria-hidden="true"
                   className={cn(
-                    "h-3.5 w-3.5 shrink-0 text-[var(--signal-ok)]",
-                    active === "calibration" && "forced-colors:text-[HighlightText]",
+                    "h-4 w-4 shrink-0",
+                    active === "calibration"
+                      ? "text-current forced-colors:text-[HighlightText]"
+                      : "text-[var(--signal-ok)]",
                   )}
                 />
                 {!railCollapsed ? (
-                  <span className="truncate">Standard User · 0 Drivers</span>
+                  <span className="truncate">Standard User</span>
                 ) : (
                   <span className="sr-only">
                     Open System Calibration (Standard User · 0 Drivers)
@@ -751,11 +729,13 @@ export function AppShell() {
               {!railCollapsed ? (
                 <span
                   className={cn(
-                    "shrink-0 font-mono tabular-nums text-[var(--ink-muted)]",
-                    active === "calibration" && "forced-colors:text-[HighlightText]",
+                    "shrink-0 tabular-nums",
+                    active === "calibration"
+                      ? "text-current forced-colors:text-[HighlightText]"
+                      : "text-[var(--ink-muted)]",
                   )}
                 >
-                  {enabledCount}/4
+                  {enabledCount} of 4 on
                 </span>
               ) : null}
             </button>
@@ -774,11 +754,11 @@ export function AppShell() {
           }
           className="caliber-sheet caliber-workspace caliber-workspace-viewport caliber-scroll min-w-0 flex-1"
         >
-          <div className="mx-auto w-full max-w-[1240px] px-5 py-5 @2xl:px-7 @2xl:py-6">
+          <div className="mx-auto w-full max-w-[1400px] px-8 py-6 @3xl:px-10">
             {bootstrap?.configNotice ? (
               <div
                 role="alert"
-                className="mb-5 flex items-start gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_32%,transparent)] bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-primary)]"
+                className="mb-5 flex items-start gap-3 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-primary)]"
               >
                 <AlertTriangle
                   aria-hidden="true"
@@ -796,7 +776,7 @@ export function AppShell() {
             {session.status === "recovered" ? (
               <div
                 role="alert"
-                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_32%,transparent)] bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-primary)]"
+                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-primary)]"
               >
                 <div className="flex min-w-0 items-start gap-3">
                   <AlertTriangle
@@ -828,7 +808,7 @@ export function AppShell() {
                         {recoverableKnobs.map((knob) => (
                           <li
                             key={knob.id}
-                            className="inline-flex items-center gap-1 rounded-md border border-[color-mix(in_oklab,var(--signal-warn)_28%,transparent)] bg-[var(--surface)]/75 px-2 py-0.5 text-xs text-[var(--ink-primary)]"
+                            className="inline-flex items-center gap-1 rounded-md bg-[var(--surface)] px-2 py-0.5 text-xs text-[var(--ink-primary)]"
                           >
                             <span className="font-medium">{knob.label}</span>
                             <span
@@ -853,7 +833,7 @@ export function AppShell() {
                     type="button"
                     disabled={busySession}
                     onClick={() => void dismissRecoveredSession()}
-                    className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                   >
                     Keep Current State
                   </button>
@@ -861,7 +841,7 @@ export function AppShell() {
                     type="button"
                     disabled={busySession}
                     onClick={() => void endSessionMode()}
-                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
                   >
                     Restore Baseline
                   </button>
@@ -871,7 +851,7 @@ export function AppShell() {
               session.notice !== dismissedSessionResetNotice ? (
               <div
                 role="alert"
-                className="mb-5 flex items-start justify-between gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_32%,transparent)] bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-primary)]"
+                className="mb-5 flex items-start justify-between gap-3 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-primary)]"
               >
                 <div className="flex min-w-0 items-start gap-3">
                   <AlertTriangle
@@ -902,7 +882,7 @@ export function AppShell() {
               <div
                 role="region"
                 aria-label="First-run system calibration"
-                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-2.5 text-[0.8125rem] text-[var(--ink-primary)]"
+                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--fill)] px-4 py-2.5 text-[0.8125rem] text-[var(--ink-primary)]"
               >
                 <div className="flex min-w-0 items-center gap-2.5">
                   <ShieldCheck
@@ -929,7 +909,7 @@ export function AppShell() {
                   <button
                     type="button"
                     onClick={() => void setCalibrationDismissed(true)}
-                    className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
                   >
                     Dismiss
                   </button>

@@ -13,8 +13,10 @@ import {
 } from "@/shared/ipc";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useWindowVisibility } from "@/shared/hooks/useWindowVisibility";
+import { MONITOR_WINDOW_SAMPLES } from "./chartGeometry";
 
-const HISTORY_LIMIT = 120;
+/** One minute at the default interval: the chart draws exactly the samples kept here. */
+const HISTORY_LIMIT = MONITOR_WINDOW_SAMPLES;
 
 function sameMonitorConfig(a: MonitorConfig, b: MonitorConfig): boolean {
   return (

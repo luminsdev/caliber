@@ -19,45 +19,66 @@
     color-scheme: light;
   }
 
-  /* Swiss Precision Foundry — Mineral Basalt (Dark) & Warm Stone (Light) */
-  --chassis: light-dark(oklch(0.952 0.003 95), oklch(0.14 0.004 255));
-  --surface: light-dark(oklch(0.996 0.001 95), oklch(0.172 0.005 255));
-  --surface-raised: light-dark(oklch(1 0 0), oklch(0.206 0.006 255));
-  --surface-hover: light-dark(oklch(0.962 0.003 95), oklch(0.236 0.006 255));
-  --surface-active: light-dark(oklch(0.942 0.004 95), oklch(0.262 0.007 255));
-  --well: light-dark(oklch(0.928 0.004 95), oklch(0.122 0.004 255));
+  /* Graphic timetable: one cool neutral ramp, near-zero chroma in the light theme */
+  --chassis: light-dark(oklch(0.958 0.002 240), oklch(0.168 0.006 235));
+  --surface: light-dark(oklch(0.995 0 0), oklch(0.205 0.006 235));
+  --surface-raised: light-dark(oklch(1 0 0), oklch(0.24 0.006 235));
+  --surface-hover: light-dark(oklch(0.955 0.002 240), oklch(0.255 0.007 235));
+  --surface-active: light-dark(oklch(0.92 0.003 240), oklch(0.3 0.008 235));
+  --well: light-dark(oklch(0.95 0.002 240), oklch(0.172 0.006 235));
 
-  /* Optical Hairlines & Specular Top Highlight */
-  --border-subtle: light-dark(oklch(0.885 0.004 95), oklch(0.248 0.006 255));
-  --border-default: light-dark(oklch(0.825 0.005 95), oklch(0.3 0.007 255));
-  --border-strong: light-dark(oklch(0.745 0.006 95), oklch(0.375 0.008 255));
-  --rule: var(--border-subtle);
-  --specular-top: light-dark(rgb(255 255 255 / 0.85), rgb(255 255 255 / 0.06));
+  /* Quiet control fill: buttons and tracks carry a tone, not an outline */
+  --fill: light-dark(oklch(0.932 0.003 240), oklch(0.272 0.007 235));
+  --fill-hover: light-dark(oklch(0.895 0.004 240), oklch(0.318 0.008 235));
 
-  /* Ink Hierarchy (WCAG AA verified >= 4.5:1) */
-  --ink-primary: light-dark(oklch(0.175 0.006 255), oklch(0.955 0.003 255));
-  --ink-secondary: light-dark(oklch(0.395 0.006 255), oklch(0.765 0.006 255));
-  --ink-muted: light-dark(oklch(0.485 0.006 255), oklch(0.635 0.006 255));
+  /* Selected segment: raised paper in light, lifted tone in dark */
+  --segment: light-dark(oklch(1 0 0), oklch(0.385 0.01 235));
+  --segment-ink: var(--ink-primary);
 
-  /* Action-Only Precision Cobalt Accent */
-  --accent: light-dark(oklch(0.495 0.175 255), oklch(0.695 0.148 250));
-  --accent-solid: light-dark(oklch(0.485 0.18 255), oklch(0.555 0.175 254));
-  --accent-solid-hover: light-dark(
-    oklch(0.44 0.185 255),
-    oklch(0.6 0.175 254)
+  /* Rules: table rows, chart grid, and edges */
+  --border-subtle: light-dark(oklch(0.905 0.003 240), oklch(0.272 0.007 235));
+  --border-default: light-dark(oklch(0.83 0.004 240), oklch(0.345 0.008 235));
+  --border-strong: light-dark(oklch(0.655 0.006 240), oklch(0.505 0.01 235));
+  --grid-minor: light-dark(oklch(0.94 0.002 240), oklch(0.246 0.006 235));
+  --grid-major: light-dark(oklch(0.855 0.004 240), oklch(0.335 0.008 235));
+
+  /* Ink (WCAG AA: at least 4.5:1 on every surface above) */
+  --ink-primary: light-dark(oklch(0.2 0.008 235), oklch(0.97 0.003 235));
+  --ink-secondary: light-dark(oklch(0.4 0.01 235), oklch(0.79 0.008 235));
+  --ink-muted: light-dark(oklch(0.485 0.01 235), oklch(0.69 0.01 235));
+
+  /* Signal plate: the one selected place and the one primary action.
+     The plate is the same yellow in both themes; yellow is unreadable as text on
+     white, so accent text and focus rings use ink in the light theme. */
+  --accent: light-dark(oklch(0.2 0.008 235), oklch(0.88 0.17 96));
+  --accent-solid: oklch(0.88 0.17 96);
+  --accent-solid-hover: light-dark(oklch(0.84 0.168 94), oklch(0.92 0.15 98));
+  --accent-on-solid: oklch(0.2 0.02 96);
+  --accent-soft: light-dark(
+    color-mix(in oklab, oklch(0.88 0.17 96) 34%, transparent),
+    color-mix(in oklab, oklch(0.88 0.17 96) 15%, transparent)
   );
-  --accent-on-solid: oklch(0.99 0.002 255);
-  --accent-soft: color-mix(in oklab, var(--accent) 13%, transparent);
-  --accent-border: color-mix(in oklab, var(--accent) 36%, transparent);
+  --accent-border: light-dark(
+    oklch(0.76 0.15 92),
+    color-mix(in oklab, oklch(0.88 0.17 96) 40%, transparent)
+  );
+  --focus-ring: var(--ink-primary);
 
-  /* Calibrated Semantic Signals (mixed strictly in oklab) */
-  --signal-ok: light-dark(oklch(0.47 0.14 155), oklch(0.735 0.145 155));
+  /* Series: identity only, never status */
+  --series-cpu: light-dark(oklch(0.555 0.125 76), oklch(0.88 0.17 96));
+  --series-gpu: light-dark(oklch(0.53 0.12 225), oklch(0.79 0.12 210));
+  --series-memory: light-dark(oklch(0.5 0.14 305), oklch(0.75 0.1 305));
+  --series-fps: light-dark(oklch(0.52 0.115 165), oklch(0.82 0.13 160));
+  --series-secondary: light-dark(oklch(0.54 0.01 235), oklch(0.66 0.01 235));
+
+  /* Status (mixed in oklab). Warn sits toward orange, away from the yellow plate. */
+  --signal-ok: light-dark(oklch(0.49 0.13 155), oklch(0.77 0.14 155));
   --signal-ok-soft: color-mix(in oklab, var(--signal-ok) 13%, transparent);
-  --signal-info: light-dark(oklch(0.48 0.13 230), oklch(0.73 0.13 225));
+  --signal-info: light-dark(oklch(0.48 0.13 245), oklch(0.77 0.105 235));
   --signal-info-soft: color-mix(in oklab, var(--signal-info) 13%, transparent);
-  --signal-warn: light-dark(oklch(0.52 0.145 72), oklch(0.79 0.145 78));
+  --signal-warn: light-dark(oklch(0.51 0.145 48), oklch(0.77 0.15 55));
   --signal-warn-soft: color-mix(in oklab, var(--signal-warn) 13%, transparent);
-  --signal-danger: light-dark(oklch(0.51 0.19 22), oklch(0.705 0.18 22));
+  --signal-danger: light-dark(oklch(0.5 0.19 22), oklch(0.72 0.17 22));
   --signal-danger-solid: light-dark(
     oklch(0.49 0.195 22),
     oklch(0.525 0.2 22)
@@ -66,36 +87,34 @@
     oklch(0.44 0.2 22),
     oklch(0.57 0.2 22)
   );
+  --signal-danger-on-solid: oklch(0.99 0 0);
   --signal-danger-soft: color-mix(
     in oklab,
     var(--signal-danger) 13%,
     transparent
   );
 
-  /* Calibrated Session Mode Material Tones (optical hairline + reticle jewels) */
-  --mode-focus: light-dark(oklch(0.495 0.165 255), oklch(0.695 0.145 250));
-  --mode-game: light-dark(oklch(0.56 0.165 44), oklch(0.735 0.155 48));
-  --mode-battery: light-dark(oklch(0.47 0.125 162), oklch(0.72 0.12 162));
-  --mode-present: light-dark(oklch(0.48 0.055 78), oklch(0.79 0.065 82));
+  /* Session modes */
+  --mode-focus: light-dark(oklch(0.5 0.13 245), oklch(0.77 0.105 235));
+  --mode-game: light-dark(oklch(0.56 0.165 44), oklch(0.75 0.15 48));
+  --mode-battery: light-dark(oklch(0.49 0.125 162), oklch(0.77 0.13 162));
+  --mode-present: light-dark(oklch(0.5 0.14 305), oklch(0.75 0.1 305));
 
-  /* Floating Overlay Shadows (declared on overlays only, never ghost-bordered) */
+  /* Elevation belongs to overlays only */
   --shadow-overlay: light-dark(
-    0 18px 42px -12px rgb(15 23 42 / 0.18), 0 4px 12px -2px rgb(15 23 42 / 0.08),
-    0 24px 56px -12px rgb(0 0 0 / 0.72), 0 6px 18px -4px rgb(0 0 0 / 0.45)
+    0 16px 40px -12px rgb(15 23 32 / 0.22),
+    0 24px 56px -12px rgb(0 0 0 / 0.7)
   );
-  --shadow-control: light-dark(
-    0 1px 2px rgb(15 23 42 / 0.08),
-    0 1px 2px rgb(0 0 0 / 0.45)
-  );
+  --shadow-control: none;
 
-  /* Browser Surface Theming */
-  --scrollbar-thumb: light-dark(oklch(0.74 0.005 95), oklch(0.36 0.007 255));
+  /* Browser surfaces */
+  --scrollbar-thumb: light-dark(oklch(0.76 0.005 240), oklch(0.36 0.008 235));
   --scrollbar-thumb-hover: light-dark(
-    oklch(0.62 0.006 95),
-    oklch(0.46 0.008 255)
+    oklch(0.62 0.007 240),
+    oklch(0.46 0.01 235)
   );
   accent-color: var(--accent-solid);
-  caret-color: var(--accent);
+  caret-color: var(--ink-primary);
 
   /* Motion Grammar */
   --ease-out-expo: cubic-bezier(0.19, 1, 0.22, 1);
@@ -127,8 +146,8 @@ body.window-transparent {
 }
 
 ::selection {
-  background-color: color-mix(in oklab, var(--accent) 26%, transparent);
-  color: var(--ink-primary);
+  background-color: var(--accent-solid);
+  color: var(--accent-on-solid);
 }
 
 a {
@@ -139,7 +158,7 @@ a {
   font-variant-numeric: tabular-nums;
 }
 
-/* Crisp Focus Ring (WCAG 1.4.11 >= 3:1 contrast) */
+/* Focus ring: ink, so it also shows around the yellow plate */
 :where(
   a:any-link,
   button,
@@ -149,7 +168,7 @@ a {
   summary,
   [tabindex="0"]
 ):focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -183,12 +202,22 @@ a {
   }
 }
 
-/* Inset Workspace Sheet & Specular Rim */
+/* Workspace sheet: flush with the window edge, separated from the frame by tone */
 .caliber-sheet {
   background-color: var(--surface);
-  border: 1px solid var(--border-subtle);
-  border-radius: 0.75rem;
-  box-shadow: inset 0 1px 0 var(--specular-top);
+}
+
+/* Ruled list: rows sit on the sheet between hairlines, with no box around them */
+.caliber-ledger {
+  border-block: 1px solid var(--border-subtle);
+}
+
+.caliber-ledger > * + * {
+  border-block-start: 1px solid var(--border-subtle);
+}
+
+.caliber-ledger > * {
+  padding-inline: 0;
 }
 
 :is(.caliber-sheet, .caliber-mini-pill)[data-session-mode="focus"] {
@@ -213,14 +242,10 @@ a {
 
 :is(.caliber-sheet, .caliber-mini-pill)[data-session-mode] {
   background-image: linear-gradient(
-    90deg,
-    transparent 0%,
-    color-mix(in oklab, var(--session-mode-tone) 68%, transparent) 22%,
-    var(--session-mode-tone) 50%,
-    color-mix(in oklab, var(--session-mode-tone) 68%, transparent) 78%,
-    transparent 100%
+    var(--session-mode-tone),
+    var(--session-mode-tone)
   );
-  background-size: 100% 1px;
+  background-size: 100% 2px;
   background-position: top center;
   background-repeat: no-repeat;
   background-attachment: scroll;
@@ -230,14 +255,93 @@ a {
   container: mini / inline-size;
 }
 
-@container mini (max-width: 500px) {
+/* As the pill narrows it drops the least useful text first: names, then temperatures,
+   then the RAM total, then the RAM amount. Load, power and FPS always stay. A battery
+   slot or an active session takes room, so with either one text drops sooner. */
+@container mini (max-width: 620px) {
+  .mini-optional-label {
+    display: none;
+  }
+
+  .mini-slot {
+    gap: 0.25rem;
+    padding-inline: 0.25rem;
+  }
+}
+
+@container mini (max-width: 550px) {
   .mini-temp-readout {
     display: none;
   }
 }
 
+@container mini (max-width: 490px) {
+  .mini-ram-total {
+    display: none;
+  }
+}
+
+@container mini (max-width: 740px) {
+  [data-mini-extras="session"] .mini-temp-readout {
+    display: none;
+  }
+}
+
+@container mini (max-width: 680px) {
+  [data-mini-extras="session"] .mini-mode-label {
+    display: none;
+  }
+}
+
+@container mini (max-width: 570px) {
+  [data-mini-extras="session"] .mini-ram-total {
+    display: none;
+  }
+}
+
+@container mini (max-width: 520px) {
+  [data-mini-extras="session"] .mini-ram-amount {
+    display: none;
+  }
+}
+
+@container mini (max-width: 760px) {
+  [data-mini-extras="battery"] .mini-temp-readout {
+    display: none;
+  }
+}
+
+@container mini (max-width: 640px) {
+  [data-mini-extras="battery"] .mini-ram-total {
+    display: none;
+  }
+}
+
+@container mini (max-width: 580px) {
+  [data-mini-extras="battery"] .mini-ram-amount {
+    display: none;
+  }
+}
+
+@container mini (max-width: 790px) {
+  [data-mini-extras="both"] :is(.mini-temp-readout, .mini-mode-label) {
+    display: none;
+  }
+}
+
+@container mini (max-width: 690px) {
+  [data-mini-extras="both"] .mini-ram-total {
+    display: none;
+  }
+}
+
+@container mini (max-width: 620px) {
+  [data-mini-extras="both"] .mini-ram-amount {
+    display: none;
+  }
+}
+
 @supports (corner-shape: squircle) {
-  .caliber-sheet,
   .caliber-squircle {
     corner-shape: squircle;
   }
@@ -248,72 +352,39 @@ a {
   container: workspace / inline-size;
 }
 
-/* Monitor 4-Channel Instrument Strip (Container Query + Hairline Grid) */
-.caliber-channel-grid {
+/* Monitor timetable: one column per kind of value, shared by the header and every row */
+.caliber-timetable-row {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(6.5rem, 1.5fr) repeat(5, minmax(0, 1fr));
+  align-items: center;
+  column-gap: 0.75rem;
 }
 
-.caliber-channel-cell {
-  border-bottom: 1px solid var(--border-subtle);
+.caliber-timetable-detail {
+  display: none;
 }
 
-.caliber-channel-cell:nth-child(odd) {
-  border-right: 1px solid var(--border-subtle);
-}
-
-.caliber-channel-cell:nth-last-child(-n + 2) {
-  border-bottom: 0;
-}
-
-@container workspace (min-width: 680px) {
-  .caliber-channel-grid {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+@container workspace (min-width: 760px) {
+  .caliber-timetable-row {
+    grid-template-columns:
+      minmax(0, 1.2fr) repeat(5, minmax(0, 0.8fr))
+      minmax(0, 2fr);
   }
 
-  .caliber-channel-cell {
-    border-bottom: 0;
-    border-right: 1px solid var(--border-subtle);
+  .caliber-timetable-detail {
+    display: flex;
   }
-
-  .caliber-channel-cell:last-child {
-    border-right: 0;
-  }
-}
-
-@supports not (container-type: inline-size) {
-  @media (min-width: 900px) {
-    .caliber-channel-grid {
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-    }
-
-    .caliber-channel-cell {
-      border-bottom: 0;
-      border-right: 1px solid var(--border-subtle);
-    }
-
-    .caliber-channel-cell:last-child {
-      border-right: 0;
-    }
-  }
-}
-
-/* Interactive Per-Core CPU Matrix */
-.caliber-core-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(4.25rem, 1fr));
-  gap: 0.375rem;
 }
 
 /* Native [popover="auto"] Anchored Popover (Per-Instance Anchor Name + Fallback) */
 [popover].caliber-anchored-popover {
   margin: 0;
   max-inline-size: min(22rem, calc(100vw - 2rem));
-  border: 1px solid var(--border-default);
-  border-radius: 0.75rem;
+  border: 0;
+  border-radius: 0.625rem;
   background-color: var(--surface-raised);
   color: var(--ink-primary);
-  padding: 0.625rem 0.75rem;
+  padding: 0.75rem 0.875rem;
   box-shadow: var(--shadow-overlay);
   inset: auto;
   inset-block-start: 4rem;
@@ -346,12 +417,12 @@ a {
   }
 }
 
-/* Per-Core CPU Utilization Bar (Instant ScaleY — Zero Compositor Layer Promotion Churn) */
+/* Per-thread load bar (instant scaleY, no compositor layer) */
 .caliber-core-bar {
   transform-origin: bottom center;
 }
 
-/* Calibrated Telemetry Meter (Semantic Signal Fill — Never Precision Cobalt) */
+/* Telemetry meter: series tone while healthy, status tone past the limits */
 .caliber-meter {
   display: block;
   inline-size: 100%;
@@ -360,17 +431,17 @@ a {
   border: 0;
   border-radius: 9999px;
   overflow: hidden;
-  background-color: var(--well);
+  background-color: var(--fill);
 }
 
 .caliber-meter::-webkit-meter-bar {
-  background: var(--well);
+  background: var(--fill);
   border: 0;
   border-radius: 9999px;
 }
 
 .caliber-meter::-webkit-meter-optimum-value {
-  background: var(--signal-info);
+  background: var(--meter-tone, var(--ink-secondary));
   border-radius: 9999px;
 }
 
@@ -570,6 +641,7 @@ dialog.caliber-dialog[open]::backdrop {
 
 /* Containment isolation for dense live process tables */
 .caliber-table-region {
+  scrollbar-gutter: auto;
   content-visibility: auto;
   contain-intrinsic-size: auto 560px;
 }
@@ -606,30 +678,30 @@ dialog.caliber-dialog[open]::backdrop {
 .caliber-pinned-actions {
   position: sticky;
   inset-inline-end: -1px;
-  background-color: var(--surface-raised);
+  background-color: var(--surface);
 }
 
 thead .caliber-pinned-actions {
-  background-color: var(--well);
+  background-color: var(--surface);
 }
 
 tbody tr:hover > .caliber-pinned-actions {
   background-color: color-mix(
     in srgb,
     var(--surface-hover) 50%,
-    var(--surface-raised)
+    var(--surface)
   );
 }
 
 tbody tr[data-spotlight="true"] > .caliber-pinned-actions {
   background-color: color-mix(
     in srgb,
-    var(--accent) 12%,
-    var(--surface-raised)
+    var(--accent-solid) 16%,
+    var(--surface)
   );
   box-shadow:
-    inset 0 1px 0 color-mix(in oklab, var(--accent) 35%, transparent),
-    inset -1px -1px 0 color-mix(in oklab, var(--accent) 35%, transparent);
+    inset 0 1px 0 var(--accent-border),
+    inset -1px -1px 0 var(--accent-border);
 }
 
 @media (forced-colors: active) {
@@ -648,6 +720,18 @@ tbody tr[data-spotlight="true"] > .caliber-pinned-actions {
     --surface-hover: Canvas;
     --surface-active: Canvas;
     --well: Canvas;
+    --fill: ButtonFace;
+    --fill-hover: ButtonFace;
+    --segment: Highlight;
+    --segment-ink: HighlightText;
+    --grid-minor: Canvas;
+    --grid-major: GrayText;
+    --series-cpu: Highlight;
+    --series-gpu: CanvasText;
+    --series-memory: CanvasText;
+    --series-fps: Highlight;
+    --series-secondary: GrayText;
+    --focus-ring: Highlight;
     --border-subtle: ButtonBorder;
     --border-default: ButtonBorder;
     --border-strong: CanvasText;
@@ -670,13 +754,43 @@ tbody tr[data-spotlight="true"] > .caliber-pinned-actions {
     --signal-danger-soft: Canvas;
     --signal-danger-solid: Highlight;
     --signal-danger-solid-hover: Highlight;
+    --signal-danger-on-solid: HighlightText;
     --mode-focus: Highlight;
     --mode-game: Highlight;
     --mode-battery: Highlight;
     --mode-present: Highlight;
     --shadow-overlay: none;
     --shadow-control: none;
-    --specular-top: transparent;
+  }
+
+  /* Selected controls keep the system highlight pair. Without the opt-out, Windows
+     paints a Canvas plate behind each label and hides it. */
+  [aria-current="page"],
+  [aria-pressed="true"],
+  [role="tab"][aria-selected="true"] {
+    --ink-primary: HighlightText;
+    --ink-secondary: HighlightText;
+    --ink-muted: HighlightText;
+    --segment-ink: HighlightText;
+    --series-cpu: HighlightText;
+    --series-gpu: HighlightText;
+    --series-memory: HighlightText;
+    --signal-warn: HighlightText;
+    --signal-danger: HighlightText;
+    forced-color-adjust: none;
+    background-color: Highlight;
+    color: HighlightText;
+  }
+
+  /* Fills are flattened here, so controls need their outline back. */
+  .caliber-pressable {
+    outline: 1px solid ButtonBorder;
+    outline-offset: -1px;
+  }
+
+  .caliber-pressable:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 
   [popover].caliber-toast,
@@ -691,8 +805,8 @@ tbody tr[data-spotlight="true"] > .caliber-pinned-actions {
   }
 
   .caliber-sheet {
-    box-shadow: none;
-    border-color: ButtonBorder;
+    border-inline-start: 1px solid ButtonBorder;
+    border-block-start: 1px solid ButtonBorder;
   }
 
   :is(.caliber-sheet, .caliber-mini-pill)[data-session-mode] {

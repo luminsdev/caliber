@@ -86,7 +86,7 @@ export const ProcessIcon = memo(function ProcessIcon({
     <span
       aria-hidden="true"
       className={cn(
-        "inline-flex shrink-0 items-center justify-center overflow-hidden border border-[var(--border-subtle)]/80 bg-[var(--well)]/70 select-none",
+        "inline-flex shrink-0 items-center justify-center overflow-hidden border border-[var(--border-subtle)]/80 bg-[var(--fill)] select-none",
         frameClass,
         className,
       )}

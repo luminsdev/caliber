@@ -317,7 +317,7 @@ describe("MonitorView", () => {
     );
 
     expect(
-      screen.getByRole("heading", { level: 1, name: "Hardware & FPS Monitor" }),
+      screen.getByRole("heading", { level: 1, name: "Monitor" }),
     ).toBeInTheDocument();
     expect(screen.getByText("Monitor is disabled")).toBeInTheDocument();
     expect(
@@ -369,9 +369,7 @@ describe("MonitorView", () => {
       ).toBeInTheDocument();
     });
     expect(screen.getAllByText("4.65 GHz").length).toBeGreaterThanOrEqual(1);
-    expect(
-      within(screen.getByRole("tab", { name: /GPU/i })).getByText("52%"),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /^GPU, Now 52%/ })).toBeVisible();
     expect(screen.getByText("1d 1h 1m")).toBeInTheDocument();
     expect(screen.getByText("127.0.0.1:9464/metrics")).toBeInTheDocument();
     expect(screen.getByTestId("monitor-posture-pill")).toHaveTextContent(
@@ -503,7 +501,9 @@ describe("MonitorView", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("38%")).toBeInTheDocument();
+      expect(
+        within(screen.getByRole("tab", { name: /CPU/i })).getByText("38%"),
+      ).toBeInTheDocument();
     });
 
     // Keyboard scrub backward on the Telemetry Scope -> reveals historical spike (74%, 71°C, 81.5 W)
@@ -512,15 +512,16 @@ describe("MonitorView", () => {
     });
     fireEvent.keyDown(scopeCanvas, { key: "ArrowLeft" });
 
-    const readout = screen.getByTestId("scope-readout");
-    expect(readout).toHaveTextContent("-1s");
-    expect(readout).toHaveTextContent("CPU 74%");
-    expect(readout).toHaveTextContent("71°C");
-    expect(readout).toHaveTextContent("81.5 W");
+    const cpuRow = screen.getByRole("tab", { name: /CPU/i });
+    expect(cpuRow).toHaveAccessibleName(/^CPU, -1s 74%, .*Temperature 71°C, Power 81\.5 W$/);
+    expect(within(cpuRow).getByText("71°C")).toBeInTheDocument();
+    expect(within(cpuRow).getByText("81.5 W")).toBeInTheDocument();
+    expect(within(cpuRow).queryByText("4.65 GHz")).not.toBeInTheDocument();
 
-    // Escape returns to live readout
+    // Escape returns the row to live values
     fireEvent.keyDown(scopeCanvas, { key: "Escape" });
-    expect(readout).not.toHaveTextContent("-1s");
+    expect(cpuRow).toHaveAccessibleName(/^CPU, Now 38%/);
+    expect(within(cpuRow).getByText("4.65 GHz")).toBeInTheDocument();
 
     // Core Matrix shows busiest core (C6 · 85% · 68°C) and responds to focus inspection
     expect(screen.getByText(/C6 · 85%/i)).toBeInTheDocument();
@@ -581,7 +582,9 @@ describe("MonitorView", () => {
       container.querySelectorAll('[data-testid="sensor-degraded-banner"]'),
     ).toHaveLength(0);
     expect(screen.getAllByText("Degraded")).toHaveLength(2);
-    expect(screen.getByText("38%")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("tab", { name: /CPU/i })).getByText("38%"),
+    ).toBeInTheDocument();
   });
 
   it("displays_acpi_approximate_badge_and_accessible_popovers_without_win32_jargon", async () => {
@@ -717,7 +720,9 @@ describe("MonitorView", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("38%")).toBeInTheDocument();
+      expect(
+        within(screen.getByRole("tab", { name: /CPU/i })).getByText("38%"),
+      ).toBeInTheDocument();
       expect(emitTelemetry).toBeDefined();
     });
 
@@ -743,16 +748,16 @@ describe("MonitorView", () => {
         },
       });
     });
-    expect(screen.getByText("38%")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("tab", { name: /CPU/i })).getByText("38%"),
+    ).toBeInTheDocument();
     expect(screen.queryByText("91%")).not.toBeInTheDocument();
 
     // Clicking Resume immediately re-hydrates via getMonitorSnapshot()
     fireEvent.click(resumeButton);
     await waitFor(() => {
       expect(mockCommands.getMonitorSnapshot).toHaveBeenCalledTimes(2);
-      expect(
-        within(screen.getByRole("tab", { name: /CPU/i })).getByText("77%"),
-      ).toBeInTheDocument();
+      expect(screen.getByRole("tab", { name: /^CPU, Now 77%/ })).toBeVisible();
     });
     expect(screen.getByRole("button", { name: "Pause" })).not.toHaveAttribute(
       "aria-pressed",
@@ -786,7 +791,9 @@ describe("MonitorView", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("38%")).toBeInTheDocument();
+      expect(
+        within(screen.getByRole("tab", { name: /CPU/i })).getByText("38%"),
+      ).toBeInTheDocument();
     });
     expect(screen.getByRole("button", { name: "Pause" })).toBeInTheDocument();
   });
@@ -831,7 +838,7 @@ describe("MonitorView", () => {
     // Focus FPS channel to inspect IdlePaused & Resume button
     fireEvent.click(screen.getByRole("tab", { name: /FPS/i }));
     expect(
-      screen.getByRole("heading", { level: 2, name: "FPS Tracking" }),
+      screen.getByRole("heading", { level: 2, name: "FPS tracking" }),
     ).toBeInTheDocument();
 
     const resumeFpsBtn = screen.getByRole("button", {
@@ -893,7 +900,11 @@ describe("MonitorView", () => {
     await waitFor(() => {
       expect(mockCommands.setFpsTracking).toHaveBeenCalledWith(false);
     });
-    expect(screen.getByText(/Off · Zero Cost/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("tab", {
+        name: "FPS, Now Off, No capture process runs",
+      }),
+    ).toBeVisible();
 
     // Update sample interval via SegmentedControl
     const intervalGroup = screen.getByRole("group", {
@@ -999,7 +1010,9 @@ describe("MonitorView", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText("38%")).toBeInTheDocument();
+      expect(
+        within(screen.getByRole("tab", { name: /CPU/i })).getByText("38%"),
+      ).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: "Pause" }));
@@ -1025,7 +1038,9 @@ describe("MonitorView", () => {
       await Promise.resolve();
     });
 
-    expect(screen.getByText("38%")).toBeInTheDocument();
+    expect(
+      within(screen.getByRole("tab", { name: /CPU/i })).getByText("38%"),
+    ).toBeInTheDocument();
     expect(screen.queryByText("88%")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Resume" })).toBeInTheDocument();
   });
@@ -1060,7 +1075,9 @@ describe("MonitorView", () => {
 
     await waitFor(() => {
       expect(mockCommands.getMonitorSnapshot).toHaveBeenCalledTimes(1);
-      expect(screen.getByText("38%")).toBeInTheDocument();
+      expect(
+        within(screen.getByRole("tab", { name: /CPU/i })).getByText("38%"),
+      ).toBeInTheDocument();
     });
     expect(screen.queryByText("127.0.0.1:9464/metrics")).not.toBeInTheDocument();
 
@@ -1503,7 +1520,7 @@ describe("MonitorView", () => {
       expect(screen.getByRole("tab", { name: /Memory/i })).toBeInTheDocument();
     });
 
-    // ChannelStrip Memory cell shows Commit readout alongside available memory.
+    // The Memory row shows commit next to used and total memory.
     expect(
       within(screen.getByRole("tab", { name: /Memory/i })).getByText(
         /Commit 50%/i,
@@ -1515,11 +1532,11 @@ describe("MonitorView", () => {
     expect(
       screen.getByLabelText("Committed memory usage"),
     ).toBeInTheDocument();
-    expect(screen.getByText("20.0 GB")).toBeInTheDocument();
+    expect(screen.getByText("20.0 GB committed")).toBeInTheDocument();
     expect(screen.getByText(/50% of 40\.0 GB limit/i)).toBeInTheDocument();
-    expect(screen.getByText("Commit Peak")).toBeInTheDocument();
+    expect(screen.getByText("Commit peak")).toBeInTheDocument();
     expect(screen.getByText("24.0 GB")).toBeInTheDocument();
-    expect(screen.getByText("System Cache")).toBeInTheDocument();
+    expect(screen.getByText("System cache")).toBeInTheDocument();
     expect(screen.getByText("3.0 GB")).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: /About committed memory/i }),
@@ -1635,15 +1652,15 @@ describe("MonitorView", () => {
     expect(marker.getAttribute("style")).not.toContain("NaN");
     expect(marker.getAttribute("style")).toMatch(/left:\s*\d+(\.\d+)?%/);
 
-    // Switch scope lens to Memory -> Commit dashed trace and legend appear.
+    // Switch scope lens to Memory -> the Commit dashed trace and its end label appear.
     const scopeFilter = screen.getByRole("group", {
       name: "Scope channel filter",
     });
     fireEvent.click(within(scopeFilter).getByRole("button", { name: "Memory" }));
     expect(screen.getByTestId("scope-commit-trace")).toBeInTheDocument();
     expect(
-      within(screen.getByTestId("scope-readout")).getByText(/Commit 50%/i),
-    ).toBeInTheDocument();
+      screen.getByTestId("scope-end-labels"),
+    ).toHaveTextContent(/50%Commit/);
 
     // Pressing Space on a focused incident marker must not bubble to pause the scope.
     marker.focus();
@@ -2058,7 +2075,7 @@ describe("MonitorView", () => {
 
     const heading = screen.getByRole("heading", {
       level: 1,
-      name: "Hardware & FPS Monitor",
+      name: "Monitor",
     });
     const posture = screen.getByTestId("monitor-posture-pill");
     expect(heading.parentElement).toContainElement(posture);
@@ -2079,15 +2096,14 @@ describe("MonitorView", () => {
     const scopeCanvas = screen.getByRole("application", {
       name: /telemetry scope/i,
     });
-    expect(scopeCanvas).toHaveTextContent("100%");
-    expect(scopeCanvas).toHaveTextContent("50%");
+    for (const tick of ["100", "50", "0"]) {
+      expect(within(scopeCanvas).getByText(tick)).toBeInTheDocument();
+    }
     expect(screen.queryByTestId("scope-scrub-dot")).not.toBeInTheDocument();
 
     fireEvent.keyDown(scopeCanvas, { key: "ArrowLeft" });
     expect(screen.getByTestId("scope-scrub-dot")).toBeInTheDocument();
-    expect(screen.getByTestId("scope-readout")).toHaveTextContent(
-      "Esc to exit",
-    );
+    expect(screen.getByText("Esc returns to live values")).toBeInTheDocument();
 
     fireEvent.keyDown(scopeCanvas, { key: "Escape" });
     expect(screen.queryByTestId("scope-scrub-dot")).not.toBeInTheDocument();
@@ -2189,7 +2205,7 @@ describe("MonitorView", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByTestId("scope-readout")).toBeInTheDocument();
+      expect(screen.getByTestId("scope-end-labels")).toBeInTheDocument();
     });
 
     const lensGroup = screen.getByRole("group", {
@@ -2206,7 +2222,7 @@ describe("MonitorView", () => {
     expect((d.match(/\bM\b/g) ?? []).length).toBe(2);
   });
 
-  it("supports roving tabIndex in CoreMatrix, ChannelStrip, and TelemetryScope lens filter plus keyboard-only aria-live announcements", async () => {
+  it("supports roving tabIndex in CoreMatrix, ChannelTable, and TelemetryScope lens filter plus keyboard-only aria-live announcements", async () => {
     render(
       <MonitorView
         status={runningStatus}
@@ -2230,12 +2246,17 @@ describe("MonitorView", () => {
     act(() => {
       cpuTab.focus();
     });
-    fireEvent.keyDown(cpuTab, { key: "ArrowRight" });
-    expect(memTab).toHaveFocus();
-    expect(memTab).toHaveAttribute("tabindex", "0");
+    // Rows are stacked, so Down/Up is the natural pair; Right/Left works too.
+    fireEvent.keyDown(cpuTab, { key: "ArrowDown" });
+    expect(gpuTab).toHaveFocus();
+    expect(gpuTab).toHaveAttribute("tabindex", "0");
     expect(cpuTab).toHaveAttribute("tabindex", "-1");
+    fireEvent.keyDown(gpuTab, { key: "ArrowRight" });
+    expect(memTab).toHaveFocus();
+    fireEvent.keyDown(memTab, { key: "ArrowUp" });
+    expect(gpuTab).toHaveFocus();
 
-    fireEvent.keyDown(memTab, { key: "End" });
+    fireEvent.keyDown(gpuTab, { key: "End" });
     expect(fpsTab).toHaveFocus();
     fireEvent.keyDown(fpsTab, { key: "Home" });
     expect(cpuTab).toHaveFocus();

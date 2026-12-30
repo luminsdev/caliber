@@ -9,17 +9,30 @@ import {
 } from "react";
 import type { FlightIncident, TelemetryHistoryPoint } from "@/shared/ipc";
 import { cn } from "@/shared/ui/cn";
+import {
+  SegmentedControl,
+  type SegmentedOption,
+} from "@/shared/ui/SegmentedControl";
 import { StatusDot } from "@/shared/ui/StatusDot";
 import {
+  MONITOR_WINDOW_SAMPLES,
+  buildPlotPoints,
+  buildTimeRules,
+  spreadLabels,
+  toAreaPath,
+  toLinePath,
+  type PlotPoint,
+} from "../chartGeometry";
+import {
   computeSeriesStats,
-  formatBytesGb,
   formatFps,
-  formatFrameTimeMs,
   formatPercent,
   formatRelativeAgeSeconds,
   formatTemperature,
   formatWatts,
+  resolveRelativeAge,
 } from "../monitorFormatting";
+import { usePlotSize } from "./usePlotSize";
 
 export type ScopeLens = "all" | "cpu" | "memory" | "gpu" | "fps";
 
@@ -31,124 +44,111 @@ export interface TelemetryScopeProps {
   paused: boolean;
   incidents?: readonly FlightIncident[];
   incidentsOpen?: boolean;
+  /** Index into `history` under the cursor, or null while following live values. */
+  scrubIndex: number | null;
   selectedIncidentId?: number | null;
   onLensChange: (lens: ScopeLens) => void;
+  onScrubIndexChange: (index: number | null) => void;
   onTogglePaused: () => void;
   onToggleIncidents?: () => void;
   onSelectIncident?: (id: number) => void;
 }
 
-const VIEW_WIDTH = 720;
-const VIEW_HEIGHT = 136;
-const PAD_TOP = 10;
-const PAD_BOTTOM = 10;
-const PLOT_HEIGHT = VIEW_HEIGHT - PAD_TOP - PAD_BOTTOM;
+interface TraceDefinition {
+  id: string;
+  label: string;
+  color: string;
+  read: (point: TelemetryHistoryPoint) => number | null | undefined;
+  format: (value: number | null | undefined) => string;
+  /** Supporting traces are thinner, dashed, and have a smaller end label. */
+  secondary?: boolean;
+  testId?: string;
+}
 
-const LENS_OPTIONS: readonly { id: ScopeLens; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "cpu", label: "CPU" },
-  { id: "memory", label: "Memory" },
-  { id: "gpu", label: "GPU" },
-  { id: "fps", label: "FPS" },
+interface Trace extends TraceDefinition {
+  points: PlotPoint[];
+}
+
+const LENS_OPTIONS: readonly SegmentedOption<ScopeLens>[] = [
+  { value: "all", label: "All" },
+  { value: "cpu", label: "CPU" },
+  { value: "gpu", label: "GPU" },
+  { value: "memory", label: "Memory" },
+  { value: "fps", label: "FPS" },
 ];
 
-interface PointCoord {
-  x: number;
-  y: number;
-  index: number;
-  value: number;
-}
+const CPU_TRACE: TraceDefinition = {
+  id: "cpu",
+  label: "CPU",
+  color: "var(--series-cpu)",
+  read: (point) => point.cpuUsagePercent,
+  format: formatPercent,
+};
+const GPU_TRACE: TraceDefinition = {
+  id: "gpu",
+  label: "GPU",
+  color: "var(--series-gpu)",
+  read: (point) => point.gpuUsagePercent,
+  format: formatPercent,
+};
+const MEMORY_TRACE: TraceDefinition = {
+  id: "memory",
+  label: "Memory",
+  color: "var(--series-memory)",
+  read: (point) => point.ramUsagePercent,
+  format: formatPercent,
+};
+const CPU_TEMPERATURE_TRACE: TraceDefinition = {
+  id: "cpu-temperature",
+  label: "Temp",
+  color: "var(--series-secondary)",
+  read: (point) => point.cpuTemperatureC,
+  format: formatTemperature,
+  secondary: true,
+};
+const GPU_TEMPERATURE_TRACE: TraceDefinition = {
+  ...CPU_TEMPERATURE_TRACE,
+  id: "gpu-temperature",
+  read: (point) => point.gpuTemperatureC,
+};
+const COMMIT_TRACE: TraceDefinition = {
+  id: "commit",
+  label: "Commit",
+  color: "var(--series-secondary)",
+  read: (point) => point.commitUsagePercent,
+  format: formatPercent,
+  secondary: true,
+  testId: "scope-commit-trace",
+};
+const FPS_TRACE: TraceDefinition = {
+  id: "fps",
+  label: "",
+  color: "var(--series-fps)",
+  read: (point) => point.fps,
+  format: formatFps,
+};
+const FPS_LOW_TRACE: TraceDefinition = {
+  id: "fps-low",
+  label: "1% low",
+  color: "var(--series-secondary)",
+  read: (point) => point.fps1PercentLow,
+  format: (value) =>
+    value != null && Number.isFinite(value) ? `${Math.round(value)}` : "—",
+  secondary: true,
+};
 
-function buildCoords(
-  values: readonly (number | null | undefined)[],
-  totalSlots: number,
-  maxValue: number,
-): PointCoord[] {
-  const safeMax = maxValue > 0 ? maxValue : 100;
-  const denom = Math.max(1, totalSlots - 1);
-  const startSlot = totalSlots - values.length;
-  const coords: PointCoord[] = [];
+/** Drawn in this order, so the last trace of a lens is on top and is its primary one. */
+const LENS_TRACES: Record<ScopeLens, readonly TraceDefinition[]> = {
+  all: [MEMORY_TRACE, GPU_TRACE, CPU_TRACE],
+  cpu: [CPU_TEMPERATURE_TRACE, CPU_TRACE],
+  gpu: [GPU_TEMPERATURE_TRACE, GPU_TRACE],
+  memory: [COMMIT_TRACE, MEMORY_TRACE],
+  fps: [FPS_LOW_TRACE, FPS_TRACE],
+};
 
-  for (let i = 0; i < values.length; i += 1) {
-    const raw = values[i];
-    if (raw == null || !Number.isFinite(raw)) {
-      continue;
-    }
-    const clamped = Math.min(safeMax, Math.max(0, raw));
-    const slot = startSlot + i;
-    const x = values.length === 1 ? VIEW_WIDTH : (slot / denom) * VIEW_WIDTH;
-    const y = PAD_TOP + (1 - clamped / safeMax) * PLOT_HEIGHT;
-    coords.push({ x, y, index: i, value: raw });
-  }
-  return coords;
-}
-
-function toLinePath(coords: readonly PointCoord[]): string {
-  if (coords.length === 0) return "";
-  if (coords.length === 1) {
-    const pt = coords[0];
-    if (!pt) return "";
-    return `M ${(VIEW_WIDTH - 14).toFixed(1)} ${pt.y.toFixed(1)} L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`;
-  }
-  const segments: string[] = [];
-  for (let i = 0; i < coords.length; i += 1) {
-    const pt = coords[i];
-    const prev = i > 0 ? coords[i - 1] : null;
-    if (!pt) continue;
-    const cmd = prev && pt.index === prev.index + 1 ? "L" : "M";
-    segments.push(`${cmd} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`);
-  }
-  return segments.join(" ");
-}
-
-function toAreaPath(coords: readonly PointCoord[]): string {
-  if (coords.length === 0) return "";
-  const baseY = (VIEW_HEIGHT - PAD_BOTTOM).toFixed(1);
-  if (coords.length === 1) {
-    const pt = coords[0];
-    if (!pt) return "";
-    return `M ${(VIEW_WIDTH - 14).toFixed(1)} ${baseY} L ${(VIEW_WIDTH - 14).toFixed(1)} ${pt.y.toFixed(1)} L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)} L ${pt.x.toFixed(1)} ${baseY} Z`;
-  }
-
-  const subpaths: string[] = [];
-  let run: PointCoord[] = [];
-  const flushRun = () => {
-    if (run.length === 0) return;
-    const first = run[0];
-    const last = run.at(-1);
-    if (first && last) {
-      if (run.length === 1) {
-        const leftX = Math.max(0, first.x - 4).toFixed(1);
-        const rightX = first.x.toFixed(1);
-        const y = first.y.toFixed(1);
-        subpaths.push(
-          `M ${leftX} ${baseY} L ${leftX} ${y} L ${rightX} ${y} L ${rightX} ${baseY} Z`,
-        );
-      } else {
-        const line = run
-          .map((pt) => `L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
-          .join(" ");
-        subpaths.push(
-          `M ${first.x.toFixed(1)} ${baseY} ${line} L ${last.x.toFixed(1)} ${baseY} Z`,
-        );
-      }
-    }
-    run = [];
-  };
-
-  for (let i = 0; i < coords.length; i += 1) {
-    const pt = coords[i];
-    if (!pt) continue;
-    const prev = run.at(-1);
-    if (prev && pt.index !== prev.index + 1) {
-      flushRun();
-    }
-    run.push(pt);
-  }
-  flushRun();
-
-  return subpaths.join(" ");
-}
+const NO_POINTS: PlotPoint[] = [];
+const TENTHS = Array.from({ length: 11 }, (_, i) => i / 10);
+const END_LABEL_GAP_PX = 22;
 
 function resolveFpsScaleMax(history: readonly TelemetryHistoryPoint[]): number {
   let maxVal = 60;
@@ -164,24 +164,32 @@ function resolveFpsScaleMax(history: readonly TelemetryHistoryPoint[]): number {
   return Math.ceil(maxVal / 60) * 60;
 }
 
-function resolveRelativeAge(
-  history: readonly TelemetryHistoryPoint[],
-  index: number,
-  sampleIntervalMs: number,
-): number {
-  const target = history[index];
-  const latest = history.at(-1);
-  if (
-    target?.timestampMs != null &&
-    latest?.timestampMs != null &&
-    Number.isFinite(target.timestampMs) &&
-    Number.isFinite(latest.timestampMs) &&
-    latest.timestampMs >= target.timestampMs
-  ) {
-    return Math.round((latest.timestampMs - target.timestampMs) / 1000);
-  }
-  const stepsBack = Math.max(0, history.length - 1 - index);
-  return Math.round((stepsBack * Math.max(250, sampleIntervalMs)) / 1000);
+interface TraceDotProps {
+  color: string;
+  /** Position inside the plot, 0 to 1. */
+  x: number;
+  y: number;
+  hollow?: boolean;
+  testId?: string;
+}
+
+/** The ring in the sheet color keeps the dot readable where lines cross. */
+function TraceDot({ color, x, y, hollow = false, testId }: TraceDotProps) {
+  return (
+    <span
+      data-testid={testId}
+      aria-hidden="true"
+      className={cn(
+        "pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-[var(--surface)]",
+        hollow && "border-2 bg-[var(--surface)]",
+      )}
+      style={{
+        left: `${x * 100}%`,
+        top: `${y * 100}%`,
+        ...(hollow ? { borderColor: color } : { backgroundColor: color }),
+      }}
+    />
+  );
 }
 
 export function TelemetryScope({
@@ -193,116 +201,59 @@ export function TelemetryScope({
   incidents = [],
   incidentsOpen = false,
   selectedIncidentId = null,
+  scrubIndex,
   onLensChange,
+  onScrubIndexChange,
   onTogglePaused,
   onToggleIncidents,
   onSelectIncident,
 }: TelemetryScopeProps) {
   const areaGradId = useId();
   const canvasRef = useRef<HTMLDivElement | null>(null);
-  const lensButtonRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const [focusedLensIndex, setFocusedLensIndex] = useState<number | null>(null);
-  const [scrubIndex, setScrubIndex] = useState<number | null>(null);
   const [keyboardAnnouncement, setKeyboardAnnouncement] = useState("");
+  const size = usePlotSize(canvasRef);
 
   const count = history.length;
-  const totalSlots = Math.max(60, count);
+  const totalSlots = Math.max(MONITOR_WINDOW_SAMPLES, count);
   const effectiveScrubIndex =
     scrubIndex !== null && count > 0
       ? Math.min(count - 1, Math.max(0, scrubIndex))
       : null;
 
   const isFpsLens = lens === "fps";
-  const fpsMax = useMemo(
+  const scaleMax = useMemo(
     () => (isFpsLens ? resolveFpsScaleMax(history) : 100),
     [history, isFpsLens],
   );
 
-  const needsCpu = lens === "all" || lens === "cpu";
-  const needsRam = lens === "all" || lens === "memory";
-  const needsCommit = lens === "memory";
-  const needsGpu = hasGpu && (lens === "all" || lens === "gpu");
-  const needsCpuTemp = lens === "cpu";
-  const needsGpuTemp = lens === "gpu";
-
-  const cpuSeries = useMemo(
-    () => (needsCpu ? history.map((p) => p.cpuUsagePercent) : []),
-    [history, needsCpu],
+  const traces = useMemo<Trace[]>(
+    () =>
+      LENS_TRACES[lens]
+        .filter((trace) => hasGpu || !trace.id.startsWith("gpu"))
+        .map((trace) => ({
+          ...trace,
+          color:
+            trace === COMMIT_TRACE &&
+            (history.at(-1)?.commitUsagePercent ?? 0) >= 85
+              ? "var(--signal-warn)"
+              : trace.color,
+          points: buildPlotPoints(
+            history.map(trace.read),
+            totalSlots,
+            scaleMax,
+            size,
+          ),
+        })),
+    [hasGpu, history, lens, scaleMax, size, totalSlots],
   );
-  const ramSeries = useMemo(
-    () => (needsRam ? history.map((p) => p.ramUsagePercent) : []),
-    [history, needsRam],
-  );
-  const commitSeries = useMemo(
-    () => (needsCommit ? history.map((p) => p.commitUsagePercent) : []),
-    [history, needsCommit],
-  );
-  const gpuSeries = useMemo(
-    () => (needsGpu ? history.map((p) => p.gpuUsagePercent) : []),
-    [history, needsGpu],
-  );
-  const cpuTempSeries = useMemo(
-    () => (needsCpuTemp ? history.map((p) => p.cpuTemperatureC) : []),
-    [history, needsCpuTemp],
-  );
-  const gpuTempSeries = useMemo(
-    () => (needsGpuTemp ? history.map((p) => p.gpuTemperatureC) : []),
-    [history, needsGpuTemp],
-  );
-  const fpsSeries = useMemo(
-    () => (isFpsLens ? history.map((p) => p.fps) : []),
-    [history, isFpsLens],
-  );
-  const fps1LowSeries = useMemo(
-    () => (isFpsLens ? history.map((p) => p.fps1PercentLow) : []),
-    [history, isFpsLens],
-  );
-
-  const primarySeries =
-    lens === "memory"
-      ? ramSeries
-      : lens === "gpu"
-        ? gpuSeries
-        : lens === "fps"
-          ? fpsSeries
-          : cpuSeries;
-
+  const primary = traces.at(-1) ?? null;
+  const primaryPoints = primary?.points ?? NO_POINTS;
   const primaryStats = useMemo(
-    () => computeSeriesStats(primarySeries),
-    [primarySeries],
-  );
-
-  const cpuCoords = useMemo(
-    () => (needsCpu ? buildCoords(cpuSeries, totalSlots, 100) : []),
-    [cpuSeries, needsCpu, totalSlots],
-  );
-  const ramCoords = useMemo(
-    () => (needsRam ? buildCoords(ramSeries, totalSlots, 100) : []),
-    [needsRam, ramSeries, totalSlots],
-  );
-  const commitCoords = useMemo(
-    () => (needsCommit ? buildCoords(commitSeries, totalSlots, 100) : []),
-    [commitSeries, needsCommit, totalSlots],
-  );
-  const gpuCoords = useMemo(
-    () => (needsGpu ? buildCoords(gpuSeries, totalSlots, 100) : []),
-    [gpuSeries, needsGpu, totalSlots],
-  );
-  const cpuTempCoords = useMemo(
-    () => (needsCpuTemp ? buildCoords(cpuTempSeries, totalSlots, 100) : []),
-    [cpuTempSeries, needsCpuTemp, totalSlots],
-  );
-  const gpuTempCoords = useMemo(
-    () => (needsGpuTemp ? buildCoords(gpuTempSeries, totalSlots, 100) : []),
-    [gpuTempSeries, needsGpuTemp, totalSlots],
-  );
-  const fpsCoords = useMemo(
-    () => (isFpsLens ? buildCoords(fpsSeries, totalSlots, fpsMax) : []),
-    [fpsMax, fpsSeries, isFpsLens, totalSlots],
-  );
-  const fps1LowCoords = useMemo(
-    () => (isFpsLens ? buildCoords(fps1LowSeries, totalSlots, fpsMax) : []),
-    [fps1LowSeries, fpsMax, isFpsLens, totalSlots],
+    () =>
+      computeSeriesStats(
+        history.map((point) => LENS_TRACES[lens].at(-1)?.read(point)),
+      ),
+    [history, lens],
   );
 
   const handlePointerScrub = useCallback(
@@ -314,46 +265,12 @@ export function TelemetryScope({
         1,
         Math.max(0, (event.clientX - rect.left) / rect.width),
       );
-      const slotFloat = ratio * Math.max(1, totalSlots - 1);
-      const startSlot = totalSlots - count;
-      const rawIdx = Math.round(slotFloat - startSlot);
-      if (rawIdx < 0) {
-        setScrubIndex(0);
-      } else {
-        setScrubIndex(Math.min(count - 1, rawIdx));
-      }
+      const slot = Math.round(ratio * Math.max(1, totalSlots - 1));
+      onScrubIndexChange(
+        Math.min(count - 1, Math.max(0, slot - (totalSlots - count))),
+      );
     },
-    [count, totalSlots],
-  );
-
-  const activeLensIndex = LENS_OPTIONS.findIndex((option) => option.id === lens);
-  const focusableLensIndex =
-    focusedLensIndex !== null &&
-    focusedLensIndex >= 0 &&
-    focusedLensIndex < LENS_OPTIONS.length
-      ? focusedLensIndex
-      : activeLensIndex >= 0
-        ? activeLensIndex
-        : 0;
-
-  const handleLensKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
-      let nextIndex: number | null = null;
-      if (event.key === "ArrowRight") {
-        nextIndex = (index + 1) % LENS_OPTIONS.length;
-      } else if (event.key === "ArrowLeft") {
-        nextIndex = (index - 1 + LENS_OPTIONS.length) % LENS_OPTIONS.length;
-      } else if (event.key === "Home") {
-        nextIndex = 0;
-      } else if (event.key === "End") {
-        nextIndex = LENS_OPTIONS.length - 1;
-      }
-      if (nextIndex === null) return;
-      event.preventDefault();
-      setFocusedLensIndex(nextIndex);
-      lensButtonRefs.current[nextIndex]?.focus();
-    },
-    [],
+    [count, onScrubIndexChange, totalSlots],
   );
 
   const announceScrubPoint = useCallback(
@@ -400,63 +317,56 @@ export function TelemetryScope({
           effectiveScrubIndex === null
             ? Math.max(0, count - 2)
             : Math.max(0, effectiveScrubIndex - 1);
-        setScrubIndex(nextIndex);
+        onScrubIndexChange(nextIndex);
         announceScrubPoint(nextIndex);
       } else if (event.key === "ArrowRight") {
         event.preventDefault();
         if (effectiveScrubIndex === null) {
           const nextIndex = count - 1;
-          setScrubIndex(nextIndex);
+          onScrubIndexChange(nextIndex);
           announceScrubPoint(nextIndex);
         } else if (effectiveScrubIndex >= count - 1) {
-          setScrubIndex(null);
+          onScrubIndexChange(null);
           setKeyboardAnnouncement("Returned to live telemetry.");
         } else {
           const nextIndex = effectiveScrubIndex + 1;
-          setScrubIndex(nextIndex);
+          onScrubIndexChange(nextIndex);
           announceScrubPoint(nextIndex);
         }
       } else if (event.key === "Home") {
         event.preventDefault();
-        setScrubIndex(0);
+        onScrubIndexChange(0);
         announceScrubPoint(0);
       } else if (event.key === "End" || event.key === "Escape") {
         event.preventDefault();
-        setScrubIndex(null);
+        onScrubIndexChange(null);
         if (effectiveScrubIndex !== null) {
           setKeyboardAnnouncement("Returned to live telemetry.");
         }
       }
     },
-    [announceScrubPoint, count, effectiveScrubIndex, onTogglePaused, paused],
+    [
+      announceScrubPoint,
+      count,
+      effectiveScrubIndex,
+      onScrubIndexChange,
+      onTogglePaused,
+      paused,
+    ],
   );
 
-  const scrubbedPoint =
-    effectiveScrubIndex !== null ? (history[effectiveScrubIndex] ?? null) : null;
   const scrubbedAgeSec =
     effectiveScrubIndex !== null
       ? resolveRelativeAge(history, effectiveScrubIndex, sampleIntervalMs)
       : null;
-
   const scrubX =
-    effectiveScrubIndex !== null && count > 0
-      ? count === 1
-        ? VIEW_WIDTH
+    effectiveScrubIndex === null
+      ? null
+      : count === 1
+        ? size.width
         : ((totalSlots - count + effectiveScrubIndex) /
             Math.max(1, totalSlots - 1)) *
-          VIEW_WIDTH
-      : null;
-
-  const latestPoint = history.at(-1) ?? null;
-  const latestCommitPercent =
-    latestPoint?.commitUsagePercent != null &&
-    Number.isFinite(latestPoint.commitUsagePercent)
-      ? latestPoint.commitUsagePercent
-      : null;
-  const commitTraceColor =
-    latestCommitPercent !== null && latestCommitPercent >= 85
-      ? "var(--signal-warn)"
-      : "var(--signal-info)";
+          size.width;
 
   const highestIncidentTone = useMemo(() => {
     if (incidents.some((inc) => inc.severity === "critical")) return "error";
@@ -511,253 +421,74 @@ export function TelemetryScope({
     return markers;
   }, [count, history, incidents, totalSlots]);
 
-  const windowSpanSeconds = Math.max(
-    Math.round(((totalSlots - 1) * Math.max(250, sampleIntervalMs)) / 1000),
-    1,
+  const windowSpanSeconds =
+    ((totalSlots - 1) * Math.max(250, sampleIntervalMs)) / 1000;
+  const timeRules = useMemo(
+    () => buildTimeRules(windowSpanSeconds, size.width),
+    [size.width, windowSpanSeconds],
   );
-  const midSpanSeconds = Math.round(windowSpanSeconds / 2);
 
-  const primaryAreaColor =
-    lens === "fps"
-      ? "var(--signal-ok)"
-      : lens === "gpu"
-        ? "var(--signal-info)"
-        : "var(--ink-primary)";
+  const noFpsSamples = isFpsLens && primaryPoints.length === 0;
+  const singleLens = lens !== "all";
+  const peakPoint =
+    singleLens && scrubX === null && primaryPoints.length > 2
+      ? primaryPoints.find((point) => point.index === primaryStats.peakIndex)
+      : undefined;
+  const memoryBaseline = lens === "memory" ? primaryPoints[0] : undefined;
 
-  const primaryCoordsForArea =
-    lens === "memory"
-      ? ramCoords
-      : lens === "gpu"
-        ? gpuCoords
-        : lens === "fps"
-          ? fpsCoords
-          : cpuCoords;
+  const endLabels = useMemo(() => {
+    const live = traces.flatMap((trace) => {
+      const last = trace.points.at(-1);
+      return last && last.index === count - 1 ? [{ trace, last }] : [];
+    });
+    const placed = spreadLabels(
+      live.map(({ trace, last }) => ({ id: trace.id, y: last.y })),
+      END_LABEL_GAP_PX,
+      0,
+      size.height,
+    );
+    return live.map(({ trace, last }) => ({
+      trace,
+      last,
+      top: placed.get(trace.id) ?? last.y,
+    }));
+  }, [count, size.height, traces]);
 
-  const peakCoord =
-    primaryStats.peakIndex !== null
-      ? (primaryCoordsForArea.find(
-          (pt) => pt.index === primaryStats.peakIndex,
-        ) ?? null)
-      : null;
-
-  const scrubDotCoord =
-    effectiveScrubIndex !== null
-      ? (primaryCoordsForArea.find(
-          (pt) => pt.index === effectiveScrubIndex,
-        ) ?? null)
-      : null;
-
-  const baselineRamCoord = lens === "memory" ? (ramCoords[0] ?? null) : null;
-
-  const ariaSummary = useMemo(() => {
-    const scopeName =
-      lens === "all"
-        ? "Combined CPU, memory, and GPU"
-        : lens === "cpu"
-          ? "CPU"
-          : lens === "memory"
-            ? "Memory"
-            : lens === "gpu"
-              ? "GPU"
-              : "FPS";
-    const latestVal =
-      lens === "fps"
-        ? formatFps(latestPoint?.fps)
-        : formatPercent(primarySeries.at(-1));
-    const peakVal =
-      lens === "fps"
-        ? formatFps(primaryStats.peak)
-        : formatPercent(primaryStats.peak);
-    return `${scopeName} telemetry scope: current ${latestVal}, peak ${peakVal}. Use left and right arrow keys to inspect history or space to pause.`;
-  }, [lens, latestPoint?.fps, primarySeries, primaryStats.peak]);
+  const scopeName =
+    lens === "all"
+      ? "Combined CPU, memory, and GPU"
+      : lens === "fps"
+        ? "FPS"
+        : (primary?.label ?? "GPU");
+  const formatPrimary = isFpsLens ? formatFps : formatPercent;
+  const ariaSummary = `${scopeName} telemetry scope: current ${formatPrimary(primaryPoints.at(-1)?.value)}, peak ${formatPrimary(primaryStats.peak)}. Use left and right arrow keys to inspect history or space to pause.`;
 
   return (
-    <section aria-label="Live telemetry scope" className="px-4 pt-3.5 pb-3">
-      {/* Scope Header HUD: Lens Switcher + Live/Scrubbed Readout */}
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <div
-          role="group"
-          aria-label="Scope channel filter"
-          className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] p-0.5"
-        >
-          {LENS_OPTIONS.map((option, index) => {
-            const active = lens === option.id;
-            return (
-              <button
-                key={option.id}
-                ref={(el) => {
-                  lensButtonRefs.current[index] = el;
-                }}
-                type="button"
-                tabIndex={index === focusableLensIndex ? 0 : -1}
-                aria-pressed={active}
-                onClick={() => onLensChange(option.id)}
-                onFocus={() => setFocusedLensIndex(index)}
-                onKeyDown={(event) => handleLensKeyDown(event, index)}
-                className={cn(
-                  "caliber-pressable cursor-pointer rounded-md px-2 py-0.5 text-[0.8125rem] font-medium transition-colors duration-150",
-                  active
-                    ? "bg-[var(--surface-raised)] text-[var(--ink-primary)] shadow-[var(--shadow-control)] forced-colors:border forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
-                    : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]",
-                )}
-              >
-                {option.label}
-              </button>
-            );
-          })}
-        </div>
+    <section aria-label="Live telemetry scope">
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <SegmentedControl
+          options={LENS_OPTIONS}
+          value={lens}
+          size="compact"
+          ariaLabel="Scope channel filter"
+          onChange={onLensChange}
+        />
 
-        {/* Synchronized Live / Scrubbed Readout + Flight Recorder Pill */}
-        <div className="flex min-h-7 min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-1">
-          <div
-            aria-live="off"
-            data-testid="scope-readout"
-            className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[0.8125rem] tabular-nums"
-          >
-          {scrubbedPoint ? (
-            <>
-              <span className="rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 font-medium text-[var(--accent)]">
-                {formatRelativeAgeSeconds(scrubbedAgeSec)}
-              </span>
-              <span className="text-[var(--ink-primary)]">
-                CPU {formatPercent(scrubbedPoint.cpuUsagePercent)}
-                {scrubbedPoint.cpuTemperatureC != null
-                  ? ` · ${formatTemperature(scrubbedPoint.cpuTemperatureC)}`
-                  : ""}
-                {scrubbedPoint.cpuPowerWatts != null
-                  ? ` · ${formatWatts(scrubbedPoint.cpuPowerWatts)}`
-                  : ""}
-              </span>
-              <span className="text-[var(--ink-secondary)]">
-                RAM {formatPercent(scrubbedPoint.ramUsagePercent)} (
-                {formatBytesGb(scrubbedPoint.ramUsedBytes)})
-                {scrubbedPoint.commitUsagePercent != null
-                  ? ` · Commit ${formatPercent(scrubbedPoint.commitUsagePercent)}`
-                  : ""}
-              </span>
-              {hasGpu && scrubbedPoint.gpuUsagePercent != null ? (
-                <span className="text-[var(--signal-info)]">
-                  GPU {formatPercent(scrubbedPoint.gpuUsagePercent)}
-                  {scrubbedPoint.gpuTemperatureC != null
-                    ? ` · ${formatTemperature(scrubbedPoint.gpuTemperatureC)}`
-                    : ""}
-                </span>
-              ) : null}
-              {scrubbedPoint.fps != null ? (
-                <span className="text-[var(--signal-ok)]">
-                  {formatFps(scrubbedPoint.fps)} ·{" "}
-                  {formatFrameTimeMs(scrubbedPoint.frameTimeMs)}
-                </span>
-              ) : null}
-              <span className="hidden font-sans text-xs text-[var(--ink-muted)] @xl:inline">
-                Esc to exit
-              </span>
-            </>
+        <div className="flex min-w-0 items-center justify-end gap-4 text-[0.8125rem]">
+          {/* Fixed one-line hint: the scrubbed values appear in the table below. */}
+          {effectiveScrubIndex !== null ? (
+            <span className="hidden text-[var(--ink-secondary)] @2xl:inline">
+              Esc returns to live values
+            </span>
+          ) : paused ? (
+            <span className="font-medium text-[var(--signal-warn)]">
+              Paused
+            </span>
           ) : (
-            <>
-              {paused ? (
-                <span className="rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 font-sans text-xs font-medium text-[var(--signal-warn)]">
-                  Paused · Hover or ←/→ to scrub
-                </span>
-              ) : (
-                <span className="hidden font-sans text-xs text-[var(--ink-muted)] @2xl:inline">
-                  Hover or ←/→ to scrub
-                </span>
-              )}
-
-              {lens === "all" ? (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.8125rem]">
-                  <span className="inline-flex items-center gap-1.5 text-[var(--ink-primary)]">
-                    <span
-                      aria-hidden="true"
-                      className="inline-block h-[2px] w-3 rounded-full bg-[var(--ink-primary)]"
-                    />
-                    CPU {formatPercent(latestPoint?.cpuUsagePercent)}
-                  </span>
-                  {hasGpu ? (
-                    <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
-                      <span
-                        aria-hidden="true"
-                        className="inline-block h-[2px] w-3 rounded-full bg-[var(--signal-info)]"
-                      />
-                      GPU {formatPercent(latestPoint?.gpuUsagePercent)}
-                    </span>
-                  ) : null}
-                  <span className="inline-flex items-center gap-1.5 text-[var(--ink-muted)]">
-                    <span
-                      aria-hidden="true"
-                      className="inline-block w-3 border-t border-dashed border-[var(--ink-muted)]"
-                    />
-                    RAM {formatPercent(latestPoint?.ramUsagePercent)}
-                  </span>
-                </div>
-              ) : (
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[0.8125rem]">
-                  <span className="text-[var(--ink-muted)]">
-                    Avg{" "}
-                    <span className="text-[var(--ink-primary)]">
-                      {isFpsLens
-                        ? formatFps(primaryStats.avg)
-                        : formatPercent(primaryStats.avg)}
-                    </span>
-                  </span>
-                  <span className="text-[var(--ink-muted)]">
-                    Peak{" "}
-                    <span className="text-[var(--ink-primary)]">
-                      {isFpsLens
-                        ? formatFps(primaryStats.peak)
-                        : formatPercent(primaryStats.peak)}
-                    </span>
-                  </span>
-                  {lens === "cpu" && cpuTempCoords.length > 0 ? (
-                    <span className="inline-flex items-center gap-1 text-[var(--signal-warn)]">
-                      <span
-                        aria-hidden="true"
-                        className="inline-block w-2.5 border-t border-dashed border-[var(--signal-warn)]"
-                      />
-                      Temp {formatTemperature(latestPoint?.cpuTemperatureC)}
-                    </span>
-                  ) : null}
-                  {lens === "memory" && commitCoords.length > 0 ? (
-                    <span
-                      className={cn(
-                        "inline-flex items-center gap-1",
-                        latestCommitPercent !== null && latestCommitPercent >= 85
-                          ? "text-[var(--signal-warn)]"
-                          : "text-[var(--signal-info)]",
-                      )}
-                    >
-                      <span
-                        aria-hidden="true"
-                        style={{ borderColor: commitTraceColor }}
-                        className="inline-block w-2.5 border-t border-dashed"
-                      />
-                      Commit {formatPercent(latestPoint?.commitUsagePercent)}
-                    </span>
-                  ) : null}
-                  {lens === "gpu" && gpuTempCoords.length > 0 ? (
-                    <span className="inline-flex items-center gap-1 text-[var(--signal-warn)]">
-                      <span
-                        aria-hidden="true"
-                        className="inline-block w-2.5 border-t border-dashed border-[var(--signal-warn)]"
-                      />
-                      Temp {formatTemperature(latestPoint?.gpuTemperatureC)}
-                    </span>
-                  ) : null}
-                  {lens === "fps" && fps1LowCoords.length > 0 ? (
-                    <span className="inline-flex items-center gap-1 text-[var(--signal-warn)]">
-                      <span
-                        aria-hidden="true"
-                        className="inline-block w-2.5 border-t border-dashed border-[var(--signal-warn)]"
-                      />
-                      1% Low {formatFps(latestPoint?.fps1PercentLow)}
-                    </span>
-                  ) : null}
-                </div>
-              )}
-            </>
+            <span className="hidden text-[var(--ink-muted)] @2xl:inline">
+              Hover or press ←/→ to look back
+            </span>
           )}
-          </div>
 
           {onToggleIncidents ? (
             <button
@@ -765,16 +496,16 @@ export function TelemetryScope({
               aria-expanded={incidentsOpen}
               onClick={onToggleIncidents}
               className={cn(
-                "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium transition-colors duration-150",
+                "caliber-pressable inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg px-3 text-[0.8125rem] font-medium",
                 incidentsOpen
-                  ? "border-[var(--border-strong)] bg-[var(--surface-active)] text-[var(--ink-primary)]"
-                  : "border-[var(--border-subtle)] bg-[var(--well)]/80 text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)]",
+                  ? "bg-[var(--fill-hover)] text-[var(--ink-primary)]"
+                  : "bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]",
               )}
             >
               <StatusDot tone={highestIncidentTone} />
               <span>Flight Recorder</span>
               {incidents.length > 0 ? (
-                <span className="rounded-full bg-[var(--surface-raised)] px-1.5 py-px font-mono text-xs tabular-nums text-[var(--ink-primary)]">
+                <span className="tabular-nums text-[var(--ink-primary)]">
                   {incidents.length}
                 </span>
               ) : null}
@@ -783,359 +514,277 @@ export function TelemetryScope({
         </div>
       </div>
 
-      {/* Interactive SVG Oscilloscope Surface */}
-      <div
-        ref={canvasRef}
-        role="application"
-        aria-roledescription="telemetry timeline"
-        tabIndex={0}
-        aria-label={ariaSummary}
-        onPointerMove={handlePointerScrub}
-        onPointerDown={handlePointerScrub}
-        onPointerLeave={() => setScrubIndex(null)}
-        onKeyDown={handleKeyDown}
-        className={cn(
-          "relative cursor-crosshair overflow-hidden rounded-lg bg-[var(--well)]/65 px-2 pt-1.5 pb-1 transition-shadow duration-150 select-none",
-          scrubbedPoint && "ring-1 ring-[var(--accent-border)]",
-        )}
-      >
-        <div className="relative h-[136px] w-full">
-        {isFpsLens && fpsCoords.length === 0 ? (
-          <div className="flex h-[136px] flex-col items-center justify-center gap-1 text-center">
-            <p className="text-[0.8125rem] font-medium text-[var(--ink-secondary)]">
-              No active frame-pacing samples in this window
-            </p>
-            <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-              Enable FPS tracking below and launch a game to plot live FPS and
-              1% low curves.
-            </p>
-          </div>
-        ) : (
+      {/* The scale hangs in the page margin, so the plot aligns with the heading and table. */}
+      <div className="mt-2 pt-6 pr-[6.75rem] pb-2">
+        <div
+          ref={canvasRef}
+          role="application"
+          aria-roledescription="telemetry timeline"
+          tabIndex={0}
+          aria-label={ariaSummary}
+          onPointerMove={handlePointerScrub}
+          onPointerDown={handlePointerScrub}
+          onPointerLeave={() => onScrubIndexChange(null)}
+          onKeyDown={handleKeyDown}
+          className="relative h-[clamp(12rem,38vh,30rem)] cursor-crosshair select-none"
+        >
           <svg
             aria-hidden="true"
-            viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`}
+            viewBox={`0 0 ${size.width} ${size.height}`}
             preserveAspectRatio="none"
-            className="block h-[136px] w-full"
+            className="block h-full w-full overflow-visible"
           >
             <defs>
               <linearGradient id={areaGradId} x1="0" y1="0" x2="0" y2="1">
                 <stop
                   offset="0%"
-                  stopColor={`color-mix(in oklab, ${primaryAreaColor} 16%, transparent)`}
+                  stopColor={primary?.color}
+                  stopOpacity="0.2"
                 />
-                <stop
-                  offset="100%"
-                  stopColor={`color-mix(in oklab, ${primaryAreaColor} 0%, transparent)`}
-                />
+                <stop offset="100%" stopColor={primary?.color} stopOpacity="0" />
               </linearGradient>
             </defs>
 
-            {/* Calibrated Horizontal Hairline Grid (25% / 50% / 75%) */}
-            {[0.25, 0.5, 0.75].map((fraction) => {
-              const y = PAD_TOP + (1 - fraction) * PLOT_HEIGHT;
-              return (
+            <g shapeRendering="crispEdges" strokeWidth="1">
+              {/* Minor rules first, so a major rule is never crossed by a lighter one. */}
+              {[false, true].map((major) => (
+                <g
+                  key={major ? "major" : "minor"}
+                  stroke={major ? "var(--grid-major)" : "var(--grid-minor)"}
+                >
+                  {timeRules
+                    .filter((rule) => rule.major === major)
+                    .map((rule) => {
+                      const x = Math.round(rule.fraction * size.width);
+                      return (
+                        <line
+                          key={rule.ageSeconds}
+                          x1={x}
+                          x2={x}
+                          y1={0}
+                          y2={size.height}
+                        />
+                      );
+                    })}
+                  {TENTHS.filter((t) => (t * 10) % 5 === 0 === major).map(
+                    (t) => {
+                      const y = Math.round(t * size.height);
+                      return (
+                        <line key={t} x1={0} x2={size.width} y1={y} y2={y} />
+                      );
+                    },
+                  )}
+                </g>
+              ))}
+              {visibleMarkers.map(({ incident, xPct }) => (
                 <line
-                  key={fraction}
-                  x1={0}
-                  y1={y}
-                  x2={VIEW_WIDTH}
-                  y2={y}
-                  stroke="var(--border-subtle)"
-                  strokeWidth="1"
-                  strokeDasharray="2 5"
-                  vectorEffect="non-scaling-stroke"
+                  key={incident.id}
+                  x1={(xPct / 100) * size.width}
+                  x2={(xPct / 100) * size.width}
+                  y1={0}
+                  y2={size.height}
+                  stroke={
+                    incident.severity === "critical"
+                      ? "var(--signal-danger)"
+                      : "var(--signal-warn)"
+                  }
                 />
-              );
-            })}
+              ))}
+              {/* First sample in the window: shows how far memory has drifted. */}
+              {memoryBaseline ? (
+                <line
+                  x1={0}
+                  x2={size.width}
+                  y1={memoryBaseline.y}
+                  y2={memoryBaseline.y}
+                  stroke="var(--border-strong)"
+                  strokeDasharray="2 4"
+                />
+              ) : null}
+            </g>
 
-            {/* Session Start Baseline for Memory Drift Detection */}
-            {baselineRamCoord ? (
-              <line
-                x1={0}
-                y1={baselineRamCoord.y}
-                x2={VIEW_WIDTH}
-                y2={baselineRamCoord.y}
-                stroke="var(--border-default)"
-                strokeWidth="1"
-                strokeDasharray="3 3"
-                vectorEffect="non-scaling-stroke"
-              />
-            ) : null}
-
-            {/* Primary Subtle Area Wash */}
-            {primaryCoordsForArea.length > 0 ? (
+            {singleLens && primaryPoints.length > 0 ? (
               <path
-                d={toAreaPath(primaryCoordsForArea)}
+                d={toAreaPath(primaryPoints, size.height)}
                 fill={`url(#${areaGradId})`}
               />
             ) : null}
 
-            {/* Series Traces */}
-            {lens === "all" ? (
-              <>
-                {ramCoords.length > 0 ? (
-                  <path
-                    d={toLinePath(ramCoords)}
-                    fill="none"
-                    stroke="var(--ink-muted)"
-                    strokeWidth="1.25"
-                    strokeDasharray="4 3"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ) : null}
-                {gpuCoords.length > 0 ? (
-                  <path
-                    d={toLinePath(gpuCoords)}
-                    fill="none"
-                    stroke="var(--signal-info)"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ) : null}
-                {cpuCoords.length > 0 ? (
-                  <path
-                    d={toLinePath(cpuCoords)}
-                    fill="none"
-                    stroke="var(--ink-primary)"
-                    strokeWidth="1.75"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ) : null}
-              </>
-            ) : lens === "cpu" ? (
-              <>
-                {cpuTempCoords.length > 0 ? (
-                  <path
-                    d={toLinePath(cpuTempCoords)}
-                    fill="none"
-                    stroke="var(--signal-warn)"
-                    strokeWidth="1.25"
-                    strokeDasharray="4 3"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ) : null}
-                {cpuCoords.length > 0 ? (
-                  <path
-                    d={toLinePath(cpuCoords)}
-                    fill="none"
-                    stroke="var(--ink-primary)"
-                    strokeWidth="1.85"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ) : null}
-              </>
-            ) : lens === "memory" ? (
-              <>
-                {commitCoords.length > 0 ? (
-                  <path
-                    data-testid="scope-commit-trace"
-                    d={toLinePath(commitCoords)}
-                    fill="none"
-                    stroke={commitTraceColor}
-                    strokeWidth="1.35"
-                    strokeDasharray="4 3"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ) : null}
-                {ramCoords.length > 0 ? (
-                  <path
-                    d={toLinePath(ramCoords)}
-                    fill="none"
-                    stroke="var(--ink-primary)"
-                    strokeWidth="1.85"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ) : null}
-              </>
-            ) : lens === "gpu" ? (
-              <>
-                {gpuTempCoords.length > 0 ? (
-                  <path
-                    d={toLinePath(gpuTempCoords)}
-                    fill="none"
-                    stroke="var(--signal-warn)"
-                    strokeWidth="1.25"
-                    strokeDasharray="4 3"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ) : null}
-                {gpuCoords.length > 0 ? (
-                  <path
-                    d={toLinePath(gpuCoords)}
-                    fill="none"
-                    stroke="var(--signal-info)"
-                    strokeWidth="1.85"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ) : null}
-              </>
-            ) : (
-              <>
-                {fps1LowCoords.length > 0 ? (
-                  <path
-                    d={toLinePath(fps1LowCoords)}
-                    fill="none"
-                    stroke="var(--signal-warn)"
-                    strokeWidth="1.35"
-                    strokeDasharray="4 3"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ) : null}
-                {fpsCoords.length > 0 ? (
-                  <path
-                    d={toLinePath(fpsCoords)}
-                    fill="none"
-                    stroke="var(--signal-ok)"
-                    strokeWidth="1.85"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    vectorEffect="non-scaling-stroke"
-                  />
-                ) : null}
-              </>
+            {traces.map((trace) =>
+              trace.points.length > 0 ? (
+                <path
+                  key={trace.id}
+                  data-testid={trace.testId}
+                  d={toLinePath(trace.points)}
+                  fill="none"
+                  stroke={trace.color}
+                  strokeWidth={
+                    trace.secondary ? 1.5 : trace === primary ? 2.5 : 2
+                  }
+                  strokeDasharray={trace.secondary ? "5 4" : undefined}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              ) : null,
             )}
 
-            {/* Peak Marker Tick (when not actively scrubbing) */}
-            {scrubX === null && peakCoord && primaryCoordsForArea.length > 2 ? (
-              <line
-                x1={peakCoord.x}
-                y1={Math.max(2, peakCoord.y - 5)}
-                x2={peakCoord.x}
-                y2={Math.min(VIEW_HEIGHT - 2, peakCoord.y + 5)}
-                stroke="var(--accent)"
-                strokeWidth="1.5"
-                vectorEffect="non-scaling-stroke"
-              />
-            ) : null}
-
-            {/* Interactive Vertical Scrub Crosshair */}
             {scrubX !== null ? (
               <line
                 x1={scrubX}
-                y1={0}
                 x2={scrubX}
-                y2={VIEW_HEIGHT}
-                stroke="var(--accent)"
+                y1={0}
+                y2={size.height}
+                stroke="var(--ink-primary)"
                 strokeWidth="1"
-                vectorEffect="non-scaling-stroke"
+                shapeRendering="crispEdges"
               />
             ) : null}
           </svg>
-        )}
 
-        {/* Calibrated Y-Axis Tick Labels */}
-        {!(isFpsLens && fpsCoords.length === 0) ? (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-y-0 left-1 z-10 font-mono text-xs tabular-nums text-[var(--ink-muted)]"
-          >
+          {/* Scale */}
+          {[1, 0.5, 0].map((fraction) => (
             <span
-              className="absolute left-0 leading-none"
-              style={{ top: `${(PAD_TOP / VIEW_HEIGHT) * 100}%` }}
+              key={fraction}
+              aria-hidden="true"
+              className="pointer-events-none absolute right-full mr-2 -translate-y-1/2 text-xs leading-none tabular-nums text-[var(--ink-muted)]"
+              style={{ top: `${(1 - fraction) * 100}%` }}
             >
-              {isFpsLens ? `${fpsMax}` : "100%"}
+              {Math.round(scaleMax * fraction)}
             </span>
+          ))}
+
+          {/* Time */}
+          {timeRules
+            .filter(
+              (rule) =>
+                rule.major &&
+                // The cursor chip replaces the label it would cover.
+                (scrubX === null ||
+                  Math.abs(rule.fraction * size.width - scrubX) > 44),
+            )
+            .map((rule) => (
+              <span
+                key={rule.ageSeconds}
+                aria-hidden="true"
+                className={cn(
+                  "pointer-events-none absolute bottom-full mb-2 -translate-x-1/2 text-xs leading-none whitespace-nowrap tabular-nums",
+                  rule.ageSeconds === 0
+                    ? "font-semibold text-[var(--ink-primary)]"
+                    : "text-[var(--ink-muted)]",
+                )}
+                style={{ left: `${rule.fraction * 100}%` }}
+              >
+                {formatRelativeAgeSeconds(rule.ageSeconds)}
+              </span>
+            ))}
+          {scrubX !== null ? (
             <span
-              className="absolute left-0 -translate-y-1/2 leading-none"
-              style={{ top: `${((PAD_TOP + 0.5 * PLOT_HEIGHT) / VIEW_HEIGHT) * 100}%` }}
+              aria-hidden="true"
+              className="pointer-events-none absolute bottom-full z-10 mb-1 -translate-x-1/2 rounded-[0.3125rem] bg-[var(--accent-solid)] px-1.5 py-1 text-xs leading-none font-semibold whitespace-nowrap tabular-nums text-[var(--accent-on-solid)]"
+              style={{ left: `${(scrubX / size.width) * 100}%` }}
             >
-              {isFpsLens ? `${Math.round(fpsMax / 2)}` : "50%"}
+              {formatRelativeAgeSeconds(scrubbedAgeSec)}
             </span>
-          </div>
-        ) : null}
+          ) : null}
 
-        {/* Crisp Circular HTML Scrub Dot (avoids oval distortion from preserveAspectRatio="none") */}
-        {scrubDotCoord ? (
-          <span
-            data-testid="scope-scrub-dot"
-            aria-hidden="true"
-            className="pointer-events-none absolute z-10 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[var(--surface-raised)] bg-[var(--accent)]"
-            style={{
-              left: `${(scrubDotCoord.x / VIEW_WIDTH) * 100}%`,
-              top: `${(scrubDotCoord.y / VIEW_HEIGHT) * 100}%`,
-            }}
-          />
-        ) : null}
-        </div>
-
-        {/* Clickable, Keyboard-Accessible Incident Timeline Markers */}
-        {visibleMarkers.length > 0 ? (
-          <div className="pointer-events-none absolute inset-x-2 top-1.5 z-10 h-5">
-            {visibleMarkers.map(({ incident, xPct }) => {
-              const isCritical = incident.severity === "critical";
-              const isSelected =
-                incidentsOpen && selectedIncidentId === incident.id;
-              return (
-                <button
-                  key={incident.id}
-                  type="button"
-                  data-testid={`incident-marker-${incident.id}`}
-                  aria-label={`Inspect incident #${incident.id}: ${incident.title} (${incident.triggerValueLabel})`}
-                  title={`${incident.title} · ${incident.triggerValueLabel}`}
-                  style={{ left: `${xPct.toFixed(2)}%` }}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onPointerMove={(e) => e.stopPropagation()}
-                  onKeyDown={(e) => e.stopPropagation()}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelectIncident?.(incident.id);
-                  }}
-                  className={cn(
-                    "pointer-events-auto absolute top-0 inline-flex h-5 w-5 -translate-x-1/2 cursor-pointer items-center justify-center rounded-full transition-transform duration-150 hover:scale-110",
-                    isSelected
-                      ? "bg-[var(--surface-raised)] ring-1 ring-[var(--accent)]"
-                      : "hover:bg-[var(--surface-raised)]/80",
-                  )}
+          {/* Every line ends at its own value and name, so the chart needs no legend. */}
+          <div aria-hidden="true" data-testid="scope-end-labels">
+            {endLabels.map(({ trace, last, top }) => (
+              <span key={trace.id} className="pointer-events-none">
+                <TraceDot color={trace.color} x={1} y={last.y / size.height} />
+                <span
+                  className="absolute left-full ml-3 flex -translate-y-1/2 items-baseline gap-1.5 text-xs leading-none font-medium whitespace-nowrap tabular-nums text-[var(--ink-secondary)]"
+                  style={{ top: `${(top / size.height) * 100}%` }}
                 >
-                  <svg
-                    viewBox="0 0 12 12"
-                    aria-hidden="true"
-                    className="h-2.5 w-2.5"
+                  <span
+                    className={cn(
+                      "font-semibold tracking-[-0.015em]",
+                      trace.secondary ? "text-[0.875rem]" : "text-[1.1875rem]",
+                    )}
+                    style={{ color: trace.color }}
                   >
-                    <path
-                      d="M6 1L11 6L6 11L1 6Z"
-                      fill={
-                        isCritical
-                          ? "var(--signal-danger)"
-                          : "var(--signal-warn)"
-                      }
-                    />
-                  </svg>
-                </button>
-              );
-            })}
+                    {trace.format(last.value)}
+                  </span>
+                  {trace.label}
+                </span>
+              </span>
+            ))}
           </div>
-        ) : null}
 
-        {/* Calibrated Scale & Time Axis Footer */}
-        <div className="mt-0.5 flex items-center justify-between font-mono text-xs tabular-nums text-[var(--ink-muted)]">
-          <span>{formatRelativeAgeSeconds(windowSpanSeconds)}</span>
-          <span>{formatRelativeAgeSeconds(midSpanSeconds)}</span>
-          <span className="flex items-center gap-2">
-            <span>{isFpsLens ? `0–${fpsMax} FPS` : "0–100%"}</span>
-            <span aria-hidden="true">·</span>
-            <span>Now</span>
-          </span>
+          {peakPoint && primary ? (
+            <TraceDot
+              hollow
+              color={primary.color}
+              x={peakPoint.x / size.width}
+              y={peakPoint.y / size.height}
+            />
+          ) : null}
+
+          {effectiveScrubIndex !== null
+            ? traces.map((trace) => {
+                const point = trace.points.find(
+                  (candidate) => candidate.index === effectiveScrubIndex,
+                );
+                return point ? (
+                  <TraceDot
+                    key={trace.id}
+                    testId={trace === primary ? "scope-scrub-dot" : undefined}
+                    color={trace.color}
+                    x={point.x / size.width}
+                    y={point.y / size.height}
+                  />
+                ) : null;
+              })
+            : null}
+
+          {noFpsSamples ? (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-center">
+              <p className="bg-[var(--surface)] px-2 text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                No active frame-pacing samples in this window
+              </p>
+              <p className="max-w-[46ch] bg-[var(--surface)] px-2 text-[0.8125rem] text-[var(--ink-secondary)]">
+                Enable FPS tracking below and launch a game to plot live FPS and
+                1% low curves.
+              </p>
+            </div>
+          ) : null}
+
+          {visibleMarkers.map(({ incident, xPct }) => {
+            const isSelected =
+              incidentsOpen && selectedIncidentId === incident.id;
+            return (
+              <button
+                key={incident.id}
+                type="button"
+                data-testid={`incident-marker-${incident.id}`}
+                aria-label={`Inspect incident #${incident.id}: ${incident.title} (${incident.triggerValueLabel})`}
+                title={`${incident.title}, ${incident.triggerValueLabel}`}
+                style={{ left: `${xPct.toFixed(2)}%` }}
+                onPointerDown={(e) => e.stopPropagation()}
+                onPointerMove={(e) => e.stopPropagation()}
+                onKeyDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSelectIncident?.(incident.id);
+                }}
+                className={cn(
+                  "absolute top-0 inline-flex h-6 w-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full",
+                  isSelected && "ring-2 ring-[var(--ink-primary)]",
+                )}
+              >
+                <svg viewBox="0 0 12 12" aria-hidden="true" className="h-3 w-3">
+                  <path
+                    d="M6 0.5L11.5 6L6 11.5L0.5 6Z"
+                    fill={
+                      incident.severity === "critical"
+                        ? "var(--signal-danger)"
+                        : "var(--signal-warn)"
+                    }
+                  />
+                </svg>
+              </button>
+            );
+          })}
         </div>
       </div>
 

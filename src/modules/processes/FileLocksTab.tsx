@@ -128,7 +128,7 @@ export function FileLocksTab({
       {/* Query Bar */}
       <form
         onSubmit={handleSubmit}
-        className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] p-3.5"
+        className="space-y-3"
       >
         {batchPaths.length > 1 ? (
           <div className="space-y-2 rounded-lg bg-[var(--signal-info-soft)] px-3 py-2 text-xs text-[var(--ink-primary)]">
@@ -195,7 +195,7 @@ export function FileLocksTab({
             type="button"
             disabled={checking || picking}
             onClick={() => onPickPath(false)}
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <FileSearch aria-hidden="true" className="h-3.5 w-3.5" />
             Browse File
@@ -205,7 +205,7 @@ export function FileLocksTab({
             type="button"
             disabled={checking || picking}
             onClick={() => onPickPath(true)}
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <FolderSearch aria-hidden="true" className="h-3.5 w-3.5" />
             Browse Folder
@@ -214,7 +214,7 @@ export function FileLocksTab({
           <button
             type="submit"
             disabled={!canSubmit}
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
           >
             <Lock aria-hidden="true" className="h-3.5 w-3.5" />
             Check Locks
@@ -235,7 +235,7 @@ export function FileLocksTab({
               type="button"
               disabled={checking}
               onClick={onRecheck}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50"
             >
               <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
               Retry
@@ -249,7 +249,7 @@ export function FileLocksTab({
         <div
           aria-busy="true"
           aria-label="Inspecting file locks"
-          className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
+          className="caliber-ledger"
         >
           {[0, 1, 2].map((index) => (
             <div
@@ -269,7 +269,7 @@ export function FileLocksTab({
         </div>
       ) : !report ? (
         /* Initial Empty State */
-        <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-10 text-center">
+        <div className="border-y border-[var(--border-subtle)] px-6 py-10 text-center">
           <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
             Inspect file or folder locks without kernel drivers
           </p>
@@ -291,11 +291,11 @@ export function FileLocksTab({
             <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
               <span>
                 Checked{" "}
-                <strong className="font-mono text-[var(--ink-primary)]">
+                <strong className="font-semibold tabular-nums text-[var(--ink-primary)]">
                   {report.registeredFileCount}
                 </strong>{" "}
                 {report.registeredFileCount === 1 ? "file" : "files"} ·{" "}
-                <strong className="font-mono text-[var(--ink-primary)]">
+                <strong className="font-semibold tabular-nums text-[var(--ink-primary)]">
                   {report.holders.length}
                 </strong>{" "}
                 {report.holders.length === 1
@@ -321,7 +321,7 @@ export function FileLocksTab({
               type="button"
               disabled={checking}
               onClick={onRecheck}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50"
             >
               <RefreshCw aria-hidden="true" className="h-3 w-3" />
               Re-check
@@ -332,7 +332,7 @@ export function FileLocksTab({
           {degradedNotes.length > 0 ? (
             <div
               role="status"
-              className="flex items-start gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_30%,transparent)] bg-[var(--signal-warn-soft)] px-3.5 py-3 text-[0.8125rem] text-[var(--ink-secondary)]"
+              className="flex items-start gap-2.5 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-3.5 py-3 text-[0.8125rem] text-[var(--ink-secondary)]"
             >
               <Info
                 aria-hidden="true"
@@ -350,7 +350,7 @@ export function FileLocksTab({
           {emptyLockNote ? (
             <div
               role="status"
-              className="flex items-start gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--well)]/50 px-4 py-4 text-[0.8125rem]"
+              className="flex items-start gap-2.5 rounded-xl bg-[var(--fill)] px-4 py-4 text-[0.8125rem]"
             >
               <CheckCircle2
                 aria-hidden="true"
@@ -369,13 +369,13 @@ export function FileLocksTab({
 
           {/* Ready Holders Table */}
           {report.holders.length > 0 ? (
-            <div className="caliber-scroll overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+            <div className="caliber-scroll [scrollbar-gutter:auto]! overflow-x-auto border-y border-[var(--border-subtle)]">
               <table className="w-full border-collapse text-left text-[0.8125rem]">
                 <caption className="sr-only">
                   Processes currently holding open locks on the inspected paths
                 </caption>
-                <thead className="bg-[var(--well)] shadow-[inset_0_-1px_0_var(--border-subtle)]">
-                  <tr className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                <thead className="bg-[var(--surface)] shadow-[inset_0_-1px_0_var(--border-subtle)]">
+                  <tr className="text-[0.8125rem] font-medium text-[var(--ink-muted)] [&>th]:font-medium">
                     <th scope="col" className="px-3.5 py-2.5">
                       Process
                     </th>
@@ -428,12 +428,12 @@ export function FileLocksTab({
                                   </span>
                                 ) : null}
                                 {holder.serviceName ? (
-                                  <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none text-[var(--ink-secondary)]">
+                                  <span className="shrink-0 rounded bg-[var(--fill)] px-1.5 py-0.5 font-mono text-xs leading-none text-[var(--ink-secondary)]">
                                     {holder.serviceName}
                                   </span>
                                 ) : null}
                                 {holder.tamed ? (
-                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_32%,transparent)] bg-[var(--signal-ok-soft)] px-1.5 py-0.5 text-xs leading-none font-medium text-[var(--signal-ok)]">
+                                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full forced-colors:border bg-[var(--signal-ok-soft)] px-1.5 py-0.5 text-xs leading-none font-medium text-[var(--signal-ok)]">
                                     <Leaf
                                       aria-hidden="true"
                                       className="h-2.5 w-2.5"
@@ -444,7 +444,7 @@ export function FileLocksTab({
                                 {holder.protected ? (
                                   <span
                                     title={disabledReason}
-                                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--fill)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
                                   >
                                     <Shield
                                       aria-hidden="true"
@@ -455,7 +455,7 @@ export function FileLocksTab({
                                 ) : holder.accessLimited ? (
                                   <span
                                     title={disabledReason}
-                                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
+                                    className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--fill)] px-1.5 py-0.5 text-xs leading-none text-[var(--ink-muted)]"
                                   >
                                     <Lock
                                       aria-hidden="true"
@@ -480,7 +480,7 @@ export function FileLocksTab({
                             </div>
                           </div>
                         </td>
-                        <td className="whitespace-nowrap px-3 py-2.5 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
+                        <td className="whitespace-nowrap px-3 py-2.5 text-right tabular-nums text-[var(--ink-secondary)]">
                           {holder.pid}
                         </td>
                         <td className="whitespace-nowrap px-3 py-2.5 text-[var(--ink-secondary)]">
@@ -493,7 +493,7 @@ export function FileLocksTab({
                               title={`Focus ${holder.processName} (PID ${holder.pid}) in Processes`}
                               aria-label={`Focus ${holder.processName} PID ${holder.pid} in Processes`}
                               onClick={() => onFocusProcess(holder)}
-                              className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                              className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
                             >
                               <Crosshair
                                 aria-hidden="true"
@@ -518,8 +518,8 @@ export function FileLocksTab({
                               onClick={() => onToggleTame(holder)}
                               className={
                                 holder.tamed
-                                  ? "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--signal-ok)_38%,transparent)] bg-[var(--signal-ok-soft)] text-[var(--signal-ok)] hover:bg-[color-mix(in_oklab,var(--signal-ok)_20%,transparent)] disabled:cursor-not-allowed disabled:opacity-45"
-                                  : "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                                  ? "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md forced-colors:border bg-[var(--signal-ok-soft)] text-[var(--signal-ok)] hover:bg-[color-mix(in_oklab,var(--signal-ok)_20%,transparent)] disabled:cursor-not-allowed disabled:opacity-45"
+                                  : "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                               }
                             >
                               <Leaf
@@ -537,7 +537,7 @@ export function FileLocksTab({
                               }
                               aria-label={`Open folder for ${holder.processName} PID ${holder.pid}`}
                               onClick={() => onRevealFolder(holder.pid)}
-                              className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                              className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                             >
                               <FolderOpen
                                 aria-hidden="true"
@@ -561,7 +561,7 @@ export function FileLocksTab({
                                   ports: [],
                                 })
                               }
-                              className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_35%,transparent)] bg-[var(--signal-danger-soft)] text-[var(--signal-danger)] hover:bg-[color-mix(in_oklab,var(--signal-danger)_20%,transparent)] disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--well)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
+                              className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md forced-colors:border bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--signal-danger-soft)] hover:text-[var(--signal-danger)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
                             >
                               <Skull
                                 aria-hidden="true"

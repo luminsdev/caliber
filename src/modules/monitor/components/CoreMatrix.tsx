@@ -14,7 +14,7 @@ function resolveCoreTone(value: number | null): string {
     if (value >= 92) return "bg-[var(--signal-danger)]";
     if (value >= 80) return "bg-[var(--signal-warn)]";
   }
-  return "bg-[var(--signal-info)]";
+  return "bg-[var(--series-cpu)]";
 }
 
 function resolveCoreTemperature(
@@ -127,18 +127,18 @@ export function CoreMatrix({
     <div className={cn("space-y-2", className)}>
       <div className="flex flex-wrap items-center justify-between gap-2 text-[0.8125rem]">
         <span className="font-medium text-[var(--ink-secondary)]">
-          Logical Core Load ({perCoreUsage.length} threads)
+          Load per thread
         </span>
         <span
           aria-live="off"
-          className="font-mono text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]"
+          className="text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]"
         >
           {hoveredCore !== null ? "Inspecting" : "Busiest"}{" "}
           <span className="font-medium text-[var(--ink-primary)]">
             C{activeCore} · {formatPercent(activeUsage)}
           </span>
           {activeTemp !== null ? (
-            <span className="ml-1.5 text-[var(--ink-muted)]">
+            <span className="ml-1.5">
               {formatTemperature(activeTemp)}
             </span>
           ) : null}
@@ -149,7 +149,7 @@ export function CoreMatrix({
         ref={gridRef}
         role="group"
         aria-label={`Per-core CPU utilization across ${perCoreUsage.length} logical cores, peak ${formatPercent(peakValue >= 0 ? peakValue : null)}`}
-        className="caliber-core-grid"
+        className="grid grid-cols-[repeat(auto-fit,minmax(2.25rem,1fr))] gap-x-1.5 gap-y-3"
       >
         {perCoreUsage.map((usage, index) => {
           const clamped =
@@ -186,39 +186,31 @@ export function CoreMatrix({
               onBlur={() => setHoveredCore(null)}
               onKeyDown={(event) => handleCoreKeyDown(event, index)}
               aria-label={`Core ${index}: ${formatPercent(usage)}${coreTemp !== null ? `, ${formatTemperature(coreTemp)}` : ""}`}
-              className={cn(
-                "flex h-12 cursor-default items-end gap-1.5 rounded-md bg-[var(--well)]/75 px-1.5 py-1.5 text-left transition-colors duration-100",
-                isFocused
-                  ? "ring-1 ring-[var(--accent)]"
-                  : isPeak
-                    ? "ring-1 ring-[var(--border-default)]"
-                    : "hover:bg-[var(--well)]",
-              )}
+              className="group flex min-w-0 cursor-default flex-col items-stretch gap-1 rounded-sm text-center text-xs leading-none tabular-nums"
             >
               <span
+                aria-live="off"
+                className={cn(
+                  isFocused || isPeak
+                    ? "font-semibold text-[var(--ink-primary)]"
+                    : "text-[var(--ink-secondary)]",
+                )}
+              >
+                {formatPercent(usage)}
+              </span>
+              <span
                 aria-hidden="true"
-                className="flex h-full w-1.5 shrink-0 items-end overflow-hidden rounded-[2px] bg-[var(--border-subtle)]/55"
+                className="flex h-10 items-end overflow-hidden rounded-[2px] bg-[var(--fill)] transition-colors duration-100 group-hover:bg-[var(--fill-hover)]"
               >
                 <span
                   className={cn(
-                    "caliber-core-bar block h-full w-full rounded-[2px]",
+                    "caliber-core-bar block h-full w-full",
                     resolveCoreTone(usage),
                   )}
                   style={{ transform: `scaleY(${scale.toFixed(3)})` }}
                 />
               </span>
-
-              <span className="flex min-w-0 flex-1 flex-col justify-between self-stretch leading-none">
-                <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
-                  C{index}
-                </span>
-                <span
-                  aria-live="off"
-                  className="font-mono text-xs font-medium tabular-nums text-[var(--ink-primary)]"
-                >
-                  {formatPercent(usage)}
-                </span>
-              </span>
+              <span className="text-[var(--ink-muted)]">{index}</span>
             </button>
           );
         })}
