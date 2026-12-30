@@ -137,6 +137,14 @@ impl AppRuntime {
                     Ok("Disabled FPS tracking.".to_string())
                 }
             }
+            UndoAction::SetLaunchAtSignIn { enabled } => {
+                self.change_launch_at_sign_in(*enabled)?;
+                if *enabled {
+                    Ok("Caliber starts at sign-in again.".to_string())
+                } else {
+                    Ok("Caliber no longer starts at sign-in.".to_string())
+                }
+            }
         }
     }
 
@@ -260,6 +268,7 @@ mod tests {
     use crate::modules::monitor::MonitorModule;
     use crate::modules::power::PowerModule;
     use crate::modules::processes::ProcessesModule;
+    use crate::runtime::sign_in::LaunchAtSignIn;
     use crate::runtime::state::AppRuntime;
 
     const BALANCED_GUID: &str = "381b4222-f694-41f0-9685-ff5bb260df2e";
@@ -333,12 +342,17 @@ mod tests {
 
     struct MockHygienePlatform {
         approved_run: Mutex<HashMap<String, Vec<u8>>>,
+        run_values: Mutex<Vec<(String, String)>>,
     }
 
     impl MockHygienePlatform {
         fn new() -> Self {
             Self {
                 approved_run: Mutex::new(HashMap::new()),
+                run_values: Mutex::new(vec![(
+                    "DevHelper".to_string(),
+                    r#""C:\Tools\DevHelper.exe" --tray"#.to_string(),
+                )]),
             }
         }
     }
@@ -361,25 +375,34 @@ mod tests {
         }
 
         fn list_registry_run_entries(&self) -> Result<Vec<RawRegistryStartupEntry>, AppError> {
-            Ok(vec![RawRegistryStartupEntry {
-                source: StartupSource::HkcuRun,
-                name: "DevHelper".to_string(),
-                command: r#""C:\Tools\DevHelper.exe" --tray"#.to_string(),
-                location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
-                expand_env: false,
-            }])
+            let values = self.run_values.lock().unwrap();
+            Ok(values
+                .iter()
+                .map(|(name, command)| RawRegistryStartupEntry {
+                    source: StartupSource::HkcuRun,
+                    name: name.clone(),
+                    command: command.clone(),
+                    location: r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run".to_string(),
+                    expand_env: false,
+                })
+                .collect())
         }
 
         fn set_hkcu_run_value(
             &self,
-            _name: &str,
-            _command: &str,
+            name: &str,
+            command: &str,
             _expand_env: bool,
         ) -> Result<(), AppError> {
+            let mut values = self.run_values.lock().unwrap();
+            values.retain(|(existing, _)| existing != name);
+            values.push((name.to_string(), command.to_string()));
             Ok(())
         }
 
-        fn delete_hkcu_run_value(&self, _name: &str) -> Result<(), AppError> {
+        fn delete_hkcu_run_value(&self, name: &str) -> Result<(), AppError> {
+            let mut values = self.run_values.lock().unwrap();
+            values.retain(|(existing, _)| existing != name);
             Ok(())
         }
 
@@ -411,7 +434,7 @@ mod tests {
                 self.approved_run
                     .lock()
                     .unwrap()
-                    .insert(value_name.to_string(), bytes.to_vec());
+                    .insert(value_name.to_ascii_lowercase(), bytes.to_vec());
             }
             Ok(())
         }
@@ -422,7 +445,8 @@ mod tests {
             value_name: &str,
         ) -> Result<(), AppError> {
             if scope == StartupApprovedScope::HkcuRun {
-                self.approved_run.lock().unwrap().remove(value_name);
+                let mut approved = self.approved_run.lock().unwrap();
+                approved.remove(&value_name.to_ascii_lowercase());
             }
             Ok(())
         }
@@ -903,6 +927,61 @@ mod tests {
             })
             .unwrap_err();
         assert_eq!(empty_ct_err.code, ErrorCode::InvalidInput);
+    }
+
+    #[test]
+    fn launch_at_sign_in_is_audited_once_per_change_and_undoable() {
+        let h = TestHarness::new(vec![]);
+        assert_eq!(h.runtime.launch_at_sign_in().unwrap(), LaunchAtSignIn::Off);
+
+        let on = h.runtime.set_launch_at_sign_in(true).unwrap();
+        assert_eq!(on, LaunchAtSignIn::On);
+        // Asking again changes nothing, so it leaves no second entry.
+        h.runtime.set_launch_at_sign_in(true).unwrap();
+        let entries = h.runtime.list_audit_entries(10).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].module, "shell");
+        assert_eq!(entries[0].action, "sign_in.enable");
+        assert_eq!(
+            entries[0].undo_action,
+            Some(UndoAction::SetLaunchAtSignIn { enabled: false })
+        );
+
+        let undo = h.runtime.undo_audit_entry(&entries[0].id).unwrap();
+        assert_eq!(undo.summary, "Caliber no longer starts at sign-in.");
+        assert_eq!(h.runtime.launch_at_sign_in().unwrap(), LaunchAtSignIn::Off);
+        assert_eq!(h.runtime.list_audit_entries(10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn launch_at_sign_in_follows_startup_manager() {
+        let h = TestHarness::new(vec![]);
+        h.runtime.set_launch_at_sign_in(true).unwrap();
+
+        let startup = h.runtime.hygiene().list_startup_entries().unwrap();
+        let caliber = startup
+            .entries
+            .iter()
+            .find(|e| e.name == "Caliber")
+            .unwrap();
+        assert!(caliber.enabled && caliber.can_modify);
+
+        h.runtime
+            .hygiene()
+            .set_startup_entry_enabled(&caliber.id, false)
+            .unwrap();
+        assert_eq!(h.runtime.launch_at_sign_in().unwrap(), LaunchAtSignIn::Off);
+
+        // Settings can turn it on again, and Startup Manager shows that.
+        let on = h.runtime.set_launch_at_sign_in(true).unwrap();
+        assert_eq!(on, LaunchAtSignIn::On);
+        let startup = h.runtime.hygiene().list_startup_entries().unwrap();
+        assert!(
+            startup
+                .entries
+                .iter()
+                .any(|e| e.id == caliber.id && e.enabled)
+        );
     }
 
     #[test]

@@ -73,6 +73,10 @@ function formatShellAuditToast(entry: AuditEntry): string {
       return `Disabled "${entry.target}" at sign-in.`;
     case "startup.restore":
       return `Enabled "${entry.target}" at sign-in.`;
+    case "sign_in.enable":
+      return "Caliber starts when you sign in.";
+    case "sign_in.disable":
+      return "Caliber no longer starts when you sign in.";
     case "process.tame":
       return `Enabled Efficiency mode for ${entry.target}.`;
     case "process.priority":

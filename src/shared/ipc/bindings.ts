@@ -9,6 +9,8 @@ export const commands = {
 	getAppBootstrap: (options?: InvokeOptions) => typedError<AppBootstrap, AppError>(__TAURI_INVOKE("get_app_bootstrap", undefined, options)),
 	setModuleEnabled: (module: ModuleId, enabled: boolean, options?: InvokeOptions) => typedError<ModuleStatus, AppError>(__TAURI_INVOKE("set_module_enabled", { module, enabled }, options)),
 	updateShellSettings: (theme: ThemeMode, startMinimized: boolean, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("update_shell_settings", { theme, startMinimized }, options)),
+	getLaunchAtSignIn: (options?: InvokeOptions) => typedError<LaunchAtSignIn, AppError>(__TAURI_INVOKE("get_launch_at_sign_in", undefined, options)),
+	setLaunchAtSignIn: (enabled: boolean, options?: InvokeOptions) => typedError<LaunchAtSignIn, AppError>(__TAURI_INVOKE("set_launch_at_sign_in", { enabled }, options)),
 	listAuditEntries: (limit: number, options?: InvokeOptions) => typedError<AuditEntry[], AppError>(__TAURI_INVOKE("list_audit_entries", { limit }, options)),
 	undoAuditEntry: (entryId: string, options?: InvokeOptions) => typedError<UndoAuditResult, AppError>(__TAURI_INVOKE("undo_audit_entry", { entryId }, options)),
 	getSessionState: (options?: InvokeOptions) => typedError<SessionState, AppError>(__TAURI_INVOKE("get_session_state", undefined, options)),
@@ -512,6 +514,10 @@ export type KeepAwakeState = {
 	expiresAt: string | null,
 };
 
+export type LaunchAtSignIn = "off" | "on" | 
+/**  Windows starts a Caliber from another folder. */
+"other_copy";
+
 export type LockAppType = "unknown" | "main_window" | "other_window" | "service" | "explorer" | "console" | "critical";
 
 export type MainNavigateEvent = {
@@ -958,7 +964,7 @@ export type TrayActionErrorEvent = {
 	error: AppError,
 };
 
-export type UndoAction = { kind: "switch_power_plan"; planGuid: string; planName: string } | { kind: "stop_keep_awake" } | { kind: "start_keep_awake"; durationMinutes: number | null; keepDisplayOn: boolean } | { kind: "set_startup_enabled"; entryId: string; entryName: string; enabled: boolean } | { kind: "set_process_priority"; pid: number; processName: string; creationTime: string; priority: ProcessPriority } | { kind: "untame_processes"; targetName: string; targets: PinnedProcessTarget[] } | { kind: "set_module_enabled"; module: ModuleId; enabled: boolean } | { kind: "set_fps_tracking"; enabled: boolean };
+export type UndoAction = { kind: "switch_power_plan"; planGuid: string; planName: string } | { kind: "stop_keep_awake" } | { kind: "start_keep_awake"; durationMinutes: number | null; keepDisplayOn: boolean } | { kind: "set_startup_enabled"; entryId: string; entryName: string; enabled: boolean } | { kind: "set_process_priority"; pid: number; processName: string; creationTime: string; priority: ProcessPriority } | { kind: "untame_processes"; targetName: string; targets: PinnedProcessTarget[] } | { kind: "set_module_enabled"; module: ModuleId; enabled: boolean } | { kind: "set_fps_tracking"; enabled: boolean } | { kind: "set_launch_at_sign_in"; enabled: boolean };
 
 export type UndoAuditResult = {
 	originalEntryId: string,

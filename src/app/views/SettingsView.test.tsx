@@ -2,11 +2,14 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AppConfig,
+  AuditLogUpdatedEvent,
   ModuleStatus,
   UpdateDownloadProgressEvent,
 } from "@/shared/ipc";
 
 const mockCommands = vi.hoisted(() => ({
+  getLaunchAtSignIn: vi.fn(),
+  setLaunchAtSignIn: vi.fn(),
   getSelfDiagnostics: vi.fn(),
   checkForUpdates: vi.fn(),
   openReleasePage: vi.fn(),
@@ -19,7 +22,19 @@ let progressListener:
   | null = null;
 const mockProgressUnlisten = vi.hoisted(() => vi.fn());
 
+let auditListener:
+  | ((event: { payload: AuditLogUpdatedEvent }) => void)
+  | null = null;
+
 const mockEvents = vi.hoisted(() => ({
+  auditLogUpdatedEvent: {
+    listen: vi.fn(
+      async (cb: (event: { payload: AuditLogUpdatedEvent }) => void) => {
+        auditListener = cb;
+        return () => {};
+      },
+    ),
+  },
   updateDownloadProgressEvent: {
     listen: vi.fn(
       async (cb: (event: { payload: UpdateDownloadProgressEvent }) => void) => {
@@ -127,6 +142,116 @@ function renderSettings(overrides: Partial<SettingsViewProps> = {}) {
     onOpenCalibration: props.onOpenCalibration,
   };
 }
+
+beforeEach(() => {
+  mockCommands.getLaunchAtSignIn.mockResolvedValue({
+    status: "ok",
+    data: "off",
+  });
+});
+
+describe("SettingsView launch at sign-in", () => {
+  const toggle = () =>
+    screen.getByRole("switch", { name: "Start when you sign in to Windows" });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("shows what Windows reports and changes it", async () => {
+    mockCommands.setLaunchAtSignIn.mockResolvedValue({
+      status: "ok",
+      data: "on",
+    });
+    renderSettings();
+    expect(toggle()).toBeDisabled();
+    await waitFor(() => expect(toggle()).toBeEnabled());
+    expect(toggle()).not.toBeChecked();
+
+    fireEvent.click(toggle());
+    await waitFor(() => expect(toggle()).toBeChecked());
+    expect(mockCommands.setLaunchAtSignIn).toHaveBeenCalledWith(true);
+  });
+
+  it("follows changes made in Task Manager and by undo", async () => {
+    mockCommands.getLaunchAtSignIn.mockResolvedValue({
+      status: "ok",
+      data: "on",
+    });
+    renderSettings();
+    await waitFor(() => expect(toggle()).toBeChecked());
+
+    mockCommands.getLaunchAtSignIn.mockResolvedValue({
+      status: "ok",
+      data: "off",
+    });
+    fireEvent.focus(window);
+    await waitFor(() => expect(toggle()).not.toBeChecked());
+
+    mockCommands.getLaunchAtSignIn.mockResolvedValue({
+      status: "ok",
+      data: "on",
+    });
+    act(() =>
+      auditListener?.({
+        payload: {
+          entry: {
+            id: "undo-1",
+            timestamp: "2026-12-31T00:00:00Z",
+            module: "shell",
+            action: "sign_in.disable.undo",
+            target: "Caliber starts at sign-in again.",
+            dryRun: false,
+            outcome: "success",
+            errorCode: null,
+            undoHint: null,
+            undoAction: null,
+            undoesEntryId: "entry-1",
+          },
+        },
+      }),
+    );
+    await waitFor(() => expect(toggle()).toBeChecked());
+  });
+
+  it("offers to replace the entry of another copy", async () => {
+    mockCommands.getLaunchAtSignIn.mockResolvedValue({
+      status: "ok",
+      data: "other_copy",
+    });
+    renderSettings();
+    expect(
+      await screen.findByText(/a copy of Caliber from another folder/),
+    ).toBeInTheDocument();
+    expect(toggle()).toBeEnabled();
+    expect(toggle()).not.toBeChecked();
+  });
+
+  it("explains a change that Windows refused and shows the real state", async () => {
+    mockCommands.setLaunchAtSignIn.mockResolvedValue({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "unavailable",
+        message: "Windows did not keep the change.",
+        detail: null,
+        recoverable: true,
+      },
+    });
+    renderSettings();
+    await waitFor(() => expect(toggle()).toBeEnabled());
+    fireEvent.click(toggle());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Windows did not keep the change.",
+    );
+    expect(toggle()).not.toBeChecked();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Dismiss sign-in error" }),
+    );
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+});
 
 describe("SettingsView Session Modes", () => {
   beforeEach(() => {

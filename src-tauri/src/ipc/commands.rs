@@ -37,6 +37,7 @@ use crate::modules::processes::types::{
 };
 use crate::runtime::calibration::CalibrationSnapshot;
 use crate::runtime::session::{SessionModeId, SessionState, SessionTransitionResult};
+use crate::runtime::sign_in::LaunchAtSignIn;
 use crate::runtime::state::{AppBootstrap, AppRuntime};
 use crate::runtime::undo::UndoAuditResult;
 use crate::runtime::windows::{
@@ -106,6 +107,28 @@ pub async fn update_shell_settings(
     let runtime = state.inner().clone();
     run_blocking("Shell settings update", move || {
         runtime.update_shell_settings(theme, start_minimized)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_launch_at_sign_in(
+    state: State<'_, AppRuntime>,
+) -> Result<LaunchAtSignIn, AppError> {
+    let runtime = state.inner().clone();
+    run_blocking("Sign-in launch check", move || runtime.launch_at_sign_in()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn set_launch_at_sign_in(
+    enabled: bool,
+    state: State<'_, AppRuntime>,
+) -> Result<LaunchAtSignIn, AppError> {
+    let runtime = state.inner().clone();
+    run_blocking("Sign-in launch update", move || {
+        runtime.set_launch_at_sign_in(enabled)
     })
     .await
 }

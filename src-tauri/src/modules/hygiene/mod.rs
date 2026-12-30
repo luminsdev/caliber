@@ -55,6 +55,11 @@ impl HygieneModule {
         Self::with_platform(Arc::new(Win32HygienePlatform::new()), config, data_dir)
     }
 
+    /// The Windows adapter, which the shell shares for its own startup entry.
+    pub(crate) fn platform(&self) -> Arc<dyn HygienePlatform> {
+        Arc::clone(&self.platform)
+    }
+
     pub fn with_platform(
         platform: Arc<dyn HygienePlatform>,
         config: HygieneConfig,

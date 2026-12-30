@@ -48,7 +48,7 @@ clean safe     # Dry-run preview of zero-risk Tier 1 caches
 calibrate      # Open the System Calibration checklist and posture overview
 ```
 
-Close the main window (`Alt+F4` or titlebar close) to keep Caliber parked quietly in the system tray with an event-driven status menu; use `Exit Caliber` from the tray menu for a full shutdown. Mutating actions support 1-click **Undo** from toasts and the Audit Log.
+Close the main window (`Alt+F4` or titlebar close) to keep Caliber parked quietly in the system tray with an event-driven status menu; use `Exit Caliber` from the tray menu for a full shutdown. Turn on **Start when you sign in to Windows** in Settings to have it ready in the tray after every sign-in. Mutating actions support 1-click **Undo** from toasts and the Audit Log.
 
 ## Modules
 

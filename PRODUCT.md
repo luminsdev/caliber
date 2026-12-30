@@ -51,6 +51,7 @@ Caliber v1.0 locks on **four cohesive modules** plus **three cross-cutting shell
 
 - **Command Palette:** Global hotkey (configurable, default `Alt+Space`) for instant keyboard actions (`port 3000`, `awake 2h`, `power high`, `mini`, `clean cargo`).
 - **Persistent Settings:** Versioned JSON configuration in `%APPDATA%\Caliber\config.json` with per-module enable/disable toggles (**disabled module = zero background threads and zero CPU**).
+- **Launch at Sign-in:** Opt-in per-user startup entry that opens Caliber in the tray. Windows holds the setting, so Task Manager, Startup Manager, and Settings always agree.
 - **Local Action Audit Log:** Human-readable log of every mutating system action (process close request and termination, priority change, power plan switch, startup toggle, file cleanup) with timestamps, targets, outcomes, and undo context where applicable.
 
 ## Shipped Since the Core Modules

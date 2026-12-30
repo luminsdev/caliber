@@ -88,6 +88,10 @@ pub enum UndoAction {
     SetFpsTracking {
         enabled: bool,
     },
+    #[serde(rename_all = "camelCase")]
+    SetLaunchAtSignIn {
+        enabled: bool,
+    },
 }
 
 impl UndoAction {
@@ -149,6 +153,13 @@ impl UndoAction {
                     "Re-enable FPS tracking".to_string()
                 } else {
                     "Disable FPS tracking".to_string()
+                }
+            }
+            Self::SetLaunchAtSignIn { enabled } => {
+                if *enabled {
+                    "Start Caliber at sign-in again".to_string()
+                } else {
+                    "Stop starting Caliber at sign-in".to_string()
                 }
             }
         }
@@ -1502,6 +1513,7 @@ mod tests {
                 enabled: true,
             },
             UndoAction::SetFpsTracking { enabled: false },
+            UndoAction::SetLaunchAtSignIn { enabled: false },
         ];
 
         for (idx, action) in actions.iter().enumerate() {

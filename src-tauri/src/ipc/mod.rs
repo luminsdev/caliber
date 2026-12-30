@@ -32,6 +32,8 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::get_app_bootstrap,
             commands::set_module_enabled,
             commands::update_shell_settings,
+            commands::get_launch_at_sign_in,
+            commands::set_launch_at_sign_in,
             commands::list_audit_entries,
             commands::undo_audit_entry,
             commands::get_session_state,

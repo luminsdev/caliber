@@ -1497,7 +1497,8 @@ impl AppRuntime {
             }
             UndoAction::SetStartupEnabled { .. }
             | UndoAction::SetProcessPriority { .. }
-            | UndoAction::SetModuleEnabled { .. } => {}
+            | UndoAction::SetModuleEnabled { .. }
+            | UndoAction::SetLaunchAtSignIn { .. } => {}
         }
     }
 
