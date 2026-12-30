@@ -57,7 +57,7 @@ export function StorageOverviewStrip({
           />
           <span className="min-w-0 break-words">
             Drive storage overview is currently unavailable ({error}). You can
-            still run cache scans below.
+            still measure folders below.
           </span>
         </div>
         <button

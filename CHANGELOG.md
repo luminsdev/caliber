@@ -12,8 +12,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Monitor Redrawn as a Timetable:** Smooth lines over a one-minute grid end in their current value and name. A table below shows now, average, peak, temperature, and power for CPU, GPU, Memory, and FPS. Pointing at the plot, or pressing the arrow keys on it, shows the values of that second in the table.
 - **Mini Mode Shows Power and Memory Amounts:** CPU and GPU show their power draw next to load and temperature, and RAM shows used/total next to its share. The pill is wider by default and drops the least important text first when you make it narrower.
 
+- **Hygiene Has Three Tabs:** **Clean Up** finds caches and build folders and is the only place that deletes. **Space** ranks what fills the drive and never deletes anything. **Startup** is the former Startup Manager. Each tab scans on its own and keeps its own results, and what you select for cleanup stays in a bar at the bottom of the window.
+
 ### Added
 
+- **Suggested Project Folders:** While no project folder is set, Clean Up offers common ones that exist on your PC, such as `C:\Dev` or `source\repos`. Caliber adds a folder only when you pick it.
 - **Click Through Mini Mode:** Press `Ctrl+Alt+M`, or use the button on the pill or the tray menu, to let clicks pass through Mini Mode to the game or app below it. Mini Mode shows the shortcut that turns this off, and always opens clickable. Caliber holds the shortcut only while Mini Mode is open. If another app already uses it, Caliber takes `Alt+Shift+M` instead, and the tray menu always works.
 - **Live Progress and Cancel for Hygiene Scans:** A scan now shows which location it is measuring, how many are done, and each result as soon as it is ready. **Cancel** stops it within a second and keeps the locations that were already measured. Results also stay when you open another section before a scan or cleanup ends.
 

@@ -377,6 +377,11 @@ a {
   container: workspace / inline-size;
 }
 
+/* Keyboard focus scrolls to a row above the sticky bar, not behind it */
+.caliber-workspace:has(.caliber-selection-bar) {
+  scroll-padding-bottom: 6rem;
+}
+
 /* Monitor timetable: one column per kind of value, shared by the header and every row */
 .caliber-timetable-row {
   display: grid;
@@ -640,6 +645,11 @@ dialog.caliber-dialog[open]::backdrop {
   @media (prefers-reduced-motion: no-preference) {
     transform: translateY(6px);
   }
+}
+
+/* Notices stay clear of the buttons in the sticky selection bar */
+body:has(.caliber-selection-bar) [popover].caliber-toast {
+  bottom: 5.5rem;
 }
 
 [popover].caliber-toast:popover-open {

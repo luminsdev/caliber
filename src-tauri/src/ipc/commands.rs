@@ -519,6 +519,18 @@ pub async fn get_hygiene_storage_overview(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn get_hygiene_project_root_suggestions(
+    state: State<'_, AppRuntime>,
+) -> Result<Vec<String>, AppError> {
+    let hygiene = state.hygiene();
+    run_blocking("Project folder suggestions", move || {
+        hygiene.project_root_suggestions()
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn scan_hygiene_caches(
     scan_id: String,
     scan_options: CacheScanOptions,

@@ -104,6 +104,18 @@ impl HygieneModule {
         self.platform.storage_overview()
     }
 
+    /// Existing folders that may hold the user's projects. They are only offered, never added.
+    pub fn project_root_suggestions(&self) -> Result<Vec<String>, AppError> {
+        let _op = self.read_op_gate();
+        self.lifecycle.ensure_active("Hygiene")?;
+        let user_profile = self.platform.resolve_radar_env_roots().user_profile;
+        Ok(user_profile
+            .as_deref()
+            .and_then(|profile| Some((profile, profile.ancestors().last()?)))
+            .map(|(profile, drive_root)| artifacts::suggest_project_roots(profile, drive_root))
+            .unwrap_or_default())
+    }
+
     /// Makes a scan cancellable through [`Self::cancel_scan`] from the moment it is requested.
     pub fn begin_scan(&self, scan_id: &str) -> ScanTicket {
         self.active_scans.register(scan_id, &self.stopping)
@@ -1173,6 +1185,10 @@ mod tests {
 
         assert_eq!(
             module.storage_overview().unwrap_err().code,
+            ErrorCode::ModuleDisabled
+        );
+        assert_eq!(
+            module.project_root_suggestions().unwrap_err().code,
             ErrorCode::ModuleDisabled
         );
         assert_eq!(

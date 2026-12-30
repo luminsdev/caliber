@@ -37,6 +37,12 @@ const SKIP_PROJECT_SUBDIRS: &[&str] = &[
     ".vs",
 ];
 
+/// Folder names that commonly hold projects, directly under the profile or its drive.
+const COMMON_PROJECT_FOLDERS: &[&str] = &["Dev", "Projects", "Code", "Repos", "src"];
+
+/// Project folders at other common places under the profile.
+const COMMON_PROFILE_PROJECT_PATHS: &[&str] = &["source\\repos", "Documents\\GitHub"];
+
 const PROJECT_ACTIVITY_MARKERS: &[&str] = &[
     "package.json",
     "Cargo.toml",
@@ -374,6 +380,25 @@ fn deduplicate_nested_roots(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
         deduped.push(root);
     }
     deduped
+}
+
+/// Existing folders that commonly hold projects and that a scan would accept, as display paths.
+/// Only these exact locations are looked up. Nothing is searched.
+pub(crate) fn suggest_project_roots(user_profile: &Path, drive_root: &Path) -> Vec<String> {
+    let common_places = [user_profile, drive_root]
+        .into_iter()
+        .flat_map(|place| COMMON_PROJECT_FOLDERS.iter().map(|name| place.join(name)));
+    let profile_paths = COMMON_PROFILE_PROJECT_PATHS
+        .iter()
+        .map(|path| user_profile.join(path));
+
+    let mut seen = HashSet::new();
+    common_places
+        .chain(profile_paths)
+        .filter_map(|candidate| validate_allowlisted_root(&candidate).ok())
+        .filter(|canonical| seen.insert(normalize_comparable(canonical)))
+        .map(|canonical| strip_verbatim_prefix(&canonical))
+        .collect()
 }
 
 /// Scan units that find every manifest-verified project artifact (stale and active) under
@@ -773,6 +798,37 @@ mod tests {
             .unwrap()
             .set_modified(mtime)
             .unwrap();
+    }
+
+    #[test]
+    fn project_root_suggestions_list_only_existing_folders_once() {
+        let dir = TempDir::new().unwrap();
+        let drive = dir.path().join("drive");
+        let profile = drive.join("Users").join("me");
+        for folder in ["Projects", "Dev"] {
+            fs::create_dir_all(drive.join(folder)).unwrap();
+        }
+        fs::create_dir_all(profile.join("source").join("repos")).unwrap();
+        fs::write(profile.join("Code"), "a file, not a folder").unwrap();
+
+        let names = |roots: Vec<String>| -> Vec<String> {
+            roots
+                .iter()
+                .map(|root| {
+                    let canonical = strip_verbatim_prefix(&fs::canonicalize(&drive).unwrap());
+                    root.strip_prefix(&canonical).unwrap().to_string()
+                })
+                .collect()
+        };
+        assert_eq!(
+            names(suggest_project_roots(&profile, &drive)),
+            [r"\Dev", r"\Projects", r"\Users\me\source\repos"]
+        );
+        // A profile that is its own drive root offers each folder once.
+        assert_eq!(
+            names(suggest_project_roots(&drive, &drive)),
+            [r"\Dev", r"\Projects"]
+        );
     }
 
     #[test]

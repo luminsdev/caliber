@@ -8,6 +8,7 @@ import {
   formatBytes,
   formatCapacityWh,
   formatCpuTenths,
+  formatDaysAgo,
   formatErrorCodeLabel,
   formatIoRate,
   formatLocalTimestamp,
@@ -227,6 +228,12 @@ describe("human-readable timestamp and label formatters", () => {
     expect(formatted).not.toBe("2026-12-12T08:00:00Z");
     expect(formatted.length).toBeGreaterThan(5);
     expect(formatLocalTimestamp("not-a-date")).toBe("not-a-date");
+  });
+
+  it("says today instead of zero days", () => {
+    expect(formatDaysAgo(0)).toBe("today");
+    expect(formatDaysAgo(1)).toBe("1d ago");
+    expect(formatDaysAgo(1234)).toBe(`${(1234).toLocaleString()}d ago`);
   });
 
   it("maps error codes, audit modules, and audit actions with .undo and fallback handling", () => {

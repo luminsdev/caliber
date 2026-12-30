@@ -234,6 +234,18 @@ function titleCaseToken(raw: string): string {
     .join(" ");
 }
 
+export function formatLocalTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+export function formatDaysAgo(days: number): string {
+  return days < 1 ? "today" : `${days.toLocaleString()}d ago`;
+}
+
 export function formatLocalTimestamp(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -7,15 +7,109 @@ import {
   X,
 } from "lucide-react";
 import { commands, type HygieneConfig } from "@/shared/ipc";
+import type { ScanSection } from "./hygieneSession";
 
-const STALE_DAYS_MIN = 1;
-const STALE_DAYS_MAX = 365;
-const TEMP_AGE_MIN = 0;
-const TEMP_AGE_MAX = 168;
-const RADAR_THRESHOLD_MIN = 50;
-const RADAR_THRESHOLD_MAX = 10_000;
-const PROJECT_SCAN_ROOTS_MAX = 20;
-const RADAR_EXTRA_ROOTS_MAX = 10;
+type NumericKey = "staleDays" | "tempMinAgeHours" | "radarThresholdMb";
+type RootsKey = "projectScanRoots" | "radarExtraRoots";
+
+interface NumericSetting {
+  key: NumericKey;
+  label: string;
+  hint: string;
+  min: number;
+  max: number;
+}
+
+interface SectionSettings {
+  description: string;
+  summarize: (config: HygieneConfig) => string;
+  numbers: readonly NumericSetting[];
+  roots: {
+    key: RootsKey;
+    max: number;
+    title: string;
+    hint: string;
+    addLabel: string;
+    browseLabel: string;
+    placeholder: string;
+    duplicateNotice: string;
+    removeLabel: string;
+    empty: string;
+  };
+}
+
+function countLabel(count: number, singular: string): string {
+  return `${count} ${singular}${count === 1 ? "" : "s"}`;
+}
+
+const SECTION_SETTINGS: Record<ScanSection, SectionSettings> = {
+  cleanUp: {
+    description: "Project folders and the age limits that protect recent files.",
+    summarize: (config) =>
+      `${countLabel(config.projectScanRoots.length, "project folder")} · ${config.staleDays}d stale · ${config.tempMinAgeHours}h guard`,
+    numbers: [
+      {
+        key: "staleDays",
+        label: "Stale threshold (days)",
+        hint: "Range: 1–365 days",
+        min: 1,
+        max: 365,
+      },
+      {
+        key: "tempMinAgeHours",
+        label: "Temp age guard (hours)",
+        hint: "0 includes recent temp files (0–168h)",
+        min: 0,
+        max: 168,
+      },
+    ],
+    roots: {
+      key: "projectScanRoots",
+      max: 20,
+      title: "Project Folders",
+      hint: "Searched for node_modules, target, .venv, .next, and other build folders next to a project file.",
+      addLabel: "Add project scan directory",
+      browseLabel: "Browse project scan directory",
+      placeholder: "e.g. C:\\Dev\\Projects",
+      duplicateNotice:
+        "This directory is already included in your project scan roots.",
+      removeLabel: "Remove scan root",
+      empty: "No project folders added yet.",
+    },
+  },
+  space: {
+    description: "The smallest folder to list, and extra folders to measure.",
+    summarize: (config) =>
+      `${config.radarThresholdMb.toLocaleString()} MB threshold · ${countLabel(config.radarExtraRoots.length, "custom folder")}`,
+    numbers: [
+      {
+        key: "radarThresholdMb",
+        label: "Space Radar threshold (MB)",
+        hint: "Range: 50–10,000 MB",
+        min: 50,
+        max: 10_000,
+      },
+    ],
+    roots: {
+      key: "radarExtraRoots",
+      max: 10,
+      title: "Custom Space Radar Folders",
+      hint: "Measured in addition to app data, tool caches, and Downloads.",
+      addLabel: "Add Space Radar directory",
+      browseLabel: "Browse Space Radar directory",
+      placeholder: "e.g. C:\\tmp",
+      duplicateNotice:
+        "This directory is already included in your Space Radar roots.",
+      removeLabel: "Remove radar root",
+      empty: "No custom folders added yet.",
+    },
+  },
+};
+
+const FIELD_CLASS =
+  "border border-[var(--border-default)] bg-[var(--surface)] text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50";
+const BUTTON_CLASS =
+  "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-45";
 
 function normalizeScanRootKey(raw: string): string {
   const unified = raw.trim().replace(/\\/g, "/");
@@ -41,32 +135,31 @@ function parseAndClampInt(
 }
 
 export interface ScannerSettingsPanelProps {
+  /** Shows only the settings that change what this section measures. */
+  section: ScanSection;
   config: HygieneConfig;
   savingConfig: boolean;
   onSaveConfig: (config: HygieneConfig) => Promise<boolean>;
-  onProjectRootAdded?: () => void;
-  onProjectRootsEmptied?: () => void;
+  onRootAdded?: () => void;
 }
 
 export function ScannerSettingsPanel({
+  section,
   config,
   savingConfig,
   onSaveConfig,
-  onProjectRootAdded,
-  onProjectRootsEmptied,
+  onRootAdded,
 }: ScannerSettingsPanelProps) {
+  const settings = SECTION_SETTINGS[section];
+  const { numbers, roots } = settings;
+  const configuredRoots = config[roots.key];
+  const rootsFull = configuredRoots.length >= roots.max;
+
   const [expanded, setExpanded] = useState(false);
-
-  const [newProjectRoot, setNewProjectRoot] = useState("");
-  const [projectRootNotice, setProjectRootNotice] = useState<string | null>(
-    null,
-  );
-
-  const [newRadarRoot, setNewRadarRoot] = useState("");
-  const [radarRootNotice, setRadarRootNotice] = useState<string | null>(null);
-  const [pickingTarget, setPickingTarget] = useState<"project" | "radar" | null>(
-    null,
-  );
+  const [newRoot, setNewRoot] = useState("");
+  const [rootNotice, setRootNotice] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
+  const [drafts, setDrafts] = useState<Partial<Record<NumericKey, string>>>({});
   const mountedRef = useRef(true);
   const configRef = useRef(config);
 
@@ -81,267 +174,98 @@ export function ScannerSettingsPanel({
     };
   }, []);
 
-  const [staleDaysDraft, setStaleDaysDraft] = useState<string | null>(null);
-  const [tempMinAgeDraft, setTempMinAgeDraft] = useState<string | null>(null);
-  const [radarThresholdDraft, setRadarThresholdDraft] = useState<string | null>(
-    null,
-  );
-
-  const staleDaysValue = staleDaysDraft ?? String(config.staleDays);
-  const tempMinAgeValue = tempMinAgeDraft ?? String(config.tempMinAgeHours);
-  const radarThresholdValue =
-    radarThresholdDraft ?? String(config.radarThresholdMb);
-
-  const resolveNumericDrafts = () => ({
-    staleDays:
-      staleDaysDraft === null
-        ? config.staleDays
-        : parseAndClampInt(
-            staleDaysDraft,
-            config.staleDays,
-            STALE_DAYS_MIN,
-            STALE_DAYS_MAX,
-          ),
-    tempMinAgeHours:
-      tempMinAgeDraft === null
-        ? config.tempMinAgeHours
-        : parseAndClampInt(
-            tempMinAgeDraft,
-            config.tempMinAgeHours,
-            TEMP_AGE_MIN,
-            TEMP_AGE_MAX,
-          ),
-    radarThresholdMb:
-      radarThresholdDraft === null
-        ? config.radarThresholdMb
-        : parseAndClampInt(
-            radarThresholdDraft,
-            config.radarThresholdMb,
-            RADAR_THRESHOLD_MIN,
-            RADAR_THRESHOLD_MAX,
-          ),
-  });
-
-  const buildMergedConfig = (
-    overrides?: Partial<HygieneConfig>,
-  ): HygieneConfig => ({
-    ...config,
-    ...resolveNumericDrafts(),
-    ...overrides,
-  });
-
-  const clearNumericDrafts = () => {
-    setStaleDaysDraft(null);
-    setTempMinAgeDraft(null);
-    setRadarThresholdDraft(null);
-  };
-
-  const commitProjectRoot = async (raw: string): Promise<boolean> => {
-    if (savingConfig) return false;
-    const trimmed = raw.trim();
-    if (!trimmed) return false;
-
-    const latestConfig = configRef.current;
-    if (latestConfig.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX) {
-      setProjectRootNotice(
-        `You can configure up to ${PROJECT_SCAN_ROOTS_MAX} project scan directories.`,
-      );
-      return false;
-    }
-
-    const normalizedCandidate = normalizeScanRootKey(trimmed);
-    const isDuplicate = latestConfig.projectScanRoots.some(
-      (existing) => normalizeScanRootKey(existing) === normalizedCandidate,
-    );
-    if (isDuplicate) {
-      setProjectRootNotice(
-        "This directory is already included in your project scan roots.",
-      );
-      return false;
-    }
-
-    setProjectRootNotice(null);
-    const saved = await onSaveConfig(
-      buildMergedConfig({
-        ...latestConfig,
-        projectScanRoots: [...latestConfig.projectScanRoots, trimmed],
+  const resolveNumbers = (
+    base: HygieneConfig,
+  ): Partial<Record<NumericKey, number>> =>
+    Object.fromEntries(
+      numbers.map(({ key, min, max }) => {
+        const draft = drafts[key];
+        return [
+          key,
+          draft === undefined
+            ? base[key]
+            : parseAndClampInt(draft, base[key], min, max),
+        ];
       }),
     );
-    if (saved && mountedRef.current) {
-      clearNumericDrafts();
-      onProjectRootAdded?.();
-    }
+
+  const saveRoots = async (nextRoots: string[]): Promise<boolean> => {
+    const latest = configRef.current;
+    const saved = await onSaveConfig({
+      ...latest,
+      ...resolveNumbers(latest),
+      [roots.key]: nextRoots,
+    });
+    if (saved && mountedRef.current) setDrafts({});
     return saved;
   };
 
-  const handleAddProjectRoot = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const saved = await commitProjectRoot(newProjectRoot);
-    if (saved && mountedRef.current) {
-      setNewProjectRoot("");
+  const addRoot = async (raw: string): Promise<boolean> => {
+    const path = raw.trim();
+    if (savingConfig || !path) return false;
+
+    const current = configRef.current[roots.key];
+    if (current.length >= roots.max) {
+      setRootNotice(`You can add up to ${roots.max} folders.`);
+      return false;
     }
+    const key = normalizeScanRootKey(path);
+    if (current.some((existing) => normalizeScanRootKey(existing) === key)) {
+      setRootNotice(roots.duplicateNotice);
+      return false;
+    }
+
+    setRootNotice(null);
+    const saved = await saveRoots([...current, path]);
+    if (saved && mountedRef.current) onRootAdded?.();
+    return saved;
   };
 
-  const handleBrowseProjectRoot = async () => {
-    if (
-      savingConfig ||
-      pickingTarget !== null ||
-      config.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX
-    ) {
-      return;
-    }
-    setProjectRootNotice(null);
-    setPickingTarget("project");
+  const handleSubmitRoot = async (event: FormEvent) => {
+    event.preventDefault();
+    const saved = await addRoot(newRoot);
+    if (saved && mountedRef.current) setNewRoot("");
+  };
+
+  const handleBrowse = async () => {
+    setRootNotice(null);
+    setPicking(true);
     try {
       const result = await commands.pickHygieneProjectRoot();
       if (!mountedRef.current) return;
       if (result.status === "error") {
-        setProjectRootNotice(result.error.message);
-        return;
+        setRootNotice(result.error.message);
+      } else if (result.data !== null) {
+        await addRoot(result.data);
       }
-      if (result.data === null) {
-        return;
-      }
-      await commitProjectRoot(result.data);
     } finally {
-      if (mountedRef.current) {
-        setPickingTarget(null);
-      }
+      if (mountedRef.current) setPicking(false);
     }
   };
 
-  const handleRemoveProjectRoot = async (root: string) => {
-    setProjectRootNotice(null);
-    const nextRoots = config.projectScanRoots.filter((r) => r !== root);
-    const saved = await onSaveConfig(
-      buildMergedConfig({
-        projectScanRoots: nextRoots,
-      }),
-    );
-    if (saved && mountedRef.current) {
-      clearNumericDrafts();
-      if (nextRoots.length === 0) {
-        onProjectRootsEmptied?.();
-      }
-    }
+  const handleRemoveRoot = (root: string) => {
+    setRootNotice(null);
+    void saveRoots(configuredRoots.filter((existing) => existing !== root));
   };
 
-  const commitRadarRoot = async (raw: string): Promise<boolean> => {
-    if (savingConfig) return false;
-    const trimmed = raw.trim();
-    if (!trimmed) return false;
-
-    const latestConfig = configRef.current;
-    if (latestConfig.radarExtraRoots.length >= RADAR_EXTRA_ROOTS_MAX) {
-      setRadarRootNotice(
-        `You can configure up to ${RADAR_EXTRA_ROOTS_MAX} custom Space Radar directories.`,
-      );
-      return false;
-    }
-
-    const normalizedCandidate = normalizeScanRootKey(trimmed);
-    const isDuplicate = latestConfig.radarExtraRoots.some(
-      (existing) => normalizeScanRootKey(existing) === normalizedCandidate,
-    );
-    if (isDuplicate) {
-      setRadarRootNotice(
-        "This directory is already included in your Space Radar roots.",
-      );
-      return false;
-    }
-
-    setRadarRootNotice(null);
-    const saved = await onSaveConfig(
-      buildMergedConfig({
-        ...latestConfig,
-        radarExtraRoots: [...latestConfig.radarExtraRoots, trimmed],
-      }),
-    );
-    if (saved && mountedRef.current) {
-      clearNumericDrafts();
-    }
-    return saved;
-  };
-
-  const handleAddRadarRoot = async (event: React.FormEvent) => {
-    event.preventDefault();
-    const saved = await commitRadarRoot(newRadarRoot);
-    if (saved && mountedRef.current) {
-      setNewRadarRoot("");
-    }
-  };
-
-  const handleBrowseRadarRoot = async () => {
-    if (
-      savingConfig ||
-      pickingTarget !== null ||
-      config.radarExtraRoots.length >= RADAR_EXTRA_ROOTS_MAX
-    ) {
-      return;
-    }
-    setRadarRootNotice(null);
-    setPickingTarget("radar");
-    try {
-      const result = await commands.pickHygieneProjectRoot();
-      if (!mountedRef.current) return;
-      if (result.status === "error") {
-        setRadarRootNotice(result.error.message);
-        return;
-      }
-      if (result.data === null) {
-        return;
-      }
-      await commitRadarRoot(result.data);
-    } finally {
-      if (mountedRef.current) {
-        setPickingTarget(null);
-      }
-    }
-  };
-
-  const handleRemoveRadarRoot = async (root: string) => {
-    setRadarRootNotice(null);
-    const nextRoots = config.radarExtraRoots.filter((r) => r !== root);
-    const saved = await onSaveConfig(
-      buildMergedConfig({
-        radarExtraRoots: nextRoots,
-      }),
-    );
-    if (saved && mountedRef.current) {
-      clearNumericDrafts();
-    }
-  };
-
-  const handleNumericBlur = async (
-    field: "staleDays" | "tempMinAgeHours" | "radarThresholdMb",
-  ) => {
-    const resolved = resolveNumericDrafts();
-    const changed =
-      resolved.staleDays !== config.staleDays ||
-      resolved.tempMinAgeHours !== config.tempMinAgeHours ||
-      resolved.radarThresholdMb !== config.radarThresholdMb;
-
-    if (!changed) {
-      if (field === "staleDays") setStaleDaysDraft(null);
-      if (field === "tempMinAgeHours") setTempMinAgeDraft(null);
-      if (field === "radarThresholdMb") setRadarThresholdDraft(null);
+  const handleNumberBlur = async (key: NumericKey) => {
+    const resolved = resolveNumbers(config);
+    if (numbers.every((setting) => resolved[setting.key] === config[setting.key])) {
+      setDrafts((prev) => ({ ...prev, [key]: undefined }));
       return;
     }
 
-    const saved = await onSaveConfig(buildMergedConfig());
-    if (saved) {
-      clearNumericDrafts();
-    } else {
-      if (staleDaysDraft !== null) {
-        setStaleDaysDraft(String(resolved.staleDays));
-      }
-      if (tempMinAgeDraft !== null) {
-        setTempMinAgeDraft(String(resolved.tempMinAgeHours));
-      }
-      if (radarThresholdDraft !== null) {
-        setRadarThresholdDraft(String(resolved.radarThresholdMb));
-      }
-    }
+    const saved = await onSaveConfig({ ...config, ...resolved });
+    if (!mountedRef.current) return;
+    setDrafts((prev) =>
+      saved
+        ? {}
+        : Object.fromEntries(
+            numbers
+              .filter((setting) => prev[setting.key] !== undefined)
+              .map((setting) => [setting.key, String(resolved[setting.key])]),
+          ),
+    );
   };
 
   return (
@@ -355,16 +279,20 @@ export function ScannerSettingsPanel({
           className="inline-flex cursor-pointer items-center gap-1.5 text-[0.9375rem] font-semibold text-[var(--ink-primary)] hover:text-[var(--ink-secondary)]"
         >
           {expanded ? (
-            <ChevronDown aria-hidden="true" className="h-4 w-4 text-[var(--ink-muted)]" />
+            <ChevronDown
+              aria-hidden="true"
+              className="h-4 w-4 text-[var(--ink-muted)]"
+            />
           ) : (
-            <ChevronRight aria-hidden="true" className="h-4 w-4 text-[var(--ink-muted)]" />
+            <ChevronRight
+              aria-hidden="true"
+              className="h-4 w-4 text-[var(--ink-muted)]"
+            />
           )}
           <span id="scanner-settings-heading">Scanner Settings</span>
         </button>
         <p className="text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
-          {expanded
-            ? "Configure project roots, safety thresholds, and custom Space Radar paths."
-            : `${config.projectScanRoots.length} project ${config.projectScanRoots.length === 1 ? "root" : "roots"} · ${config.staleDays}d stale · ${config.tempMinAgeHours}h guard · ${config.radarThresholdMb.toLocaleString()} MB radar`}
+          {expanded ? settings.description : settings.summarize(config)}
         </p>
       </div>
 
@@ -373,138 +301,87 @@ export function ScannerSettingsPanel({
           id="scanner-settings-body"
           className="caliber-ledger text-[0.8125rem]"
         >
-          {/* Numeric Thresholds */}
-          <div className="grid gap-4 p-4 @lg:grid-cols-3">
-            <label className="space-y-1.5 text-[var(--ink-secondary)]">
-              <span className="block font-medium text-[var(--ink-primary)]">
-                Stale threshold (days)
-              </span>
-              <input
-                type="number"
-                min={STALE_DAYS_MIN}
-                max={STALE_DAYS_MAX}
-                value={staleDaysValue}
-                disabled={savingConfig}
-                onChange={(event) => setStaleDaysDraft(event.target.value)}
-                onBlur={() => void handleNumericBlur("staleDays")}
-                className="w-24 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50"
-              />
-              <span className="block text-xs text-[var(--ink-muted)]">
-                Range: 1–365 days
-              </span>
-            </label>
-
-            <label className="space-y-1.5 text-[var(--ink-secondary)]">
-              <span className="block font-medium text-[var(--ink-primary)]">
-                Temp age guard (hours)
-              </span>
-              <input
-                type="number"
-                min={TEMP_AGE_MIN}
-                max={TEMP_AGE_MAX}
-                value={tempMinAgeValue}
-                disabled={savingConfig}
-                onChange={(event) => setTempMinAgeDraft(event.target.value)}
-                onBlur={() => void handleNumericBlur("tempMinAgeHours")}
-                className="w-24 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50"
-              />
-              <span className="block text-xs text-[var(--ink-muted)]">
-                0 includes recent temp files (0–168h)
-              </span>
-            </label>
-
-            <label className="space-y-1.5 text-[var(--ink-secondary)]">
-              <span className="block font-medium text-[var(--ink-primary)]">
-                Space Radar threshold (MB)
-              </span>
-              <input
-                type="number"
-                min={RADAR_THRESHOLD_MIN}
-                max={RADAR_THRESHOLD_MAX}
-                value={radarThresholdValue}
-                disabled={savingConfig}
-                onChange={(event) => setRadarThresholdDraft(event.target.value)}
-                onBlur={() => void handleNumericBlur("radarThresholdMb")}
-                className="w-28 rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50"
-              />
-              <span className="block text-xs text-[var(--ink-muted)]">
-                Range: 50–10,000 MB
-              </span>
-            </label>
+          <div className="flex flex-wrap gap-x-10 gap-y-4 py-4">
+            {numbers.map(({ key, label, hint, min, max }) => (
+              <label key={key} className="space-y-1.5">
+                <span className="block font-medium text-[var(--ink-primary)]">
+                  {label}
+                </span>
+                <input
+                  type="number"
+                  min={min}
+                  max={max}
+                  value={drafts[key] ?? String(config[key])}
+                  disabled={savingConfig}
+                  onChange={(event) =>
+                    setDrafts((prev) => ({ ...prev, [key]: event.target.value }))
+                  }
+                  onBlur={() => void handleNumberBlur(key)}
+                  className={`w-28 rounded-md px-2.5 py-1 tabular-nums ${FIELD_CLASS}`}
+                />
+                <span className="block text-xs text-[var(--ink-muted)]">
+                  {hint}
+                </span>
+              </label>
+            ))}
           </div>
 
-          {/* Project Scan Roots */}
-          <div className="space-y-2.5 p-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div className="space-y-2.5 py-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
               <span className="font-medium text-[var(--ink-primary)]">
-                Project Scan Directories
+                {roots.title}
               </span>
               <span className="text-xs text-[var(--ink-muted)]">
-                Scans listed directories for manifest-verified build folders (
-                <code className="font-mono">node_modules</code>,{" "}
-                <code className="font-mono">target</code>,{" "}
-                <code className="font-mono">.venv</code>,{" "}
-                <code className="font-mono">.next</code>).
+                {roots.hint}
               </span>
             </div>
 
             <form
-              onSubmit={(event) => void handleAddProjectRoot(event)}
+              onSubmit={(event) => void handleSubmitRoot(event)}
               className="space-y-1.5"
             >
               <div className="flex flex-wrap gap-2">
                 <input
                   type="text"
-                  aria-label="Add project scan directory"
-                  value={newProjectRoot}
-                  disabled={
-                    savingConfig ||
-                    config.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX
-                  }
+                  aria-label={roots.addLabel}
+                  value={newRoot}
+                  disabled={savingConfig || rootsFull}
                   onChange={(event) => {
-                    setNewProjectRoot(event.target.value);
-                    if (projectRootNotice) setProjectRootNotice(null);
+                    setNewRoot(event.target.value);
+                    setRootNotice(null);
                   }}
-                  placeholder="e.g. C:\Dev\Projects"
-                  className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] disabled:opacity-50"
+                  placeholder={roots.placeholder}
+                  className={`min-w-[220px] flex-1 rounded-lg px-3 py-1.5 font-mono text-[0.8125rem] placeholder:text-[var(--ink-muted)] ${FIELD_CLASS}`}
                 />
                 <button
                   type="button"
-                  aria-label="Browse project scan directory"
-                  disabled={
-                    savingConfig ||
-                    pickingTarget !== null ||
-                    config.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX
-                  }
-                  onClick={() => void handleBrowseProjectRoot()}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  aria-label={roots.browseLabel}
+                  disabled={savingConfig || picking || rootsFull}
+                  onClick={() => void handleBrowse()}
+                  className={BUTTON_CLASS}
                 >
                   <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
                   Browse
                 </button>
                 <button
                   type="submit"
-                  disabled={
-                    savingConfig ||
-                    !newProjectRoot.trim() ||
-                    config.projectScanRoots.length >= PROJECT_SCAN_ROOTS_MAX
-                  }
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  disabled={savingConfig || !newRoot.trim() || rootsFull}
+                  className={BUTTON_CLASS}
                 >
                   <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />
                   Add Folder
                 </button>
               </div>
-              {projectRootNotice ? (
+              {rootNotice ? (
                 <p role="status" className="text-[var(--signal-warn)]">
-                  {projectRootNotice}
+                  {rootNotice}
                 </p>
               ) : null}
             </form>
 
-            {config.projectScanRoots.length > 0 ? (
+            {configuredRoots.length > 0 ? (
               <ul className="flex flex-wrap gap-1.5">
-                {config.projectScanRoots.map((root) => (
+                {configuredRoots.map((root) => (
                   <li
                     key={root}
                     className="inline-flex items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-1 font-mono text-xs text-[var(--ink-secondary)]"
@@ -513,8 +390,8 @@ export function ScannerSettingsPanel({
                     <button
                       type="button"
                       disabled={savingConfig}
-                      aria-label={`Remove scan root ${root}`}
-                      onClick={() => void handleRemoveProjectRoot(root)}
+                      aria-label={`${roots.removeLabel} ${root}`}
+                      onClick={() => handleRemoveRoot(root)}
                       className="cursor-pointer rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                     >
                       <X aria-hidden="true" className="h-3 w-3" />
@@ -523,102 +400,7 @@ export function ScannerSettingsPanel({
                 ))}
               </ul>
             ) : (
-              <p className="text-[var(--ink-muted)]">
-                No project scan roots configured yet.
-              </p>
-            )}
-          </div>
-
-          {/* Space Radar Extra Roots */}
-          <div className="space-y-2.5 p-4">
-            <div className="flex flex-wrap items-baseline justify-between gap-2">
-              <span className="font-medium text-[var(--ink-primary)]">
-                Custom Space Radar Directories
-              </span>
-              <span className="text-xs tabular-nums text-[var(--ink-muted)]">
-                Read-only inspection ({config.radarExtraRoots.length}/
-                {RADAR_EXTRA_ROOTS_MAX})
-              </span>
-            </div>
-
-            <form
-              onSubmit={(event) => void handleAddRadarRoot(event)}
-              className="space-y-1.5"
-            >
-              <div className="flex flex-wrap gap-2">
-                <input
-                  type="text"
-                  aria-label="Add Space Radar directory"
-                  value={newRadarRoot}
-                  disabled={
-                    savingConfig ||
-                    config.radarExtraRoots.length >= RADAR_EXTRA_ROOTS_MAX
-                  }
-                  onChange={(event) => {
-                    setNewRadarRoot(event.target.value);
-                    if (radarRootNotice) setRadarRootNotice(null);
-                  }}
-                  placeholder="e.g. C:\tmp"
-                  className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] disabled:opacity-50"
-                />
-                <button
-                  type="button"
-                  aria-label="Browse Space Radar directory"
-                  disabled={
-                    savingConfig ||
-                    pickingTarget !== null ||
-                    config.radarExtraRoots.length >= RADAR_EXTRA_ROOTS_MAX
-                  }
-                  onClick={() => void handleBrowseRadarRoot()}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
-                  Browse
-                </button>
-                <button
-                  type="submit"
-                  disabled={
-                    savingConfig ||
-                    !newRadarRoot.trim() ||
-                    config.radarExtraRoots.length >= RADAR_EXTRA_ROOTS_MAX
-                  }
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />
-                  Add Radar Folder
-                </button>
-              </div>
-              {radarRootNotice ? (
-                <p role="status" className="text-[var(--signal-warn)]">
-                  {radarRootNotice}
-                </p>
-              ) : null}
-            </form>
-
-            {config.radarExtraRoots.length > 0 ? (
-              <ul className="flex flex-wrap gap-1.5">
-                {config.radarExtraRoots.map((root) => (
-                  <li
-                    key={root}
-                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-1 font-mono text-xs text-[var(--ink-secondary)]"
-                  >
-                    <span>{root}</span>
-                    <button
-                      type="button"
-                      disabled={savingConfig}
-                      aria-label={`Remove radar root ${root}`}
-                      onClick={() => void handleRemoveRadarRoot(root)}
-                      className="cursor-pointer rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                    >
-                      <X aria-hidden="true" className="h-3 w-3" />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-[var(--ink-muted)]">
-                No custom Space Radar directories configured yet.
-              </p>
+              <p className="text-[var(--ink-muted)]">{roots.empty}</p>
             )}
           </div>
         </div>
