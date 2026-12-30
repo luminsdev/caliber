@@ -247,10 +247,11 @@ mod win32_impl {
     use std::sync::Mutex;
 
     use windows::Win32::Devices::DeviceAndDriverInstallation::{
-        CM_DRP_ADDRESS, CM_DRP_BUSNUMBER, CM_DRP_DEVICE_POWER_DATA, CM_GETIDLIST_FILTER_CLASS,
-        CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_Registry_PropertyW,
-        CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW, CM_LOCATE_DEVNODE_NORMAL,
-        CM_Locate_DevNodeW, CR_SUCCESS,
+        CM_DEVNODE_STATUS_FLAGS, CM_DRP_ADDRESS, CM_DRP_BUSNUMBER, CM_DRP_DEVICE_POWER_DATA,
+        CM_DRP_DEVICEDESC, CM_DRP_DRIVER, CM_GETIDLIST_FILTER_CLASS, CM_GETIDLIST_FILTER_PRESENT,
+        CM_Get_DevNode_Registry_PropertyW, CM_Get_DevNode_Status, CM_Get_Device_ID_List_SizeW,
+        CM_Get_Device_ID_ListW, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_PROB, CR_SUCCESS,
+        DN_STARTED,
     };
     use windows::Win32::Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
@@ -273,6 +274,7 @@ mod win32_impl {
         CM_POWER_DATA, DEVICE_POWER_STATE, PowerDeviceD3, PowerDeviceUnspecified,
     };
     use windows::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
+    use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_QWORD, RegGetValueW};
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -572,32 +574,29 @@ mod win32_impl {
         }
     }
 
-    /// One display adapter, found through the Plug and Play manager.
-    pub struct DisplayAdapterPower {
+    /// One display adapter, as the Plug and Play manager knows it. Nothing here asks its driver,
+    /// so a sleeping GPU stays asleep.
+    pub struct DisplayAdapter {
         device_node: u32,
     }
 
-    impl DisplayAdapterPower {
+    impl DisplayAdapter {
+        /// The running NVIDIA adapter, or `None` when there is not exactly one.
+        pub fn only_nvidia() -> Option<Self> {
+            let nvidia: Vec<u16> = r"PCI\VEN_10DE&".encode_utf16().collect();
+            let mut running = display_adapter_ids()
+                .into_iter()
+                .filter(|id| id.starts_with(&nvidia))
+                .filter_map(|id| locate_device_node(&id))
+                .filter(|&node| is_device_started(node));
+            let device_node = running.next()?;
+            running.next().is_none().then_some(Self { device_node })
+        }
+
         pub fn at_pci_address(bus: u32, device: u32) -> Option<Self> {
-            // The setup class of display adapters (`GUID_DEVCLASS_DISPLAY`).
-            let class = w!("{4d36e968-e325-11ce-bfc1-08002be10318}");
-            let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
-            let mut length = 0u32;
-            // SAFETY: `length` is a valid out-pointer and `class` is a NUL-terminated constant.
-            if unsafe { CM_Get_Device_ID_List_SizeW(&raw mut length, class, flags) } != CR_SUCCESS {
-                return None;
-            }
-            let mut ids = vec![0u16; usize::try_from(length).ok()?];
-            if ids.is_empty() {
-                return None;
-            }
-            // SAFETY: `ids` is a live buffer and its length is passed along with it.
-            if unsafe { CM_Get_Device_ID_ListW(class, &mut ids, flags) } != CR_SUCCESS {
-                return None;
-            }
-            ids.split(|&unit| unit == 0)
-                .filter(|id| !id.is_empty())
-                .filter_map(locate_device_node)
+            display_adapter_ids()
+                .iter()
+                .filter_map(|id| locate_device_node(id))
                 .find(|&node| {
                     let property = |id| read_device_dwords(node, id).map(|dwords| dwords[0]);
                     // The address of a PCI device holds its device number in the high word.
@@ -606,9 +605,66 @@ mod win32_impl {
                 })
                 .map(|device_node| Self { device_node })
         }
+
+        pub fn name(&self) -> Option<String> {
+            read_device_text(self.device_node, CM_DRP_DEVICEDESC)
+        }
+
+        /// The size of the video memory that the driver recorded when it was installed.
+        pub fn memory_total_bytes(&self) -> Option<u64> {
+            let driver = read_device_text(self.device_node, CM_DRP_DRIVER)?;
+            let key = to_wide_null(&format!(r"SYSTEM\CurrentControlSet\Control\Class\{driver}"));
+            let mut bytes = 0u64;
+            let mut length = u32::try_from(size_of_val(&bytes)).ok()?;
+            // SAFETY: `key` is NUL-terminated and outlives the call, `bytes` is a live buffer of
+            // `length` bytes, and `length` is a valid in-out pointer.
+            let result = unsafe {
+                RegGetValueW(
+                    HKEY_LOCAL_MACHINE,
+                    PCWSTR(key.as_ptr()),
+                    w!("HardwareInformation.qwMemorySize"),
+                    RRF_RT_QWORD,
+                    None,
+                    Some((&raw mut bytes).cast()),
+                    Some(&raw mut length),
+                )
+            };
+            (result == ERROR_SUCCESS && bytes > 0).then_some(bytes)
+        }
     }
 
-    impl DevicePowerReader for DisplayAdapterPower {
+    /// The device instance IDs of the display adapters that are present.
+    fn display_adapter_ids() -> Vec<Vec<u16>> {
+        // The setup class of display adapters (`GUID_DEVCLASS_DISPLAY`).
+        let class = w!("{4d36e968-e325-11ce-bfc1-08002be10318}");
+        let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
+        let mut length = 0u32;
+        // SAFETY: `length` is a valid out-pointer and `class` is a NUL-terminated constant.
+        if unsafe { CM_Get_Device_ID_List_SizeW(&raw mut length, class, flags) } != CR_SUCCESS {
+            return Vec::new();
+        }
+        let mut ids = vec![0u16; usize::try_from(length).unwrap_or(0)];
+        // SAFETY: `ids` is a live buffer and its length is passed along with it.
+        if ids.is_empty() || unsafe { CM_Get_Device_ID_ListW(class, &mut ids, flags) } != CR_SUCCESS
+        {
+            return Vec::new();
+        }
+        ids.split(|&unit| unit == 0)
+            .filter(|id| !id.is_empty())
+            .map(<[u16]>::to_vec)
+            .collect()
+    }
+
+    /// False for an adapter that is disabled or has no working driver.
+    fn is_device_started(node: u32) -> bool {
+        let mut status = CM_DEVNODE_STATUS_FLAGS(0);
+        let mut problem = CM_PROB(0);
+        // SAFETY: `status` and `problem` are valid out-pointers.
+        let result = unsafe { CM_Get_DevNode_Status(&raw mut status, &raw mut problem, node, 0) };
+        result == CR_SUCCESS && status.0 & DN_STARTED.0 != 0
+    }
+
+    impl DevicePowerReader for DisplayAdapter {
         fn is_asleep(&self) -> Option<bool> {
             // `CM_POWER_DATA` starts with its size, followed by the most recent power state.
             let state = read_device_dwords(self.device_node, CM_DRP_DEVICE_POWER_DATA)?[1];
@@ -651,6 +707,30 @@ mod win32_impl {
             )
         };
         (result == CR_SUCCESS).then_some(dwords)
+    }
+
+    /// Reads a device property made of text. `None` when it is missing, empty, or very long.
+    fn read_device_text(node: u32, property: u32) -> Option<String> {
+        let mut text = [0u16; 256];
+        let mut length = u32::try_from(size_of_val(&text)).ok()?;
+        // SAFETY: `text` is a live buffer of `length` bytes, every bit pattern is a valid `u16`,
+        // and `length` is a valid in-out pointer.
+        let result = unsafe {
+            CM_Get_DevNode_Registry_PropertyW(
+                node,
+                property,
+                None,
+                Some(text.as_mut_ptr().cast()),
+                &raw mut length,
+                0,
+            )
+        };
+        if result != CR_SUCCESS {
+            return None;
+        }
+        let end = text.iter().position(|&unit| unit == 0)?;
+        let text = String::from_utf16_lossy(&text[..end]).trim().to_string();
+        (!text.is_empty()).then_some(text)
     }
 
     pub struct PdhAcpiThermalReader {
@@ -1085,15 +1165,27 @@ mod fallback_impl {
         }
     }
 
-    pub struct DisplayAdapterPower;
+    pub struct DisplayAdapter;
 
-    impl DisplayAdapterPower {
+    impl DisplayAdapter {
+        pub fn only_nvidia() -> Option<Self> {
+            None
+        }
+
         pub fn at_pci_address(_bus: u32, _device: u32) -> Option<Self> {
+            None
+        }
+
+        pub fn name(&self) -> Option<String> {
+            None
+        }
+
+        pub fn memory_total_bytes(&self) -> Option<u64> {
             None
         }
     }
 
-    impl DevicePowerReader for DisplayAdapterPower {
+    impl DevicePowerReader for DisplayAdapter {
         fn is_asleep(&self) -> Option<bool> {
             None
         }
@@ -1158,13 +1250,13 @@ mod fallback_impl {
 
 #[cfg(windows)]
 pub use win32_impl::{
-    DisplayAdapterPower, PdhAcpiThermalReader, PdhCpuFrequencyReader, PdhCpuPowerReader,
+    DisplayAdapter, PdhAcpiThermalReader, PdhCpuFrequencyReader, PdhCpuPowerReader,
     Win32ProcessUsageReader, monotonic_tick_count_ms,
 };
 
 #[cfg(not(windows))]
 pub use fallback_impl::{
-    DisplayAdapterPower, PdhAcpiThermalReader, PdhCpuFrequencyReader, PdhCpuPowerReader,
+    DisplayAdapter, PdhAcpiThermalReader, PdhCpuFrequencyReader, PdhCpuPowerReader,
     Win32ProcessUsageReader, monotonic_tick_count_ms,
 };
 
@@ -1232,7 +1324,20 @@ mod tests {
 
     #[test]
     fn no_display_adapter_is_found_at_an_impossible_pci_address() {
-        assert!(DisplayAdapterPower::at_pci_address(u32::MAX, u32::MAX).is_none());
+        assert!(DisplayAdapter::at_pci_address(u32::MAX, u32::MAX).is_none());
+    }
+
+    #[test]
+    fn windows_describes_the_nvidia_adapter_without_its_driver() {
+        // Virtual machines and many PCs have none.
+        let Some(adapter) = DisplayAdapter::only_nvidia() else {
+            return;
+        };
+        let name = adapter.name().expect("an adapter has a device description");
+        assert!(!name.is_empty() && !name.starts_with('@'), "{name}");
+        if let Some(bytes) = adapter.memory_total_bytes() {
+            assert!((1 << 28..1 << 40).contains(&bytes), "{bytes}");
+        }
     }
 
     #[test]

@@ -30,9 +30,9 @@ use crate::modules::monitor::fps::FpsEngine;
 use crate::modules::monitor::prometheus::{PrometheusCache, PrometheusServer};
 use crate::modules::monitor::sensors::{SensorChain, apply_sensor_bundle};
 use crate::modules::monitor::types::{
-    FlightIncident, FpsSnapshot, FpsState, GpuSource, IncidentExportFormat, MonitorSnapshot,
-    MonitorTelemetryTick, MonitorTopConsumers, PrometheusStatus, SensorStatus, SystemHardwareInfo,
-    TelemetryHistoryPoint,
+    FlightIncident, FpsSnapshot, FpsState, GpuSource, GpuTelemetry, IncidentExportFormat,
+    MonitorSnapshot, MonitorTelemetryTick, MonitorTopConsumers, PrometheusStatus, SensorStatus,
+    SystemHardwareInfo, TelemetryHistoryPoint,
 };
 
 const SAMPLER_THREAD_NAME: &str = "caliber-monitor-sampler";
@@ -1157,24 +1157,14 @@ impl MonitorModule {
                     if !sys_info_initialized {
                         let mut info = collector.system_info();
                         info.uptime_seconds = uptime_seconds;
-                        if info.gpu_name.is_none()
-                            && let Some(ref g) = tick.gpu
-                        {
-                            info.gpu_name = Some(g.name.clone());
-                            info.gpu_vram_total_bytes = g.memory_total_bytes;
-                        }
+                        complete_gpu_identity(&mut info, tick.gpu.as_ref());
                         *system_info_slot.write().unwrap_or_else(|p| p.into_inner()) = Some(info);
                         sys_info_initialized = true;
                     } else {
                         let mut slot = system_info_slot.write().unwrap_or_else(|p| p.into_inner());
                         if let Some(info) = slot.as_mut() {
                             info.uptime_seconds = uptime_seconds;
-                            if info.gpu_name.is_none()
-                                && let Some(ref g) = tick.gpu
-                            {
-                                info.gpu_name = Some(g.name.clone());
-                                info.gpu_vram_total_bytes = g.memory_total_bytes;
-                            }
+                            complete_gpu_identity(info, tick.gpu.as_ref());
                         }
                     }
 
@@ -1228,6 +1218,17 @@ impl MonitorModule {
     }
 }
 
+/// Takes from a reading what was not known about the GPU when the collector started.
+fn complete_gpu_identity(info: &mut SystemHardwareInfo, gpu: Option<&GpuTelemetry>) {
+    let Some(gpu) = gpu else { return };
+    if info.gpu_name.is_none() {
+        info.gpu_name = Some(gpu.name.clone());
+    }
+    if info.gpu_vram_total_bytes.is_none() {
+        info.gpu_vram_total_bytes = gpu.memory_total_bytes;
+    }
+}
+
 fn collect_single_sample(cfg: &MonitorConfig) -> (MonitorTelemetryTick, SystemHardwareInfo) {
     let mut collector = HardwareCollector::new_live();
     let mut sensor_chain = SensorChain::new_live();
@@ -1243,12 +1244,7 @@ fn collect_single_sample(cfg: &MonitorConfig) -> (MonitorTelemetryTick, SystemHa
 
     let mut sys_info = collector.system_info();
     sys_info.uptime_seconds = uptime_seconds;
-    if sys_info.gpu_name.is_none()
-        && let Some(ref g) = gpu
-    {
-        sys_info.gpu_name = Some(g.name.clone());
-        sys_info.gpu_vram_total_bytes = g.memory_total_bytes;
-    }
+    complete_gpu_identity(&mut sys_info, gpu.as_ref());
 
     let tick = MonitorTelemetryTick {
         cpu,

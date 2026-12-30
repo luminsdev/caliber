@@ -28,7 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- **An Idle Laptop GPU Can Sleep:** Caliber read the NVIDIA GPU every second, which woke it again and again, even from the tray, and used battery for nothing. It now asks Windows for the power state first and leaves a sleeping GPU alone. Monitor and Mini Mode show **Asleep**, and the readings return within a few seconds after an app starts to use the GPU.
+- **An Idle Laptop GPU Can Sleep:** Caliber read the NVIDIA GPU every second, which woke it again and again, even from the tray, and used battery for nothing. It now asks Windows for the power state first and leaves a sleeping GPU alone, also when Caliber starts. Until an app uses the GPU, Caliber does not load the NVIDIA library, which saves about 20 MB of memory. Monitor and Mini Mode show **Asleep**, and the readings return within a few seconds after an app starts to use the GPU.
 - **Readable Buttons in Windows Contrast Themes:** With a contrast theme turned on, the text of primary buttons such as **Clean Selected** and **Close App** was hidden behind a plate in the background color.
 - **Closing Space During Folder Selection:** A folder chosen after you left the Space tab is no longer measured in the background.
 - **GPU Readings Without a Load Value:** The driver of an idle laptop GPU reports temperature and power but no load. Mini Mode now keeps showing what it reports, and Monitor says why the load is missing.

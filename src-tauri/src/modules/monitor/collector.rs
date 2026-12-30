@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::time::{Duration, Instant};
 
 use nvml_wrapper::Nvml;
@@ -5,8 +6,8 @@ use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
 use crate::core::platform::monitor::{
-    CpuFrequencyReader, CpuPowerReader, DevicePowerReader, DisplayAdapterPower,
-    MemoryPerformanceReader, PdhCpuFrequencyReader, PdhCpuPowerReader, RawSystemMemoryPerformance,
+    CpuFrequencyReader, CpuPowerReader, DevicePowerReader, DisplayAdapter, MemoryPerformanceReader,
+    PdhCpuFrequencyReader, PdhCpuPowerReader, RawSystemMemoryPerformance,
     Win32MemoryPerformanceReader,
 };
 use crate::modules::monitor::types::{
@@ -101,7 +102,9 @@ pub struct HardwareCollector {
     freq_reader: Option<Box<dyn CpuFrequencyReader>>,
     power_reader: Option<Box<dyn CpuPowerReader>>,
     memory_perf_reader: Option<Box<dyn MemoryPerformanceReader>>,
-    nvml: Option<Nvml>,
+    /// Loaded by the first GPU reading, because loading it wakes a sleeping GPU and takes about
+    /// 23 MB until the app exits. Holds `None` when there is no NVIDIA driver.
+    nvml: OnceCell<Option<Nvml>>,
     gpu_gate: GpuReadGate,
     cached_cpu_name: String,
     cached_physical_cores: u32,
@@ -109,7 +112,7 @@ pub struct HardwareCollector {
     gpu_identity: Option<GpuIdentity>,
 }
 
-/// What stays the same for the NVIDIA GPU, read once while the driver starts.
+/// What stays the same for the NVIDIA GPU, read once when Monitor starts.
 #[derive(Debug, Clone, PartialEq)]
 struct GpuIdentity {
     name: String,
@@ -119,17 +122,31 @@ struct GpuIdentity {
 /// How long an idle GPU is left alone between two readings, so that Windows can power it down.
 const IDLE_GPU_READ_GAP: Duration = Duration::from_secs(2);
 
+/// How long a GPU that slept must be awake before it is read. An app that only looks for GPUs
+/// wakes it for a second or two, and a reading would make that longer.
+const GPU_WAKE_SETTLE: Duration = Duration::from_secs(3);
+
+#[derive(Debug, Default, Clone, Copy)]
+enum GpuRest {
+    #[default]
+    Awake,
+    Asleep,
+    /// Seen awake since this time, after it slept.
+    Waking(Instant),
+}
+
 /// Decides whether the GPU may be read now. Every NVML reading wakes a sleeping GPU and restarts
 /// its idle timer, so one reading a second would keep a laptop GPU powered for nothing.
 #[derive(Default)]
 struct GpuReadGate {
     power: Option<Box<dyn DevicePowerReader>>,
+    rest: GpuRest,
     last: Option<(Instant, GpuTelemetry)>,
 }
 
 impl GpuReadGate {
-    /// Returns `asleep` for a sleeping GPU, the previous reading while an idle GPU is left alone,
-    /// and the result of `read` otherwise.
+    /// Returns `asleep` for a GPU that sleeps or has only just woken, the previous reading while an
+    /// idle GPU is left alone, and the result of `read` otherwise.
     fn sample(
         &mut self,
         now: Instant,
@@ -137,7 +154,18 @@ impl GpuReadGate {
         read: impl FnOnce() -> Option<GpuTelemetry>,
     ) -> Option<GpuTelemetry> {
         if let Some(power) = &self.power {
-            if power.is_asleep() == Some(true) {
+            let asleep_now = power.is_asleep() == Some(true);
+            self.rest = match self.rest {
+                _ if asleep_now => GpuRest::Asleep,
+                GpuRest::Asleep => GpuRest::Waking(now),
+                GpuRest::Waking(since)
+                    if now.saturating_duration_since(since) >= GPU_WAKE_SETTLE =>
+                {
+                    GpuRest::Awake
+                }
+                rest => rest,
+            };
+            if !matches!(self.rest, GpuRest::Awake) {
                 self.last = None;
                 return Some(asleep());
             }
@@ -189,26 +217,17 @@ impl HardwareCollector {
                 .with_cpu(CpuRefreshKind::everything())
                 .with_memory(MemoryRefreshKind::everything()),
         );
-        let nvml = if enable_nvml { Nvml::init().ok() } else { None };
         let cpus = system.cpus();
         let cached_cpu_name = cpu_brand_name(cpus);
         let cached_physical_cores =
             u32::try_from(System::physical_core_count().unwrap_or(0)).unwrap_or(u32::MAX);
         let cached_logical_cores = u32::try_from(cpus.len()).unwrap_or(u32::MAX);
-        let gpu = nvml.as_ref().and_then(|n| n.device_by_index(0).ok());
-        let gpu_identity = gpu.as_ref().map(|device| GpuIdentity {
-            name: device
-                .name()
-                .ok()
-                .map(|name| name.trim().to_string())
-                .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| FALLBACK_GPU_NAME.to_string()),
-            memory_total_bytes: device.memory_info().ok().map(|memory| memory.total as f64),
-        });
-        let gpu_power = gpu
-            .and_then(|device| device.pci_info().ok())
-            .and_then(|pci| DisplayAdapterPower::at_pci_address(pci.bus, pci.device))
-            .map(|power| Box::new(power) as Box<dyn DevicePowerReader>);
+        let nvml = if enable_nvml {
+            OnceCell::new()
+        } else {
+            OnceCell::from(None)
+        };
+        let (gpu_identity, gpu_adapter) = find_nvidia_gpu(&nvml);
 
         Self {
             system,
@@ -217,8 +236,8 @@ impl HardwareCollector {
             memory_perf_reader,
             nvml,
             gpu_gate: GpuReadGate {
-                power: gpu_power,
-                last: None,
+                power: gpu_adapter.map(|adapter| Box::new(adapter) as Box<dyn DevicePowerReader>),
+                ..GpuReadGate::default()
             },
             cached_cpu_name,
             cached_physical_cores,
@@ -342,14 +361,50 @@ impl HardwareCollector {
     }
 
     fn collect_gpu(&mut self) -> Option<GpuTelemetry> {
-        let nvml = self.nvml.as_ref()?;
         let identity = self.gpu_identity.as_ref();
         self.gpu_gate.sample(
             Instant::now(),
             || sleeping_gpu(identity),
-            || read_nvidia_gpu(nvml, identity),
+            || read_nvidia_gpu(load_nvml(&self.nvml)?, identity),
         )
     }
+}
+
+fn load_nvml(nvml: &OnceCell<Option<Nvml>>) -> Option<&Nvml> {
+    nvml.get_or_init(|| Nvml::init().ok()).as_ref()
+}
+
+/// Asks Windows for the only NVIDIA GPU. NVML is asked when there are several, because it decides
+/// which of them is the first.
+fn find_nvidia_gpu(nvml: &OnceCell<Option<Nvml>>) -> (Option<GpuIdentity>, Option<DisplayAdapter>) {
+    if nvml.get().is_none()
+        && let Some(adapter) = DisplayAdapter::only_nvidia()
+        && let Some(name) = adapter.name()
+    {
+        let identity = GpuIdentity {
+            name,
+            memory_total_bytes: adapter.memory_total_bytes().map(|bytes| bytes as f64),
+        };
+        return (Some(identity), Some(adapter));
+    }
+
+    let Some(device) = load_nvml(nvml).and_then(|nvml| nvml.device_by_index(0).ok()) else {
+        return (None, None);
+    };
+    let identity = GpuIdentity {
+        name: device
+            .name()
+            .ok()
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| FALLBACK_GPU_NAME.to_string()),
+        memory_total_bytes: device.memory_info().ok().map(|memory| memory.total as f64),
+    };
+    let adapter = device
+        .pci_info()
+        .ok()
+        .and_then(|pci| DisplayAdapter::at_pci_address(pci.bus, pci.device));
+    (Some(identity), adapter)
 }
 
 const FALLBACK_GPU_NAME: &str = "NVIDIA GPU";
@@ -645,11 +700,11 @@ mod tests {
     }
 
     #[test]
-    fn a_sleeping_gpu_is_never_read_and_is_read_again_once_it_wakes() {
+    fn a_sleeping_gpu_is_never_read_and_is_read_again_once_it_stays_awake() {
         let asleep = Arc::new(Mutex::new(Some(true)));
         let mut gate = GpuReadGate {
             power: Some(Box::new(FakeGpuPower(Arc::clone(&asleep)))),
-            last: None,
+            ..GpuReadGate::default()
         };
         let start = Instant::now();
 
@@ -659,10 +714,37 @@ mod tests {
             assert_eq!(gpu.temperature_c, None);
         }
 
+        // Another app wakes it for two seconds only.
+        for (second, state) in [(5.0, false), (6.0, false), (7.0, true)] {
+            *asleep.lock().unwrap() = Some(state);
+            let (gpu, was_read) = sample_gate(&mut gate, start, second, Some(0.0));
+            assert!(gpu.asleep && !was_read, "second {second}");
+        }
+
         *asleep.lock().unwrap() = Some(false);
-        let (gpu, was_read) = sample_gate(&mut gate, start, 5.0, Some(60.0));
+        for second in [8.0, 9.0, 10.0] {
+            assert!(!sample_gate(&mut gate, start, second, Some(60.0)).1);
+        }
+        let (gpu, was_read) = sample_gate(&mut gate, start, 11.0, Some(60.0));
         assert!(!gpu.asleep && was_read);
         assert_eq!(gpu.usage_percent, Some(60.0));
+    }
+
+    #[test]
+    fn nvml_is_loaded_only_once_the_gpu_is_awake() {
+        let asleep = Arc::new(Mutex::new(Some(true)));
+        let mut collector = HardwareCollector::with_readers(None, false);
+        collector.nvml = OnceCell::new();
+        collector.gpu_gate.power = Some(Box::new(FakeGpuPower(Arc::clone(&asleep))));
+
+        let (_, _, gpu, _) = collector.refresh_tick();
+        assert!(gpu.expect("a sleeping GPU is still shown").asleep);
+        assert!(collector.nvml.get().is_none());
+
+        *asleep.lock().unwrap() = Some(false);
+        collector.gpu_gate.rest = GpuRest::Awake;
+        collector.refresh_tick();
+        assert!(collector.nvml.get().is_some());
     }
 
     #[test]
@@ -670,7 +752,7 @@ mod tests {
         let asleep = Arc::new(Mutex::new(Some(false)));
         let mut gate = GpuReadGate {
             power: Some(Box::new(FakeGpuPower(Arc::clone(&asleep)))),
-            last: None,
+            ..GpuReadGate::default()
         };
         let start = Instant::now();
 
@@ -701,7 +783,7 @@ mod tests {
         ] {
             let mut gate = GpuReadGate {
                 power: power.map(|reader| Box::new(reader) as Box<dyn DevicePowerReader>),
-                last: None,
+                ..GpuReadGate::default()
             };
             for second in [0.0, 0.5, 1.0] {
                 assert!(sample_gate(&mut gate, start, second, load).1, "{load:?}");
