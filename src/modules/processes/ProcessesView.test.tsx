@@ -527,7 +527,7 @@ describe("ProcessesView", () => {
       "Started by a process that has exited",
     );
     expect(rowFor(":445")).toHaveTextContent(
-      "Command line unavailable · Parent process unavailable",
+      "Command and parent unavailable",
     );
 
     const filter = screen.getByLabelText("Filter processes and ports");

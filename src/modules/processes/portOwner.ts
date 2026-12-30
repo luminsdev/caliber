@@ -107,13 +107,21 @@ export function createPortOwnerLookup(
   };
 }
 
-export function describePortOwnerParent(parent: PortOwnerParent): string {
-  switch (parent.kind) {
-    case "running":
-      return `Started by ${parent.name} (PID ${parent.pid})`;
-    case "exited":
-      return "Started by a process that has exited";
-    case "unavailable":
-      return "Parent process unavailable";
+/** One line naming the parent, plus whatever Windows does not let Caliber read. */
+export function describePortOwnerContext({
+  commandLine,
+  parent,
+}: PortOwner): string {
+  if (parent.kind === "unavailable") {
+    return commandLine === null
+      ? "Command and parent unavailable"
+      : "Parent unavailable";
   }
+  const startedBy =
+    parent.kind === "running"
+      ? `Started by ${parent.name} (PID ${parent.pid})`
+      : "Started by a process that has exited";
+  return commandLine === null
+    ? `${startedBy} · Command unavailable`
+    : startedBy;
 }
