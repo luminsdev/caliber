@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   commands,
   events,
@@ -137,7 +137,8 @@ export function usePowerState(enabled: boolean): UsePowerStateResult {
     };
   }, [enabled]);
 
-  useEffect(() => {
+  // Before paint, so a click on the first visible frame already counts as a refresh.
+  useLayoutEffect(() => {
     snapshotRef.current = snapshot;
   }, [snapshot]);
 
