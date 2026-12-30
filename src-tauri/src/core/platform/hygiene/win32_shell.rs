@@ -409,6 +409,13 @@ pub(super) fn resolve_radar_env_roots() -> RadarEnvRoots {
         .map(|home| home.join("store"))
         .or_else(|| local_pnpm_store_fallback.clone());
 
+    let uv_cache = local_appdata
+        .as_ref()
+        .map(|local| local.join("uv").join("cache"));
+    let bun_cache = user_profile
+        .as_ref()
+        .map(|profile| profile.join(".bun").join("install").join("cache"));
+
     let docker_wsl = local_appdata
         .as_ref()
         .map(|local| local.join("Docker").join("wsl"));
@@ -431,6 +438,8 @@ pub(super) fn resolve_radar_env_roots() -> RadarEnvRoots {
         downloads,
         pnpm_store,
         local_pnpm_store_fallback,
+        uv_cache,
+        bun_cache,
         docker_wsl,
         packages_dir,
         onedrive_roots,

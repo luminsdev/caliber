@@ -1141,6 +1141,7 @@ describe("HygieneView", () => {
           totalBytes: 209_715_200,
           daysSinceModified: 45,
           isStale: true,
+          sharedStorage: false,
         },
       ],
       spaceRadar: [],
@@ -1310,6 +1311,7 @@ describe("HygieneView", () => {
           totalBytes: 104_857_600, // 100.0 MB
           daysSinceModified: 30,
           isStale: true,
+          sharedStorage: false,
         },
         {
           path: "C:\\Dev\\active-app\\target",
@@ -1319,6 +1321,7 @@ describe("HygieneView", () => {
           totalBytes: 524_288_000, // 500.0 MB
           daysSinceModified: 1,
           isStale: false,
+          sharedStorage: false,
         },
       ],
       spaceRadar: [],
@@ -1392,6 +1395,116 @@ describe("HygieneView", () => {
         false,
       );
     });
+  });
+
+  it("shared_pnpm_folders_show_their_size_but_stay_out_of_reclaimable_estimates", async () => {
+    const artifact = {
+      kind: "node_modules" as const,
+      fileCount: 300,
+      daysSinceModified: 30,
+      isStale: true,
+    };
+    mockCommands.scanHygieneCaches.mockResolvedValueOnce({
+      status: "ok",
+      data: {
+        storageOverview: sampleOverview,
+        targets: [],
+        projectArtifacts: [
+          {
+            ...artifact,
+            path: "C:\\Dev\\pnpm-app\\node_modules",
+            projectName: "pnpm-app",
+            totalBytes: 524_288_000, // 500.0 MB
+            sharedStorage: true,
+          },
+          {
+            ...artifact,
+            path: "C:\\Dev\\local-store\\.pnpm-store",
+            projectName: "local-store",
+            kind: "local_pnpm_store" as const,
+            totalBytes: 209_715_200, // 200.0 MB
+            sharedStorage: true,
+          },
+          {
+            ...artifact,
+            path: "C:\\Dev\\npm-app\\node_modules",
+            projectName: "npm-app",
+            totalBytes: 104_857_600, // 100.0 MB
+            sharedStorage: false,
+          },
+        ],
+        spaceRadar: [],
+        totalReclaimableBytes: 104_857_600,
+        totalSafeBytes: 0,
+        totalReviewBytes: 104_857_600,
+        totalActiveArtifactBytes: 0,
+        scannedAt: "2026-12-09T03:00:00Z",
+        warnings: [],
+      },
+    });
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    );
+    await waitFor(() => {
+      expect(screen.getByText("pnpm-app")).toBeInTheDocument();
+    });
+
+    // The size stays visible with its reason, but the Review subtotal counts only npm-app.
+    expect(screen.getByText("500.0 MB")).toBeInTheDocument();
+    expect(screen.getByText("Shared with pnpm store")).toBeInTheDocument();
+    expect(screen.getByText("Shared with node_modules")).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Select pnpm-app node_modules"),
+    ).toHaveAccessibleDescription(/not counted/i);
+    expect(
+      screen.getByLabelText("Select npm-app node_modules"),
+    ).not.toHaveAccessibleDescription();
+    expect(
+      within(
+        screen.getByRole("group", { name: "Cache tier filter" }),
+      ).getByRole("button", { name: /Review/i }),
+    ).toHaveTextContent("100.0 MB");
+
+    const cleanButton = screen.getByRole("button", { name: /Clean Selected/i });
+    fireEvent.click(screen.getByLabelText("Select npm-app node_modules"));
+    fireEvent.click(cleanButton);
+    const dialog = document.querySelector("dialog.caliber-dialog") as HTMLElement;
+    expect(within(dialog).queryByText(/pnpm store prune/)).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    fireEvent.click(screen.getByLabelText("Select pnpm-app node_modules"));
+    expect(cleanButton).toHaveTextContent("Clean Selected (2 · 100.0 MB)");
+    fireEvent.click(cleanButton);
+    expect(within(dialog).getByText("100.0 MB")).toBeInTheDocument();
+    expect(within(dialog).getAllByText("Shared")).toHaveLength(1);
+    // Files in the Recycle Bin keep their hard links, so pruning helps only after emptying it.
+    const note = within(dialog).getByText(/1 selected folder shares its files/i);
+    expect(note).toHaveTextContent(
+      "To free unused files, empty the Recycle Bin, then run pnpm store prune.",
+    );
+    fireEvent.click(
+      within(dialog).getByRole("checkbox", { name: /delete permanently/i }),
+    );
+    expect(note).toHaveTextContent(
+      "To free unused files, run pnpm store prune.",
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+
+    // Deleting a project-local store removes the store itself, so pruning is not suggested.
+    fireEvent.click(screen.getByLabelText("Select pnpm-app node_modules"));
+    fireEvent.click(screen.getByLabelText("Select local-store .pnpm-store"));
+    fireEvent.click(cleanButton);
+    expect(
+      within(dialog).getByText(/1 selected folder shares its files/i),
+    ).not.toHaveTextContent("pnpm store prune");
   });
 
   it("space_radar_is_strictly_read_only_with_copy_command_and_open_folder", async () => {
@@ -2859,6 +2972,7 @@ describe("useHygieneState v2", () => {
           fileCount: 120,
           daysSinceModified: 1,
           isStale: false,
+          sharedStorage: false,
         },
       ],
       spaceRadar: [],

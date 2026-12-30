@@ -12,6 +12,8 @@ export interface CleanConfirmSummary {
   artifactPaths: string[];
   activeArtifactCount?: number;
   activeArtifactPaths?: string[];
+  sharedArtifactPaths?: string[];
+  suggestPnpmPrune?: boolean;
   estimatedBytes: number;
 }
 
@@ -53,6 +55,10 @@ export function CleanConfirmDialog({
 
   const displaySummary = summary ?? lastSummary;
   const activeArtifactCount = displaySummary?.activeArtifactCount ?? 0;
+  const sharedArtifactPathSet = new Set(
+    displaySummary?.sharedArtifactPaths ?? [],
+  );
+  const sharedArtifactCount = sharedArtifactPathSet.size;
   const activeArtifactPathSet = new Set(
     displaySummary?.activeArtifactPaths ?? [],
   );
@@ -92,6 +98,26 @@ export function CleanConfirmDialog({
               <p className="font-medium tabular-nums text-[var(--signal-warn)]">
                 Includes {activeArtifactCount} active project folder(s) modified
                 recently.
+              </p>
+            ) : null}
+            {sharedArtifactCount > 0 ? (
+              <p className="tabular-nums">
+                {sharedArtifactCount} selected{" "}
+                {sharedArtifactCount === 1
+                  ? "folder shares its files through hard links and is"
+                  : "folders share their files through hard links and are"}{" "}
+                not counted.
+                {displaySummary.suggestPnpmPrune ? (
+                  <>
+                    {" "}
+                    To free unused files,{" "}
+                    {permanent ? "run" : "empty the Recycle Bin, then run"}{" "}
+                    <code className="font-mono text-[var(--ink-primary)]">
+                      pnpm store prune
+                    </code>
+                    .
+                  </>
+                ) : null}
               </p>
             ) : null}
             {displaySummary.targetNames.length > 0 ? (
@@ -134,14 +160,20 @@ export function CleanConfirmDialog({
           <ul className="caliber-scroll max-h-32 divide-y divide-[var(--border-subtle)] overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-1 font-mono text-xs text-[var(--ink-primary)]">
             {displaySummary.artifactPaths.map((artifactPath) => {
               const isActive = activeArtifactPathSet.has(artifactPath);
+              const isShared = sharedArtifactPathSet.has(artifactPath);
               return (
                 <li
                   key={artifactPath}
                   className="flex items-center justify-between gap-2 py-1.5"
                 >
-                  <span className="min-w-0 truncate" title={artifactPath}>
+                  <span className="min-w-0 flex-1 truncate" title={artifactPath}>
                     {artifactPath}
                   </span>
+                  {isShared ? (
+                    <span className="shrink-0 rounded-full bg-[var(--signal-info-soft)] px-1.5 py-0.5 font-sans text-xs font-medium text-[var(--signal-info)]">
+                      Shared
+                    </span>
+                  ) : null}
                   {isActive ? (
                     <span className="shrink-0 rounded-full border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-1.5 py-0.5 font-sans text-xs font-medium text-[var(--signal-warn)]">
                       Active

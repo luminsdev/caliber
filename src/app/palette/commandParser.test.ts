@@ -123,7 +123,9 @@ describe("commandParser", () => {
     expect(pnpmClean?.targetId).toBe("radar");
     expect(pnpmClean?.description).toContain("Space Radar");
     expect(pnpmClean?.description).toContain("pnpm store prune");
-    expect(parseDynamicCleanQuery("clean uv")?.targetId).toBe("uv_cache");
+    const uvClean = parseDynamicCleanQuery("clean uv");
+    expect(uvClean?.targetId).toBe("radar");
+    expect(uvClean?.description).toContain("uv cache prune");
     expect(parseDynamicCleanQuery("clean all")?.targetId).toBeNull();
     expect(parseDynamicCleanQuery("clean unknown")).toBeNull();
   });
@@ -591,7 +593,7 @@ const KNOWN_CLEAN_TARGETS: ReadonlyArray<{
   { alias: "npm", targetId: "npm_cache" },
   { alias: "pip", targetId: "pip_cache" },
   { alias: "nuget", targetId: "nuget_cache" },
-  { alias: "uv", targetId: "uv_cache" },
+  { alias: "uv", targetId: "radar" },
   { alias: "temp", targetId: "windows_temp" },
   { alias: "shaders", targetId: "directx_shaders" },
   { alias: "dx", targetId: "directx_shaders" },

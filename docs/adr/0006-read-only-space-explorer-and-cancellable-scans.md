@@ -65,7 +65,7 @@ The following rules apply:
 3. **One walker:** Cache, artifact, Radar, and explorer measurement share one walker with bounded workers and the existing reparse and cloud-placeholder rules.
 4. **Cancellation:** Every scan checks a cancellation token per directory. `stop()` cancels the active scan before it waits for `op_gate`. Canceled results are marked incomplete.
 5. **Progress:** A throttled typed event reports progress and finished rows. The command result remains authoritative because a suspended WebView can miss events.
-6. **Shared storage:** uv moves from `Safe` to tool-managed guidance (`uv cache prune`). pnpm-managed `node_modules` are labeled as shared and excluded from reclaimable totals. Detection uses folder markers instead of opening every file.
+6. **Shared storage:** uv and Bun move from `Safe` to tool-managed guidance (`uv cache prune`, `bun pm cache rm`). pnpm-managed `node_modules` and project-local `.pnpm-store` folders are labeled as shared and excluded from reclaimable totals. Detection uses folder markers instead of opening every file.
 7. **Visible gaps:** Reports list skipped, access-denied, and capped locations.
 8. **Growth since the last scan:** One small local snapshot is written when a user-started scan completes. There is no background scanning.
 
@@ -87,8 +87,8 @@ The shared walker is justified by consistent behavior, not by speed. With a warm
 
 ### Negative
 
-- Users who cleaned the uv cache with one click must run `uv cache prune` instead.
-- Reported reclaimable totals drop for uv and pnpm users.
+- Users who cleaned the uv or Bun cache with one click must run `uv cache prune` or `bun pm cache rm` instead.
+- Reported reclaimable totals drop for uv, Bun, and pnpm users.
 - New IPC commands and events increase the contract surface.
 
 ### Risks & Mitigations
@@ -111,7 +111,7 @@ The shared walker is justified by consistent behavior, not by speed. With a warm
 - Explorer and reveal requests use a dedicated read-only path validator. Do not relax `path_guard` clean validators.
 - Test cancellation, module stop during a scan, access-denied folders, reparse points, refused roots, and capped results with `tempfile::TempDir`.
 - Verify that a scan completes correctly when the main window is minimized and restored.
-- Check whether Bun's install cache uses hard links on Windows before keeping it in the `Safe` tier.
+- Bun's install cache also uses hard links by default on Windows (confirmed in its documentation and by sampling link counts).
 
 ## Related Decisions
 

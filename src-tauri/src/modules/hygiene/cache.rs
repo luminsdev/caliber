@@ -14,7 +14,8 @@ use crate::core::error::{AppError, ErrorCode};
 use crate::core::platform::hygiene::{DeleteStatus, HygienePlatform, KnownCacheSpec};
 use crate::core::platform::strip_verbatim_prefix;
 use crate::modules::hygiene::artifacts::{
-    discover_project_artifacts, revalidate_artifact_for_clean, validate_artifact_for_clean,
+    discover_project_artifacts, has_shared_storage, revalidate_artifact_for_clean,
+    validate_artifact_for_clean,
 };
 use crate::modules::hygiene::path_guard::{
     metadata_is_cloud_or_reparse, normalize_comparable, validate_allowlisted_root,
@@ -457,13 +458,13 @@ pub fn scan_caches(
         .sum();
     let stale_artifact_bytes: f64 = project_artifacts
         .iter()
-        .filter(|a| a.is_stale)
+        .filter(|a| a.is_stale && !a.shared_storage)
         .map(|a| a.total_bytes)
         .sum();
     let total_review_bytes = review_target_bytes + stale_artifact_bytes;
     let total_active_artifact_bytes: f64 = project_artifacts
         .iter()
-        .filter(|a| !a.is_stale)
+        .filter(|a| !a.is_stale && !a.shared_storage)
         .map(|a| a.total_bytes)
         .sum();
     let total_reclaimable_bytes = total_safe_bytes + total_review_bytes;
@@ -669,7 +670,11 @@ pub fn clean_caches(
     let measured_artifacts: Vec<(PathBuf, PathBuf, ProjectArtifactKind, u64)> = validated_artifacts
         .into_iter()
         .map(|(matched_root, canon_artifact, kind)| {
-            let item_bytes = measure_item_bytes(&canon_artifact);
+            let item_bytes = if has_shared_storage(kind, &canon_artifact) {
+                0
+            } else {
+                measure_item_bytes(&canon_artifact)
+            };
             (matched_root, canon_artifact, kind, item_bytes)
         })
         .collect();
@@ -1573,6 +1578,24 @@ mod tests {
         .unwrap();
         fs::write(active_target.join("a.rlib"), vec![4_u8; 300]).unwrap();
 
+        // Stale and active pnpm-managed node_modules -> listed, but never counted in totals
+        let shared_stale_proj = workspace.join("old-pnpm-web");
+        let shared_stale_nm = shared_stale_proj.join("node_modules");
+        fs::create_dir_all(&shared_stale_nm).unwrap();
+        let shared_stale_pkg = shared_stale_proj.join("package.json");
+        fs::write(&shared_stale_pkg, b"{}").unwrap();
+        fs::write(shared_stale_nm.join(".modules.yaml"), vec![6_u8; 700]).unwrap();
+        set_file_mtime(&shared_stale_pkg, stale_time);
+        set_dir_mtime(&shared_stale_nm, stale_time);
+        let shared_active_nm = workspace.join("active-pnpm-web").join("node_modules");
+        fs::create_dir_all(&shared_active_nm).unwrap();
+        fs::write(
+            workspace.join("active-pnpm-web").join("package.json"),
+            b"{}",
+        )
+        .unwrap();
+        fs::write(shared_active_nm.join(".modules.yaml"), vec![7_u8; 900]).unwrap();
+
         // Global pnpm store under workspace with sibling package.json -> must be excluded
         let global_pnpm_parent = workspace.join("global-pnpm");
         let global_pnpm_store = global_pnpm_parent.join(".pnpm-store");
@@ -1741,7 +1764,14 @@ mod tests {
                 .iter()
                 .any(|w| w.contains("Space Radar walk budget reached"))
         );
-        assert_eq!(report.project_artifacts.len(), 2);
+        assert_eq!(report.project_artifacts.len(), 4);
+        let shared_sizes: Vec<(f64, bool)> = report
+            .project_artifacts
+            .iter()
+            .filter(|a| a.shared_storage)
+            .map(|a| (a.total_bytes, a.is_stale))
+            .collect();
+        assert_eq!(shared_sizes, [(900.0, false), (700.0, true)]);
         assert_eq!(report.total_safe_bytes, 1000.0);
         assert_eq!(report.total_review_bytes, 500.0 + 400.0);
         assert_eq!(report.total_active_artifact_bytes, 300.0);
@@ -1750,5 +1780,22 @@ mod tests {
             report.total_safe_bytes + report.total_review_bytes
         );
         assert_eq!(report.total_reclaimable_bytes, 1900.0);
+
+        // 3. Cleaning a shared folder stays possible but never claims its size as reclaimed.
+        for permanent in [false, true] {
+            let result = clean_caches(
+                &platform,
+                &cfg,
+                &[],
+                &[
+                    stale_nm.to_string_lossy().into_owned(),
+                    shared_stale_nm.to_string_lossy().into_owned(),
+                ],
+                permanent,
+            )
+            .unwrap();
+            assert_eq!(result.deleted_count, 2);
+            assert_eq!(result.reclaimed_bytes, 400.0);
+        }
     }
 }

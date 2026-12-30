@@ -325,7 +325,8 @@ pub fn build_known_cache_targets_from_env(
         }
     }
 
-    // Tier 1 Developer download/build caches (NOTE: global pnpm store is NEVER included here)
+    // Tier 1 Developer download/build caches. The pnpm store and the uv and Bun caches are NEVER
+    // included: they hard-link files into projects, so Space Radar lists them as tool-managed.
     if let Some(ref local) = env.local_appdata {
         let npm_local = allow_cache_subpath(local, &["npm-cache"]);
         let npm_roaming = env
@@ -389,20 +390,6 @@ pub fn build_known_cache_targets_from_env(
             });
         }
 
-        if let Some(uv_root) = allow_cache_subpath(local, &["uv", "cache"]) {
-            specs.push(KnownCacheSpec {
-                id: "uv_cache".to_string(),
-                name: "uv Package Cache".to_string(),
-                description: "Cached Python wheels and metadata stored by uv.".to_string(),
-                impact: "Rebuilds automatically the next time uv installs packages.".to_string(),
-                tier: CacheSafetyTier::Safe,
-                category: CacheCategory::Developer,
-                display_path: uv_root.clone(),
-                roots: vec![uv_root],
-                min_age_hours: None,
-            });
-        }
-
         if let Some(yarn_root) = allow_cache_subpath(local, &["Yarn", "Cache"]) {
             specs.push(KnownCacheSpec {
                 id: "yarn_cache".to_string(),
@@ -445,22 +432,6 @@ pub fn build_known_cache_targets_from_env(
                 min_age_hours: None,
             });
         }
-    }
-
-    if let Some(ref profile) = env.user_profile
-        && let Some(bun_root) = allow_cache_subpath(profile, &[".bun", "install", "cache"])
-    {
-        specs.push(KnownCacheSpec {
-            id: "bun_cache".to_string(),
-            name: "Bun Install Cache".to_string(),
-            description: "Downloaded JavaScript packages cached by Bun.".to_string(),
-            impact: "Packages re-download automatically on your next bun install.".to_string(),
-            tier: CacheSafetyTier::Safe,
-            category: CacheCategory::Developer,
-            display_path: bun_root.clone(),
-            roots: vec![bun_root],
-            min_age_hours: None,
-        });
     }
 
     // -------------------------------------------------------------------------
@@ -720,6 +691,12 @@ mod tests {
             "global pnpm store must NEVER appear in curated auto-clean catalog"
         );
         assert!(
+            specs
+                .iter()
+                .all(|s| s.id != "uv_cache" && s.id != "bun_cache"),
+            "hard-linked uv and Bun caches must NEVER appear in curated auto-clean catalog"
+        );
+        assert!(
             specs.iter().all(|s| {
                 !s.roots.iter().any(|r| {
                     r.to_string_lossy()
@@ -754,9 +731,7 @@ mod tests {
             "npm_cache",
             "pip_cache",
             "nuget_cache",
-            "uv_cache",
             "yarn_cache",
-            "bun_cache",
             "go_build_cache",
             "sccache",
         ] {

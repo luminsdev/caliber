@@ -966,17 +966,8 @@ pub fn resolve_hygiene_reveal_path(
         }
     }
 
-    for extra_root in [
-        env.pnpm_store.as_ref(),
-        env.local_pnpm_store_fallback.as_ref(),
-        env.docker_wsl.as_ref(),
-        env.downloads.as_ref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        tier_a_roots.push(extra_root.clone());
-    }
+    tier_a_roots.extend(env.tool_managed_roots().map(Path::to_path_buf));
+    tier_a_roots.extend(env.downloads.clone());
 
     if let Ok(canonical) = validate_reveal_path_in_scope(candidate, &tier_a_roots, &[]) {
         return Ok(canonical);

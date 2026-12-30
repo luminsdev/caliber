@@ -179,6 +179,42 @@ fn is_excluded_pnpm_store(candidate: &Path, expanded_stores: &[PathBuf]) -> bool
     false
 }
 
+/// Returns `true` when the artifact's files are hard-linked with a pnpm store or project, so
+/// deleting it alone frees little space. Uses pnpm's own folder markers because opening every file
+/// to count its links is far too slow for a scan.
+pub(crate) fn has_shared_storage(kind: ProjectArtifactKind, artifact_dir: &Path) -> bool {
+    match kind {
+        ProjectArtifactKind::LocalPnpmStore => true,
+        ProjectArtifactKind::NodeModules => {
+            has_any_entry(artifact_dir, &[".modules.yaml", ".pnpm"])
+                || is_pnpm_workspace_member(artifact_dir)
+        }
+        _ => false,
+    }
+}
+
+fn has_any_entry(dir: &Path, names: &[&str]) -> bool {
+    names
+        .iter()
+        .any(|name| fs::symlink_metadata(dir.join(name)).is_ok())
+}
+
+/// With `nodeLinker: hoisted`, pnpm writes its marker only in the workspace root's `node_modules`.
+/// Folders that npm or Yarn installed inside the workspace carry their own marker instead.
+fn is_pnpm_workspace_member(node_modules: &Path) -> bool {
+    if has_any_entry(
+        node_modules,
+        &[".package-lock.json", ".yarn-integrity", ".yarn-state.yml"],
+    ) {
+        return false;
+    }
+    node_modules
+        .ancestors()
+        .skip(2)
+        .find(|dir| has_regular_manifest_file(dir, "pnpm-workspace.yaml"))
+        .is_some_and(|root| has_any_entry(&root.join("node_modules"), &[".modules.yaml"]))
+}
+
 #[derive(Default)]
 struct ArtifactStats {
     file_count: u32,
@@ -313,6 +349,7 @@ fn walk_project_dir(
                                 total_bytes: stats.total_bytes as f64,
                                 days_since_modified,
                                 is_stale,
+                                shared_storage: has_shared_storage(kind, &path),
                             },
                         });
                     }
@@ -889,6 +926,62 @@ mod tests {
                 revalidate_artifact_for_clean(&matched_root, &canon, kind, &[]).unwrap();
             assert_eq!(revalidated, canon);
         }
+    }
+
+    #[test]
+    fn marks_only_pnpm_managed_folders_as_shared_storage() {
+        let dir = TempDir::new().unwrap();
+        let workspace = dir.path().join("workspace");
+        let make_project = |name: &str, artifact: &str| {
+            let artifact_dir = workspace.join(name).join(artifact);
+            fs::create_dir_all(&artifact_dir).unwrap();
+            fs::write(workspace.join(name).join("package.json"), b"{}").unwrap();
+            fs::write(artifact_dir.join("dep.js"), vec![1_u8; 64]).unwrap();
+            artifact_dir
+        };
+
+        let isolated = make_project("pnpm-isolated", "node_modules");
+        fs::create_dir_all(isolated.join(".pnpm")).unwrap();
+        // `nodeLinker: hoisted` has no `.pnpm` folder but still links files from the store.
+        let hoisted = make_project("pnpm-hoisted", "node_modules");
+        fs::write(hoisted.join(".modules.yaml"), b"{}").unwrap();
+        make_project("pnpm-local-store", ".pnpm-store");
+        // npm copies files. A leftover pnpm lockfile must not hide space that can be freed.
+        let npm = make_project("npm-app", "node_modules");
+        fs::write(npm.join(".package-lock.json"), b"{}").unwrap();
+        fs::write(workspace.join("npm-app").join("pnpm-lock.yaml"), b"").unwrap();
+        // In a hoisted workspace only the root `node_modules` has pnpm's marker, while members
+        // still hold linked files. A tool folder that npm installed there is not shared.
+        let hoisted_root = workspace.join("pnpm-hoisted");
+        fs::write(hoisted_root.join("pnpm-workspace.yaml"), b"").unwrap();
+        make_project("pnpm-hoisted/packages/member", "node_modules");
+        let npm_tool = make_project("pnpm-hoisted/npm-tool", "node_modules");
+        fs::write(npm_tool.join(".package-lock.json"), b"{}").unwrap();
+
+        let (artifacts, warnings) = discover_project_artifacts(
+            &[workspace.to_string_lossy().into_owned()],
+            14,
+            &[],
+            SystemTime::now(),
+        );
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+
+        let mut shared: Vec<(&str, bool)> = artifacts
+            .iter()
+            .map(|a| (a.project_name.as_str(), a.shared_storage))
+            .collect();
+        shared.sort_unstable();
+        assert_eq!(
+            shared,
+            [
+                ("member", true),
+                ("npm-app", false),
+                ("npm-tool", false),
+                ("pnpm-hoisted", true),
+                ("pnpm-isolated", true),
+                ("pnpm-local-store", true),
+            ]
+        );
     }
 
     #[test]
