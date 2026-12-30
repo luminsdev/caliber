@@ -3,8 +3,8 @@ use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
 use crate::core::platform::monitor::{
-    CpuFrequencyReader, MemoryPerformanceReader, PdhCpuFrequencyReader, RawSystemMemoryPerformance,
-    Win32MemoryPerformanceReader,
+    CpuFrequencyReader, CpuPowerReader, MemoryPerformanceReader, PdhCpuFrequencyReader,
+    PdhCpuPowerReader, RawSystemMemoryPerformance, Win32MemoryPerformanceReader,
 };
 use crate::modules::monitor::types::{
     CommitMemoryTelemetry, CpuTelemetry, GpuSource, GpuTelemetry, RamTelemetry, SystemHardwareInfo,
@@ -38,6 +38,13 @@ pub fn nvml_power_watts(milliwatts: Option<u32>) -> Option<f32> {
     let mw = milliwatts.filter(|&value| value > 0)?;
     let watts = mw as f32 / 1000.0;
     watts.is_finite().then_some(watts)
+}
+
+/// Converts processor package power in milliwatts to watts. A running processor never draws
+/// zero, so zero means that the meter has no value.
+pub fn package_power_watts(milliwatts: Option<f64>) -> Option<f32> {
+    let watts = (milliwatts? / 1000.0) as f32;
+    (watts.is_finite() && watts > 0.0).then_some(watts)
 }
 
 /// Validates an NVML clock frequency in MHz, treating missing or zero values as `None`.
@@ -89,6 +96,7 @@ pub fn commit_telemetry_from_raw(raw: RawSystemMemoryPerformance) -> Option<Comm
 pub struct HardwareCollector {
     system: System,
     freq_reader: Option<Box<dyn CpuFrequencyReader>>,
+    power_reader: Option<Box<dyn CpuPowerReader>>,
     memory_perf_reader: Option<Box<dyn MemoryPerformanceReader>>,
     nvml: Option<Nvml>,
     cached_cpu_name: String,
@@ -105,7 +113,11 @@ impl HardwareCollector {
             .map(|reader| Box::new(reader) as Box<dyn CpuFrequencyReader>);
         let memory_perf_reader: Option<Box<dyn MemoryPerformanceReader>> =
             Some(Box::new(Win32MemoryPerformanceReader));
-        Self::with_readers_and_memory_perf(freq_reader, memory_perf_reader, true)
+        Self {
+            power_reader: PdhCpuPowerReader::new()
+                .map(|reader| Box::new(reader) as Box<dyn CpuPowerReader>),
+            ..Self::with_readers_and_memory_perf(freq_reader, memory_perf_reader, true)
+        }
     }
 
     /// Creates a hardware collector with an explicit frequency reader and optional NVML init.
@@ -144,6 +156,7 @@ impl HardwareCollector {
         Self {
             system,
             freq_reader,
+            power_reader: None,
             memory_perf_reader,
             nvml,
             cached_cpu_name,
@@ -163,7 +176,13 @@ impl HardwareCollector {
             .as_mut()
             .and_then(|reader| reader.refresh_performance_percent());
 
-        let cpu = self.collect_cpu(performance_percent);
+        let package_milliwatts = self
+            .power_reader
+            .as_mut()
+            .and_then(|reader| reader.read_package_milliwatts());
+
+        let mut cpu = self.collect_cpu(performance_percent);
+        cpu.power_watts = package_power_watts(package_milliwatts);
         let ram = self.collect_ram();
         let gpu = self.collect_gpu();
         let uptime_seconds = System::uptime() as f64;
@@ -339,6 +358,30 @@ mod tests {
     impl CpuFrequencyReader for MockCpuFrequencyReader {
         fn refresh_performance_percent(&mut self) -> Option<f64> {
             self.percent
+        }
+    }
+
+    struct MockCpuPowerReader(Option<f64>);
+
+    impl CpuPowerReader for MockCpuPowerReader {
+        fn read_package_milliwatts(&mut self) -> Option<f64> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn package_power_comes_from_the_windows_energy_meter() {
+        let mut collector = HardwareCollector::with_readers(None, false);
+        assert_eq!(collector.refresh_tick().0.power_watts, None);
+        for (milliwatts, watts) in [
+            (Some(19_342.0), Some(19.342)),
+            (Some(0.0), None),
+            (Some(-5.0), None),
+            (Some(f64::NAN), None),
+            (None, None),
+        ] {
+            collector.power_reader = Some(Box::new(MockCpuPowerReader(milliwatts)));
+            assert_eq!(collector.refresh_tick().0.power_watts, watts);
         }
     }
 
