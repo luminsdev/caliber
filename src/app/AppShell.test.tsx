@@ -594,7 +594,7 @@ describe("AppShell", () => {
     });
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Open Command Palette" }),
+      screen.getByRole("button", { name: /^Search commands, ports, power/ }),
     );
     expect(mockCommands.toggleWindow).toHaveBeenCalledWith("palette");
 

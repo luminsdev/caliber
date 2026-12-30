@@ -206,7 +206,7 @@ export function SpaceRadarSection({
                     To clean it, run
                     <button
                       type="button"
-                      aria-label={`Copy command for ${item.name}`}
+                      aria-label={`Copy ${item.recommendedCommand} for ${item.name}`}
                       title="Copy command"
                       onClick={() => void copyText.copy(item.recommendedCommand!)}
                       className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-0.5 font-mono text-xs text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"

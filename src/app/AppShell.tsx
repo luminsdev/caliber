@@ -567,7 +567,7 @@ export function AppShell() {
         <button
           type="button"
           onClick={() => void toggleWindow("palette")}
-          aria-label="Open Command Palette"
+          title="Open Command Palette"
           className="caliber-no-drag caliber-pressable flex h-8 w-full min-w-0 max-w-[400px] cursor-pointer items-center justify-between gap-2 justify-self-center rounded-lg bg-[var(--surface)] px-3 text-left text-[0.8125rem] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
         >
           <span className="flex min-w-0 items-center gap-2">

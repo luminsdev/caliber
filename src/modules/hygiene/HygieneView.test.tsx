@@ -1791,7 +1791,7 @@ describe("HygieneView", () => {
       // Copy command works via clipboard API.
       fireEvent.click(
         screen.getByRole("button", {
-          name: "Copy command for Docker Desktop Disk Image",
+          name: "Copy docker system prune for Docker Desktop Disk Image",
         }),
       );
       await waitFor(() => {

@@ -405,7 +405,7 @@ export function MiniShell() {
         data-tauri-drag-region
         data-session-mode={activeSessionModeAttr}
         data-click-through={overlay.clickThrough || undefined}
-        className="mini-drag-region caliber-mini-pill caliber-squircle group flex h-full w-full items-center justify-between gap-2 rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_94%,transparent)] px-3 text-[var(--ink-primary)] data-[click-through]:bg-[color-mix(in_oklab,var(--surface)_80%,transparent)]"
+        className="mini-drag-region caliber-mini-pill caliber-squircle group flex h-full w-full items-center justify-between gap-2 rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_94%,transparent)] px-3 text-[var(--ink-primary)] data-[click-through]:bg-[color-mix(in_oklab,var(--surface)_88%,transparent)]"
       >
         <div
           data-mini-extras={
@@ -526,7 +526,7 @@ export function MiniShell() {
                 }
                 className={METRIC_SLOT_CLASS}
               >
-                <span className="font-medium text-[var(--series-cpu)]">
+                <span className="font-medium text-[var(--label-cpu)]">
                   CPU
                 </span>
                 <span className={SLOT_VALUE_CLASS}>{cpuUsage}</span>
@@ -553,7 +553,7 @@ export function MiniShell() {
                 onClick={() => navigateMain("monitor", null)}
                 className={METRIC_SLOT_CLASS}
               >
-                <span className="font-medium text-[var(--series-gpu)]">
+                <span className="font-medium text-[var(--label-gpu)]">
                   GPU
                 </span>
                 <span
@@ -584,7 +584,7 @@ export function MiniShell() {
                 }
                 className={METRIC_SLOT_CLASS}
               >
-                <span className="font-medium text-[var(--series-memory)]">
+                <span className="font-medium text-[var(--label-memory)]">
                   RAM
                 </span>
                 <span className={SLOT_VALUE_CLASS}>{ramUsage}</span>
@@ -603,7 +603,7 @@ export function MiniShell() {
                 onClick={() => navigateMain("monitor", null)}
                 className={METRIC_SLOT_CLASS}
               >
-                <span className="font-medium text-[var(--series-fps)]">
+                <span className="font-medium text-[var(--label-fps)]">
                   FPS
                 </span>
                 <span
