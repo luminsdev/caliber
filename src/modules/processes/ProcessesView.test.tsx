@@ -2663,7 +2663,40 @@ describe("ProcessesView", () => {
     expect(rowPorts()).toEqual([":3000", ":445"]);
   });
 
-  it("pins the Actions column in both process tables so row actions stay reachable", async () => {
+  it("pins the Actions column in all three tables so row actions stay reachable", async () => {
+    mockCommands.pickLockTargetPath.mockResolvedValue({
+      status: "ok",
+      data: "C:\\Dev\\target",
+    });
+    mockCommands.inspectFileLocks.mockResolvedValue({
+      status: "ok",
+      data: {
+        queriedPaths: ["C:\\Dev\\target"],
+        registeredFileCount: 1,
+        discoveredFileCount: 1,
+        truncated: false,
+        reparseSkippedCount: 0,
+        missingPaths: [],
+        hasDirectoryInput: false,
+        holders: [
+          {
+            pid: 3120,
+            processName: "node.exe",
+            displayName: "Node.js",
+            exePath: "C:\\Program Files\\nodejs\\node.exe",
+            commandLine: null,
+            creationTime: "133800000000000002",
+            appType: "console",
+            serviceName: null,
+            protected: false,
+            protectedReason: null,
+            accessLimited: false,
+            tamed: false,
+          },
+        ],
+        capturedAt: "2026-12-07T14:00:00Z",
+      },
+    });
     render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
     await waitFor(() => {
       expect(screen.getByText(":3000")).toBeInTheDocument();
@@ -2684,6 +2717,13 @@ describe("ProcessesView", () => {
 
     expectPinnedActions();
     fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+    expectPinnedActions();
+
+    fireEvent.click(screen.getByRole("button", { name: "File Locks" }));
+    fireEvent.click(screen.getByRole("button", { name: "Browse File" }));
+    await waitFor(() => {
+      expect(screen.getByText("Node.js")).toBeInTheDocument();
+    });
     expectPinnedActions();
   });
 
@@ -2721,5 +2761,66 @@ describe("ProcessesView", () => {
     fireEvent.click(screen.getByRole("button", { name: "PID" }));
     expect(hideRule("I/O")).toBe("@max-[860px]:hidden");
     expect(hideRule("PID")).toBeUndefined();
+  });
+
+  it("drops PID in Port Finder as the workspace narrows, unless sorted by it", async () => {
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    const pidHeader = screen.getByRole<HTMLTableCellElement>("columnheader", {
+      name: "PID",
+    });
+    const pidCell = () =>
+      screen
+        .getByRole("button", { name: "Terminate node.exe PID 3120" })
+        .closest("tr")?.cells[pidHeader.cellIndex];
+
+    expect(pidHeader).toHaveClass("@max-[800px]:hidden");
+    expect(pidCell()).toHaveClass("@max-[800px]:hidden");
+
+    fireEvent.click(screen.getByRole("button", { name: "PID" }));
+    expect(pidHeader).not.toHaveClass("@max-[800px]:hidden");
+    expect(pidCell()).not.toHaveClass("@max-[800px]:hidden");
+  });
+
+  it("keeps badge details in the process name tooltip when badges do not fit", async () => {
+    mockCommands.getProcessesSnapshot.mockResolvedValue({
+      status: "ok",
+      data: {
+        ...sampleSnapshot,
+        processes: sampleSnapshot.processes.map((proc) =>
+          proc.pid === 3120
+            ? { ...proc, tamed: true, listeningPorts: [3000, 3001, 3002, 3003] }
+            : proc,
+        ),
+      },
+    });
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+    expect(screen.getByText("System")).toHaveAttribute(
+      "title",
+      "System · Protected",
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+    expect(screen.getByText("System")).toHaveAttribute(
+      "title",
+      "System · Protected · Port 445",
+    );
+    // Collapsed parent: only the child is tamed, which no other control on the row shows.
+    expect(screen.getByText("Code.exe")).toHaveAttribute(
+      "title",
+      expect.stringMatching(/^Code\.exe · Efficiency 1\/\d+ · \d+ processes/),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Expand all" }));
+    expect(screen.getByText("node.exe")).toHaveAttribute(
+      "title",
+      "node.exe · Efficiency · Ports 3000, 3001, 3002, 3003",
+    );
   });
 });
