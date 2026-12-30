@@ -493,6 +493,30 @@ describe("MiniShell", () => {
     expect(screen.getByTestId("mini-slot-ram")).not.toHaveTextContent("GB");
   });
 
+  it("keeps GPU temperature and power when the driver reports no load", async () => {
+    const tick = makeTick();
+    mockCommands.getMonitorSnapshot.mockResolvedValueOnce({
+      status: "ok",
+      data: makeSnapshot(
+        makeTick({
+          gpu: tick.gpu
+            ? { ...tick.gpu, usagePercent: null, temperatureC: 45, powerWatts: 7.2 }
+            : null,
+        }),
+      ),
+    });
+
+    render(<MiniShell />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("mini-slot-gpu")).toHaveTextContent("—45°C7W");
+    });
+    expect(screen.getByTestId("mini-slot-gpu")).toHaveAttribute(
+      "title",
+      "The driver is not reporting the GPU load. Click to open Monitor",
+    );
+  });
+
   it("replaces its buttons with the way back while clicks pass through", async () => {
     render(<MiniShell />);
 

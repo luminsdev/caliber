@@ -1,4 +1,9 @@
-import { useRef, useState, type KeyboardEvent } from "react";
+import {
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+} from "react";
 import { cn } from "@/shared/ui/cn";
 import { formatPercent, formatTemperature } from "../monitorFormatting";
 
@@ -149,7 +154,14 @@ export function CoreMatrix({
         ref={gridRef}
         role="group"
         aria-label={`Per-core CPU utilization across ${perCoreUsage.length} logical cores, peak ${formatPercent(peakValue >= 0 ? peakValue : null)}`}
-        className="grid grid-cols-[repeat(auto-fit,minmax(2.25rem,1fr))] gap-x-1.5 gap-y-3"
+        className="caliber-thread-grid"
+        style={
+          {
+            "--threads": perCoreUsage.length,
+            "--threads-half": Math.ceil(perCoreUsage.length / 2),
+            "--threads-quarter": Math.ceil(perCoreUsage.length / 4),
+          } as CSSProperties
+        }
       >
         {perCoreUsage.map((usage, index) => {
           const clamped =

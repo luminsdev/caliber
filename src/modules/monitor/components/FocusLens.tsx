@@ -521,6 +521,13 @@ export function FocusLens({
 
           {tick.gpu ? (
             <>
+              {tick.gpu.usagePercent == null ? (
+                <p className="max-w-[65ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
+                  {tick.gpu.source === "nvml"
+                    ? "The NVIDIA driver is not reporting the load right now. Laptop GPUs do this while they are idle, and some older models never report it."
+                    : "HWiNFO64 does not list a load sensor for this GPU."}
+                </p>
+              ) : null}
               {vramPercent !== null ? (
                 <UsageMeter
                   label="GPU VRAM usage"

@@ -589,6 +589,37 @@ describe("MonitorView", () => {
     ).toBeInTheDocument();
   });
 
+  it("says why the GPU load is missing while its other readings are live", async () => {
+    const tick = makeSnapshot().tick;
+    mockCommands.getMonitorSnapshot.mockResolvedValueOnce({
+      status: "ok",
+      data: makeSnapshot({
+        tick: {
+          ...tick,
+          gpu: tick.gpu ? { ...tick.gpu, usagePercent: null } : null,
+        },
+      }),
+    });
+
+    render(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    const gpuTab = await screen.findByRole("tab", { name: /GPU/i });
+    expect(gpuTab).toHaveAccessibleName(/Now —.*58°C.*Load not reported/);
+
+    fireEvent.click(gpuTab);
+    expect(screen.getByRole("tabpanel")).toHaveTextContent(
+      /The NVIDIA driver is not reporting the load right now/,
+    );
+  });
+
   it("displays_acpi_approximate_badge_and_accessible_popovers_without_win32_jargon", async () => {
     const acpiSnapshot = makeSnapshot({
       tick: {

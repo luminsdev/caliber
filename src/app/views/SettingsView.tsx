@@ -697,8 +697,8 @@ export function SettingsView({
             />
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-            <div className="flex items-center gap-3">
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="flex min-w-0 items-center gap-3">
               <div className="flex h-8 w-5 shrink-0 items-center justify-center text-[var(--signal-ok)]">
                 <ShieldCheck aria-hidden="true" className="h-4 w-4" />
               </div>
@@ -715,7 +715,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={onOpenCalibration}
-              className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+              className="caliber-pressable shrink-0 cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
             >
               Open Calibration
             </button>
@@ -779,8 +779,8 @@ export function SettingsView({
         ) : null}
 
         <div className="caliber-ledger">
-          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-            <div className="flex items-center gap-3">
+          <div className="flex items-center justify-between gap-4 px-4 py-3">
+            <div className="flex min-w-0 items-center gap-3">
               <div className="flex h-8 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
                 <PictureInPicture2 aria-hidden="true" className="h-4 w-4" />
               </div>
@@ -790,22 +790,22 @@ export function SettingsView({
                 </p>
                 <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                   An always-on-top readout. Its pointer button lets clicks pass
-                  through to the app below, and shows the shortcut to undo that.
+                  through and shows the shortcut to undo that.
                 </p>
               </div>
             </div>
             <button
               type="button"
               onClick={() => onToggleWindow("mini")}
-              className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+              className="caliber-pressable shrink-0 cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
             >
               Toggle Mini Mode
             </button>
           </div>
 
           <div className="space-y-3 px-4 py-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
+            <div className="flex items-center justify-between gap-4">
+              <div className="flex min-w-0 items-center gap-3">
                 <div className="flex h-8 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
                   <Command aria-hidden="true" className="h-4 w-4" />
                 </div>
@@ -831,7 +831,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={() => onToggleWindow("palette")}
-                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+                className="caliber-pressable shrink-0 cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
               >
                 Toggle Command Palette
               </button>
