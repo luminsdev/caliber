@@ -79,6 +79,8 @@ pub struct SpaceRadarItem {
     pub id: String,
     pub name: String,
     pub path: String,
+    // `false` for a single file. Only folders can be explored.
+    pub is_folder: bool,
     pub bytes: f64,
     pub file_count: u32,
     pub kind: RadarItemKind,
@@ -86,6 +88,65 @@ pub struct SpaceRadarItem {
     pub recommended_command: Option<String>,
     pub days_since_modified: u32,
     pub truncated: bool,
+}
+
+/// One step of the path from the analyzed folder down to the shown one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderCrumb {
+    pub folder: u32,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderRow {
+    // Identifies the folder within its analysis.
+    pub folder: u32,
+    pub name: String,
+    pub path: String,
+    pub bytes: f64,
+    pub file_count: u32,
+    // Age of the newest file, or `None` without files.
+    pub days_since_modified: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderFile {
+    pub name: String,
+    pub path: String,
+    pub bytes: f64,
+    pub days_since_modified: Option<u32>,
+}
+
+/// Contents of one folder of an analysis. All sizes include subfolders unless they say otherwise.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderListing {
+    pub analysis_id: String,
+    pub folder: u32,
+    pub path: String,
+    // Starts with the analyzed folder and ends with this one.
+    pub crumbs: Vec<FolderCrumb>,
+    pub bytes: f64,
+    pub file_count: u32,
+    pub folder_count: u32,
+    // Largest first.
+    pub folders: Vec<FolderRow>,
+    // Smaller subfolders that `folders` leaves out.
+    pub unlisted_folder_count: u32,
+    pub unlisted_folder_bytes: f64,
+    // Largest files directly in this folder, or `None` if it can no longer be read.
+    pub files: Option<Vec<FolderFile>>,
+    pub direct_file_count: u32,
+    pub direct_bytes: f64,
+    // Subfolders could not be indexed. They are part of `direct_bytes` and `direct_file_count`.
+    pub has_unindexed_folders: bool,
+    pub unreadable_folder_count: u32,
+    pub skipped_link_count: u32,
+    // The analysis stopped at its safety limit, so totals are too low.
+    pub capped: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

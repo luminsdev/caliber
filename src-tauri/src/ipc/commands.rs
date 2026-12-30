@@ -25,8 +25,8 @@ use crate::core::updates::{
 };
 use crate::ipc::events::{HygieneScanProgressEvent, UpdateDownloadProgressEvent};
 use crate::modules::hygiene::types::{
-    CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview,
-    StartupBootTaxSnapshot, StartupEntry, StartupSnapshot,
+    CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview, FolderListing,
+    HygieneScanProgress, StartupBootTaxSnapshot, StartupEntry, StartupSnapshot,
 };
 use crate::modules::monitor::types::{
     FpsSnapshot, IncidentExportFormat, MonitorSnapshot, MonitorTopConsumers,
@@ -543,13 +543,66 @@ pub async fn scan_hygiene_caches(
     let ticket = hygiene.begin_scan(&scan_id);
     run_blocking_bounded("Cache scan", gate, move || {
         hygiene.scan_caches_with_progress(&scan_options, &ticket, &mut |progress| {
-            // `emit_to` must not wait for the main thread, because `stop()` waits there at exit. It
-            // would do so if Tauri's `tracing` feature were enabled.
-            main_was_actively_visible()
-                && HygieneScanProgressEvent { progress }
-                    .emit_to(&app, WindowLabel::Main.as_str())
-                    .is_ok()
+            emit_scan_progress(&app, progress)
         })
+    })
+    .await
+}
+
+/// Returns `false` if the main window could not show the progress.
+fn emit_scan_progress(app: &tauri::AppHandle, progress: HygieneScanProgress) -> bool {
+    // `emit_to` must not wait for the main thread, because `stop()` waits there at exit. It would
+    // do so if Tauri's `tracing` feature were enabled.
+    main_was_actively_visible()
+        && HygieneScanProgressEvent { progress }
+            .emit_to(app, WindowLabel::Main.as_str())
+            .is_ok()
+}
+
+/// Measures a folder for the read-only explorer. Returns `None` if `scan_id` was cancelled.
+#[tauri::command]
+#[specta::specta]
+pub async fn analyze_hygiene_folder(
+    scan_id: String,
+    path: String,
+    app: tauri::AppHandle,
+    state: State<'_, AppRuntime>,
+) -> Result<Option<FolderListing>, AppError> {
+    let hygiene = state.hygiene();
+    let gate = state.hygiene_scan_gate();
+    let ticket = hygiene.begin_scan(&scan_id);
+    run_blocking_bounded("Folder analysis", gate, move || {
+        hygiene.analyze_folder(&path, &ticket, &mut |progress| {
+            emit_scan_progress(&app, progress)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_hygiene_folder(
+    analysis_id: String,
+    folder: u32,
+    state: State<'_, AppRuntime>,
+) -> Result<FolderListing, AppError> {
+    let hygiene = state.hygiene();
+    run_blocking("Folder listing", move || {
+        hygiene.list_analyzed_folder(&analysis_id, folder)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn close_hygiene_folder_analysis(
+    analysis_id: String,
+    state: State<'_, AppRuntime>,
+) -> Result<(), AppError> {
+    let hygiene = state.hygiene();
+    run_blocking("Close folder analysis", move || {
+        hygiene.close_folder_analysis(&analysis_id);
+        Ok(())
     })
     .await
 }
@@ -784,9 +837,11 @@ pub async fn set_calibration_dismissed(
     .await
 }
 
-#[tauri::command]
-#[specta::specta]
-pub async fn pick_hygiene_project_root(app: tauri::AppHandle) -> Result<Option<String>, AppError> {
+/// Lets the user choose a folder. `title` says what the folder is for.
+async fn pick_hygiene_folder(
+    title: &'static str,
+    app: tauri::AppHandle,
+) -> Result<Option<String>, AppError> {
     #[cfg(windows)]
     let parent_hwnd = app
         .get_webview_window("main")
@@ -799,9 +854,21 @@ pub async fn pick_hygiene_project_root(app: tauri::AppHandle) -> Result<Option<S
     };
 
     run_blocking("Hygiene folder picker", move || {
-        pick_folder_dialog("Select project root folder for Hygiene", parent_hwnd)
+        pick_folder_dialog(title, parent_hwnd)
     })
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pick_hygiene_project_root(app: tauri::AppHandle) -> Result<Option<String>, AppError> {
+    pick_hygiene_folder("Select project root folder for Hygiene", app).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn pick_hygiene_space_folder(app: tauri::AppHandle) -> Result<Option<String>, AppError> {
+    pick_hygiene_folder("Select a folder to look into", app).await
 }
 
 #[tauri::command]

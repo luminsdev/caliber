@@ -242,6 +242,11 @@ export function formatLocalTime(iso: string): string {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+/** `noun` takes a plain "s" in the plural. */
+export function formatCount(count: number, noun: string): string {
+  return `${count.toLocaleString()} ${count === 1 ? noun : `${noun}s`}`;
+}
+
 export function formatDaysAgo(days: number): string {
   return days < 1 ? "today" : `${days.toLocaleString()}d ago`;
 }

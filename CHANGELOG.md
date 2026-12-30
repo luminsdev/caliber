@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Look Inside a Large Folder:** Open a Space Radar row, or choose any local folder with **Analyze Folder...**, to see its subfolders and largest files ranked by size, with their share of the folder. Click a subfolder to go in and press `Backspace` to go up. It is read-only: you can open a path in File Explorer or copy it, but not delete it. Whole drives, Windows, Program Files, links, and network folders are left out.
 - **Suggested Project Folders:** While no project folder is set, Clean Up offers common ones that exist on your PC, such as `C:\Dev` or `source\repos`. Caliber adds a folder only when you pick it.
 - **Click Through Mini Mode:** Press `Ctrl+Alt+M`, or use the button on the pill or the tray menu, to let clicks pass through Mini Mode to the game or app below it. Mini Mode shows the shortcut that turns this off, and always opens clickable. Caliber holds the shortcut only while Mini Mode is open. If another app already uses it, Caliber takes `Alt+Shift+M` instead, and the tray menu always works.
 - **Live Progress and Cancel for Hygiene Scans:** A scan now shows which location it is measuring, how many are done, and each result as soon as it is ready. **Cancel** stops it within a second and keeps the locations that were already measured. Results also stay when you open another section before a scan or cleanup ends.

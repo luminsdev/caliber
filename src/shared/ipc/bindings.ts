@@ -47,6 +47,10 @@ export const commands = {
 	getHygieneProjectRootSuggestions: (options?: InvokeOptions) => typedError<string[], AppError>(__TAURI_INVOKE("get_hygiene_project_root_suggestions", undefined, options)),
 	scanHygieneCaches: (scanId: string, scanOptions: CacheScanOptions, options?: InvokeOptions) => typedError<CacheScanReport, AppError>(__TAURI_INVOKE("scan_hygiene_caches", { scanId, scanOptions }, options)),
 	cancelHygieneScan: (scanId: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("cancel_hygiene_scan", { scanId }, options)),
+	/**  Measures a folder for the read-only explorer. Returns `None` if `scan_id` was cancelled. */
+	analyzeHygieneFolder: (scanId: string, path: string, options?: InvokeOptions) => typedError<FolderListing | null, AppError>(__TAURI_INVOKE("analyze_hygiene_folder", { scanId, path }, options)),
+	listHygieneFolder: (analysisId: string, folder: number, options?: InvokeOptions) => typedError<FolderListing, AppError>(__TAURI_INVOKE("list_hygiene_folder", { analysisId, folder }, options)),
+	closeHygieneFolderAnalysis: (analysisId: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("close_hygiene_folder_analysis", { analysisId }, options)),
 	cleanHygieneCaches: (targetIds: string[], artifactPaths: string[], permanent: boolean, options?: InvokeOptions) => typedError<CleanCachesResult, AppError>(__TAURI_INVOKE("clean_hygiene_caches", { targetIds, artifactPaths, permanent }, options)),
 	revealHygienePath: (path: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("reveal_hygiene_path", { path }, options)),
 	openRecycleBin: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("open_recycle_bin", undefined, options)),
@@ -67,6 +71,7 @@ export const commands = {
 	getCalibrationSnapshot: (options?: InvokeOptions) => typedError<CalibrationSnapshot, AppError>(__TAURI_INVOKE("get_calibration_snapshot", undefined, options)),
 	setCalibrationDismissed: (dismissed: boolean, options?: InvokeOptions) => typedError<AppConfig, AppError>(__TAURI_INVOKE("set_calibration_dismissed", { dismissed }, options)),
 	pickHygieneProjectRoot: (options?: InvokeOptions) => typedError<string | null, AppError>(__TAURI_INVOKE("pick_hygiene_project_root", undefined, options)),
+	pickHygieneSpaceFolder: (options?: InvokeOptions) => typedError<string | null, AppError>(__TAURI_INVOKE("pick_hygiene_space_folder", undefined, options)),
 	checkForUpdates: (options?: InvokeOptions) => typedError<UpdateCheckResult, AppError>(__TAURI_INVOKE("check_for_updates", undefined, options)),
 	openReleasePage: (url: string | null, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("open_release_page", { url }, options)),
 	downloadAndInstallUpdate: (expectedVersion: string | null, options?: InvokeOptions) => typedError<UpdateInstallOutcome, AppError>(__TAURI_INVOKE("download_and_install_update", { expectedVersion }, options)),
@@ -378,6 +383,49 @@ export type FlightIncidentMetrics = {
 };
 
 export type FlightIncidentSeverity = "warning" | "critical";
+
+/**  One step of the path from the analyzed folder down to the shown one. */
+export type FolderCrumb = {
+	folder: number,
+	name: string,
+};
+
+export type FolderFile = {
+	name: string,
+	path: string,
+	bytes: number | null,
+	daysSinceModified: number | null,
+};
+
+/**  Contents of one folder of an analysis. All sizes include subfolders unless they say otherwise. */
+export type FolderListing = {
+	analysisId: string,
+	folder: number,
+	path: string,
+	crumbs: FolderCrumb[],
+	bytes: number | null,
+	fileCount: number,
+	folderCount: number,
+	folders: FolderRow[],
+	unlistedFolderCount: number,
+	unlistedFolderBytes: number | null,
+	files: FolderFile[] | null,
+	directFileCount: number,
+	directBytes: number | null,
+	hasUnindexedFolders: boolean,
+	unreadableFolderCount: number,
+	skippedLinkCount: number,
+	capped: boolean,
+};
+
+export type FolderRow = {
+	folder: number,
+	name: string,
+	path: string,
+	bytes: number | null,
+	fileCount: number,
+	daysSinceModified: number | null,
+};
 
 export type FpsProviderKind = "none" | "rtss" | "presentmon";
 
@@ -782,6 +830,7 @@ export type SpaceRadarItem = {
 	id: string,
 	name: string,
 	path: string,
+	isFolder: boolean,
 	bytes: number | null,
 	fileCount: number,
 	kind: RadarItemKind,
