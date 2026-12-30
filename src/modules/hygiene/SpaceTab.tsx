@@ -8,6 +8,7 @@ import { ScanNotices } from "./ScanNotices";
 import { ScannerSettingsPanel } from "./ScannerSettingsPanel";
 import { ScanSkeleton } from "./ScanSkeleton";
 import { ScanToolbar } from "./ScanToolbar";
+import { SpaceCoverageNote } from "./SpaceCoverageNote";
 import { SpaceRadarSection } from "./SpaceRadarSection";
 import { StorageOverviewStrip } from "./StorageOverviewStrip";
 import { useFolderExplorer } from "./useFolderExplorer";
@@ -137,6 +138,15 @@ export function SpaceTab({
             }
             onRevealPath={onRevealPath}
           />
+          {report.spaceCoverage ? (
+            <SpaceCoverageNote
+              coverage={report.spaceCoverage}
+              canExplore={!scanning}
+              onExplore={({ name, path }) =>
+                void explorer.open({ name, path, radarBytes: null })
+              }
+            />
+          ) : null}
         </div>
       ) : scanning ? (
         <ScanSkeleton label="Measuring folders" />

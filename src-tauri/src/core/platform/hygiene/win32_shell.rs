@@ -13,7 +13,7 @@ use jiff::Timestamp;
 use windows::Win32::Foundation::{GetLastError, NO_ERROR, RPC_E_CHANGED_MODE, SetLastError};
 use windows::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_SPARSE_FILE, GetCompressedFileSizeW,
-    GetDiskFreeSpaceExW, INVALID_FILE_SIZE,
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, INVALID_FILE_SIZE,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
@@ -32,7 +32,7 @@ use crate::core::error::{AppError, ErrorCode};
 use crate::core::platform::{strip_verbatim_prefix, to_wide_null};
 
 use super::{
-    DriveStorageOverview, RadarEnvRoots, StartupFolders, is_reparse_or_symlink_meta,
+    DriveCapacity, DriveStorageOverview, RadarEnvRoots, StartupFolders, is_reparse_or_symlink_meta,
     non_empty_env_path, normalize_system_drive_root, push_unique_path,
 };
 
@@ -306,8 +306,10 @@ pub(super) fn startup_folders() -> StartupFolders {
     }
 }
 
-pub(super) fn storage_overview() -> Result<DriveStorageOverview, AppError> {
-    let drive_root = normalize_system_drive_root(std::env::var_os("SystemDrive"));
+/// `DRIVE_FIXED` lives in a `windows` crate feature that Caliber does not need otherwise.
+const DRIVE_FIXED: u32 = 3;
+
+fn drive_capacity(drive_root: String) -> Result<DriveCapacity, AppError> {
     let wide_root = to_wide_null(&drive_root);
 
     let mut free_available: u64 = 0;
@@ -332,7 +334,37 @@ pub(super) fn storage_overview() -> Result<DriveStorageOverview, AppError> {
     })?;
 
     let free_bytes = free_available.min(total_bytes);
-    let used_bytes = total_bytes.saturating_sub(free_bytes);
+    Ok(DriveCapacity {
+        drive_root,
+        total_bytes: total_bytes as f64,
+        free_bytes: free_bytes as f64,
+        used_bytes: total_bytes.saturating_sub(free_bytes) as f64,
+    })
+}
+
+/// Fixed drives besides `system_root`. Drives that cannot be read, such as locked ones, are left
+/// out.
+fn other_fixed_drives(system_root: &str) -> Vec<DriveCapacity> {
+    // SAFETY: `GetLogicalDrives` takes no arguments and returns a bit mask, or 0 on failure.
+    let mask = unsafe { GetLogicalDrives() };
+    (b'A'..=b'Z')
+        .enumerate()
+        .filter(|(bit, _)| mask & (1 << bit) != 0)
+        .map(|(_, letter)| format!("{}:\\", char::from(letter)))
+        .filter(|root| !root.eq_ignore_ascii_case(system_root))
+        .filter(|root| {
+            let wide_root = to_wide_null(root);
+            // SAFETY: `wide_root` is a valid NUL-terminated UTF-16 volume root path.
+            unsafe { GetDriveTypeW(PCWSTR(wide_root.as_ptr())) == DRIVE_FIXED }
+        })
+        .filter_map(|root| drive_capacity(root).ok())
+        .filter(|drive| drive.total_bytes > 0.0)
+        .collect()
+}
+
+pub(super) fn storage_overview() -> Result<DriveStorageOverview, AppError> {
+    let system_drive =
+        drive_capacity(normalize_system_drive_root(std::env::var_os("SystemDrive")))?;
 
     let mut rb_info = SHQUERYRBINFO {
         cbSize: u32::try_from(std::mem::size_of::<SHQUERYRBINFO>()).unwrap_or(0),
@@ -350,10 +382,11 @@ pub(super) fn storage_overview() -> Result<DriveStorageOverview, AppError> {
         };
 
     Ok(DriveStorageOverview {
-        drive_root,
-        total_bytes: total_bytes as f64,
-        free_bytes: free_bytes as f64,
-        used_bytes: used_bytes as f64,
+        other_drives: other_fixed_drives(&system_drive.drive_root),
+        drive_root: system_drive.drive_root,
+        total_bytes: system_drive.total_bytes,
+        free_bytes: system_drive.free_bytes,
+        used_bytes: system_drive.used_bytes,
         recycle_bin_bytes,
         recycle_bin_items,
         captured_at: Timestamp::now().to_string(),

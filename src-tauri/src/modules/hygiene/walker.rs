@@ -112,6 +112,8 @@ pub(crate) struct FolderTotals {
     pub bytes: u64,
     pub file_count: u32,
     pub reparse_skipped: u32,
+    /// Folders that could not be read, for example because access was denied.
+    pub unreadable: u32,
     pub capped: bool,
 }
 
@@ -197,6 +199,7 @@ struct FolderCounters<'a> {
     bytes: AtomicU64,
     file_count: AtomicU32,
     reparse_skipped: AtomicU32,
+    unreadable: AtomicU32,
     capped: AtomicBool,
 }
 
@@ -208,6 +211,7 @@ impl<'a> FolderCounters<'a> {
             bytes: AtomicU64::new(0),
             file_count: AtomicU32::new(0),
             reparse_skipped: AtomicU32::new(0),
+            unreadable: AtomicU32::new(0),
             capped: AtomicBool::new(false),
         }
     }
@@ -218,6 +222,8 @@ impl<'a> FolderCounters<'a> {
             .fetch_add(totals.file_count, Ordering::Relaxed);
         self.reparse_skipped
             .fetch_add(totals.reparse_skipped, Ordering::Relaxed);
+        self.unreadable
+            .fetch_add(totals.unreadable, Ordering::Relaxed);
         if totals.capped {
             self.capped.store(true, Ordering::Relaxed);
         }
@@ -228,6 +234,7 @@ impl<'a> FolderCounters<'a> {
             bytes: self.bytes.load(Ordering::Relaxed),
             file_count: self.file_count.load(Ordering::Relaxed),
             reparse_skipped: self.reparse_skipped.load(Ordering::Relaxed),
+            unreadable: self.unreadable.load(Ordering::Relaxed),
             capped: self.capped.load(Ordering::Relaxed),
         }
     }
@@ -471,6 +478,10 @@ impl<'a, R: Send + 'a> WalkPool<'a, '_, R> {
             return report(FolderTotals::default(), None, false, subfolders);
         }
         let Ok(entries) = fs::read_dir(dir) else {
+            counters.add(FolderTotals {
+                unreadable: 1,
+                ..FolderTotals::default()
+            });
             return report(FolderTotals::default(), None, true, subfolders);
         };
 
@@ -777,9 +788,35 @@ mod tests {
                 bytes: 310,
                 file_count: 2,
                 reparse_skipped: u32::from(cfg!(windows)),
+                unreadable: 0,
                 capped: false,
             }
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn folders_that_deny_access_are_counted() {
+        let dir = TempDir::new().unwrap();
+        write_file(&dir.path().join("open").join("a.bin"), 10);
+        let locked = dir.path().join("locked");
+        write_file(&locked.join("b.bin"), 100);
+        let icacls = |args: &[&str]| {
+            let output = std::process::Command::new("icacls")
+                .arg(&locked)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "icacls {args:?}: {output:?}");
+        };
+
+        // Nobody (`S-1-1-0` is Everyone) may list the folder.
+        icacls(&["/deny", "*S-1-1-0:(RD)"]);
+        let totals = measure(dir.path(), WalkRules::default());
+        icacls(&["/reset"]);
+
+        assert_eq!(totals.bytes, 10);
+        assert_eq!(totals.unreadable, 1);
     }
 
     #[test]

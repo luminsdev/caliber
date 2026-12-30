@@ -6,6 +6,8 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use crate::core::config::HygieneConfig;
@@ -15,7 +17,10 @@ use crate::modules::hygiene::path_guard::{
     is_unc_path, metadata_is_cloud_or_reparse, normalize_comparable,
     path_is_same_or_under_comparable, validate_allowlisted_root,
 };
-use crate::modules::hygiene::types::{RadarItemKind, ScanRow, SpaceRadarItem};
+use crate::modules::hygiene::space_history::MeasuredSizes;
+use crate::modules::hygiene::types::{
+    RadarItemKind, ScanRow, SkippedLocation, SpaceCoverage, SpaceRadarItem,
+};
 use crate::modules::hygiene::walker::{
     CancelToken, FolderTotals, ScanUnit, UnitPlan, WalkFolder, WalkRules, physical_len,
 };
@@ -41,6 +46,14 @@ pub(crate) const ZONE1_LOCAL_APPDATA_SKIP: &[&str] = &[
 ];
 
 pub(crate) const ZONE2_APPDATA_SKIP: &[&str] = &["Microsoft"];
+
+/// Folders under Local AppData, Roaming AppData, and the user profile that the zones leave out
+/// although they can be large. [`SpaceCoverage`] names them, and the explorer can open them.
+const LARGE_SKIPPED_FOLDERS: [(&str, &[&str]); 3] = [
+    ("Local AppData", &["Programs", "Packages", "Microsoft"]),
+    ("Roaming AppData", &["Microsoft"]),
+    ("", &["Documents", "Desktop", "Pictures", "Videos", "Music"]),
+];
 
 const ZONE3_CONTAINER_DOTFILES: &[&str] = &[".config", ".cache", ".local"];
 
@@ -85,6 +98,9 @@ pub(crate) struct RadarScan<'a> {
     env: RadarEnvRoots,
     excluded: HashSet<String>,
     limits: RadarLimits,
+    /// Sizes of folders that are too small for a row. They tell a later scan how much one grew.
+    small_folders: Mutex<Vec<(String, FolderTotals)>>,
+    unreadable_folders: AtomicU32,
 }
 
 impl<'a> RadarScan<'a> {
@@ -121,6 +137,8 @@ impl<'a> RadarScan<'a> {
             platform,
             env,
             limits,
+            small_folders: Mutex::default(),
+            unreadable_folders: AtomicU32::new(0),
         }
     }
 
@@ -141,6 +159,67 @@ impl<'a> RadarScan<'a> {
             .map(|work| self.work_item_unit(work)),
         );
         (units, warnings)
+    }
+
+    /// Sizes of everything that was measured, for the next scan to compare with. `rows` are all
+    /// rows of the scan, including those that the report leaves out.
+    pub fn measured_sizes(&self, rows: &[SpaceRadarItem]) -> MeasuredSizes {
+        let small_folders = self
+            .small_folders
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        small_folders
+            .iter()
+            .map(|(id, folder)| (id.clone(), (!folder.capped).then_some(folder.bytes)))
+            .chain(rows.iter().map(|row| {
+                // Row sizes are whole numbers of bytes that came from a `u64`.
+                (row.id.clone(), (!row.truncated).then_some(row.bytes as u64))
+            }))
+            .collect()
+    }
+
+    pub fn coverage(&self) -> SpaceCoverage {
+        let bases = [
+            &self.env.local_appdata,
+            &self.env.appdata,
+            &self.env.user_profile,
+        ];
+        let skipped = LARGE_SKIPPED_FOLDERS
+            .iter()
+            .zip(bases)
+            .filter_map(|(folders, base)| Some((folders, base.as_deref()?)))
+            .flat_map(|((base_name, names), base)| {
+                names.iter().filter_map(move |name| {
+                    let path = canonicalize_non_reparse_dir(&base.join(name))?;
+                    Some(SkippedLocation {
+                        name: Path::new(base_name).join(name).display().to_string(),
+                        path: strip_verbatim_prefix(&path),
+                    })
+                })
+            })
+            .collect();
+        SpaceCoverage {
+            skipped,
+            unreadable_folder_count: self.unreadable_folders.load(Ordering::Relaxed),
+        }
+    }
+
+    fn count_unreadable(&self, folder: &FolderTotals) {
+        self.unreadable_folders
+            .fetch_add(folder.unreadable, Ordering::Relaxed);
+    }
+
+    /// Whether a measured folder is large enough for its own row. Keeps the size if it is not.
+    fn gets_row(&self, id: &str, folder: &FolderTotals) -> bool {
+        self.count_unreadable(folder);
+        let listed = folder.bytes >= self.limits.folder_threshold_bytes;
+        if !listed {
+            self.small_folders
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((id.to_string(), *folder));
+        }
+        listed
     }
 
     /// Sizes count allocated bytes and leave out folders that another row already reports.
@@ -382,6 +461,7 @@ impl RadarScan<'_> {
         UnitPlan::measure(vec![folder], move |totals| {
             totals
                 .iter()
+                .inspect(|folder| self.count_unreadable(folder))
                 .filter(|folder| folder.bytes > 0)
                 .map(|folder| {
                     ScanRow::Radar(SpaceRadarItem {
@@ -396,6 +476,7 @@ impl RadarScan<'_> {
                         recommended_command: Some(store.command.to_string()),
                         days_since_modified: days_since_modified_path(&root, self.limits.now),
                         truncated: folder.capped,
+                        earlier: None,
                     })
                 })
                 .collect()
@@ -458,6 +539,7 @@ impl RadarScan<'_> {
                         recommended_command: Some("wsl --shutdown".to_string()),
                         days_since_modified: days_since_modified_meta(&file_meta, self.limits.now),
                         truncated: false,
+                        earlier: None,
                     }));
                 }
             }
@@ -864,12 +946,13 @@ impl RadarScan<'_> {
                     rules: self.folder_rules(),
                 };
                 UnitPlan::measure(vec![folder], move |totals| {
+                    let id = format!("radar:{}", normalize_comparable(&path));
                     totals
                         .iter()
-                        .filter(|folder| folder.bytes >= self.limits.folder_threshold_bytes)
+                        .filter(|folder| self.gets_row(&id, folder))
                         .map(|folder| {
                             ScanRow::Radar(SpaceRadarItem {
-                                id: format!("radar:{}", normalize_comparable(&path)),
+                                id: id.clone(),
                                 name: name.clone(),
                                 path: strip_verbatim_prefix(&path),
                                 is_folder: true,
@@ -880,6 +963,7 @@ impl RadarScan<'_> {
                                 recommended_command: None,
                                 days_since_modified,
                                 truncated: folder.capped,
+                                earlier: None,
                             })
                         })
                         .collect()
@@ -933,6 +1017,7 @@ impl RadarScan<'_> {
                     recommended_command: None,
                     days_since_modified,
                     truncated: false,
+                    earlier: None,
                 })])
             }),
         }
@@ -992,7 +1077,8 @@ impl RadarScan<'_> {
             let threshold = self.limits.folder_threshold_bytes;
             let mut rows = Vec::new();
             for (child, folder) in children.into_iter().zip(totals) {
-                if folder.bytes < threshold {
+                let id = format!("radar:{}", normalize_comparable(&child.path));
+                if !self.gets_row(&id, folder) {
                     residual.bytes += folder.bytes;
                     residual.file_count += folder.file_count;
                     residual.capped |= folder.capped;
@@ -1000,7 +1086,7 @@ impl RadarScan<'_> {
                 }
                 let kind = classify_dotfile_kind(&child.name);
                 rows.push(ScanRow::Radar(SpaceRadarItem {
-                    id: format!("radar:{}", normalize_comparable(&child.path)),
+                    id,
                     name: format!("{container_name}/{}", child.name),
                     path: strip_verbatim_prefix(&child.path),
                     is_folder: true,
@@ -1011,6 +1097,7 @@ impl RadarScan<'_> {
                     recommended_command: None,
                     days_since_modified: child.days_since_modified,
                     truncated: folder.capped,
+                    earlier: None,
                 }));
             }
             if residual.bytes >= threshold {
@@ -1026,6 +1113,7 @@ impl RadarScan<'_> {
                     recommended_command: None,
                     days_since_modified: container_days_since_modified,
                     truncated: residual.capped,
+                    earlier: None,
                 }));
             }
             rows
@@ -1042,6 +1130,7 @@ impl RadarScan<'_> {
         out: &mut Vec<ScanRow>,
     ) {
         let Ok(entries) = fs::read_dir(dir) else {
+            self.unreadable_folders.fetch_add(1, Ordering::Relaxed);
             return;
         };
 
@@ -1082,6 +1171,7 @@ impl RadarScan<'_> {
                         recommended_command: None,
                         days_since_modified: days_since_modified_meta(&meta, self.limits.now),
                         truncated: false,
+                        earlier: None,
                     }));
                 }
             }
@@ -1339,6 +1429,68 @@ mod tests {
         assert_eq!(items[3].name, "HeavyApp34");
         assert_eq!(items[32].name, "HeavyApp05");
         assert!(items[3..].iter().all(|i| i.kind == RadarItemKind::AppData));
+    }
+
+    #[test]
+    fn sizes_below_the_threshold_are_kept_and_skipped_folders_are_named() {
+        let dir = TempDir::new().unwrap();
+        let local_appdata = dir.path().join("local");
+        let user_profile = dir.path().join("profile");
+        write_bytes(&local_appdata.join("Large").join("a.bin"), 3_000);
+        write_bytes(&local_appdata.join("Small").join("a.bin"), 1_000);
+        write_bytes(&local_appdata.join("Programs").join("a.bin"), 9_000);
+        write_bytes(&user_profile.join(".cache").join("tiny").join("a.bin"), 7);
+        write_bytes(&user_profile.join("Videos").join("a.bin"), 9_000);
+
+        let platform = MockRadarPlatform::new(RadarEnvRoots {
+            local_appdata: Some(local_appdata.clone()),
+            user_profile: Some(user_profile.clone()),
+            ..RadarEnvRoots::default()
+        });
+        let scan = RadarScan::with_limits(
+            &platform,
+            &[],
+            RadarLimits {
+                folder_threshold_bytes: 2_048,
+                installer_threshold_bytes: 2_048,
+                max_entries_per_item: MAX_RADAR_ENTRIES_PER_ITEM,
+                now: SystemTime::now(),
+            },
+        );
+        let (units, _) = scan.units(&HygieneConfig::default());
+        let outcome = run_units(units, &CancelToken::default(), &mut |_| true);
+        let mut rows: Vec<SpaceRadarItem> = outcome
+            .rows
+            .into_iter()
+            .filter_map(|row| match row {
+                ScanRow::Radar(item) => Some(item),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rows.len(), 1);
+
+        let sizes = scan.measured_sizes(&rows);
+        let size_of = |path: PathBuf| {
+            let path = fs::canonicalize(path).unwrap();
+            sizes.get(&format!("radar:{}", normalize_comparable(&path)))
+        };
+        assert_eq!(size_of(local_appdata.join("Large")), Some(&Some(3_000)));
+        assert_eq!(size_of(local_appdata.join("Small")), Some(&Some(1_000)));
+        assert_eq!(
+            size_of(user_profile.join(".cache").join("tiny")),
+            Some(&Some(7))
+        );
+        assert_eq!(size_of(local_appdata.join("Programs")), None);
+
+        // The size of a folder that hit the safety cap is not exact.
+        rows[0].truncated = true;
+        assert_eq!(scan.measured_sizes(&rows).get(&rows[0].id), Some(&None));
+
+        let coverage = scan.coverage();
+        let names: Vec<&str> = coverage.skipped.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, [r"Local AppData\Programs", "Videos"]);
+        assert!(Path::new(&coverage.skipped[0].path).is_dir());
+        assert_eq!(coverage.unreadable_folder_count, 0);
     }
 
     #[test]

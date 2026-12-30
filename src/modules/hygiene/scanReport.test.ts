@@ -77,8 +77,10 @@ const previous: CacheScanReport = {
       recommendedCommand: null,
       daysSinceModified: 0,
       truncated: false,
+      earlier: null,
     },
   ],
+  spaceCoverage: null,
   totalReclaimableBytes: 640,
   totalSafeBytes: 400,
   totalReviewBytes: 240,
@@ -155,6 +157,42 @@ describe("mergeScanReport", () => {
     expect(merged.projectArtifacts).toEqual([]);
     expect(merged.spaceRadar).toEqual(previous.spaceRadar);
     expect(merged.totalReclaimableBytes).toBe(50);
+  });
+});
+
+describe("mergeScanReport for what Space Radar left out", () => {
+  const coverage = (unreadableFolderCount: number) => ({
+    skipped: [],
+    unreadableFolderCount,
+  });
+  const merge = (
+    before: CacheScanReport["spaceCoverage"],
+    next: Partial<CacheScanReport>,
+  ) =>
+    mergeScanReport(
+      { ...previous, spaceCoverage: before },
+      partial(next),
+      {
+        targetIds: null,
+        includeProjectArtifacts: false,
+        includeSpaceRadar: true,
+      },
+      fullScope,
+    ).spaceCoverage;
+
+  it("follows the last scan that measured everything", () => {
+    expect(merge(coverage(1), { spaceCoverage: coverage(2) })).toEqual(
+      coverage(2),
+    );
+    // A scan without Space Radar says nothing about it.
+    expect(merge(coverage(1), { spaceCoverage: null })).toEqual(coverage(1));
+    // A cancelled scan did not reach every folder.
+    expect(
+      merge(coverage(1), { spaceCoverage: coverage(0), incomplete: true }),
+    ).toEqual(coverage(1));
+    expect(
+      merge(null, { spaceCoverage: coverage(0), incomplete: true }),
+    ).toEqual(coverage(0));
   });
 });
 

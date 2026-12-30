@@ -704,7 +704,7 @@ mod tests {
         options: &CacheScanOptions,
     ) -> CacheScanReport {
         let ticket = Arc::new(ActiveScans::default()).register("test", &Arc::default());
-        let report = run_scan(platform, config, all_specs, options, &ticket, &mut |_| true);
+        let report = run_scan(platform, config, all_specs, options, &ticket, &mut |_| true).report;
         assert!(!report.incomplete);
         assert_eq!(report.finished_locations, report.total_locations);
         report
@@ -1610,6 +1610,7 @@ mod tests {
                 total_bytes: 500_000.0,
                 free_bytes: 100_000.0,
                 used_bytes: 400_000.0,
+                other_drives: Vec::new(),
                 recycle_bin_bytes: 1_024.0,
                 recycle_bin_items: 2,
                 captured_at: "2026-01-01T00:00:00Z".to_string(),

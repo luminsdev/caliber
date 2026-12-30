@@ -12,6 +12,7 @@ use crate::core::platform::hygiene::{HygienePlatform, KnownCacheSpec};
 use crate::modules::hygiene::artifacts::{artifact_units, finalize_artifacts};
 use crate::modules::hygiene::cache::{cache_units, global_pnpm_stores_from_platform};
 use crate::modules::hygiene::radar::{RadarScan, finalize_radar_items};
+use crate::modules::hygiene::space_history::MeasuredSizes;
 use crate::modules::hygiene::types::{
     CacheSafetyTier, CacheScanOptions, CacheScanReport, CacheTargetSummary, HygieneScanProgress,
     ProjectArtifactSummary, ScanRow, SpaceRadarItem,
@@ -120,6 +121,12 @@ pub(crate) fn to_progress<R>(
     }
 }
 
+pub(crate) struct ScanOutcome {
+    pub report: CacheScanReport,
+    /// Everything that Space Radar measured, or `None` if it was left out.
+    pub space_sizes: Option<MeasuredSizes>,
+}
+
 /// Measures the requested locations without modifying anything.
 ///
 /// `on_progress` returns `false` when the event could not be shown; its rows are then repeated in
@@ -131,7 +138,7 @@ pub(crate) fn run_scan(
     options: &CacheScanOptions,
     ticket: &ScanTicket,
     on_progress: &mut dyn FnMut(HygieneScanProgress) -> bool,
-) -> CacheScanReport {
+) -> ScanOutcome {
     let now = SystemTime::now();
     let (selected_specs, mut warnings) = select_specs(all_specs, options);
     let radar = options
@@ -171,12 +178,15 @@ pub(crate) fn run_scan(
             .then_with(|| a.name.cmp(&b.name))
     });
     let project_artifacts = finalize_artifacts(rows.project_artifacts);
+    let space_sizes = radar
+        .as_ref()
+        .map(|radar| radar.measured_sizes(&rows.space_radar));
 
     let total_safe_bytes = target_bytes(&targets, CacheSafetyTier::Safe);
     let total_review_bytes =
         target_bytes(&targets, CacheSafetyTier::Review) + artifact_bytes(&project_artifacts, true);
 
-    CacheScanReport {
+    let report = CacheScanReport {
         // Querying the Recycle Bin can take a while, so a cancelled scan leaves it out.
         storage_overview: if incomplete {
             None
@@ -189,12 +199,17 @@ pub(crate) fn run_scan(
         total_active_artifact_bytes: artifact_bytes(&project_artifacts, false),
         targets,
         project_artifacts,
+        space_coverage: radar.as_ref().map(RadarScan::coverage),
         space_radar: finalize_radar_items(rows.space_radar),
         scanned_at: Timestamp::now().to_string(),
         warnings,
         incomplete,
         finished_locations: outcome.finished,
         total_locations: outcome.total,
+    };
+    ScanOutcome {
+        report,
+        space_sizes,
     }
 }
 

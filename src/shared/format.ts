@@ -245,6 +245,23 @@ export function formatLocalTime(iso: string): string {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+/** The day of a past moment, such as "Dec 12", or its time if that day is today. */
+export function formatLocalDay(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return iso;
+  }
+  const now = new Date();
+  if (date.toDateString() === now.toDateString()) {
+    return formatLocalTime(iso);
+  }
+  return new Intl.DateTimeFormat(undefined, {
+    ...(date.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
+    month: "short",
+    day: "numeric",
+  }).format(date);
+}
+
 /** `noun` takes a plain "s" in the plural. */
 export function formatCount(count: number, noun: string): string {
   return `${count.toLocaleString()} ${count === 1 ? noun : `${noun}s`}`;

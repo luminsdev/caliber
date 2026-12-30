@@ -101,6 +101,7 @@ const sampleOverview: DriveStorageOverview = {
   totalBytes: 500_000_000_000,
   freeBytes: 120_000_000_000,
   usedBytes: 380_000_000_000,
+  otherDrives: [],
   recycleBinBytes: 12_582_912,
   recycleBinItems: 4,
   capturedAt: "2026-12-07T14:00:00Z",
@@ -128,6 +129,7 @@ const sampleScan: CacheScanReport = {
   ],
   projectArtifacts: [],
   spaceRadar: [],
+  spaceCoverage: null,
   totalReclaimableBytes: 52_428_800,
   totalSafeBytes: 52_428_800,
   totalReviewBytes: 0,
@@ -151,6 +153,7 @@ const wslDisk: SpaceRadarItem = {
   recommendedCommand: "wsl --shutdown",
   daysSinceModified: 1,
   truncated: false,
+  earlier: null,
 };
 
 const sampleStartup: StartupSnapshot = {
@@ -1221,6 +1224,7 @@ describe("HygieneView", () => {
       totalBytes: 500_000_000_000,
       freeBytes: 30_000_000_000, // 6% free -> Low space (< 8%)
       usedBytes: 470_000_000_000,
+      otherDrives: [],
       recycleBinBytes: 1_610_612_736, // 1.5 GB
       recycleBinItems: 12,
       capturedAt: "2026-12-09T03:00:00Z",
@@ -1318,6 +1322,7 @@ describe("HygieneView", () => {
         },
       ],
       spaceRadar: [],
+      spaceCoverage: null,
       totalReclaimableBytes: 629_145_600,
       totalSafeBytes: 104_857_600,
       totalReviewBytes: 524_288_000,
@@ -1499,6 +1504,7 @@ describe("HygieneView", () => {
         },
       ],
       spaceRadar: [],
+      spaceCoverage: null,
       totalReclaimableBytes: 104_857_600,
       totalSafeBytes: 0,
       totalReviewBytes: 104_857_600,
@@ -1610,6 +1616,7 @@ describe("HygieneView", () => {
           },
         ],
         spaceRadar: [],
+        spaceCoverage: null,
         totalReclaimableBytes: 104_857_600,
         totalSafeBytes: 0,
         totalReviewBytes: 104_857_600,
@@ -1714,6 +1721,7 @@ describe("HygieneView", () => {
             recommendedCommand: "docker system prune",
             daysSinceModified: 2,
             truncated: false,
+            earlier: null,
           },
           {
             id: "radar:installer",
@@ -1727,8 +1735,10 @@ describe("HygieneView", () => {
             recommendedCommand: null,
             daysSinceModified: 40,
             truncated: true,
+            earlier: null,
           },
         ],
+        spaceCoverage: null,
         totalReclaimableBytes: 0,
         totalSafeBytes: 0,
         totalReviewBytes: 0,
@@ -3810,6 +3820,7 @@ describe("useHygieneState v2", () => {
         },
       ],
       spaceRadar: [],
+      spaceCoverage: null,
       totalReclaimableBytes: 700_000,
       totalSafeBytes: 500_000,
       totalReviewBytes: 200_000,
