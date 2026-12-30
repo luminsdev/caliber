@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { formatBytes } from "@/shared/format";
 import { useUndoableNotice } from "@/shared/hooks/useUndoableNotice";
 import {
   commands,
@@ -12,8 +13,15 @@ import {
   type StartupBootTaxSnapshot,
   type StartupSnapshot,
 } from "@/shared/ipc";
+import { markItemsCleaned, mergeScanReport } from "./scanReport";
 
 const BOOT_TAX_CPU_PRIME_MS = 400;
+
+/**
+ * `replace` shows only what the new scan returned. `merge` updates what the scan covered and keeps
+ * the rest of the current report.
+ */
+export type ScanMode = "replace" | "merge";
 
 export interface HygieneCacheState {
   storageOverview: DriveStorageOverview | null;
@@ -61,7 +69,7 @@ export interface UseHygieneStateResult {
   canUndoNotice: boolean;
   undoingNotice: boolean;
   refreshStorageOverview: () => Promise<void>;
-  runDryRunScan: (options: CacheScanOptions) => Promise<void>;
+  runDryRunScan: (options: CacheScanOptions, mode?: ScanMode) => Promise<void>;
   cleanSelected: (
     targetIds: string[],
     artifactPaths: string[],
@@ -148,6 +156,8 @@ export function useHygieneState(
   const overviewFetchedRef = useRef(false);
   const overviewSettledRef = useRef(false);
   const scanSeqRef = useRef(0);
+  // Scans whose result may still be applied. A `replace` scan supersedes every older one.
+  const liveScansRef = useRef(new Map<number, CacheScanOptions>());
   const startupSeqRef = useRef(0);
   const startupFetchedRef = useRef(false);
   const startupSettledRef = useRef(false);
@@ -179,7 +189,7 @@ export function useHygieneState(
       overviewSeqRef.current += 1;
       overviewFetchedRef.current = false;
       overviewSettledRef.current = false;
-      scanSeqRef.current += 1;
+      liveScansRef.current.clear();
       startupSeqRef.current += 1;
       startupFetchedRef.current = false;
       startupSettledRef.current = false;
@@ -187,13 +197,15 @@ export function useHygieneState(
       return;
     }
 
+    // Live scans are not cleared here: StrictMode runs this cleanup right after mounting, which
+    // would drop a deep-link scan that has just started. `mountedRef` covers a real unmount.
+
     return () => {
       clearBootTaxTimer();
       sessionSeqRef.current += 1;
       overviewSeqRef.current += 1;
       overviewFetchedRef.current = false;
       overviewSettledRef.current = false;
-      scanSeqRef.current += 1;
       startupSeqRef.current += 1;
       startupFetchedRef.current = false;
       startupSettledRef.current = false;
@@ -460,11 +472,22 @@ export function useHygieneState(
     }
   }, [updateCacheState]);
 
-  const runDryRunScan = useCallback(
-    async (scanOptions: CacheScanOptions) => {
-      if (!activeRef.current) return;
-      const session = sessionSeqRef.current;
+  const undoOfferedRef = useRef(false);
+  useEffect(() => {
+    undoOfferedRef.current = undoEntry !== null;
+  }, [undoEntry]);
+
+  const performScan = useCallback(
+    async (
+      scanOptions: CacheScanOptions,
+      mode: ScanMode,
+    ): Promise<CacheScanReport | null> => {
+      const liveScans = liveScansRef.current;
       const seq = ++scanSeqRef.current;
+      if (mode === "replace") {
+        liveScans.clear();
+      }
+      liveScans.set(seq, scanOptions);
       setScanning(true);
       setActionError(null);
 
@@ -473,41 +496,73 @@ export function useHygieneState(
         if (
           !mountedRef.current ||
           !activeRef.current ||
-          session !== sessionSeqRef.current ||
-          seq !== scanSeqRef.current
+          !liveScans.has(seq)
         ) {
-          return;
+          return null;
         }
-        if (res.status === "ok") {
-          const patch: Partial<HygieneCacheState> = {
-            scanReport: res.data,
-            lastIncludeProjects: scanOptions.includeProjectArtifacts,
-            lastIncludeSpaceRadar: scanOptions.includeSpaceRadar,
-          };
-          if (res.data.storageOverview !== null) {
-            overviewSeqRef.current += 1;
-            overviewSettledRef.current = true;
-            setOverviewSettled(true);
-            setLoadingOverviewManual(false);
-            setRawOverviewError(null);
-            patch.storageOverview = res.data.storageOverview;
-          }
-          updateCacheState(patch);
-        } else {
+        if (res.status === "error") {
           setActionError(res.error);
+          return null;
         }
+
+        const current = cacheStateRef.current;
+        const previous = mode === "merge" ? current.scanReport : null;
+        const patch: Partial<HygieneCacheState> = {
+          scanReport: previous
+            ? mergeScanReport(previous, res.data, scanOptions)
+            : res.data,
+          lastIncludeProjects:
+            scanOptions.includeProjectArtifacts ||
+            (previous !== null && current.lastIncludeProjects),
+          lastIncludeSpaceRadar:
+            scanOptions.includeSpaceRadar ||
+            (previous !== null && current.lastIncludeSpaceRadar),
+        };
+        if (res.data.storageOverview !== null) {
+          overviewSeqRef.current += 1;
+          overviewSettledRef.current = true;
+          setOverviewSettled(true);
+          setLoadingOverviewManual(false);
+          setRawOverviewError(null);
+          patch.storageOverview = res.data.storageOverview;
+        }
+        updateCacheState(patch);
+
+        // The rest of the report looks unchanged, so say which row was updated, unless that would
+        // replace an Undo offer or appear on the Startup tab.
+        const updated = res.data.targets[0];
+        if (
+          previous &&
+          scanOptions.targetIds !== null &&
+          updated &&
+          !startupTabActiveRef.current &&
+          !undoOfferedRef.current
+        ) {
+          emitNotice(
+            `Updated ${updated.name}: ${formatBytes(updated.totalBytes)}.`,
+          );
+        }
+        return res.data;
       } finally {
         if (
+          liveScans.delete(seq) &&
+          liveScans.size === 0 &&
           mountedRef.current &&
-          activeRef.current &&
-          session === sessionSeqRef.current &&
-          seq === scanSeqRef.current
+          activeRef.current
         ) {
           setScanning(false);
         }
       }
     },
-    [updateCacheState],
+    [emitNotice, updateCacheState],
+  );
+
+  const runDryRunScan = useCallback(
+    async (scanOptions: CacheScanOptions, mode: ScanMode = "replace") => {
+      if (!activeRef.current) return;
+      await performScan(scanOptions, mode);
+    },
+    [performScan],
   );
 
   const cleanSelected = useCallback(
@@ -541,58 +596,46 @@ export function useHygieneState(
           return false;
         }
 
+        const { scanReport, lastIncludeProjects, lastIncludeSpaceRadar } =
+          cacheStateRef.current;
+        const cleanedFully =
+          res.data.deletedCount > 0 &&
+          res.data.failedCount === 0 &&
+          res.data.skippedLockedCount === 0;
+        updateCacheState({
+          lastCleanResult: res.data,
+          scanReport:
+            scanReport && cleanedFully
+              ? markItemsCleaned(scanReport, targetIds, artifactPaths)
+              : scanReport,
+        });
         const dest = res.data.permanent
           ? "permanently removed"
           : "moved to Recycle Bin";
-        updateCacheState({ lastCleanResult: res.data });
         emitNotice(
           `Cleanup complete: ${res.data.deletedCount} item(s) ${dest}.`,
         );
 
-        // Refresh dry-run totals after cleanup while keeping cleaning busy and
-        // preserving lastIncludeProjects / lastIncludeSpaceRadar.
-        const includeProjects =
-          cacheStateRef.current.lastIncludeProjects ||
-          artifactPaths.length > 0;
-        const includeSpaceRadar = cacheStateRef.current.lastIncludeSpaceRadar;
-        const seq = ++scanSeqRef.current;
-        const refreshed = await commands.scanHygieneCaches({
-          targetIds: null,
-          includeProjectArtifacts: includeProjects,
-          includeSpaceRadar,
-        });
-        if (
-          !mountedRef.current ||
-          !activeRef.current ||
-          session !== sessionSeqRef.current
-        ) {
-          return false;
-        }
-
-        if (seq === scanSeqRef.current) {
-          if (refreshed.status === "ok") {
-            const patch: Partial<HygieneCacheState> = {
-              scanReport: refreshed.data,
-              lastCleanResult: res.data,
-              lastIncludeProjects: includeProjects,
-              lastIncludeSpaceRadar: includeSpaceRadar,
-            };
-            if (refreshed.data.storageOverview !== null) {
-              overviewSeqRef.current += 1;
-              overviewSettledRef.current = true;
-              setOverviewSettled(true);
-              setLoadingOverviewManual(false);
-              setRawOverviewError(null);
-              patch.storageOverview = refreshed.data.storageOverview;
-            }
-            updateCacheState(patch);
-            if (refreshed.data.storageOverview === null) {
-              await refreshStorageOverview();
-            }
-          } else {
-            setActionError(refreshed.error);
-          }
-        }
+        // Deletion is done, so refresh the report in the background with the same scope, widened
+        // to cover any scan that this one supersedes.
+        const superseded = [...liveScansRef.current.values()];
+        void performScan(
+          {
+            targetIds: null,
+            includeProjectArtifacts:
+              lastIncludeProjects ||
+              artifactPaths.length > 0 ||
+              superseded.some((scan) => scan.includeProjectArtifacts),
+            includeSpaceRadar:
+              lastIncludeSpaceRadar ||
+              superseded.some((scan) => scan.includeSpaceRadar),
+          },
+          "replace",
+        ).then((refreshed) =>
+          refreshed?.storageOverview === null
+            ? refreshStorageOverview()
+            : undefined,
+        );
         return true;
       } finally {
         if (
@@ -604,7 +647,13 @@ export function useHygieneState(
         }
       }
     },
-    [clearActionNotice, emitNotice, refreshStorageOverview, updateCacheState],
+    [
+      clearActionNotice,
+      emitNotice,
+      performScan,
+      refreshStorageOverview,
+      updateCacheState,
+    ],
   );
 
   const revealPath = useCallback(async (path: string) => {

@@ -143,11 +143,14 @@ export function HygieneView({
     if (normalizedInitialQuery.startsWith("clean:")) {
       const target = normalizedInitialQuery.slice("clean:".length);
       if (target === "safe") {
-        void runDryRunScan({
-          targetIds: null,
-          includeProjectArtifacts: false,
-          includeSpaceRadar: false,
-        });
+        void runDryRunScan(
+          {
+            targetIds: null,
+            includeProjectArtifacts: false,
+            includeSpaceRadar: false,
+          },
+          "merge",
+        );
       } else if (target === "radar" || target === "all") {
         void runDryRunScan({
           targetIds: null,
@@ -155,11 +158,14 @@ export function HygieneView({
           includeSpaceRadar: true,
         });
       } else if (target) {
-        void runDryRunScan({
-          targetIds: [target],
-          includeProjectArtifacts: false,
-          includeSpaceRadar: false,
-        });
+        void runDryRunScan(
+          {
+            targetIds: [target],
+            includeProjectArtifacts: false,
+            includeSpaceRadar: false,
+          },
+          "merge",
+        );
       } else {
         void runDryRunScan({
           targetIds: null,
