@@ -278,6 +278,8 @@ pub struct RawStartupProcess {
     pub pid: u32,
     pub parent_pid: Option<u32>,
     pub name: String,
+    /// `FILETIME` ticks, or `None` when the process cannot be opened.
+    pub creation_time: Option<u64>,
     pub exe_path: Option<String>,
     pub cpu_tenths: u16,
     pub memory_kb: u32,

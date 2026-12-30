@@ -1,4 +1,5 @@
 import type { PortBinding, ProcessInfo } from "@/shared/ipc";
+import { startedBefore } from "./processTree";
 
 export type PortOwnerParent =
   | { kind: "running"; pid: number; name: string }
@@ -18,21 +19,6 @@ const UNKNOWN_OWNER: PortOwner = {
   commandArguments: null,
   parent: { kind: "unavailable" },
 };
-
-function parseCreationTime(value: string | null): bigint | null {
-  return value !== null && /^\d+$/.test(value) ? BigInt(value) : null;
-}
-
-/**
- * Windows reuses PIDs, so a recorded parent PID can belong to a newer, unrelated
- * process. A real parent never starts after its child. Unknown times pass, as in
- * `creation_time_lte` in `src-tauri/src/modules/processes/guard.rs`.
- */
-function startedBefore(parent: ProcessInfo, child: ProcessInfo): boolean {
-  const parentTime = parseCreationTime(parent.creationTime);
-  const childTime = parseCreationTime(child.creationTime);
-  return parentTime === null || childTime === null || parentTime <= childTime;
-}
 
 function resolveParent(
   child: ProcessInfo,

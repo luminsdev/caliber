@@ -807,6 +807,15 @@ mod tests {
         );
 
         // Subtree tame + partial exit: undo restores surviving child process cleanly.
+        // PID 4101 was started by the process that held PID 4100 before the reuse above.
+        h.processes_platform.replace_pid(FakeProc {
+            pid: 4102,
+            parent_pid: Some(4100),
+            name: "node.exe".to_string(),
+            creation_time: "10000".to_string(),
+            priority: ProcessPriority::AboveNormal,
+            tamed: false,
+        });
         h.runtime
             .processes()
             .set_process_tamed(4100, "node.exe", Some("9999"), true, true)
@@ -814,15 +823,22 @@ mod tests {
         let tame_entry = h.runtime.list_audit_entries(1).unwrap()[0].clone();
         match &tame_entry.undo_action {
             Some(UndoAction::UntameProcesses { targets, .. }) => {
-                assert_eq!(targets.len(), 2);
+                let mut pids: Vec<u32> = targets.iter().map(|target| target.pid).collect();
+                pids.sort_unstable();
+                assert_eq!(pids, vec![4100, 4102]);
             }
             other => panic!("expected UntameProcesses undo action, got {other:?}"),
         }
-        // Root exits before undo; child 4101 remains alive and should still be untamed.
+        assert!(h.processes_platform.get(4102).unwrap().tamed);
+        assert!(
+            !h.processes_platform.get(4101).unwrap().tamed,
+            "a child of the exited process must not be tamed with the one that reused its PID"
+        );
+        // Root exits before undo; child 4102 remains alive and should still be untamed.
         h.processes_platform.remove_pid(4100);
         let untame_res = h.runtime.undo_audit_entry(&tame_entry.id).unwrap();
         assert!(untame_res.summary.contains("1 of 2"));
-        let child = h.processes_platform.get(4101).unwrap();
+        let child = h.processes_platform.get(4102).unwrap();
         assert!(!child.tamed);
         assert_eq!(child.priority, ProcessPriority::AboveNormal);
     }

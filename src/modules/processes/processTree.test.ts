@@ -105,6 +105,37 @@ describe("processTree", () => {
     expect(result.rows[1]?.isSearchContext).toBe(false);
   });
 
+  it("does not nest a process under a newer one that reused its parent's PID", () => {
+    // As strings "99" sorts after "1000", so this also proves a numeric comparison.
+    const { rows } = buildCollapsibleTreeRows(
+      [
+        makeProc(10, "chrome.exe", { creationTime: "1000", memoryKb: 300 }),
+        makeProc(11, "node.exe", {
+          parentPid: 10,
+          creationTime: "99",
+          memoryKb: 200,
+        }),
+        makeProc(12, "chrome.exe", {
+          parentPid: 10,
+          creationTime: "1001",
+          memoryKb: 100,
+        }),
+      ],
+      "",
+      "memory",
+      "desc",
+      true,
+      new Set(),
+    );
+
+    expect(
+      rows.map((row) => [row.proc.pid, row.descendantCount, row.displayMemoryKb]),
+    ).toEqual([
+      [10, 1, 400],
+      [11, 0, 200],
+    ]);
+  });
+
   it("handles cyclic parentPid references safely without infinite recursion", () => {
     const procs = [
       makeProc(1, "a.exe", { parentPid: 2, cpuTenths: 10 }),

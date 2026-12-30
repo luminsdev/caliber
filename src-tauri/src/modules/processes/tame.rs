@@ -9,7 +9,7 @@ use crate::core::platform::cpu_tracker::ProcessCacheKey;
 use crate::core::platform::processes::{
     ProcessesPlatform, RawProcessInfo, UntameOutcome, UntameRestoreSpec,
 };
-use crate::core::process_tree::{build_effective_parents, collect_subtree_pids};
+use crate::core::process_tree::{ProcessNode, build_effective_parents, collect_subtree_pids};
 use crate::modules::processes::guard::{
     assess_protection, check_static_mutation_guards, compute_self_descendants,
     validate_mutation_target,
@@ -465,11 +465,7 @@ pub(crate) fn set_process_tamed_impl(
         return TameExecution::err(err, Some(entry));
     }
 
-    let node_specs: Vec<(u32, Option<u32>, &str)> = raw_processes
-        .iter()
-        .map(|p| (p.pid, p.parent_pid, p.name.as_str()))
-        .collect();
-    let effective_parents = build_effective_parents(&node_specs);
+    let effective_parents = build_effective_parents(&process_nodes(&raw_processes));
     let candidate_pids = collect_subtree_pids(&effective_parents, pid);
 
     apply_group_tame(
@@ -483,6 +479,18 @@ pub(crate) fn set_process_tamed_impl(
             tamed,
         },
     )
+}
+
+fn process_nodes(processes: &[RawProcessInfo]) -> Vec<ProcessNode<'_>> {
+    processes
+        .iter()
+        .map(|p| ProcessNode {
+            pid: p.pid,
+            parent_pid: p.parent_pid,
+            name: &p.name,
+            creation_time: p.creation_time.as_deref().and_then(|ct| ct.parse().ok()),
+        })
+        .collect()
 }
 
 pub(crate) fn tame_processes_by_name_impl(
@@ -505,11 +513,7 @@ pub(crate) fn tame_processes_by_name_impl(
     };
 
     let self_descendants = compute_self_descendants(&raw_processes, tame_ctx.self_pid);
-    let node_specs: Vec<(u32, Option<u32>, &str)> = raw_processes
-        .iter()
-        .map(|p| (p.pid, p.parent_pid, p.name.as_str()))
-        .collect();
-    let effective_parents = build_effective_parents(&node_specs);
+    let effective_parents = build_effective_parents(&process_nodes(&raw_processes));
 
     let mut unique_pids = BTreeSet::new();
     for root_pid in root_pids {

@@ -49,6 +49,22 @@ function isDetachedOsHostChild(proc: ProcessInfo, parent: ProcessInfo): boolean 
   return proc.name.trim().toLowerCase() !== parentName;
 }
 
+function parseCreationTime(value: string | null): bigint | null {
+  return value !== null && /^\d+$/.test(value) ? BigInt(value) : null;
+}
+
+/**
+ * Windows reuses PIDs, so a recorded parent PID can belong to a newer, unrelated
+ * process. A real parent never starts after its child. Unknown times pass.
+ *
+ * Must stay identical to `started_before` in `src-tauri/src/core/process_tree.rs`.
+ */
+export function startedBefore(parent: ProcessInfo, child: ProcessInfo): boolean {
+  const parentTime = parseCreationTime(parent.creationTime);
+  const childTime = parseCreationTime(child.creationTime);
+  return parentTime === null || childTime === null || parentTime <= childTime;
+}
+
 /**
  * Walks the post-detachment, cycle-free `effectiveParent` map from `targetPid`
  * upward, returning `[parent, grandparent, ...]` without crossing detached OS
@@ -222,7 +238,9 @@ export function buildCollapsibleTreeRows(
         ? byPid.get(proc.parentPid)
         : undefined;
     const validParent =
-      parent !== undefined && !isDetachedOsHostChild(proc, parent)
+      parent !== undefined &&
+      startedBefore(parent, proc) &&
+      !isDetachedOsHostChild(proc, parent)
         ? parent.pid
         : null;
     effectiveParent.set(proc.pid, validParent);
