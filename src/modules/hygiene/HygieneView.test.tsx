@@ -15,6 +15,8 @@ import type {
   CleanCachesResult,
   DriveStorageOverview,
   HygieneConfig,
+  HygieneScanProgress,
+  HygieneScanProgressEvent,
   ModuleStatus,
   StartupBootTaxSnapshot,
   StartupSnapshot,
@@ -23,6 +25,7 @@ import type {
 const mockCommands = vi.hoisted(() => ({
   getHygieneStorageOverview: vi.fn(),
   scanHygieneCaches: vi.fn(),
+  cancelHygieneScan: vi.fn(),
   cleanHygieneCaches: vi.fn(),
   revealHygienePath: vi.fn(),
   openRecycleBin: vi.fn(),
@@ -37,6 +40,7 @@ const mockCommands = vi.hoisted(() => ({
 
 const mockEvents = vi.hoisted(() => ({
   auditLogUpdatedEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  hygieneScanProgressEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -44,11 +48,28 @@ vi.mock("@/shared/ipc", () => ({
   events: mockEvents,
 }));
 
-import { HygieneView } from "./HygieneView";
+import { isModuleStatusActive } from "@/shared/ui/moduleState";
 import {
-  EMPTY_HYGIENE_CACHE_STATE,
-  useHygieneState,
-} from "./useHygieneState";
+  createHygieneSession,
+  useHygieneSession,
+  type HygieneSession,
+} from "./hygieneSession";
+import {
+  HygieneView as SessionHygieneView,
+  type HygieneViewProps,
+} from "./HygieneView";
+import { useHygieneState as useSessionHygieneState } from "./useHygieneState";
+
+/** The view with its own session, which AppShell provides in the app. */
+function HygieneView(props: Omit<HygieneViewProps, "session">) {
+  const session = useHygieneSession(isModuleStatusActive(props.status));
+  return <SessionHygieneView {...props} session={session} />;
+}
+
+function useHygieneState(active: boolean, startupTabActive: boolean) {
+  const session = useHygieneSession(active);
+  return useSessionHygieneState(active, startupTabActive, session);
+}
 
 const runningStatus: ModuleStatus = {
   id: "hygiene",
@@ -110,6 +131,9 @@ const sampleScan: CacheScanReport = {
   totalActiveArtifactBytes: 0,
   scannedAt: "2026-12-07T14:00:00Z",
   warnings: [],
+  incomplete: false,
+  finishedLocations: 1,
+  totalLocations: 1,
 };
 
 const sampleStartup: StartupSnapshot = {
@@ -347,7 +371,7 @@ describe("HygieneView", () => {
       screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
     );
     await waitFor(() => {
-      expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith({
+      expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith(expect.any(String), {
         targetIds: null,
         includeProjectArtifacts: true,
         includeSpaceRadar: false,
@@ -420,7 +444,7 @@ describe("HygieneView", () => {
     expect(screen.queryByText("50.0 MB")).not.toBeInTheDocument();
 
     // Post-clean rescan must preserve lastIncludeProjects = true even though artifactPaths was [].
-    expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith({
+    expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith(expect.any(String), {
       targetIds: null,
       includeProjectArtifacts: true,
       includeSpaceRadar: false,
@@ -918,7 +942,7 @@ describe("HygieneView", () => {
       expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
     });
     expect(mockCommands.scanHygieneCaches).toHaveBeenCalledTimes(1);
-    expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith({
+    expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith(expect.any(String), {
       targetIds: ["cargo_cache"],
       includeProjectArtifacts: false,
       includeSpaceRadar: false,
@@ -1278,6 +1302,9 @@ describe("HygieneView", () => {
       totalActiveArtifactBytes: 0,
       scannedAt: "2026-12-09T03:00:00Z",
       warnings: [],
+      incomplete: false,
+      finishedLocations: 1,
+      totalLocations: 1,
     };
 
     mockCommands.scanHygieneCaches.mockResolvedValueOnce({
@@ -1458,6 +1485,9 @@ describe("HygieneView", () => {
       totalActiveArtifactBytes: 524_288_000,
       scannedAt: "2026-12-09T03:00:00Z",
       warnings: [],
+      incomplete: false,
+      finishedLocations: 1,
+      totalLocations: 1,
     };
     mockCommands.scanHygieneCaches.mockResolvedValueOnce({
       status: "ok",
@@ -1567,6 +1597,9 @@ describe("HygieneView", () => {
         totalActiveArtifactBytes: 0,
         scannedAt: "2026-12-09T03:00:00Z",
         warnings: [],
+        incomplete: false,
+        finishedLocations: 1,
+        totalLocations: 1,
       },
     });
 
@@ -1679,6 +1712,9 @@ describe("HygieneView", () => {
         totalActiveArtifactBytes: 0,
         scannedAt: "2026-12-09T03:00:00Z",
         warnings: [],
+        incomplete: false,
+        finishedLocations: 1,
+        totalLocations: 1,
       };
       mockCommands.scanHygieneCaches.mockResolvedValueOnce({
         status: "ok",
@@ -1841,6 +1877,9 @@ describe("HygieneView", () => {
       totalActiveArtifactBytes: 0,
       scannedAt: "2026-12-09T03:00:00Z",
       warnings: [],
+      incomplete: false,
+      finishedLocations: 1,
+      totalLocations: 1,
     };
 
     mockCommands.scanHygieneCaches.mockResolvedValue({
@@ -1861,7 +1900,7 @@ describe("HygieneView", () => {
     );
 
     await waitFor(() => {
-      expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith({
+      expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith(expect.any(String), {
         targetIds: null,
         includeProjectArtifacts: false,
         includeSpaceRadar: false,
@@ -1893,7 +1932,7 @@ describe("HygieneView", () => {
     );
 
     await waitFor(() => {
-      expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith({
+      expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith(expect.any(String), {
         targetIds: null,
         includeProjectArtifacts: true,
         includeSpaceRadar: true,
@@ -1925,6 +1964,7 @@ describe("Hygiene scan continuity", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mockEvents.auditLogUpdatedEvent.listen.mockResolvedValue(() => {});
+    mockEvents.hygieneScanProgressEvent.listen.mockResolvedValue(() => {});
     mockCommands.getHygieneStorageOverview.mockResolvedValue({
       status: "ok",
       data: sampleOverview,
@@ -2064,7 +2104,7 @@ describe("Hygiene scan continuity", () => {
       resolveClean({ status: "ok", data: cleanResult });
     });
     expect(mockCommands.scanHygieneCaches).toHaveBeenCalledTimes(3);
-    expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith({
+    expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith(expect.any(String), {
       targetIds: null,
       includeProjectArtifacts: true,
       includeSpaceRadar: true,
@@ -2089,6 +2129,426 @@ describe("Hygiene scan continuity", () => {
     });
     expect(result.current.scanning).toBe(true);
     expect(result.current.scanReport?.targets[0]?.totalBytes).toBe(52_428_800);
+  });
+});
+
+describe("Hygiene scan cancellation and progress", () => {
+  type ScanResult = { status: "ok"; data: CacheScanReport };
+  type ProgressPayload = { payload: HygieneScanProgressEvent };
+  let emitProgress!: (event: ProgressPayload) => void;
+  let finishScan!: (report: Partial<CacheScanReport>) => Promise<void>;
+
+  const cargo = sampleScan.targets[0]!;
+  const npm = { ...cargo, id: "npm_cache", name: "npm Cache", totalBytes: 1_024 };
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mockEvents.auditLogUpdatedEvent.listen.mockResolvedValue(() => {});
+    mockEvents.hygieneScanProgressEvent.listen.mockImplementation(
+      (handler: typeof emitProgress) => {
+        emitProgress = handler;
+        return Promise.resolve(() => {});
+      },
+    );
+    mockCommands.getHygieneStorageOverview.mockResolvedValue({
+      status: "ok",
+      data: sampleOverview,
+    });
+    mockCommands.cancelHygieneScan.mockResolvedValue({
+      status: "ok",
+      data: null,
+    });
+    mockCommands.scanHygieneCaches.mockImplementation(
+      () =>
+        new Promise<ScanResult>((resolve) => {
+          finishScan = (report) =>
+            act(async () => {
+              resolve({ status: "ok", data: { ...sampleScan, ...report } });
+            });
+        }),
+    );
+  });
+
+  const lastScanId = () =>
+    mockCommands.scanHygieneCaches.mock.lastCall?.[0] as string;
+
+  const reportProgress = (progress: Partial<HygieneScanProgress>) =>
+    act(async () =>
+      emitProgress({
+        payload: {
+          progress: {
+            scanId: lastScanId(),
+            finishedLocations: 1,
+            totalLocations: 4,
+            scannedItems: 1_200,
+            measuredBytes: 52_428_800,
+            currentLocation: "npm Cache",
+            targets: [],
+            projectArtifacts: [],
+            spaceRadar: [],
+            ...progress,
+          },
+        },
+      }),
+    );
+
+  const startScan = () =>
+    fireEvent.click(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    );
+
+  const view = (session: HygieneSession) => (
+    <SessionHygieneView
+      status={runningStatus}
+      config={defaultConfig}
+      session={session}
+      onEnable={vi.fn()}
+    />
+  );
+
+  it("shows finished rows while scanning and keeps them after Cancel", async () => {
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+    startScan();
+    expect(screen.getByText("Starting scan...")).toBeInTheDocument();
+    expect(screen.getByLabelText("Scanning caches")).toBeInTheDocument();
+
+    await reportProgress({ targets: [cargo] });
+    expect(screen.getByText("Measuring npm Cache")).toBeInTheDocument();
+    expect(
+      screen.getByRole("progressbar", { name: "Scan progress" }),
+    ).toHaveAttribute("aria-valuenow", "25");
+    // Rows still move while results arrive, so they cannot be selected yet.
+    expect(screen.getByLabelText("Select Cargo Registry Cache")).toBeDisabled();
+    expect(screen.getByText("Still measuring...")).toBeInTheDocument();
+    expect(screen.queryByText(/No project artifact folders/)).toBeNull();
+    expect(
+      screen.getByText(/Space Radar was not included/),
+    ).toBeInTheDocument();
+
+    const cancel = screen.getByRole("button", { name: "Cancel scan" });
+    cancel.focus();
+    fireEvent.click(cancel);
+    expect(mockCommands.cancelHygieneScan).toHaveBeenCalledExactlyOnceWith(
+      lastScanId(),
+    );
+    expect(screen.getByText("Cancelling scan...")).toBeInTheDocument();
+    expect(cancel).toBeDisabled();
+
+    await finishScan({
+      incomplete: true,
+      storageOverview: null,
+      finishedLocations: 1,
+      totalLocations: 4,
+    });
+    expect(screen.queryByRole("progressbar", { name: "Scan progress" })).toBeNull();
+    expect(screen.getByLabelText("Select Cargo Registry Cache")).toBeEnabled();
+    expect(
+      screen.getByText(/some locations are missing/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Not measured before the scan was cancelled."),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Notifications" })).toHaveTextContent(
+      "Scan cancelled after 1 of 4 locations.",
+    );
+    expect(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    ).toHaveFocus();
+  });
+
+  it("returns to the start state when a first scan is cancelled at once", async () => {
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+      />,
+    );
+    const radar = screen.getByRole("checkbox", { name: "Space Radar" });
+    fireEvent.click(radar);
+    startScan();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel scan" }));
+    await finishScan({ incomplete: true, targets: [], finishedLocations: 0 });
+
+    expect(screen.getByText("Ready for dry-run inspection")).toBeInTheDocument();
+    expect(radar).toBeChecked();
+    expect(screen.getByRole("region", { name: "Notifications" })).toHaveTextContent(
+      "Scan cancelled. No locations were measured.",
+    );
+  });
+
+  it("keeps earlier sizes for the locations that a cancelled rescan did not reach", async () => {
+    const { result } = renderHook(() => useHygieneState(true, false));
+    const scan = {
+      targetIds: null,
+      includeProjectArtifacts: false,
+      includeSpaceRadar: false,
+    };
+    act(() => void result.current.runDryRunScan(scan));
+    await finishScan({ targets: [cargo, npm] });
+
+    act(() => void result.current.runDryRunScan(scan));
+    await reportProgress({ targets: [{ ...npm, totalBytes: 4_096 }] });
+    expect(result.current.liveReport).toBeNull();
+    await act(() => result.current.cancelScan());
+    expect(result.current.cancellingScan).toBe(true);
+    await finishScan({
+      incomplete: true,
+      targets: [{ ...npm, totalBytes: 4_096 }],
+    });
+
+    expect(
+      result.current.scanReport?.targets.map((t) => [t.id, t.totalBytes]),
+    ).toEqual([
+      ["cargo_cache", 52_428_800],
+      ["npm_cache", 4_096],
+    ]);
+    expect(result.current.scanReport?.incomplete).toBe(false);
+    expect(result.current.actionNotice).toMatch(/earlier scans/);
+    expect(result.current.scanning).toBe(false);
+  });
+
+  it("does not keep sizes from before a partial cleanup when its rescan is cancelled", async () => {
+    mockCommands.cleanHygieneCaches.mockResolvedValue({
+      status: "ok",
+      data: {
+        permanent: false,
+        deletedCount: 9,
+        skippedLockedCount: 1,
+        failedCount: 0,
+        reclaimedBytes: 50_000_000,
+        failures: [],
+      },
+    });
+    const { result } = renderHook(() => useHygieneState(true, false));
+    const scan = {
+      targetIds: null,
+      includeProjectArtifacts: false,
+      includeSpaceRadar: false,
+    };
+    act(() => void result.current.runDryRunScan(scan));
+    await finishScan({ targets: [cargo, npm] });
+
+    await act(async () => {
+      await result.current.cleanSelected(["cargo_cache"], [], false);
+    });
+    expect(result.current.scanning).toBe(true);
+    expect(result.current.scanReport?.targets).toHaveLength(2);
+    await act(() => result.current.cancelScan());
+    await finishScan({ incomplete: true, targets: [], storageOverview: null });
+
+    expect(result.current.scanReport?.targets.map((t) => t.id)).toEqual([
+      "npm_cache",
+    ]);
+    expect(result.current.scanReport?.totalSafeBytes).toBe(1_024);
+    expect(result.current.scanReport?.incomplete).toBe(true);
+    expect(result.current.actionNotice).toMatch(/scan again/i);
+
+    act(() => void result.current.runDryRunScan(scan));
+    await finishScan({ targets: [{ ...cargo, totalBytes: 2_048 }, npm] });
+    act(() => void result.current.runDryRunScan(scan));
+    await act(() => result.current.cancelScan());
+    await finishScan({ incomplete: true, targets: [] });
+    expect(result.current.scanReport?.targets).toHaveLength(2);
+    expect(result.current.scanReport?.incomplete).toBe(false);
+  });
+
+  it("keeps the notice with the result when one Cancel ends several scans", async () => {
+    const { result } = renderHook(() => useHygieneState(true, false));
+    act(
+      () =>
+        void result.current.runDryRunScan({
+          targetIds: null,
+          includeProjectArtifacts: false,
+          includeSpaceRadar: false,
+        }),
+    );
+    const finishRunning = finishScan;
+    act(
+      () =>
+        void result.current.runDryRunScan(
+          {
+            targetIds: ["npm_cache"],
+            includeProjectArtifacts: false,
+            includeSpaceRadar: false,
+          },
+          "merge",
+        ),
+    );
+    await act(() => result.current.cancelScan());
+    expect(mockCommands.cancelHygieneScan).toHaveBeenCalledTimes(2);
+
+    await finishRunning({
+      incomplete: true,
+      finishedLocations: 7,
+      totalLocations: 30,
+    });
+    await finishScan({ incomplete: true, targets: [], finishedLocations: 0 });
+
+    expect(result.current.actionNotice).toMatch(/after 7 of 30 locations/);
+    expect(result.current.scanning).toBe(false);
+  });
+
+  it("stops a superseded scan and ignores its progress and result", async () => {
+    const { result } = renderHook(() => useHygieneState(true, false));
+    const scan = {
+      targetIds: null,
+      includeProjectArtifacts: false,
+      includeSpaceRadar: false,
+    };
+    act(() => void result.current.runDryRunScan(scan));
+    const firstId = lastScanId();
+    const finishFirst = finishScan;
+    act(() => void result.current.runDryRunScan(scan));
+    expect(mockCommands.cancelHygieneScan).toHaveBeenCalledExactlyOnceWith(
+      firstId,
+    );
+
+    await reportProgress({ scanId: firstId, targets: [npm] });
+    await finishFirst({ incomplete: true, targets: [npm] });
+    expect(result.current.scanProgress).toBeNull();
+    expect(result.current.liveReport).toBeNull();
+    expect(result.current.scanReport).toBeNull();
+    expect(result.current.scanning).toBe(true);
+
+    await finishScan({});
+    expect(result.current.scanReport?.targets).toHaveLength(1);
+  });
+
+  it("applies a scan that ends while another section is open", async () => {
+    const session = createHygieneSession();
+    const { unmount } = render(view(session));
+    startScan();
+    unmount();
+    await finishScan({});
+
+    render(view(session));
+    expect(screen.getByLabelText("Select Cargo Registry Cache")).toBeEnabled();
+    expect(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    ).toBeEnabled();
+  });
+
+  it("can cancel a scan after leaving and reopening Hygiene", async () => {
+    const session = createHygieneSession();
+    const { unmount } = render(view(session));
+    startScan();
+    unmount();
+
+    render(view(session));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel scan" }));
+    expect(mockCommands.cancelHygieneScan).toHaveBeenCalledWith(lastScanId());
+    await finishScan({ incomplete: true, targets: [] });
+    expect(screen.getByRole("region", { name: "Notifications" })).toHaveTextContent(
+      "Scan cancelled.",
+    );
+  });
+
+  it("finishes a cleanup and its rescan while another section is open", async () => {
+    let finishClean!: () => Promise<void>;
+    mockCommands.cleanHygieneCaches.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finishClean = () =>
+            act(async () =>
+              resolve({
+                status: "ok",
+                data: {
+                  permanent: false,
+                  deletedCount: 1,
+                  skippedLockedCount: 1,
+                  failedCount: 0,
+                  reclaimedBytes: 1_024,
+                  failures: [],
+                },
+              }),
+            );
+        }),
+    );
+    const session = createHygieneSession();
+    const { unmount } = render(view(session));
+    startScan();
+    await finishScan({});
+    fireEvent.click(screen.getByLabelText("Select Cargo Registry Cache"));
+    fireEvent.click(screen.getByRole("button", { name: /Clean Selected/i }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Move to Recycle Bin" }),
+    );
+    unmount();
+
+    const reopened = render(view(session));
+    expect(screen.getByText("Cleanup is still running...")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+    ).toBeDisabled();
+    reopened.unmount();
+
+    await finishClean();
+    expect(mockCommands.scanHygieneCaches).toHaveBeenCalledTimes(2);
+    await finishScan({ targets: [{ ...cargo, totalBytes: 2_048 }] });
+
+    render(view(session));
+    expect(screen.getByText(/1 locked skipped/)).toBeInTheDocument();
+    expect(session.getState().scanReport?.targets[0]?.totalBytes).toBe(2_048);
+  });
+
+  it("drops results that arrive after Hygiene was turned off", async () => {
+    const { result, rerender } = renderHook(
+      ({ active }: { active: boolean }) => useHygieneState(active, false),
+      { initialProps: { active: true } },
+    );
+    act(
+      () =>
+        void result.current.runDryRunScan({
+          targetIds: null,
+          includeProjectArtifacts: false,
+          includeSpaceRadar: false,
+        }),
+    );
+    rerender({ active: false });
+    await finishScan({ incomplete: true });
+    rerender({ active: true });
+    expect(result.current.scanReport).toBeNull();
+    expect(result.current.scanning).toBe(false);
+  });
+
+  it("shows a scan error that happened while another section was open", async () => {
+    const session = createHygieneSession();
+    let failScan!: () => Promise<void>;
+    mockCommands.scanHygieneCaches.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          failScan = () =>
+            act(async () =>
+              resolve({
+                status: "error",
+                error: {
+                  code: "internal",
+                  category: "internal",
+                  message: "Cache scan task failed",
+                  detail: null,
+                  recoverable: true,
+                },
+              }),
+            );
+        }),
+    );
+    const first = render(view(session));
+    startScan();
+    first.unmount();
+    await failScan();
+
+    const second = render(view(session));
+    expect(screen.getByText("Cache scan task failed")).toBeInTheDocument();
+    second.unmount();
+    render(view(session));
+    expect(screen.queryByText("Cache scan task failed")).toBeNull();
   });
 });
 
@@ -2141,16 +2601,11 @@ describe("useHygieneState v2", () => {
   });
 
   it("auto-fetches storageOverview on active caches tab, avoids loading flash when hydrated, and resets cleanly on disable", async () => {
-    const hydrated = {
-      ...EMPTY_HYGIENE_CACHE_STATE,
-      storageOverview: sampleOverview,
-    };
+    const session = createHygieneSession();
+    session.update({ storageOverview: sampleOverview });
 
     const { result: hydratedHook } = renderHook(() =>
-      useHygieneState(true, false, {
-        persistedCacheState: hydrated,
-        onCacheStateChange: vi.fn(),
-      }),
+      useSessionHygieneState(true, false, session),
     );
     expect(hydratedHook.current.loadingOverview).toBe(false);
     expect(hydratedHook.current.storageOverview).toEqual(sampleOverview);
@@ -2253,7 +2708,7 @@ describe("useHygieneState v2", () => {
     await act(async () => {
       await result.current.cleanSelected(["cargo_cache"], [], false);
     });
-    expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith({
+    expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith(expect.any(String), {
       targetIds: null,
       includeProjectArtifacts: true,
       includeSpaceRadar: true,
@@ -3294,6 +3749,9 @@ describe("useHygieneState v2", () => {
       totalActiveArtifactBytes: 1_000_000,
       scannedAt: "2026-12-18T10:00:00Z",
       warnings: [],
+      incomplete: false,
+      finishedLocations: 1,
+      totalLocations: 1,
     };
 
     mockCommands.scanHygieneCaches.mockResolvedValueOnce({

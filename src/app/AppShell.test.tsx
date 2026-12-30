@@ -26,6 +26,7 @@ const mockCommands = vi.hoisted(() => ({
   setProcessTamed: vi.fn(),
   getHygieneStorageOverview: vi.fn(),
   scanHygieneCaches: vi.fn(),
+  cancelHygieneScan: vi.fn(),
   cleanHygieneCaches: vi.fn(),
   revealHygienePath: vi.fn(),
   openRecycleBin: vi.fn(),
@@ -69,6 +70,7 @@ const mockEvents = vi.hoisted(() => ({
   sessionStateEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   trayActionErrorEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
   updateDownloadProgressEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
+  hygieneScanProgressEvent: { listen: vi.fn().mockResolvedValue(() => {}) },
 }));
 
 vi.mock("@/shared/ipc", () => ({
@@ -965,6 +967,9 @@ describe("AppShell", () => {
         totalActiveArtifactBytes: 0,
         scannedAt: "2026-12-08T12:00:00Z",
         warnings: [],
+        incomplete: false,
+        finishedLocations: 1,
+        totalLocations: 1,
       },
     });
     mockCommands.listStartupEntries.mockResolvedValue({

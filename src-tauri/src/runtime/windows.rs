@@ -767,6 +767,12 @@ pub fn is_window_actively_visible(app: &AppHandle, label: WindowLabel) -> bool {
         .is_some_and(|w| w.is_visible().unwrap_or(false) && !w.is_minimized().unwrap_or(false))
 }
 
+/// Visibility of `main` at the last sync. Unlike [`is_window_actively_visible`] this never waits
+/// for the main thread, so work that the main thread may be waiting for can call it.
+pub(crate) fn main_was_actively_visible() -> bool {
+    MAIN_ACTIVELY_VISIBLE.load(Ordering::Acquire)
+}
+
 pub fn sync_monitor_visibility(app: &AppHandle) {
     // Dispatch onto the single Windows main UI thread so `is_visible()`/`is_minimized()`,
     // transition swaps, `WindowVisibilityEvent` emissions, and `set_ui_consumers_visible`

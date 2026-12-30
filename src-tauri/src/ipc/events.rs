@@ -7,6 +7,7 @@ use crate::core::config::AppConfig;
 use crate::core::event_bus::HotkeyStatus;
 use crate::core::module::{ModuleHealth, ModuleId};
 use crate::core::updates::UpdateProgress;
+use crate::modules::hygiene::types::HygieneScanProgress;
 use crate::modules::monitor::types::{FlightIncident, FpsSnapshot, MonitorTelemetryTick};
 use crate::modules::power::types::PowerSnapshot;
 use crate::runtime::session::SessionState;
@@ -102,4 +103,10 @@ pub struct TrayActionErrorEvent {
 #[serde(rename_all = "camelCase")]
 pub struct UpdateDownloadProgressEvent {
     pub progress: UpdateProgress,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type, Event)]
+#[serde(rename_all = "camelCase")]
+pub struct HygieneScanProgressEvent {
+    pub progress: HygieneScanProgress,
 }

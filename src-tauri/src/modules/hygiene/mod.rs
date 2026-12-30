@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use jiff::Timestamp;
@@ -16,18 +17,27 @@ pub mod boot_tax;
 pub mod cache;
 pub mod path_guard;
 pub mod radar;
+mod scan;
 pub mod startup;
 pub mod types;
+pub mod walker;
 
+use crate::modules::hygiene::cache::CleanOutcome;
+pub use crate::modules::hygiene::scan::ScanTicket;
+use crate::modules::hygiene::scan::{ActiveScans, run_scan};
 use crate::modules::hygiene::types::{
     CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview,
-    StartupBootTaxSnapshot, StartupEntry, StartupSnapshot,
+    HygieneScanProgress, StartupBootTaxSnapshot, StartupEntry, StartupSnapshot,
 };
+use crate::modules::hygiene::walker::CancelToken;
 
 pub struct HygieneModule {
     lifecycle: ModuleLifecycle,
     op_gate: RwLock<()>,
     scan_lock: Mutex<()>,
+    active_scans: Arc<ActiveScans>,
+    /// Set while `stop()` waits for `op_gate`, so running scans and cleanups end early.
+    stopping: Arc<AtomicBool>,
     platform: Arc<dyn HygienePlatform>,
     process_reader: Arc<dyn StartupProcessReader>,
     config: RwLock<HygieneConfig>,
@@ -63,6 +73,8 @@ impl HygieneModule {
             lifecycle: ModuleLifecycle::new(),
             op_gate: RwLock::new(()),
             scan_lock: Mutex::new(()),
+            active_scans: Arc::default(),
+            stopping: Arc::default(),
             platform,
             process_reader,
             config: RwLock::new(config.sanitized()),
@@ -92,31 +104,46 @@ impl HygieneModule {
         self.platform.storage_overview()
     }
 
-    pub fn scan_caches(&self, options: CacheScanOptions) -> Result<CacheScanReport, AppError> {
+    /// Makes a scan cancellable through [`Self::cancel_scan`] from the moment it is requested.
+    pub fn begin_scan(&self, scan_id: &str) -> ScanTicket {
+        self.active_scans.register(scan_id, &self.stopping)
+    }
+
+    /// Cancels a requested scan. Does nothing if it already returned.
+    pub fn cancel_scan(&self, scan_id: &str) {
+        self.active_scans.cancel(scan_id);
+    }
+
+    /// Runs one scan at a time. `on_progress` is called on this thread and must not wait for the
+    /// main thread, which may itself be waiting in `stop()` for the scan to end.
+    pub fn scan_caches_with_progress(
+        &self,
+        options: &CacheScanOptions,
+        ticket: &ScanTicket,
+        on_progress: &mut dyn FnMut(HygieneScanProgress) -> bool,
+    ) -> Result<CacheScanReport, AppError> {
         let _scan = self.lock_scan();
         let _op = self.read_op_gate();
         self.lifecycle.ensure_active("Hygiene")?;
         let cfg = self.current_config()?;
-
         let all_specs = self
             .platform
             .resolve_known_cache_targets(cfg.temp_min_age_hours);
-        let (space_radar, radar_warnings) = if options.include_space_radar {
-            radar::scan_space_radar(self.platform.as_ref(), &cfg, &all_specs)
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        let storage_overview = self.platform.storage_overview().ok();
 
-        Ok(cache::scan_caches(
+        Ok(run_scan(
             self.platform.as_ref(),
             &cfg,
             &all_specs,
-            &options,
-            space_radar,
-            radar_warnings,
-            storage_overview,
+            options,
+            ticket,
+            on_progress,
         ))
+    }
+
+    #[cfg(test)]
+    pub fn scan_caches(&self, options: CacheScanOptions) -> Result<CacheScanReport, AppError> {
+        let ticket = self.begin_scan("test");
+        self.scan_caches_with_progress(&options, &ticket, &mut |_| true)
     }
 
     pub fn reveal_path(&self, raw_path: &str) -> Result<(), AppError> {
@@ -156,22 +183,22 @@ impl HygieneModule {
             artifact_paths.len()
         );
 
-        let (ctx, outcome) = {
-            let _op = self.read_op_gate();
-            let ctx = self.lifecycle.ensure_active("Hygiene")?;
-            let cfg = self.current_config()?;
-            let outcome = cache::clean_caches(
-                self.platform.as_ref(),
-                &cfg,
-                &target_ids,
-                &artifact_paths,
-                permanent,
-            );
-            (ctx, outcome)
-        };
+        // Held until the audit entry is saved. `stop()` waits for the gate, so Caliber cannot exit
+        // between deleting files and recording it.
+        let _op = self.read_op_gate();
+        let ctx = self.lifecycle.ensure_active("Hygiene")?;
+        let cfg = self.current_config()?;
+        let outcome = cache::clean_caches(
+            self.platform.as_ref(),
+            &cfg,
+            &target_ids,
+            &artifact_paths,
+            permanent,
+            &CancelToken::new(Arc::clone(&self.stopping)),
+        );
 
         match outcome {
-            Ok(result) => {
+            Ok(CleanOutcome { result, stopped }) => {
                 let outcome = if result.failed_count > 0 && result.deleted_count == 0 {
                     AuditOutcome::Failed
                 } else {
@@ -185,8 +212,10 @@ impl HygieneModule {
                         "cache.clean_recycle_bin"
                     },
                     format!(
-                        "{target_summary} ({} removed, {} locked skipped)",
-                        result.deleted_count, result.skipped_locked_count
+                        "{target_summary} ({} removed, {} locked skipped{})",
+                        result.deleted_count,
+                        result.skipped_locked_count,
+                        if stopped { ", stopped early" } else { "" }
                     ),
                     false,
                     outcome,
@@ -392,10 +421,14 @@ impl Module for HygieneModule {
     }
 
     fn stop(&self) -> Result<(), AppError> {
+        // Without this, waiting for the gate would take as long as the running scan or cleanup.
+        self.stopping.store(true, Ordering::Relaxed);
         let _op = self.write_op_gate();
         let _guard = self.lock_startup();
         self.lifecycle.stop();
         self.process_reader.reset();
+        // Reset before the gate opens. Operations that waited for it find the module inactive.
+        self.stopping.store(false, Ordering::Relaxed);
         Ok(())
     }
 
@@ -415,6 +448,7 @@ mod tests {
     use std::path::Path;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, Instant};
 
     use tempfile::TempDir;
 
@@ -443,6 +477,9 @@ mod tests {
         radar_env_roots: RadarEnvRoots,
         resolve_target_calls: AtomicUsize,
         resolve_delay_ms: u64,
+        file_size_delay_ms: u64,
+        permanent_delete_delay_ms: u64,
+        recycle_batch_delay_ms: u64,
         active_resolve_scans: AtomicUsize,
         peak_resolve_scans: AtomicUsize,
         revealed_paths: Mutex<Vec<PathBuf>>,
@@ -466,6 +503,9 @@ mod tests {
                 radar_env_roots: RadarEnvRoots::default(),
                 resolve_target_calls: AtomicUsize::new(0),
                 resolve_delay_ms: 0,
+                file_size_delay_ms: 0,
+                permanent_delete_delay_ms: 0,
+                recycle_batch_delay_ms: 0,
                 active_resolve_scans: AtomicUsize::new(0),
                 peak_resolve_scans: AtomicUsize::new(0),
                 revealed_paths: Mutex::new(Vec::new()),
@@ -497,6 +537,7 @@ mod tests {
 
         fn delete_batch_to_recycle_bin(&self, paths: &[PathBuf]) -> Vec<DeleteStatus> {
             self.recycle_calls.lock().unwrap().push(paths.to_vec());
+            std::thread::sleep(Duration::from_millis(self.recycle_batch_delay_ms));
             paths
                 .iter()
                 .map(|path| {
@@ -523,6 +564,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push(path.to_path_buf());
+            std::thread::sleep(Duration::from_millis(self.permanent_delete_delay_ms));
             let res = if path.is_dir() {
                 fs::remove_dir_all(path)
             } else {
@@ -586,6 +628,11 @@ mod tests {
             self.storage_overview_result
                 .clone()
                 .unwrap_or_else(|| Err(AppError::unavailable("Mock storage overview unavailable.")))
+        }
+
+        fn physical_file_size(&self, _path: &Path, _attributes: u32, logical_len: u64) -> u64 {
+            std::thread::sleep(Duration::from_millis(self.file_size_delay_ms));
+            logical_len
         }
 
         fn resolve_radar_env_roots(&self) -> RadarEnvRoots {
@@ -1697,5 +1744,245 @@ mod tests {
             1,
             "concurrent cache scans must never overlap"
         );
+    }
+
+    const SLOW_ITEMS: usize = 100;
+
+    /// One quick cache plus a Space Radar store that takes about 10 seconds to measure.
+    fn slow_scan_module(dir: &Path) -> Arc<HygieneModule> {
+        let cache = dir.join("cache");
+        let store = dir.join("uv-cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::create_dir_all(&store).unwrap();
+        fs::write(cache.join("a.bin"), vec![1_u8; 64]).unwrap();
+        for index in 0..SLOW_ITEMS {
+            fs::write(store.join(format!("{index}.bin")), b"1").unwrap();
+        }
+
+        let mut mock = MockHygienePlatform::empty();
+        mock.file_size_delay_ms = 100;
+        mock.radar_env_roots.uv_cache = Some(store);
+        mock.caches = vec![test_cache_spec(&cache)];
+        mock.storage_overview_result = Some(Ok(DriveStorageOverview {
+            drive_root: "C:\\".to_string(),
+            total_bytes: 2.0,
+            free_bytes: 1.0,
+            used_bytes: 1.0,
+            recycle_bin_bytes: 0.0,
+            recycle_bin_items: 0,
+            captured_at: String::new(),
+        }));
+        let module = Arc::new(HygieneModule::with_platform(
+            Arc::new(mock),
+            HygieneConfig::default(),
+            dir.to_path_buf(),
+        ));
+        module.start(&test_context(dir)).unwrap();
+        module
+    }
+
+    fn test_cache_spec(root: &Path) -> KnownCacheSpec {
+        KnownCacheSpec {
+            id: "cache".to_string(),
+            name: "Cache".to_string(),
+            description: "Cache".to_string(),
+            impact: "Safe to clear.".to_string(),
+            tier: CacheSafetyTier::Safe,
+            category: CacheCategory::System,
+            display_path: root.to_path_buf(),
+            roots: vec![root.to_path_buf()],
+            min_age_hours: None,
+        }
+    }
+
+    fn test_context(dir: &Path) -> ModuleContext {
+        ModuleContext {
+            event_bus: EventBus::new(16),
+            audit_log: Arc::new(AuditLog::new(dir.join("audit.jsonl"))),
+        }
+    }
+
+    const FULL_SCAN: CacheScanOptions = CacheScanOptions {
+        target_ids: None,
+        include_project_artifacts: false,
+        include_space_radar: true,
+    };
+
+    /// Runs `interrupt` from another thread once the scan has reported its first finished cache.
+    fn interrupt_slow_scan(
+        module: &Arc<HygieneModule>,
+        interrupt: impl FnOnce(&HygieneModule) + Send + 'static,
+    ) -> (CacheScanReport, Duration) {
+        let ticket = module.begin_scan("slow");
+        let (started, wait_for_start) = std::sync::mpsc::channel();
+        let interrupter = {
+            let module = Arc::clone(module);
+            std::thread::spawn(move || {
+                wait_for_start.recv().unwrap();
+                let requested = Instant::now();
+                interrupt(&module);
+                requested
+            })
+        };
+
+        let mut progress = Vec::new();
+        let report = module
+            .scan_caches_with_progress(&FULL_SCAN, &ticket, &mut |update| {
+                if !update.targets.is_empty() {
+                    let _ = started.send(());
+                }
+                progress.push(update);
+                true
+            })
+            .unwrap();
+        let ended = Instant::now();
+        let requested = interrupter.join().unwrap();
+
+        let reported: Vec<_> = progress.iter().flat_map(|p| p.targets.clone()).collect();
+        assert_eq!(reported, report.targets);
+        assert!(progress.iter().all(|p| p.scan_id == "slow"));
+        assert_eq!(progress[0].total_locations, report.total_locations);
+        (report, ended.saturating_duration_since(requested))
+    }
+
+    #[test]
+    fn cancelled_scan_returns_finished_locations_within_a_second() {
+        let dir = TempDir::new().unwrap();
+        let module = slow_scan_module(dir.path());
+
+        let (report, took) = interrupt_slow_scan(&module, |module| module.cancel_scan("slow"));
+
+        assert!(took < Duration::from_secs(1), "cancel took {took:?}");
+        assert!(report.incomplete);
+        assert!(report.finished_locations < report.total_locations);
+        assert_eq!(report.targets.len(), 1);
+        assert_eq!(report.targets[0].total_bytes, 64.0);
+        assert_eq!(report.total_safe_bytes, 64.0);
+        assert!(report.space_radar.is_empty());
+        assert_eq!(report.storage_overview, None);
+        assert_eq!(module.health(), ModuleHealth::Running);
+    }
+
+    #[test]
+    fn stopping_the_module_ends_a_running_scan_and_rejects_the_queued_one() {
+        let dir = TempDir::new().unwrap();
+        let module = slow_scan_module(dir.path());
+
+        let (queued_result, wait_for_queued) = std::sync::mpsc::channel();
+        let (report, took) = interrupt_slow_scan(&module, move |module| {
+            let (gate_tx, gate_rx) = std::sync::mpsc::channel();
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    let ticket = module.begin_scan("queued");
+                    gate_tx.send(()).unwrap();
+                    let result =
+                        module.scan_caches_with_progress(&FULL_SCAN, &ticket, &mut |_| true);
+                    queued_result.send(result).unwrap();
+                });
+                gate_rx.recv().unwrap();
+                let requested = Instant::now();
+                module.stop().unwrap();
+                let stopped = requested.elapsed();
+                assert!(stopped < Duration::from_secs(1), "stop took {stopped:?}");
+            });
+        });
+
+        assert!(took < Duration::from_secs(2), "scan ended after {took:?}");
+        assert!(report.incomplete);
+        assert_eq!(report.targets.len(), 1);
+        // The queued scan either never starts or ends as early as the running one.
+        match wait_for_queued.recv().unwrap() {
+            Ok(queued) => assert!(queued.incomplete),
+            Err(err) => assert_eq!(err.code, ErrorCode::ModuleDisabled),
+        }
+        assert_eq!(module.health(), ModuleHealth::Disabled);
+
+        // Starting again must not leave the stop request behind.
+        module.start(&test_context(dir.path())).unwrap();
+        let report = module
+            .scan_caches(CacheScanOptions {
+                include_space_radar: false,
+                ..FULL_SCAN
+            })
+            .unwrap();
+        assert!(!report.incomplete);
+        assert!(report.storage_overview.is_some());
+    }
+
+    #[test]
+    fn scan_cancelled_before_its_turn_measures_nothing() {
+        let dir = TempDir::new().unwrap();
+        let module = slow_scan_module(dir.path());
+        let ticket = module.begin_scan("queued");
+        module.cancel_scan("queued");
+
+        let started = Instant::now();
+        let report = module
+            .scan_caches_with_progress(&FULL_SCAN, &ticket, &mut |_| {
+                panic!("a cancelled scan must not report progress")
+            })
+            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(report.incomplete);
+        assert_eq!(report.finished_locations, 0);
+        assert!(report.targets.is_empty());
+    }
+
+    /// Stops the module during a slow cleanup of `items` files and returns how many were deleted.
+    fn stop_during_cleanup(items: usize, permanent: bool) -> usize {
+        let dir = TempDir::new().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        for index in 0..items {
+            fs::write(cache.join(format!("{index}.bin")), b"1").unwrap();
+        }
+        let mut mock = MockHygienePlatform::empty();
+        mock.permanent_delete_delay_ms = 100;
+        mock.recycle_batch_delay_ms = 300;
+        mock.caches = vec![test_cache_spec(&cache)];
+        let platform = Arc::new(mock);
+        let module = Arc::new(HygieneModule::with_platform(
+            Arc::clone(&platform) as Arc<dyn HygienePlatform>,
+            HygieneConfig::default(),
+            dir.path().to_path_buf(),
+        ));
+        let ctx = test_context(dir.path());
+        module.start(&ctx).unwrap();
+
+        let cleaning = {
+            let module = Arc::clone(&module);
+            std::thread::spawn(move || {
+                module.clean_caches(vec!["cache".to_string()], Vec::new(), permanent)
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while platform.permanent_calls.lock().unwrap().is_empty()
+            && platform.recycle_calls.lock().unwrap().is_empty()
+        {
+            assert!(Instant::now() < deadline, "cleanup never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let requested = Instant::now();
+        module.stop().unwrap();
+        let stopped = requested.elapsed();
+        // Caliber may exit as soon as `stop()` returns, so the entry must already be saved.
+        let audit = ctx.audit_log.recent(5).unwrap();
+
+        assert!(stopped < Duration::from_secs(1), "stop took {stopped:?}");
+        assert_eq!(audit.len(), 1, "{audit:?}");
+        assert!(audit[0].target.contains("stopped early"), "{audit:?}");
+        let deleted = cleaning.join().unwrap().unwrap().deleted_count as usize;
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), items - deleted);
+        deleted
+    }
+
+    #[test]
+    fn stopping_the_module_ends_a_permanent_cleanup_between_items() {
+        assert!(stop_during_cleanup(SLOW_ITEMS, true) < SLOW_ITEMS);
+    }
+
+    #[test]
+    fn stopping_the_module_ends_a_recycle_bin_cleanup_between_batches() {
+        assert!(stop_during_cleanup(300, false) < 300);
     }
 }

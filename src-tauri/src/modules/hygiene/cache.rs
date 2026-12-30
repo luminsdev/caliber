@@ -1,96 +1,41 @@
-//! Dry-run cache scanner, stale project artifact finder, and Recycle-Bin-first cleaner.
+//! Dry-run measurement of known cache targets and the Recycle-Bin-first cleaner.
 
 use std::collections::HashSet;
 use std::fs;
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
-
-use jiff::Timestamp;
 
 use crate::core::config::HygieneConfig;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::platform::hygiene::{DeleteStatus, HygienePlatform, KnownCacheSpec};
 use crate::core::platform::strip_verbatim_prefix;
 use crate::modules::hygiene::artifacts::{
-    discover_project_artifacts, has_shared_storage, revalidate_artifact_for_clean,
-    validate_artifact_for_clean,
+    has_shared_storage, revalidate_artifact_for_clean, validate_artifact_for_clean,
 };
 use crate::modules::hygiene::path_guard::{
     metadata_is_cloud_or_reparse, normalize_comparable, validate_allowlisted_root,
     validate_candidate_under_canonical_root,
 };
 use crate::modules::hygiene::types::{
-    CacheEntryPreview, CacheSafetyTier, CacheScanOptions, CacheScanReport, CacheTargetSummary,
-    CleanCachesResult, CleanItemFailure, DriveStorageOverview, ProjectArtifactKind, SpaceRadarItem,
+    CacheEntryPreview, CacheTargetSummary, CleanCachesResult, CleanItemFailure,
+    ProjectArtifactKind, ScanRow,
+};
+use crate::modules::hygiene::walker::{
+    CancelToken, ScanUnit, UnitPlan, WalkFolder, WalkRules, measure_paths,
 };
 
-const MAX_CACHE_WALK_DEPTH: usize = 32;
 const MAX_RECENT_CHECK_DEPTH: usize = 2;
 const TOP_ENTRIES_LIMIT: usize = 5;
 const MAX_FAILURES_REPORTED: usize = 40;
-
-#[derive(Default)]
-struct WalkStats {
-    file_count: u32,
-    total_bytes: u64,
-    reparse_skipped_count: u32,
-}
+/// Windows cannot stop a Recycle Bin batch once it has started, so this limits how long a stop
+/// request can wait.
+const RECYCLE_BATCH_ENTRIES: usize = 64;
 
 fn normalized_for_metadata(path: &Path) -> PathBuf {
     if path.as_os_str().is_empty() {
         return PathBuf::new();
     }
     path.components().collect()
-}
-
-fn walk_dir_safe(dir: &Path, depth: usize, stats: &mut WalkStats) {
-    if depth > MAX_CACHE_WALK_DEPTH {
-        return;
-    }
-
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-
-    for entry in entries.flatten() {
-        // Single `entry.metadata()` reads cached `WIN32_FIND_DATAW` on Windows (zero extra syscalls)
-        // and does not follow symlinks or NTFS reparse points.
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if metadata_is_cloud_or_reparse(&meta) {
-            stats.reparse_skipped_count = stats.reparse_skipped_count.saturating_add(1);
-            continue;
-        }
-
-        if meta.is_dir() {
-            let path = entry.path();
-            walk_dir_safe(&path, depth + 1, stats);
-        } else if meta.is_file() {
-            stats.file_count = stats.file_count.saturating_add(1);
-            stats.total_bytes = stats.total_bytes.saturating_add(meta.len());
-        }
-    }
-}
-
-fn measure_item_bytes(path: &Path) -> u64 {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return 0;
-    };
-    if metadata_is_cloud_or_reparse(&meta) {
-        return 0;
-    }
-    if meta.is_file() {
-        return meta.len();
-    }
-    if meta.is_dir() {
-        let mut stats = WalkStats::default();
-        walk_dir_safe(path, 0, &mut stats);
-        return stats.total_bytes;
-    }
-    0
 }
 
 fn days_since_modified_meta(meta: &fs::Metadata, now: SystemTime) -> u32 {
@@ -110,7 +55,13 @@ fn is_mtime_recent_or_unreadable(meta: &fs::Metadata, min_age: Duration, now: Sy
     elapsed < min_age
 }
 
-fn is_dir_tree_recent(dir: &Path, min_age: Duration, now: SystemTime, depth: usize) -> bool {
+fn is_dir_tree_recent(
+    dir: &Path,
+    min_age: Duration,
+    now: SystemTime,
+    depth: usize,
+    cancel: &CancelToken,
+) -> bool {
     let Ok(entries) = fs::read_dir(dir) else {
         // Unreadable or PermissionDenied directory -> fail closed as recent.
         return true;
@@ -120,6 +71,10 @@ fn is_dir_tree_recent(dir: &Path, min_age: Duration, now: SystemTime, depth: usi
         let Ok(entry) = entry_res else {
             return true;
         };
+        if cancel.is_cancelled() {
+            // An unfinished check must never make an entry look old enough to delete.
+            return true;
+        }
         let child_path = entry.path();
         let Ok(child_meta) = fs::symlink_metadata(&child_path) else {
             return true;
@@ -132,7 +87,7 @@ fn is_dir_tree_recent(dir: &Path, min_age: Duration, now: SystemTime, depth: usi
         }
         if child_meta.is_dir()
             && depth < MAX_RECENT_CHECK_DEPTH
-            && is_dir_tree_recent(&child_path, min_age, now, depth + 1)
+            && is_dir_tree_recent(&child_path, min_age, now, depth + 1, cancel)
         {
             return true;
         }
@@ -141,7 +96,13 @@ fn is_dir_tree_recent(dir: &Path, min_age: Duration, now: SystemTime, depth: usi
     false
 }
 
-fn is_entry_recent(path: &Path, meta: &fs::Metadata, min_age_hours: u32, now: SystemTime) -> bool {
+fn is_entry_recent(
+    path: &Path,
+    meta: &fs::Metadata,
+    min_age_hours: u32,
+    now: SystemTime,
+    cancel: &CancelToken,
+) -> bool {
     if min_age_hours == 0 {
         return false;
     }
@@ -150,7 +111,7 @@ fn is_entry_recent(path: &Path, meta: &fs::Metadata, min_age_hours: u32, now: Sy
         return true;
     }
     if meta.is_dir() {
-        return is_dir_tree_recent(path, min_age, now, 1);
+        return is_dir_tree_recent(path, min_age, now, 1, cancel);
     }
     false
 }
@@ -202,14 +163,35 @@ fn format_preview_entry_name(
     child_name.to_string()
 }
 
-fn scan_known_target(spec: &KnownCacheSpec, now: SystemTime) -> CacheTargetSummary {
-    let root_str = strip_verbatim_prefix(&spec.display_path);
+/// One scan unit per cache target, in the given order.
+pub(crate) fn cache_units<'a>(
+    specs: impl IntoIterator<Item = &'a KnownCacheSpec>,
+    now: SystemTime,
+) -> Vec<ScanUnit<'a, ScanRow>> {
+    specs
+        .into_iter()
+        .map(|spec| {
+            ScanUnit::new(&spec.name, move |cancel| {
+                plan_known_target(spec, now, cancel)
+            })
+        })
+        .collect()
+}
+
+fn plan_known_target<'a>(
+    spec: &'a KnownCacheSpec,
+    now: SystemTime,
+    cancel: &CancelToken,
+) -> UnitPlan<'a, ScanRow> {
     let mut file_count: u32 = 0;
     let mut total_bytes: u64 = 0;
     let mut reparse_skipped_count: u32 = 0;
     let mut skipped_recent_count: u32 = 0;
     let mut any_exists = false;
     let mut top_entries: Vec<CacheEntryPreview> = Vec::new();
+    let mut folders: Vec<WalkFolder<'a>> = Vec::new();
+    // Previews of `folders`, in the same order. Their size is known only after the walk.
+    let mut folder_previews: Vec<CacheEntryPreview> = Vec::new();
     let mut seen_roots: HashSet<String> = HashSet::new();
 
     for root in &spec.roots {
@@ -245,6 +227,9 @@ fn scan_known_target(spec: &KnownCacheSpec, now: SystemTime) -> CacheTargetSumma
         };
 
         for entry in entries.flatten() {
+            if cancel.is_cancelled() {
+                return UnitPlan::ready(Vec::new());
+            }
             let child_path = entry.path();
             let meta = match fs::symlink_metadata(&child_path) {
                 Ok(m) => m,
@@ -264,117 +249,83 @@ fn scan_known_target(spec: &KnownCacheSpec, now: SystemTime) -> CacheTargetSumma
             }
 
             if let Some(min_age_hours) = spec.min_age_hours.filter(|&h| h > 0)
-                && is_entry_recent(&child_path, &meta, min_age_hours, now)
+                && is_entry_recent(&child_path, &meta, min_age_hours, now, cancel)
             {
                 skipped_recent_count = skipped_recent_count.saturating_add(1);
                 continue;
             }
 
-            let (child_bytes, child_files, is_dir) = if meta.is_file() {
-                (meta.len(), 1_u32, false)
-            } else if meta.is_dir() {
-                let mut stats = WalkStats::default();
-                walk_dir_safe(&child_path, 0, &mut stats);
-                reparse_skipped_count =
-                    reparse_skipped_count.saturating_add(stats.reparse_skipped_count);
-                (stats.total_bytes, stats.file_count, true)
-            } else {
+            let is_dir = meta.is_dir();
+            if !is_dir && !meta.is_file() {
                 continue;
+            }
+            let child_name = entry.file_name().to_string_lossy().into_owned();
+            let preview = CacheEntryPreview {
+                name: format_preview_entry_name(spec, root, &canon_root, &child_path, &child_name),
+                path: strip_verbatim_prefix(&child_path),
+                bytes: 0.0,
+                is_dir,
+                days_since_modified: days_since_modified_meta(&meta, now),
             };
+            if is_dir {
+                folders.push(WalkFolder {
+                    path: child_path,
+                    rules: WalkRules::default(),
+                });
+                folder_previews.push(preview);
+                continue;
+            }
 
-            total_bytes = total_bytes.saturating_add(child_bytes);
-            file_count = file_count.saturating_add(child_files);
-
-            if child_bytes > 0 {
-                let child_name = entry.file_name().to_string_lossy().into_owned();
-                let display_name =
-                    format_preview_entry_name(spec, root, &canon_root, &child_path, &child_name);
+            total_bytes = total_bytes.saturating_add(meta.len());
+            file_count = file_count.saturating_add(1);
+            if meta.len() > 0 {
                 top_entries.push(CacheEntryPreview {
-                    name: display_name,
-                    path: strip_verbatim_prefix(&child_path),
-                    bytes: child_bytes as f64,
-                    is_dir,
-                    days_since_modified: days_since_modified_meta(&meta, now),
+                    bytes: meta.len() as f64,
+                    ..preview
                 });
             }
         }
     }
 
-    top_entries.sort_by(|a, b| {
-        b.bytes
-            .total_cmp(&a.bytes)
-            .then_with(|| a.path.cmp(&b.path))
-    });
-    top_entries.truncate(TOP_ENTRIES_LIMIT);
-
-    CacheTargetSummary {
-        id: spec.id.clone(),
-        name: spec.name.clone(),
-        description: spec.description.clone(),
-        impact: spec.impact.clone(),
-        tier: spec.tier,
-        category: spec.category,
-        root_path: root_str,
-        exists: any_exists,
-        file_count,
-        total_bytes: total_bytes as f64,
-        top_entries,
-        reparse_skipped_count,
-        min_age_hours: spec.min_age_hours,
-        skipped_recent_count,
-    }
-}
-
-pub(crate) fn map_bounded_parallel<T, R, F>(items: &[T], work: F) -> Vec<R>
-where
-    T: Sync,
-    R: Send,
-    F: Fn(&T) -> R + Sync,
-{
-    if items.is_empty() {
-        return Vec::new();
-    }
-    if items.len() == 1 {
-        return vec![work(&items[0])];
-    }
-
-    let worker_count = std::thread::available_parallelism()
-        .map(NonZeroUsize::get)
-        .unwrap_or(4)
-        .clamp(2, 6)
-        .min(items.len());
-    let next_index = AtomicUsize::new(0);
-
-    let mut indexed: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for _ in 0..worker_count {
-            handles.push(scope.spawn(|| {
-                let mut local = Vec::new();
-                loop {
-                    let idx = next_index.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(idx) else {
-                        break;
-                    };
-                    local.push((idx, work(item)));
-                }
-                local
-            }));
-        }
-
-        let mut merged = Vec::with_capacity(items.len());
-        for handle in handles {
-            if let Ok(mut local) = handle.join() {
-                merged.append(&mut local);
+    UnitPlan::measure(folders, move |totals| {
+        for (preview, folder) in folder_previews.into_iter().zip(totals) {
+            total_bytes = total_bytes.saturating_add(folder.bytes);
+            file_count = file_count.saturating_add(folder.file_count);
+            reparse_skipped_count = reparse_skipped_count.saturating_add(folder.reparse_skipped);
+            if folder.bytes > 0 {
+                top_entries.push(CacheEntryPreview {
+                    bytes: folder.bytes as f64,
+                    ..preview
+                });
             }
         }
-        merged
-    });
+        top_entries.sort_by(|a, b| {
+            b.bytes
+                .total_cmp(&a.bytes)
+                .then_with(|| a.path.cmp(&b.path))
+        });
+        top_entries.truncate(TOP_ENTRIES_LIMIT);
 
-    indexed.sort_by_key(|(idx, _)| *idx);
-    indexed.into_iter().map(|(_, res)| res).collect()
+        vec![ScanRow::Target(CacheTargetSummary {
+            id: spec.id.clone(),
+            name: spec.name.clone(),
+            description: spec.description.clone(),
+            impact: spec.impact.clone(),
+            tier: spec.tier,
+            category: spec.category,
+            root_path: strip_verbatim_prefix(&spec.display_path),
+            exists: any_exists,
+            file_count,
+            total_bytes: total_bytes as f64,
+            top_entries,
+            reparse_skipped_count,
+            min_age_hours: spec.min_age_hours,
+            skipped_recent_count,
+        })]
+    })
 }
 
-fn global_pnpm_stores_from_platform(platform: &dyn HygienePlatform) -> Vec<PathBuf> {
+pub(crate) fn global_pnpm_stores_from_platform(platform: &dyn HygienePlatform) -> Vec<PathBuf> {
     let radar_roots = platform.resolve_radar_env_roots();
     [
         radar_roots.pnpm_store,
@@ -385,129 +336,41 @@ fn global_pnpm_stores_from_platform(platform: &dyn HygienePlatform) -> Vec<PathB
     .collect()
 }
 
-pub fn scan_caches(
-    platform: &dyn HygienePlatform,
-    config: &HygieneConfig,
-    all_specs: &[KnownCacheSpec],
-    options: &CacheScanOptions,
-    space_radar: Vec<SpaceRadarItem>,
-    radar_warnings: Vec<String>,
-    storage_overview: Option<DriveStorageOverview>,
-) -> CacheScanReport {
-    let mut warnings = Vec::new();
-    let filter_set: Option<HashSet<String>> = options.target_ids.as_ref().map(|ids| {
-        let mut set = HashSet::new();
-        for raw_id in ids {
-            let trimmed = raw_id.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let lower = trimmed.to_ascii_lowercase();
-            if set.insert(lower)
-                && !all_specs
-                    .iter()
-                    .any(|spec| spec.id.eq_ignore_ascii_case(trimmed))
-            {
-                warnings.push(format!("Ignored unknown cache target '{trimmed}'."));
-            }
-        }
-        set
-    });
-
-    let selected_specs: Vec<&KnownCacheSpec> = all_specs
-        .iter()
-        .filter(|spec| {
-            filter_set
-                .as_ref()
-                .is_none_or(|allowed| allowed.contains(&spec.id.to_ascii_lowercase()))
-        })
-        .collect();
-
-    let now = SystemTime::now();
-    let mut targets = map_bounded_parallel(&selected_specs, |spec| scan_known_target(spec, now));
-    targets.sort_by(|a, b| {
-        b.total_bytes
-            .total_cmp(&a.total_bytes)
-            .then_with(|| a.name.cmp(&b.name))
-    });
-
-    let mut project_artifacts = Vec::new();
-    if options.include_project_artifacts {
-        let global_pnpm_stores = global_pnpm_stores_from_platform(platform);
-        let (found_artifacts, artifact_warnings) = discover_project_artifacts(
-            &config.project_scan_roots,
-            config.stale_days,
-            &global_pnpm_stores,
-            now,
-        );
-        project_artifacts = found_artifacts;
-        warnings.extend(artifact_warnings);
-    }
-
-    warnings.extend(radar_warnings);
-
-    let total_safe_bytes: f64 = targets
-        .iter()
-        .filter(|t| t.tier == CacheSafetyTier::Safe)
-        .map(|t| t.total_bytes)
-        .sum();
-    let review_target_bytes: f64 = targets
-        .iter()
-        .filter(|t| t.tier == CacheSafetyTier::Review)
-        .map(|t| t.total_bytes)
-        .sum();
-    let stale_artifact_bytes: f64 = project_artifacts
-        .iter()
-        .filter(|a| a.is_stale && !a.shared_storage)
-        .map(|a| a.total_bytes)
-        .sum();
-    let total_review_bytes = review_target_bytes + stale_artifact_bytes;
-    let total_active_artifact_bytes: f64 = project_artifacts
-        .iter()
-        .filter(|a| !a.is_stale && !a.shared_storage)
-        .map(|a| a.total_bytes)
-        .sum();
-    let total_reclaimable_bytes = total_safe_bytes + total_review_bytes;
-
-    CacheScanReport {
-        storage_overview,
-        targets,
-        project_artifacts,
-        space_radar,
-        total_reclaimable_bytes,
-        total_safe_bytes,
-        total_review_bytes,
-        total_active_artifact_bytes,
-        scanned_at: Timestamp::now().to_string(),
-        warnings,
-    }
-}
-
 fn check_clean_candidate(
     canon_root: &Path,
     child_path: &Path,
     min_age_hours: Option<u32>,
     now: SystemTime,
+    cancel: &CancelToken,
 ) -> Option<PathBuf> {
     let meta = fs::symlink_metadata(child_path).ok()?;
     if metadata_is_cloud_or_reparse(&meta) {
         return None;
     }
     if let Some(hours) = min_age_hours.filter(|&h| h > 0)
-        && is_entry_recent(child_path, &meta, hours, now)
+        && is_entry_recent(child_path, &meta, hours, now, cancel)
     {
         return None;
     }
     validate_candidate_under_canonical_root(canon_root, child_path).ok()
 }
 
-pub fn clean_caches(
+pub(crate) struct CleanOutcome {
+    pub result: CleanCachesResult,
+    /// Cleanup stopped before every selected item was handled.
+    pub stopped: bool,
+}
+
+/// Deletes the selected items. `cancel` takes effect before deletion starts, between items, and
+/// between Recycle Bin batches of up to [`RECYCLE_BATCH_ENTRIES`] cache entries.
+pub(crate) fn clean_caches(
     platform: &dyn HygienePlatform,
     config: &HygieneConfig,
     target_ids: &[String],
     artifact_paths: &[String],
     permanent: bool,
-) -> Result<CleanCachesResult, AppError> {
+    cancel: &CancelToken,
+) -> Result<CleanOutcome, AppError> {
     if target_ids.is_empty() && artifact_paths.is_empty() {
         return Err(AppError::user(
             ErrorCode::InvalidInput,
@@ -616,141 +479,113 @@ pub fn clean_caches(
             };
 
             // Measure all valid, non-cloud/reparse, non-recent candidates first.
-            let mut measured: Vec<(PathBuf, u64)> = Vec::new();
+            let mut candidates: Vec<PathBuf> = Vec::new();
+            let mut validated_paths: Vec<PathBuf> = Vec::new();
             for entry in children.flatten() {
                 let child_path = entry.path();
-                let Some(validated) =
-                    check_clean_candidate(&canon_root, &child_path, spec.min_age_hours, now)
-                else {
-                    continue;
-                };
-                let item_bytes = measure_item_bytes(&validated);
-                measured.push((child_path, item_bytes));
+                if let Some(validated) =
+                    check_clean_candidate(&canon_root, &child_path, spec.min_age_hours, now, cancel)
+                {
+                    candidates.push(child_path);
+                    validated_paths.push(validated);
+                }
             }
+            // Age checks end early once a stop is requested, so the candidates may not be complete.
+            if cancel.is_cancelled() {
+                return Ok(acc.into_outcome(permanent, true));
+            }
+            let Some(sizes) = measure_paths(&validated_paths, cancel) else {
+                return Ok(acc.into_outcome(permanent, true));
+            };
+            let measured: Vec<(PathBuf, u64)> = candidates.into_iter().zip(sizes).collect();
 
             if permanent {
                 for (child_path, item_bytes) in measured {
-                    let Some(revalidated) =
-                        check_clean_candidate(&canon_root, &child_path, spec.min_age_hours, now)
-                    else {
+                    let candidate = check_clean_candidate(
+                        &canon_root,
+                        &child_path,
+                        spec.min_age_hours,
+                        now,
+                        cancel,
+                    );
+                    if cancel.is_cancelled() {
+                        return Ok(acc.into_outcome(permanent, true));
+                    }
+                    let Some(revalidated) = candidate else {
                         continue;
                     };
                     let status = platform.delete_permanently(&revalidated);
                     acc.record(&revalidated, item_bytes, status);
                 }
             } else {
-                // Re-validate every candidate immediately before dispatching the Recycle Bin batch.
-                let mut batch_paths: Vec<PathBuf> = Vec::with_capacity(measured.len());
-                let mut batch_bytes: Vec<u64> = Vec::with_capacity(measured.len());
-                for (child_path, item_bytes) in measured {
-                    if let Some(revalidated) =
-                        check_clean_candidate(&canon_root, &child_path, spec.min_age_hours, now)
-                    {
-                        batch_paths.push(revalidated);
-                        batch_bytes.push(item_bytes);
+                for batch in measured.chunks(RECYCLE_BATCH_ENTRIES) {
+                    // Re-validate every candidate immediately before dispatching its batch.
+                    let ready: Vec<(PathBuf, u64)> = batch
+                        .iter()
+                        .filter_map(|(child_path, item_bytes)| {
+                            check_clean_candidate(
+                                &canon_root,
+                                child_path,
+                                spec.min_age_hours,
+                                now,
+                                cancel,
+                            )
+                            .map(|revalidated| (revalidated, *item_bytes))
+                        })
+                        .collect();
+                    if cancel.is_cancelled() {
+                        return Ok(acc.into_outcome(permanent, true));
                     }
-                }
-
-                if !batch_paths.is_empty() {
-                    let mut statuses = platform
-                        .delete_batch_to_recycle_bin(&batch_paths)
-                        .into_iter();
-                    for (path, item_bytes) in batch_paths.iter().zip(batch_bytes) {
-                        let status = statuses.next().unwrap_or_else(|| {
-                            DeleteStatus::Failed("Recycle Bin batch returned no status".to_string())
-                        });
-                        acc.record(path, item_bytes, status);
-                    }
+                    acc.recycle(platform, ready);
                 }
             }
         }
     }
 
     // 4. Clean validated project artifacts safely with immediate pre-delete re-validation.
-    let measured_artifacts: Vec<(PathBuf, PathBuf, ProjectArtifactKind, u64)> = validated_artifacts
+    let (shared, owned): (Vec<_>, Vec<_>) = validated_artifacts
         .into_iter()
-        .map(|(matched_root, canon_artifact, kind)| {
-            let item_bytes = if has_shared_storage(kind, &canon_artifact) {
-                0
-            } else {
-                measure_item_bytes(&canon_artifact)
-            };
-            (matched_root, canon_artifact, kind, item_bytes)
-        })
+        .partition(|(_, canon_artifact, kind)| has_shared_storage(*kind, canon_artifact));
+    let owned_paths: Vec<PathBuf> = owned.iter().map(|(_, path, _)| path.clone()).collect();
+    let Some(owned_sizes) = measure_paths(&owned_paths, cancel) else {
+        return Ok(acc.into_outcome(permanent, true));
+    };
+    let measured_artifacts: Vec<((PathBuf, PathBuf, ProjectArtifactKind), u64)> = owned
+        .into_iter()
+        .zip(owned_sizes)
+        .chain(shared.into_iter().map(|artifact| (artifact, 0)))
         .collect();
 
-    if permanent {
-        for (matched_root, canon_artifact, kind, item_bytes) in measured_artifacts {
-            let revalidated = match revalidate_artifact_for_clean(
-                &matched_root,
+    // One at a time in both modes, because a single project folder can already take long to delete.
+    for ((matched_root, canon_artifact, kind), item_bytes) in measured_artifacts {
+        if cancel.is_cancelled() {
+            return Ok(acc.into_outcome(permanent, true));
+        }
+        let Ok(revalidated) = revalidate_artifact_for_clean(
+            &matched_root,
+            &canon_artifact,
+            kind,
+            &global_pnpm_stores,
+        ) else {
+            acc.record(
                 &canon_artifact,
-                kind,
-                &global_pnpm_stores,
-            ) {
-                Ok(path) => path,
-                Err(_) => {
-                    acc.record(
-                        &canon_artifact,
-                        0,
-                        DeleteStatus::Failed(
-                            "Skipped artifact: failed safety re-validation immediately before deletion."
-                                .to_string(),
-                        ),
-                    );
-                    continue;
-                }
-            };
+                0,
+                DeleteStatus::Failed(
+                    "Skipped artifact: failed safety re-validation immediately before deletion."
+                        .to_string(),
+                ),
+            );
+            continue;
+        };
+        if permanent {
             let status = platform.delete_permanently(&revalidated);
             acc.record(&revalidated, item_bytes, status);
-        }
-    } else if !measured_artifacts.is_empty() {
-        let mut batch_paths: Vec<PathBuf> = Vec::with_capacity(measured_artifacts.len());
-        let mut batch_bytes: Vec<u64> = Vec::with_capacity(measured_artifacts.len());
-        for (matched_root, canon_artifact, kind, item_bytes) in measured_artifacts {
-            match revalidate_artifact_for_clean(
-                &matched_root,
-                &canon_artifact,
-                kind,
-                &global_pnpm_stores,
-            ) {
-                Ok(path) => {
-                    batch_paths.push(path);
-                    batch_bytes.push(item_bytes);
-                }
-                Err(_) => {
-                    acc.record(
-                        &canon_artifact,
-                        0,
-                        DeleteStatus::Failed(
-                            "Skipped artifact: failed safety re-validation immediately before deletion."
-                                .to_string(),
-                        ),
-                    );
-                }
-            }
-        }
-
-        if !batch_paths.is_empty() {
-            let mut statuses = platform
-                .delete_batch_to_recycle_bin(&batch_paths)
-                .into_iter();
-            for (path, item_bytes) in batch_paths.iter().zip(batch_bytes) {
-                let status = statuses.next().unwrap_or_else(|| {
-                    DeleteStatus::Failed("Recycle Bin batch returned no status".to_string())
-                });
-                acc.record(path, item_bytes, status);
-            }
+        } else {
+            acc.recycle(platform, vec![(revalidated, item_bytes)]);
         }
     }
 
-    Ok(CleanCachesResult {
-        permanent,
-        deleted_count: acc.deleted_count,
-        skipped_locked_count: acc.skipped_locked_count,
-        failed_count: acc.failed_count,
-        reclaimed_bytes: acc.reclaimed_bytes as f64,
-        failures: acc.failures,
-    })
+    Ok(acc.into_outcome(permanent, false))
 }
 
 fn format_cache_root_inspect_error(err: &std::io::Error) -> String {
@@ -771,6 +606,35 @@ struct CleanAccumulator {
 }
 
 impl CleanAccumulator {
+    fn into_outcome(self, permanent: bool, stopped: bool) -> CleanOutcome {
+        CleanOutcome {
+            result: CleanCachesResult {
+                permanent,
+                deleted_count: self.deleted_count,
+                skipped_locked_count: self.skipped_locked_count,
+                failed_count: self.failed_count,
+                reclaimed_bytes: self.reclaimed_bytes as f64,
+                failures: self.failures,
+            },
+            stopped,
+        }
+    }
+
+    /// Moves `items` to the Recycle Bin in one batch and records the result of each.
+    fn recycle(&mut self, platform: &dyn HygienePlatform, items: Vec<(PathBuf, u64)>) {
+        if items.is_empty() {
+            return;
+        }
+        let (paths, sizes): (Vec<PathBuf>, Vec<u64>) = items.into_iter().unzip();
+        let mut statuses = platform.delete_batch_to_recycle_bin(&paths).into_iter();
+        for (path, item_bytes) in paths.iter().zip(sizes) {
+            let status = statuses.next().unwrap_or_else(|| {
+                DeleteStatus::Failed("Recycle Bin batch returned no status".to_string())
+            });
+            self.record(path, item_bytes, status);
+        }
+    }
+
     fn record(&mut self, path: &Path, item_bytes: u64, status: DeleteStatus) {
         match status {
             DeleteStatus::Deleted => {
@@ -803,7 +667,7 @@ impl CleanAccumulator {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use tempfile::TempDir;
 
@@ -825,9 +689,48 @@ mod tests {
     }
 
     use crate::core::platform::hygiene::{RawRegistryStartupEntry, StartupFolders};
-    use crate::modules::hygiene::types::CacheCategory;
+    use crate::modules::hygiene::artifacts::discover_project_artifacts;
+    use crate::modules::hygiene::scan::{ActiveScans, run_scan};
+    use crate::modules::hygiene::types::{
+        CacheCategory, CacheSafetyTier, CacheScanOptions, CacheScanReport,
+    };
 
     use super::*;
+
+    fn scan_caches(
+        platform: &dyn HygienePlatform,
+        config: &HygieneConfig,
+        all_specs: &[KnownCacheSpec],
+        options: &CacheScanOptions,
+    ) -> CacheScanReport {
+        let ticket = Arc::new(ActiveScans::default()).register("test", &Arc::default());
+        let report = run_scan(platform, config, all_specs, options, &ticket, &mut |_| true);
+        assert!(!report.incomplete);
+        assert_eq!(report.finished_locations, report.total_locations);
+        report
+    }
+
+    fn clean_caches(
+        platform: &dyn HygienePlatform,
+        config: &HygieneConfig,
+        target_ids: &[String],
+        artifact_paths: &[String],
+        permanent: bool,
+    ) -> Result<CleanCachesResult, AppError> {
+        let cancel = CancelToken::default();
+        super::clean_caches(
+            platform,
+            config,
+            target_ids,
+            artifact_paths,
+            permanent,
+            &cancel,
+        )
+        .map(|outcome| {
+            assert!(!outcome.stopped);
+            outcome.result
+        })
+    }
 
     struct MockCachePlatform {
         caches: Vec<KnownCacheSpec>,
@@ -911,6 +814,62 @@ mod tests {
                 common_folder: None,
             }
         }
+    }
+
+    #[test]
+    fn cancelled_cleanup_stops_before_the_recycle_bin_receives_anything() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("cache");
+        fs::create_dir_all(root.join("folder")).unwrap();
+        fs::write(root.join("folder").join("a.bin"), b"1").unwrap();
+        let nm = dir.path().join("work").join("web").join("node_modules");
+        fs::create_dir_all(&nm).unwrap();
+        fs::write(nm.join("dep.js"), b"1").unwrap();
+        fs::write(nm.with_file_name("package.json"), b"{}").unwrap();
+
+        let cache = |id: &str, min_age_hours| KnownCacheSpec {
+            id: id.to_string(),
+            name: "Cache".to_string(),
+            description: "Cache".to_string(),
+            impact: "Safe to clear.".to_string(),
+            tier: CacheSafetyTier::Safe,
+            category: CacheCategory::System,
+            display_path: root.clone(),
+            roots: vec![root.clone()],
+            min_age_hours,
+        };
+        let platform = MockCachePlatform {
+            caches: vec![cache("cache", None), cache("aged", Some(24))],
+            locked_name: None,
+            batch_calls: Mutex::new(Vec::new()),
+            single_calls: Mutex::new(Vec::new()),
+        };
+        let cfg = HygieneConfig {
+            project_scan_roots: vec![dir.path().join("work").to_string_lossy().into_owned()],
+            ..HygieneConfig::default()
+        };
+        let cancel = CancelToken::default();
+        cancel.cancel();
+
+        let project = nm.to_string_lossy().into_owned();
+        let selections = [
+            (vec!["cache".to_string()], vec![]),
+            (vec!["aged".to_string()], vec![]),
+            (vec![], vec![project]),
+        ];
+        for (targets, projects) in &selections {
+            for permanent in [false, true] {
+                let outcome =
+                    super::clean_caches(&platform, &cfg, targets, projects, permanent, &cancel)
+                        .unwrap();
+                assert!(outcome.stopped, "{targets:?} permanent: {permanent}");
+                assert_eq!(outcome.result.deleted_count, 0);
+                assert_eq!(outcome.result.failed_count, 0);
+            }
+        }
+        assert!(platform.batch_calls.lock().unwrap().is_empty());
+        assert!(root.join("folder").join("a.bin").exists());
+        assert!(nm.join("dep.js").exists());
     }
 
     #[test]
@@ -1102,15 +1061,7 @@ mod tests {
             include_project_artifacts: true,
             include_space_radar: false,
         };
-        let report = scan_caches(
-            &platform,
-            &cfg,
-            &all_specs,
-            &options,
-            Vec::new(),
-            Vec::new(),
-            None,
-        );
+        let report = scan_caches(&platform, &cfg, &all_specs, &options);
         assert_eq!(report.targets.len(), 3);
         assert_eq!(report.targets[0].id, "c2");
         assert_eq!(report.targets[1].id, "c3");
@@ -1362,15 +1313,7 @@ mod tests {
             ..HygieneConfig::default()
         };
         let specs_zero = platform.resolve_known_cache_targets(cfg_zero.temp_min_age_hours);
-        let report_zero = scan_caches(
-            &platform,
-            &cfg_zero,
-            &specs_zero,
-            &options,
-            Vec::new(),
-            Vec::new(),
-            None,
-        );
+        let report_zero = scan_caches(&platform, &cfg_zero, &specs_zero, &options);
         assert_eq!(report_zero.targets.len(), 1);
         assert_eq!(report_zero.targets[0].skipped_recent_count, 0);
         assert_eq!(report_zero.targets[0].file_count, 4);
@@ -1390,7 +1333,8 @@ mod tests {
             &temp_root.join("missing-or-unreadable-dir"),
             Duration::from_secs(24 * 3600),
             now,
-            1
+            1,
+            &CancelToken::default(),
         ));
 
         // 2. With temp_min_age_hours = 24, only old.tmp is eligible; fresh.tmp, future.tmp, and fresh_dir are skipped.
@@ -1399,15 +1343,7 @@ mod tests {
             ..HygieneConfig::default()
         };
         let specs_24 = platform.resolve_known_cache_targets(cfg_24.temp_min_age_hours);
-        let report_24 = scan_caches(
-            &platform,
-            &cfg_24,
-            &specs_24,
-            &options,
-            Vec::new(),
-            Vec::new(),
-            None,
-        );
+        let report_24 = scan_caches(&platform, &cfg_24, &specs_24, &options);
         assert_eq!(report_24.targets.len(), 1);
         assert_eq!(report_24.targets[0].file_count, 1);
         assert_eq!(report_24.targets[0].total_bytes, 120.0);
@@ -1476,15 +1412,7 @@ mod tests {
             include_project_artifacts: false,
             include_space_radar: false,
         };
-        let report = scan_caches(
-            &platform,
-            &cfg,
-            &all_specs,
-            &options,
-            Vec::new(),
-            Vec::new(),
-            None,
-        );
+        let report = scan_caches(&platform, &cfg, &all_specs, &options);
 
         assert_eq!(report.targets.len(), 1);
         let target = &report.targets[0];
@@ -1539,9 +1467,7 @@ mod tests {
     fn clean_caches_rejects_pnpm_store_merges_radar_warnings_and_excludes_active_artifacts_from_reclaimable()
      {
         use crate::core::platform::hygiene::RadarEnvRoots;
-        use crate::modules::hygiene::types::{
-            CacheScanOptions, DriveStorageOverview, RadarItemKind, SpaceRadarItem,
-        };
+        use crate::modules::hygiene::types::DriveStorageOverview;
 
         let dir = TempDir::new().unwrap();
         let safe_root = dir.path().join("safe-cache");
@@ -1606,6 +1532,7 @@ mod tests {
         struct RadarPlatform {
             caches: Vec<KnownCacheSpec>,
             pnpm_store: PathBuf,
+            overview: DriveStorageOverview,
         }
 
         impl HygienePlatform for RadarPlatform {
@@ -1647,6 +1574,9 @@ mod tests {
                     ..RadarEnvRoots::default()
                 }
             }
+            fn storage_overview(&self) -> Result<DriveStorageOverview, AppError> {
+                Ok(self.overview.clone())
+            }
         }
 
         let platform = RadarPlatform {
@@ -1675,10 +1605,20 @@ mod tests {
                 },
             ],
             pnpm_store: global_pnpm_store.clone(),
+            overview: DriveStorageOverview {
+                drive_root: "C:\\".to_string(),
+                total_bytes: 500_000.0,
+                free_bytes: 100_000.0,
+                used_bytes: 400_000.0,
+                recycle_bin_bytes: 1_024.0,
+                recycle_bin_items: 2,
+                captured_at: "2026-01-01T00:00:00Z".to_string(),
+            },
         };
 
         let cfg = HygieneConfig {
             project_scan_roots: vec![workspace.to_string_lossy().into_owned()],
+            radar_extra_roots: vec![r"C:\radar\..\root".to_string()],
             stale_days: 14,
             ..HygieneConfig::default()
         };
@@ -1723,46 +1663,17 @@ mod tests {
             include_project_artifacts: true,
             include_space_radar: true,
         };
-        let radar_items = vec![SpaceRadarItem {
-            id: "radar_pnpm".to_string(),
-            name: "pnpm Store".to_string(),
-            path: global_pnpm_store.to_string_lossy().into_owned(),
-            bytes: 9999.0,
-            file_count: 10,
-            kind: RadarItemKind::ToolManaged,
-            reason: "Managed by pnpm".to_string(),
-            recommended_command: Some("pnpm store prune".to_string()),
-            days_since_modified: 0,
-            truncated: false,
-        }];
-        let radar_warnings = vec!["Space Radar walk budget reached.".to_string()];
-        let overview = Some(DriveStorageOverview {
-            drive_root: "C:\\".to_string(),
-            total_bytes: 500_000.0,
-            free_bytes: 100_000.0,
-            used_bytes: 400_000.0,
-            recycle_bin_bytes: 1_024.0,
-            recycle_bin_items: 2,
-            captured_at: "2026-01-01T00:00:00Z".to_string(),
-        });
+        let report = scan_caches(&platform, &cfg, &all_specs, &options);
 
-        let report = scan_caches(
-            &platform,
-            &cfg,
-            &all_specs,
-            &options,
-            radar_items,
-            radar_warnings,
-            overview.clone(),
-        );
-
-        assert_eq!(report.storage_overview, overview);
+        assert_eq!(report.storage_overview.as_ref(), Some(&platform.overview));
         assert_eq!(report.space_radar.len(), 1);
+        assert_eq!(report.space_radar[0].id, "tool:pnpm_store");
+        assert_eq!(report.space_radar[0].bytes, 250.0);
         assert!(
             report
                 .warnings
                 .iter()
-                .any(|w| w.contains("Space Radar walk budget reached"))
+                .any(|w| w.contains("Skipped Space Radar root"))
         );
         assert_eq!(report.project_artifacts.len(), 4);
         let shared_sizes: Vec<(f64, bool)> = report

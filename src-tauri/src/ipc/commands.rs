@@ -23,7 +23,7 @@ use crate::core::updates::{
     open_release_page as core_open_release_page,
     stage_verified_update as core_stage_verified_update,
 };
-use crate::ipc::events::UpdateDownloadProgressEvent;
+use crate::ipc::events::{HygieneScanProgressEvent, UpdateDownloadProgressEvent};
 use crate::modules::hygiene::types::{
     CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview,
     StartupBootTaxSnapshot, StartupEntry, StartupSnapshot,
@@ -40,7 +40,7 @@ use crate::runtime::session::{SessionModeId, SessionState, SessionTransitionResu
 use crate::runtime::state::{AppBootstrap, AppRuntime};
 use crate::runtime::undo::UndoAuditResult;
 use crate::runtime::windows::{
-    MainSection, WindowLabel, hide_window as runtime_hide_window,
+    MainSection, WindowLabel, hide_window as runtime_hide_window, main_was_actively_visible,
     navigate_main_view as runtime_navigate_main_view, toggle_window as runtime_toggle_window,
 };
 
@@ -499,15 +499,33 @@ pub async fn get_hygiene_storage_overview(
 #[tauri::command]
 #[specta::specta]
 pub async fn scan_hygiene_caches(
+    scan_id: String,
     scan_options: CacheScanOptions,
+    app: tauri::AppHandle,
     state: State<'_, AppRuntime>,
 ) -> Result<CacheScanReport, AppError> {
     let hygiene = state.hygiene();
     let gate = state.hygiene_scan_gate();
+    // Registered before waiting for the gate, so a queued scan can be cancelled too.
+    let ticket = hygiene.begin_scan(&scan_id);
     run_blocking_bounded("Cache scan", gate, move || {
-        hygiene.scan_caches(scan_options)
+        hygiene.scan_caches_with_progress(&scan_options, &ticket, &mut |progress| {
+            // `emit_to` must not wait for the main thread, because `stop()` waits there at exit. It
+            // would do so if Tauri's `tracing` feature were enabled.
+            main_was_actively_visible()
+                && HygieneScanProgressEvent { progress }
+                    .emit_to(&app, WindowLabel::Main.as_str())
+                    .is_ok()
+        })
     })
     .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub fn cancel_hygiene_scan(scan_id: String, state: State<'_, AppRuntime>) -> Result<(), AppError> {
+    state.hygiene().cancel_scan(&scan_id);
+    Ok(())
 }
 
 #[tauri::command]

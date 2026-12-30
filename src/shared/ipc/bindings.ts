@@ -42,7 +42,8 @@ export const commands = {
 	inspectFileLocks: (paths: string[], options?: InvokeOptions) => typedError<FileLockReport, AppError>(__TAURI_INVOKE("inspect_file_locks", { paths }, options)),
 	pickLockTargetPath: (pickFolder: boolean, options?: InvokeOptions) => typedError<string | null, AppError>(__TAURI_INVOKE("pick_lock_target_path", { pickFolder }, options)),
 	getHygieneStorageOverview: (options?: InvokeOptions) => typedError<DriveStorageOverview, AppError>(__TAURI_INVOKE("get_hygiene_storage_overview", undefined, options)),
-	scanHygieneCaches: (scanOptions: CacheScanOptions, options?: InvokeOptions) => typedError<CacheScanReport, AppError>(__TAURI_INVOKE("scan_hygiene_caches", { scanOptions }, options)),
+	scanHygieneCaches: (scanId: string, scanOptions: CacheScanOptions, options?: InvokeOptions) => typedError<CacheScanReport, AppError>(__TAURI_INVOKE("scan_hygiene_caches", { scanId, scanOptions }, options)),
+	cancelHygieneScan: (scanId: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("cancel_hygiene_scan", { scanId }, options)),
 	cleanHygieneCaches: (targetIds: string[], artifactPaths: string[], permanent: boolean, options?: InvokeOptions) => typedError<CleanCachesResult, AppError>(__TAURI_INVOKE("clean_hygiene_caches", { targetIds, artifactPaths, permanent }, options)),
 	revealHygienePath: (path: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("reveal_hygiene_path", { path }, options)),
 	openRecycleBin: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("open_recycle_bin", undefined, options)),
@@ -75,6 +76,7 @@ export const events = {
 	auditLogUpdatedEvent: makeEvent<AuditLogUpdatedEvent, AuditLogUpdatedEvent>("audit-log-updated-event"),
 	configUpdatedEvent: makeEvent<ConfigUpdatedEvent, ConfigUpdatedEvent>("config-updated-event"),
 	hotkeyStatusUpdatedEvent: makeEvent<HotkeyStatusUpdatedEvent, HotkeyStatusUpdatedEvent>("hotkey-status-updated-event"),
+	hygieneScanProgressEvent: makeEvent<HygieneScanProgressEvent, HygieneScanProgressEvent>("hygiene-scan-progress-event"),
 	mainNavigateEvent: makeEvent<MainNavigateEvent, MainNavigateEvent>("main-navigate-event"),
 	moduleHealthEvent: makeEvent<ModuleHealthEvent, ModuleHealthEvent>("module-health-event"),
 	monitorFpsEvent: makeEvent<MonitorFpsEvent, MonitorFpsEvent>("monitor-fps-event"),
@@ -200,6 +202,9 @@ export type CacheScanReport = {
 	totalActiveArtifactBytes: number | null,
 	scannedAt: string,
 	warnings: string[],
+	incomplete: boolean,
+	finishedLocations: number,
+	totalLocations: number,
 };
 
 export type CacheTargetSummary = {
@@ -420,6 +425,22 @@ export type HygieneConfig = {
 	tempMinAgeHours: number,
 	radarThresholdMb: number,
 	radarExtraRoots: string[],
+};
+
+export type HygieneScanProgress = {
+	scanId: string,
+	finishedLocations: number,
+	totalLocations: number,
+	scannedItems: number,
+	measuredBytes: number | null,
+	currentLocation: string,
+	targets: CacheTargetSummary[],
+	projectArtifacts: ProjectArtifactSummary[],
+	spaceRadar: SpaceRadarItem[],
+};
+
+export type HygieneScanProgressEvent = {
+	progress: HygieneScanProgress,
 };
 
 export type IncidentExportFormat = "markdown" | "json";
