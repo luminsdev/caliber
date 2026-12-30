@@ -3,6 +3,7 @@
 //! All `unsafe` blocks in Caliber must remain isolated inside submodules of
 //! `core/platform/` with explicit `// SAFETY:` invariants.
 
+pub(crate) mod app_windows;
 pub mod calibration;
 pub(crate) mod cpu_tracker;
 pub mod file_dialog;

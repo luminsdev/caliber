@@ -34,6 +34,11 @@ export interface UseProcessesStateResult {
   pauseReason: string | null;
   setInteractionPaused: (paused: boolean) => void;
   refresh: () => Promise<void>;
+  closeProcess: (
+    pid: number,
+    expectedName: string,
+    expectedCreationTime: string | null,
+  ) => Promise<boolean>;
   terminateProcess: (
     pid: number,
     expectedName: string,
@@ -440,6 +445,40 @@ export function useProcessesState(
     [emitNotice, fetchSnapshot],
   );
 
+  const closeProcess = useCallback(
+    async (
+      pid: number,
+      expectedName: string,
+      expectedCreationTime: string | null,
+    ): Promise<boolean> => {
+      if (!activeRef.current) return false;
+      const session = sessionSeqRef.current;
+      setBusyAction(`close:${pid}`);
+      setActionError(null);
+
+      try {
+        const res = await commands.closeProcess(
+          pid,
+          expectedName,
+          expectedCreationTime,
+        );
+        if (!activeRef.current || session !== sessionSeqRef.current) {
+          return false;
+        }
+        if (res.status === "error") {
+          setActionError(res.error);
+          return false;
+        }
+        return true;
+      } finally {
+        if (activeRef.current && session === sessionSeqRef.current) {
+          setBusyAction(null);
+        }
+      }
+    },
+    [],
+  );
+
   const setProcessPriority = useCallback(
     async (
       pid: number,
@@ -590,6 +629,7 @@ export function useProcessesState(
     setInteractionPaused,
     refresh,
     terminateProcess,
+    closeProcess,
     setProcessPriority,
     setProcessTamed,
     revealProcessFolder,

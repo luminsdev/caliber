@@ -512,4 +512,29 @@ describe("ConfirmDialog", () => {
       vi.useRealTimers();
     }
   });
+
+  it("moves focus back into the dialog when work ends and its button lost focus", () => {
+    const dialog = (busy: boolean) => (
+      <ConfirmDialog
+        open={true}
+        title="Close Code.exe?"
+        cancelLabel={null}
+        secondaryAction={{ label: "Terminate", onClick: vi.fn() }}
+        confirmLabel="Close App"
+        busy={busy}
+        onConfirm={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    const { rerender } = render(dialog(false));
+    rerender(dialog(true));
+    // Browsers drop focus from a button that becomes disabled; jsdom does not.
+    (document.activeElement as HTMLElement | null)?.blur();
+    rerender(dialog(false));
+
+    expect(screen.getByRole("button", { name: "Close App" })).toHaveFocus();
+    expect(
+      screen.queryByRole("button", { name: "Cancel" }),
+    ).not.toBeInTheDocument();
+  });
 });

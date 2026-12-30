@@ -6,7 +6,6 @@ import {
   FolderOpen,
   Lock,
   Shield,
-  Skull,
 } from "lucide-react";
 import type { PortBinding, ProcessInfo } from "@/shared/ipc";
 import {
@@ -14,6 +13,7 @@ import {
   describePortOwnerContext,
   type PortOwner,
 } from "./portOwner";
+import { EndProcessButton } from "./EndProcessButton";
 import { ProcessIcon } from "./ProcessIcon";
 import { revealFocusedControl } from "./revealFocusedControl";
 import type { TerminateTarget } from "./TerminateDialog";
@@ -348,13 +348,13 @@ export function PortsTab({
           <tbody className="divide-y divide-[var(--border-subtle)]">
             {keyedRows.map(({ key, binding, owner }) => {
               const ownerDetail = owner.commandArguments ?? binding.exePath;
-              const cannotTerminate =
-                binding.protected || binding.accessLimited || busyAction !== null;
-              const terminateTitle = binding.protected
-                ? (binding.protectedReason ?? "Protected Windows process")
-                : binding.accessLimited
-                  ? "Requires administrator privileges"
-                  : `Terminate ${binding.processName} (PID ${binding.pid})`;
+              const pidPorts = [
+                ...new Set(
+                  ports
+                    .filter((item) => item.pid === binding.pid)
+                    .map((item) => item.localPort),
+                ),
+              ].sort((a, b) => a - b);
 
               return (
                 <tr
@@ -468,33 +468,31 @@ export function PortsTab({
                       >
                         <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        disabled={cannotTerminate}
-                        title={terminateTitle}
-                        aria-label={`Terminate ${binding.processName} PID ${binding.pid}`}
-                        onClick={() => {
-                          const pidPorts = Array.from(
-                            new Set(
-                              ports
-                                .filter((item) => item.pid === binding.pid)
-                                .map((item) => item.localPort),
-                            ),
-                          ).sort((a, b) => a - b);
-                          onRequestTerminate({
-                            pid: binding.pid,
-                            name: binding.processName,
-                            creationTime: binding.creationTime,
-                            exePath: binding.exePath,
-                            ports:
-                              pidPorts.length > 0 ? pidPorts : [binding.localPort],
-                          });
+                      <EndProcessButton
+                        target={{
+                          pid: binding.pid,
+                          name: binding.processName,
+                          creationTime: binding.creationTime,
+                          exePath: binding.exePath,
+                          ports: pidPorts,
+                          hasWindow: owner.hasWindow,
                         }}
-                        className="caliber-pressable inline-flex h-7 cursor-pointer items-center gap-1 rounded-md forced-colors:border bg-[var(--fill)] px-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--signal-danger-soft)] hover:text-[var(--signal-danger)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
-                      >
-                        <Skull aria-hidden="true" className="h-3 w-3" />
-                        Terminate
-                      </button>
+                        disabled={
+                          binding.protected ||
+                          binding.accessLimited ||
+                          busyAction !== null
+                        }
+                        disabledReason={
+                          binding.protected
+                            ? (binding.protectedReason ??
+                              "Protected Windows process")
+                            : binding.accessLimited
+                              ? "Requires administrator privileges"
+                              : undefined
+                        }
+                        showLabel
+                        onRequest={onRequestTerminate}
+                      />
                     </div>
                   </td>
                 </tr>

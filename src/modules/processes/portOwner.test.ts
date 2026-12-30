@@ -27,6 +27,7 @@ function makeProc(
     protected: false,
     protectedReason: null,
     accessLimited: false,
+    hasWindow: false,
     tamed: false,
     listeningPorts: [],
     ...overrides,
@@ -83,6 +84,7 @@ describe("createPortOwnerLookup", () => {
         creationTime: "200",
         exePath: NODE,
         commandLine: `"${NODE}" server.js`,
+        hasWindow: true,
       }),
     ])(makeBinding(3120));
 
@@ -90,6 +92,7 @@ describe("createPortOwnerLookup", () => {
       commandLine: `"${NODE}" server.js`,
       commandArguments: "server.js",
       parent: { kind: "running", pid: 1000, name: "Code.exe" },
+      hasWindow: true,
     });
     expect(describePortOwnerContext(owner)).toBe(
       "Started by Code.exe (PID 1000)",
@@ -149,6 +152,7 @@ describe("createPortOwnerLookup", () => {
       commandLine: null,
       commandArguments: null,
       parent: { kind: "unavailable" },
+      hasWindow: false,
     });
     expect(describePortOwnerContext(owner)).toBe(
       "Command and parent unavailable",

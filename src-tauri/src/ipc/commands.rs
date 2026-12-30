@@ -388,6 +388,35 @@ pub async fn terminate_process(
 
 #[tauri::command]
 #[specta::specta]
+pub async fn close_process(
+    pid: u32,
+    expected_name: String,
+    expected_creation_time: Option<String>,
+    state: State<'_, AppRuntime>,
+) -> Result<(), AppError> {
+    let processes = state.processes();
+    run_blocking("Close request", move || {
+        processes.close_process(pid, &expected_name, expected_creation_time.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn is_process_running(
+    pid: u32,
+    expected_creation_time: Option<String>,
+    state: State<'_, AppRuntime>,
+) -> Result<bool, AppError> {
+    let processes = state.processes();
+    run_blocking("Process check", move || {
+        processes.is_process_running(pid, expected_creation_time.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn set_process_priority(
     pid: u32,
     expected_name: String,

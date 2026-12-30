@@ -1832,6 +1832,22 @@ mod tests {
             Err(AppError::unavailable("unused"))
         }
 
+        fn request_close_verified(
+            &self,
+            _pid: u32,
+            _validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+        ) -> Result<String, AppError> {
+            unimplemented!("closing apps is not part of these tests")
+        }
+
+        fn is_process_running(
+            &self,
+            _pid: u32,
+            _expected_creation_time: Option<&str>,
+        ) -> Result<bool, AppError> {
+            unimplemented!("closing apps is not part of these tests")
+        }
+
         fn set_process_priority_verified(
             &self,
             _pid: u32,

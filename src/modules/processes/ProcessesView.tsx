@@ -26,9 +26,10 @@ import {
   type ExternalSortRequest,
   type SpotlightRequest,
 } from "./ProcessExplorerTab";
-import { formatCpuTenths } from "./processTree";
+import { countDescendants, formatCpuTenths } from "./processTree";
 import { TerminateDialog, type TerminateTarget } from "./TerminateDialog";
 import { useFileLocksState } from "./useFileLocksState";
+import { useProcessExit } from "./useProcessExit";
 import { useProcessIcons } from "./useProcessIcons";
 import {
   useProcessesState,
@@ -99,6 +100,11 @@ export function ProcessesView({
   } | null>(null);
   const [pendingTerminate, setPendingTerminate] =
     useState<TerminateTarget | null>(null);
+  const [pendingChildCount, setPendingChildCount] = useState<number | null>(
+    null,
+  );
+  // Set once the app was asked to close, until it ends or the user stops waiting.
+  const [waitingForExit, setWaitingForExit] = useState(false);
 
   const lastConsumedKeyRef = useRef<string | null>(null);
   const primedNonceRef = useRef<number | null>(null);
@@ -231,6 +237,7 @@ export function ProcessesView({
     setInteractionPaused,
     refresh,
     terminateProcess,
+    closeProcess,
     setProcessPriority,
     setProcessTamed,
     revealProcessFolder,
@@ -483,14 +490,29 @@ export function ProcessesView({
     (target: TerminateTarget) => {
       clearActionError();
       setPendingTerminate(target);
+      setWaitingForExit(false);
+      // File Locks does not refresh the process list, so a count could be outdated there.
+      setPendingChildCount(
+        snapshot && effectiveTab !== "locks"
+          ? countDescendants(snapshot.processes, target.pid)
+          : null,
+      );
     },
-    [clearActionError],
+    [clearActionError, snapshot, effectiveTab],
   );
 
   const handleCancelTerminate = useCallback(() => {
     clearActionError();
     setPendingTerminate(null);
   }, [clearActionError]);
+
+  const scheduleLockRecheck = useCallback(() => {
+    clearLockRecheckTimer();
+    lockRecheckTimerRef.current = window.setTimeout(() => {
+      lockRecheckTimerRef.current = null;
+      void recheckFileLocks();
+    }, 250);
+  }, [clearLockRecheckTimer, recheckFileLocks]);
 
   const handleConfirmTerminate = useCallback(
     async (target: TerminateTarget) => {
@@ -503,16 +525,34 @@ export function ProcessesView({
       );
       if (ok) {
         setPendingTerminate(null);
-        if (onLocksTab) {
-          clearLockRecheckTimer();
-          lockRecheckTimerRef.current = window.setTimeout(() => {
-            lockRecheckTimerRef.current = null;
-            void recheckFileLocks();
-          }, 250);
-        }
+        if (onLocksTab) scheduleLockRecheck();
       }
     },
-    [effectiveTab, terminateProcess, clearLockRecheckTimer, recheckFileLocks],
+    [effectiveTab, terminateProcess, scheduleLockRecheck],
+  );
+
+  const handleConfirmClose = useCallback(
+    async (target: TerminateTarget) => {
+      const asked = await closeProcess(
+        target.pid,
+        target.name,
+        target.creationTime,
+      );
+      if (asked) setWaitingForExit(true);
+    },
+    [closeProcess],
+  );
+
+  useProcessExit(
+    isModuleActive && waitingForExit ? pendingTerminate : null,
+    () => {
+      if (!pendingTerminate) return;
+      emitNotice(`Closed ${pendingTerminate.name} (PID ${pendingTerminate.pid}).`);
+      clearActionError();
+      setPendingTerminate(null);
+      if (effectiveTab === "locks") scheduleLockRecheck();
+      else void refresh();
+    },
   );
 
   const totalCpuTenths = useMemo(() => {
@@ -788,12 +828,21 @@ export function ProcessesView({
 
       <TerminateDialog
         target={pendingTerminate}
+        childCount={pendingChildCount}
+        waitingForExit={waitingForExit}
         iconSrc={pendingTerminate ? getIcon(pendingTerminate.exePath) : null}
-        busy={busyAction?.startsWith("terminate:") ?? false}
+        busyAction={
+          busyAction?.startsWith("terminate:")
+            ? "terminate"
+            : busyAction?.startsWith("close:")
+              ? "close"
+              : null
+        }
         error={actionError}
         onDismissError={clearActionError}
         onCancel={handleCancelTerminate}
-        onConfirm={(target) => void handleConfirmTerminate(target)}
+        onClose={(target) => void handleConfirmClose(target)}
+        onTerminate={(target) => void handleConfirmTerminate(target)}
       />
 
       <ToastNotice

@@ -44,14 +44,14 @@ Caliber v1.0 locks on **four cohesive modules** plus **three cross-cutting shell
 | :--- | :--- | :--- |
 | **`monitor`** | Live hardware & FPS telemetry *(ported from Pulse)* | CPU/RAM/GPU metrics (`sysinfo` + PDH + NVML), read-only HWiNFO64 shared-memory sensor enrichment + filtered ACPI thermal fallback, native Rust FPS engine (RTSS first, bundled PresentMon fallback), transparent always-on-top Mini Mode, opt-in local Prometheus exporter (`127.0.0.1:9464`), self-footprint diagnostics |
 | **`power`** | Everyday power & awake control | Keep Awake (timed presets or indefinite via `SetThreadExecutionState`), Windows Power Plan switcher (Balanced / High Performance / Power Saver), Smart Idle action (auto sleep/display-off after sustained low CPU & network) |
-| **`processes`** | Actionable process & port control | Process explorer (PID, executable path, command line, process tree, CPU priority adjustment), **Port Finder & Killer** (inspect TCP/UDP listening ports, resolve owning process with its command line and parent, jump to its process row, open folder, terminate with confirmation) |
+| **`processes`** | Actionable process & port control | Process explorer (PID, executable path, command line, process tree, CPU priority adjustment), **Port Finder & Killer** (inspect TCP/UDP listening ports, resolve owning process with its command line and parent, jump to its process row, open folder), **Close before Terminate** (ask an app with a window to close so it can offer to save, wait for it, and terminate only on a separate confirmation) |
 | **`hygiene`** | Honest disk & startup maintenance | **Dev & System Cache Cleaner** (Windows Temp, DirectX/GPU shader caches, `pnpm`/`npm`/`cargo`/`pip`/`NuGet` caches, stale `node_modules` / `target` scanner; dry-run preview + Recycle Bin default), **Space** (drive capacity, the largest folders, and what is inside them, strictly read-only), **Startup Manager** (`HKCU`/`HKLM` Run keys & Startup folders with reversible disable/restore) |
 
 ### Cross-Cutting Shell Capabilities (v1.0)
 
 - **Command Palette:** Global hotkey (configurable, default `Alt+Space`) for instant keyboard actions (`port 3000`, `awake 2h`, `power high`, `mini`, `clean cargo`).
 - **Persistent Settings:** Versioned JSON configuration in `%APPDATA%\Caliber\config.json` with per-module enable/disable toggles (**disabled module = zero background threads and zero CPU**).
-- **Local Action Audit Log:** Human-readable log of every mutating system action (process termination, priority change, power plan switch, startup toggle, file cleanup) with timestamps, targets, outcomes, and undo context where applicable.
+- **Local Action Audit Log:** Human-readable log of every mutating system action (process close request and termination, priority change, power plan switch, startup toggle, file cleanup) with timestamps, targets, outcomes, and undo context where applicable.
 
 ## Shipped Since the Core Modules
 

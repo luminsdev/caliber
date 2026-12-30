@@ -5,6 +5,7 @@ import {
   buildCollapsibleTreeRows,
   buildFlatRows,
   collectAncestorPids,
+  countDescendants,
   formatCpuTenths,
   matchesProcessQuery,
   OS_HOST_LAUNCHERS,
@@ -32,6 +33,7 @@ function makeProc(
     protected: false,
     protectedReason: null,
     accessLimited: false,
+    hasWindow: false,
     tamed: false,
     listeningPorts: [],
     ...overrides,
@@ -134,6 +136,21 @@ describe("processTree", () => {
       [10, 1, 400],
       [11, 0, 200],
     ]);
+  });
+
+  it("counts nested children but not apps that Explorer started or processes with a recycled parent", () => {
+    const procs = [
+      makeProc(1, "explorer.exe", { creationTime: "10" }),
+      makeProc(10, "Code.exe", { parentPid: 1, creationTime: "100" }),
+      makeProc(11, "node.exe", { parentPid: 10, creationTime: "110" }),
+      makeProc(12, "rg.exe", { parentPid: 11, creationTime: "120" }),
+      makeProc(13, "old.exe", { parentPid: 10, creationTime: "50" }),
+    ];
+
+    expect(countDescendants(procs, 10)).toBe(2);
+    expect(countDescendants(procs, 12)).toBe(0);
+    expect(countDescendants(procs, 1)).toBe(0);
+    expect(countDescendants(procs, 999)).toBe(0);
   });
 
   it("handles cyclic parentPid references safely without infinite recursion", () => {

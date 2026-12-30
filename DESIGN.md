@@ -140,7 +140,7 @@ The palette uses OKLCH, `light-dark()`, and `color-mix(in oklab, ...)`.
 ### Named rules
 
 - **The One Plate Rule.** Yellow means selected, on, or primary. Do not use it for a storage bar, a badge, or decoration.
-- **The Quiet Danger Rule.** A destructive row action is neutral until hover or focus. Solid red appears only on the confirming button of a dialog.
+- **The Quiet Danger Rule.** A destructive row action is neutral until hover or focus. Solid red appears only on the confirming button of a dialog. When a dialog offers a safer choice first, that choice takes the plate and the destructive one is red text on `--fill`.
 - **The Disabled Is Neutral Rule.** A disabled primary button turns into a plain fill. It never becomes a faded yellow.
 - **The Oklab Mixing Rule.** Mix translucent tints in oklab. Neutral mixes in oklch can shift toward pink.
 

@@ -11,7 +11,8 @@ use crate::core::error::{AppError, ErrorCode};
 use crate::core::module::{Module, ModuleContext, ModuleHealth, ModuleId, ModuleLifecycle};
 use crate::core::platform::cpu_tracker::ProcessCacheKey;
 use crate::core::platform::processes::{
-    ProcessesPlatform, RawPortBinding, RawProcessBatch, RawProcessInfo, Win32ProcessesPlatform,
+    PinnedProcessIdentity, ProcessesPlatform, RawPortBinding, RawProcessBatch, RawProcessInfo,
+    Win32ProcessesPlatform,
 };
 
 pub mod guard;
@@ -87,6 +88,7 @@ impl ProcessesModule {
         Ok(build_snapshot(
             raw_batch,
             raw_ports,
+            &self.platform.list_app_window_pids(),
             self.self_pid,
             &self.tame_ledger,
         ))
@@ -142,6 +144,60 @@ impl ProcessesModule {
         expected_name: &str,
         expected_creation_time: Option<&str>,
     ) -> Result<TerminateResult, AppError> {
+        let process_name = self.end_process(
+            "process.terminate",
+            pid,
+            expected_name,
+            expected_creation_time,
+            |validator| {
+                let name = self.platform.terminate_process_verified(pid, validator)?;
+                self.tame_ledger.remove_pid(pid);
+                Ok(name)
+            },
+        )?;
+        Ok(TerminateResult { pid, process_name })
+    }
+
+    /// Asks the windows of a process to close, as if the user had closed them. The app decides
+    /// what happens next, and Caliber never follows up with a termination by itself.
+    pub fn close_process(
+        &self,
+        pid: u32,
+        expected_name: &str,
+        expected_creation_time: Option<&str>,
+    ) -> Result<(), AppError> {
+        self.end_process(
+            "process.close",
+            pid,
+            expected_name,
+            expected_creation_time,
+            |validator| self.platform.request_close_verified(pid, validator),
+        )
+        .map(|_| ())
+    }
+
+    pub fn is_process_running(
+        &self,
+        pid: u32,
+        expected_creation_time: Option<&str>,
+    ) -> Result<bool, AppError> {
+        self.lifecycle.ensure_active("Processes")?;
+        self.platform
+            .is_process_running(pid, expected_creation_time)
+    }
+
+    /// Runs `apply` on the process that is still the one the user picked, audits the outcome,
+    /// and returns the verified process name.
+    fn end_process(
+        &self,
+        action: &'static str,
+        pid: u32,
+        expected_name: &str,
+        expected_creation_time: Option<&str>,
+        apply: impl FnOnce(
+            &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+        ) -> Result<String, AppError>,
+    ) -> Result<String, AppError> {
         let trimmed_expected = expected_name.trim();
         let (ctx, observed_name, outcome) = {
             let _gate = self
@@ -158,33 +214,22 @@ impl ProcessesModule {
                     format!("{trimmed_expected} (PID {pid})")
                 };
                 ctx.record_audit(
-                    AuditEntry::new(
-                        "processes",
-                        "process.terminate",
-                        target,
-                        false,
-                        AuditOutcome::Failed,
-                    )
-                    .with_error_code(err.code),
+                    AuditEntry::new("processes", action, target, false, AuditOutcome::Failed)
+                        .with_error_code(err.code),
                 );
                 return Err(err);
             }
 
             let mut observed_name: Option<String> = None;
-            let outcome = self
-                .platform
-                .terminate_process_verified(pid, &mut |identity| {
-                    observed_name = Some(identity.name.clone());
-                    validate_mutation_target(
-                        identity,
-                        trimmed_expected,
-                        expected_creation_time,
-                        self.self_pid,
-                    )
-                });
-            if outcome.is_ok() {
-                self.tame_ledger.remove_pid(pid);
-            }
+            let outcome = apply(&mut |identity| {
+                observed_name = Some(identity.name.clone());
+                validate_mutation_target(
+                    identity,
+                    trimmed_expected,
+                    expected_creation_time,
+                    self.self_pid,
+                )
+            });
             (ctx, observed_name, outcome)
         };
 
@@ -192,22 +237,19 @@ impl ProcessesModule {
             Ok(actual_name) => {
                 ctx.record_audit(AuditEntry::new(
                     "processes",
-                    "process.terminate",
+                    action,
                     format!("{actual_name} (PID {pid})"),
                     false,
                     AuditOutcome::Success,
                 ));
-                Ok(TerminateResult {
-                    pid,
-                    process_name: actual_name,
-                })
+                Ok(actual_name)
             }
             Err(err) => {
                 let target_name = observed_name.unwrap_or_else(|| trimmed_expected.to_string());
                 ctx.record_audit(
                     AuditEntry::new(
                         "processes",
-                        "process.terminate",
+                        action,
                         format!("{target_name} (PID {pid})"),
                         false,
                         AuditOutcome::Failed,
@@ -544,6 +586,7 @@ impl ProcessesModule {
         };
         let unique_holders = dedup_raw_lock_holders(raw_holders);
 
+        let app_window_pids = self.platform.list_app_window_pids();
         let mut inspected_cache: HashMap<u32, Option<RawProcessInfo>> = HashMap::new();
         let mut holders = Vec::with_capacity(unique_holders.len());
 
@@ -605,6 +648,7 @@ impl ProcessesModule {
                 protected: assessment.protected,
                 protected_reason: assessment.reason,
                 access_limited,
+                has_window: app_window_pids.contains(&raw_holder.pid),
                 tamed,
             });
         }
@@ -832,6 +876,7 @@ fn cmp_ascii_case_insensitive(a: &str, b: &str) -> Ordering {
 fn build_snapshot(
     raw_batch: RawProcessBatch,
     raw_ports: Vec<RawPortBinding>,
+    app_window_pids: &HashSet<u32>,
     self_pid: u32,
     tame_ledger: &TameLedger,
 ) -> ProcessesSnapshot {
@@ -897,6 +942,7 @@ fn build_snapshot(
                 protected: assessment.protected,
                 protected_reason: assessment.reason,
                 access_limited: raw.access_limited,
+                has_window: app_window_pids.contains(&raw.pid),
                 tamed,
                 listening_ports,
             }
@@ -942,6 +988,8 @@ mod tests {
         io_ready: Mutex<bool>,
         ports: Mutex<Vec<RawPortBinding>>,
         terminated: Mutex<Vec<u32>>,
+        window_pids: HashSet<u32>,
+        close_requests: Mutex<Vec<u32>>,
         priorities: Mutex<Vec<(u32, ProcessPriority)>>,
         tamed_pids: Mutex<Vec<u32>>,
         untamed_calls: Mutex<Vec<(u32, UntameRestoreSpec)>>,
@@ -1020,6 +1068,8 @@ mod tests {
                     },
                 ]),
                 terminated: Mutex::new(Vec::new()),
+                window_pids: HashSet::from([1200]),
+                close_requests: Mutex::new(Vec::new()),
                 priorities: Mutex::new(Vec::new()),
                 tamed_pids: Mutex::new(Vec::new()),
                 untamed_calls: Mutex::new(Vec::new()),
@@ -1095,6 +1145,44 @@ mod tests {
             }
             self.terminated.lock().unwrap().push(pid);
             Ok(identity.name)
+        }
+
+        fn list_app_window_pids(&self) -> HashSet<u32> {
+            self.window_pids.clone()
+        }
+
+        fn request_close_verified(
+            &self,
+            pid: u32,
+            validator: &mut dyn FnMut(&PinnedProcessIdentity) -> Result<(), AppError>,
+        ) -> Result<String, AppError> {
+            let Some((identity, _)) = self.build_pinned_identity(pid) else {
+                return Err(AppError::user(
+                    ErrorCode::ProcessNotFound,
+                    format!("Process (PID {pid}) is no longer running."),
+                ));
+            };
+            validator(&identity)?;
+            if !self.window_pids.contains(&pid) {
+                return Err(AppError::user(
+                    ErrorCode::Unavailable,
+                    format!("{} has no open window to close.", identity.name),
+                ));
+            }
+            self.close_requests.lock().unwrap().push(pid);
+            Ok(identity.name)
+        }
+
+        fn is_process_running(
+            &self,
+            pid: u32,
+            expected_creation_time: Option<&str>,
+        ) -> Result<bool, AppError> {
+            Ok(self.processes.lock().unwrap().iter().any(|p| {
+                p.pid == pid
+                    && (expected_creation_time.is_none()
+                        || p.creation_time.as_deref() == expected_creation_time)
+            }))
         }
 
         fn set_process_priority_verified(
@@ -1296,6 +1384,72 @@ mod tests {
         assert_eq!(entries[2].error_code, Some(ErrorCode::ProcessNotFound));
         assert_eq!(entries[3].outcome, AuditOutcome::Failed);
         assert_eq!(entries[3].error_code, Some(ErrorCode::ProtectedProcess));
+    }
+
+    #[test]
+    fn close_asks_only_the_verified_process_and_never_terminates_it() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        let (module, _dir, audit_log) = setup_module(Arc::clone(&platform));
+
+        for (pid, name, creation_time, code) in [
+            (4, "System", None, ErrorCode::ProtectedProcess),
+            (
+                1200,
+                "other.exe",
+                Some("100200"),
+                ErrorCode::ProcessNotFound,
+            ),
+            (1200, "node.exe", Some("999"), ErrorCode::ProcessNotFound),
+            (2400, "elevated.exe", Some("100300"), ErrorCode::Unavailable),
+        ] {
+            let err = module.close_process(pid, name, creation_time).unwrap_err();
+            assert_eq!(err.code, code, "{name}");
+        }
+        assert!(platform.close_requests.lock().unwrap().is_empty());
+
+        module
+            .close_process(1200, "node.exe", Some("100200"))
+            .unwrap();
+        assert_eq!(*platform.close_requests.lock().unwrap(), vec![1200]);
+        assert!(platform.terminated.lock().unwrap().is_empty());
+
+        let entries = audit_log.recent(10).unwrap();
+        assert_eq!(entries.len(), 5);
+        assert!(entries.iter().all(|entry| entry.action == "process.close"));
+        assert_eq!(entries[0].outcome, AuditOutcome::Success);
+        assert_eq!(entries[0].target, "node.exe (PID 1200)");
+        assert_eq!(entries[1].error_code, Some(ErrorCode::Unavailable));
+    }
+
+    #[test]
+    fn running_check_ignores_a_process_that_reused_the_pid() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        let (module, _dir, _audit) = setup_module(platform);
+
+        assert!(module.is_process_running(1200, Some("100200")).unwrap());
+        assert!(!module.is_process_running(1200, Some("999")).unwrap());
+        assert!(!module.is_process_running(77777, None).unwrap());
+
+        module.stop().unwrap();
+        let err = module.is_process_running(1200, None).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ModuleDisabled);
+        let err = module.close_process(1200, "node.exe", None).unwrap_err();
+        assert_eq!(err.code, ErrorCode::ModuleDisabled);
+    }
+
+    #[test]
+    fn snapshot_marks_processes_that_have_a_window() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        let (module, _dir, _audit) = setup_module(platform);
+
+        let snapshot = module.snapshot().unwrap();
+        let with_window: Vec<u32> = snapshot
+            .processes
+            .iter()
+            .filter(|proc| proc.has_window)
+            .map(|proc| proc.pid)
+            .collect();
+        assert_eq!(with_window, vec![1200]);
     }
 
     #[test]
