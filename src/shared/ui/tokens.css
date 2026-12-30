@@ -24,7 +24,6 @@
   --surface: light-dark(oklch(0.995 0 0), oklch(0.205 0.006 235));
   --surface-raised: light-dark(oklch(1 0 0), oklch(0.24 0.006 235));
   --surface-hover: light-dark(oklch(0.955 0.002 240), oklch(0.255 0.007 235));
-  --surface-active: light-dark(oklch(0.92 0.003 240), oklch(0.3 0.008 235));
   --well: light-dark(oklch(0.95 0.002 240), oklch(0.172 0.006 235));
 
   /* Quiet control fill: buttons and tracks carry a tone, not an outline */
@@ -120,8 +119,6 @@
   --ease-out-expo: cubic-bezier(0.19, 1, 0.22, 1);
   --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
   --duration-fast: 120ms;
-  --duration-base: 180ms;
-  --duration-slow: 260ms;
 }
 
 html,
@@ -786,7 +783,6 @@ tbody tr[data-spotlight="true"] > .caliber-pinned-actions {
     --surface: Canvas;
     --surface-raised: Canvas;
     --surface-hover: Canvas;
-    --surface-active: Canvas;
     --well: Canvas;
     --fill: ButtonFace;
     --fill-hover: ButtonFace;
