@@ -1650,6 +1650,7 @@ mod tests {
                     pid: 512,
                     parent_pid: None,
                     name: "DevHelper.exe".to_string(),
+                    creation_time: None,
                     exe_path: Some(r"C:\Tools\DevHelper.exe".to_string()),
                     cpu_tenths: 12,
                     memory_kb: 64 * 1024,

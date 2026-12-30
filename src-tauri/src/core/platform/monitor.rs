@@ -188,6 +188,8 @@ pub struct RawProcessUsage {
     pub pid: u32,
     pub parent_pid: Option<u32>,
     pub name: String,
+    /// `FILETIME` ticks, or `None` when the process cannot be opened.
+    pub creation_time: Option<u64>,
     pub cpu_tenths: u16,
     pub memory_kb: u32,
 }
@@ -903,6 +905,7 @@ mod win32_impl {
                         pid: item.pid,
                         parent_pid: item.parent_pid,
                         name: item.name,
+                        creation_time: item.cpu_sample.map(|(key, _)| key.creation_time),
                         cpu_tenths: 0,
                         memory_kb: item.memory_kb,
                     })
@@ -932,6 +935,7 @@ mod win32_impl {
                     pid: item.pid,
                     parent_pid: item.parent_pid,
                     name: item.name,
+                    creation_time: item.cpu_sample.map(|(key, _)| key.creation_time),
                     cpu_tenths,
                     memory_kb: item.memory_kb,
                 });

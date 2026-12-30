@@ -35,25 +35,44 @@ pub fn is_detached_os_host_child(proc_name: &str, parent_name: &str) -> bool {
     !proc_name.trim().eq_ignore_ascii_case(parent_trimmed)
 }
 
-/// Builds a cycle-free map from `pid -> effective_parent_pid` using deterministic
-/// OS host launcher detachment and minimum-PID cycle breaking.
-pub fn build_effective_parents(nodes: &[(u32, Option<u32>, &str)]) -> BTreeMap<u32, Option<u32>> {
-    let mut by_pid: BTreeMap<u32, (Option<u32>, &str)> = BTreeMap::new();
-    for &(pid, parent_pid, name) in nodes {
-        by_pid.insert(pid, (parent_pid, name));
+/// One process as the tree builder sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessNode<'a> {
+    pub pid: u32,
+    pub parent_pid: Option<u32>,
+    pub name: &'a str,
+    /// `FILETIME` ticks, or `None` when Windows does not reveal the start time.
+    pub creation_time: Option<u64>,
+}
+
+/// Returns `false` when the recorded parent started after its child.
+///
+/// Windows reuses PIDs, so a recorded parent PID can belong to a newer, unrelated
+/// process. A real parent never starts after its child. Unknown times pass.
+///
+/// Must stay identical to `startedBefore` in `src/modules/processes/processTree.ts`.
+pub fn started_before(parent: Option<u64>, child: Option<u64>) -> bool {
+    match (parent, child) {
+        (Some(parent), Some(child)) => parent <= child,
+        _ => true,
     }
+}
+
+/// Builds a cycle-free map from `pid -> effective_parent_pid` using recycled-PID
+/// rejection, OS host launcher detachment, and minimum-PID cycle breaking.
+pub fn build_effective_parents(nodes: &[ProcessNode<'_>]) -> BTreeMap<u32, Option<u32>> {
+    let by_pid: BTreeMap<u32, ProcessNode<'_>> =
+        nodes.iter().map(|&node| (node.pid, node)).collect();
 
     let mut effective_parent: BTreeMap<u32, Option<u32>> = BTreeMap::new();
-    for (&pid, &(parent_pid, name)) in &by_pid {
-        let parent = match parent_pid {
-            Some(ppid) if ppid != pid => match by_pid.get(&ppid) {
-                Some(&(_, parent_name)) if !is_detached_os_host_child(name, parent_name) => {
-                    Some(ppid)
-                }
-                _ => None,
-            },
-            _ => None,
-        };
+    for (&pid, node) in &by_pid {
+        let parent = node
+            .parent_pid
+            .filter(|&ppid| ppid != pid)
+            .and_then(|ppid| by_pid.get(&ppid))
+            .filter(|parent| started_before(parent.creation_time, node.creation_time))
+            .filter(|parent| !is_detached_os_host_child(node.name, parent.name))
+            .map(|parent| parent.pid);
         effective_parent.insert(pid, parent);
     }
 
@@ -134,6 +153,35 @@ mod tests {
 
     use super::*;
 
+    fn node(pid: u32, parent_pid: Option<u32>, name: &str) -> ProcessNode<'_> {
+        ProcessNode {
+            pid,
+            parent_pid,
+            name,
+            creation_time: None,
+        }
+    }
+
+    #[test]
+    fn rejects_a_newer_process_that_reused_the_parent_pid() {
+        let at = |mut node: ProcessNode<'static>, creation_time| {
+            node.creation_time = creation_time;
+            node
+        };
+        let parents = build_effective_parents(&[
+            at(node(10, None, "chrome.exe"), Some(1000)),
+            at(node(11, Some(10), "node.exe"), Some(99)),
+            at(node(12, Some(10), "chrome.exe"), Some(1001)),
+            at(node(13, Some(10), "chrome.exe"), Some(1000)),
+            at(node(14, Some(10), "elevated.exe"), None),
+        ]);
+        assert_eq!(parents.get(&11), Some(&None));
+        assert_eq!(parents.get(&12), Some(&Some(10)));
+        assert_eq!(parents.get(&13), Some(&Some(10)));
+        assert_eq!(parents.get(&14), Some(&Some(10)));
+        assert_eq!(collect_subtree_pids(&parents, 10), vec![10, 12, 13, 14]);
+    }
+
     #[test]
     fn detaches_different_name_children_of_all_seven_os_host_launchers() {
         assert_eq!(OS_HOST_LAUNCHERS.len(), 7);
@@ -155,13 +203,13 @@ mod tests {
     #[test]
     fn breaks_cycles_at_minimum_pid_and_collects_subtree_deterministically() {
         let nodes = [
-            (30, Some(20), "a.exe"),
-            (20, Some(30), "b.exe"),
-            (40, Some(30), "c.exe"),
-            (50, Some(40), "d.exe"),
-            (10, None, "explorer.exe"),
-            (60, Some(10), "chrome.exe"),
-            (61, Some(60), "chrome.exe"),
+            node(30, Some(20), "a.exe"),
+            node(20, Some(30), "b.exe"),
+            node(40, Some(30), "c.exe"),
+            node(50, Some(40), "d.exe"),
+            node(10, None, "explorer.exe"),
+            node(60, Some(10), "chrome.exe"),
+            node(61, Some(60), "chrome.exe"),
         ];
         let parents = build_effective_parents(&nodes);
         assert_eq!(parents.get(&20), Some(&None));
@@ -192,15 +240,25 @@ mod tests {
         #[test]
         fn build_effective_parents_is_shuffle_invariant_and_acyclic(
             raw_specs in prop::collection::vec(
-                (1u32..=60u32, prop::option::of(0u32..=65u32), name_strategy()),
+                (
+                    1u32..=60u32,
+                    prop::option::of(0u32..=65u32),
+                    name_strategy(),
+                    prop::option::of(1u64..=20u64),
+                ),
                 0..40,
             ),
         ) {
             let mut seen = HashSet::new();
             let mut forward = Vec::new();
-            for (pid, parent_pid, name) in raw_specs {
+            for (pid, parent_pid, name, creation_time) in raw_specs {
                 if seen.insert(pid) {
-                    forward.push((pid, parent_pid, name));
+                    forward.push(ProcessNode {
+                        pid,
+                        parent_pid,
+                        name,
+                        creation_time,
+                    });
                 }
             }
             let mut reversed = forward.clone();

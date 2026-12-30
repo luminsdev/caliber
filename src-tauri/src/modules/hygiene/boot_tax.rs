@@ -9,7 +9,7 @@ use std::path::Path;
 
 use crate::core::platform::hygiene::{RawStartupProcess, RawStartupProcessBatch};
 use crate::core::platform::strip_verbatim_prefix;
-use crate::core::process_tree::build_effective_parents;
+use crate::core::process_tree::{ProcessNode, build_effective_parents};
 use crate::modules::hygiene::types::{
     StartupBootTaxSnapshot, StartupEntryFootprint, StartupRootFootprint,
 };
@@ -379,9 +379,14 @@ pub fn compute_startup_boot_tax(
         by_pid.entry(proc.pid).or_insert(proc);
     }
 
-    let nodes: Vec<(u32, Option<u32>, &str)> = by_pid
+    let nodes: Vec<ProcessNode<'_>> = by_pid
         .values()
-        .map(|p| (p.pid, p.parent_pid, p.name.as_str()))
+        .map(|p| ProcessNode {
+            pid: p.pid,
+            parent_pid: p.parent_pid,
+            name: &p.name,
+            creation_time: p.creation_time,
+        })
         .collect();
     let effective_parents = build_effective_parents(&nodes);
 
@@ -537,6 +542,7 @@ mod tests {
             pid,
             parent_pid,
             name: name.to_string(),
+            creation_time: None,
             exe_path: exe_path.map(str::to_string),
             cpu_tenths,
             memory_kb,

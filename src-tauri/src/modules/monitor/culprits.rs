@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::core::platform::monitor::{RawProcessUsage, RawProcessUsageBatch};
-use crate::core::process_tree::build_effective_parents;
+use crate::core::process_tree::{ProcessNode, build_effective_parents};
 use crate::modules::monitor::types::{MonitorTopConsumers, TopConsumerEntry};
 
 pub const MAX_TOP_CONSUMERS: usize = 3;
@@ -48,11 +48,16 @@ pub fn rollup_top_consumers(
     }
 
     // 2. Compute cycle-free effective parents with canonical OS host launcher detachment.
-    let node_specs: Vec<(u32, Option<u32>, &str)> = by_pid
-        .iter()
-        .map(|(&pid, &row)| (pid, row.parent_pid, row.name.as_str()))
+    let nodes: Vec<ProcessNode<'_>> = by_pid
+        .values()
+        .map(|row| ProcessNode {
+            pid: row.pid,
+            parent_pid: row.parent_pid,
+            name: &row.name,
+            creation_time: row.creation_time,
+        })
         .collect();
-    let effective_parent = build_effective_parents(&node_specs);
+    let effective_parent = build_effective_parents(&nodes);
 
     // 3. Build adjacency lists and collect forest roots.
     let mut children_by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -165,6 +170,7 @@ mod tests {
             pid,
             parent_pid,
             name: name.to_string(),
+            creation_time: None,
             cpu_tenths,
             memory_kb,
         }
@@ -316,6 +322,7 @@ mod tests {
                         pid,
                         parent_pid,
                         name,
+                        creation_time: None,
                         cpu_tenths,
                         memory_kb,
                     });

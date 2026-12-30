@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Process Groups Ignore Reused PIDs:** Windows gives the PID of a closed process to a new one. An app left behind by a closed parent no longer appears under the unrelated process that got its PID, and is no longer counted in its CPU and memory or put into Efficiency Mode with it. This applies to the process tree, Top Active in Monitor, and startup app footprints.
 - **Space Radar Counts Large Folders Completely:** Folders with more than 150,000 items or very deep nesting, such as big pnpm and uv stores, no longer show a size that is too small.
 - **Turning Off Hygiene No Longer Waits:** Disabling Hygiene or quitting Caliber stops a running scan at once instead of waiting for it. A running cleanup stops before its next step and is still recorded in the Audit Log.
 - **Smart Idle Respects Other Apps' Sleep Locks:** Smart Idle no longer puts the PC to sleep while another app holds a system, display, or away-mode lock, and no longer turns the display off while another app keeps it on (for example during video playback). Background audio alone does not block display-off. If Windows does not report sleep locks, Smart Idle pauses and says so.
