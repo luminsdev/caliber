@@ -1223,6 +1223,66 @@ mod tests {
     }
 
     #[test]
+    fn dry_run_honors_sleep_locks_held_by_other_apps() {
+        const SYSTEM: RawExecutionState = RawExecutionState {
+            system_required: true,
+            display_required: false,
+            away_mode_required: false,
+        };
+        const DISPLAY: RawExecutionState = RawExecutionState {
+            system_required: false,
+            display_required: true,
+            away_mode_required: false,
+        };
+        const AWAY: RawExecutionState = RawExecutionState {
+            system_required: false,
+            display_required: false,
+            away_mode_required: true,
+        };
+        let unreadable = || Err("ntstatus=0xc0000001".to_string());
+
+        let cases = [
+            (SmartIdleAction::Sleep, Ok(SYSTEM), false),
+            (SmartIdleAction::Sleep, Ok(DISPLAY), false),
+            (SmartIdleAction::Sleep, Ok(AWAY), false),
+            (SmartIdleAction::Sleep, unreadable(), false),
+            (
+                SmartIdleAction::Sleep,
+                Ok(RawExecutionState::default()),
+                true,
+            ),
+            // Background audio holds only a system lock, so blanking the display is still fine.
+            (SmartIdleAction::DisplayOff, Ok(SYSTEM), true),
+            (SmartIdleAction::DisplayOff, Ok(AWAY), true),
+            (SmartIdleAction::DisplayOff, Ok(DISPLAY), false),
+            (SmartIdleAction::DisplayOff, unreadable(), false),
+        ];
+
+        for (action, exec_state, expected) in cases {
+            let dir = TempDir::new().unwrap();
+            let ctx = make_ctx(&dir);
+            let platform = Arc::new(MockPowerPlatform::new_two_plans());
+            *platform.exec_state.lock().unwrap() = exec_state.clone();
+            let config = PowerConfig {
+                smart_idle: SmartIdleConfig {
+                    action,
+                    ..SmartIdleConfig::default()
+                },
+                ..PowerConfig::default()
+            };
+            let module = PowerModule::with_platform_and_config(platform, config);
+            module.start(&ctx).unwrap();
+
+            let result = module.run_smart_idle_dry_run().unwrap();
+            assert_eq!(
+                result.would_trigger, expected,
+                "action={action:?} exec_state={exec_state:?} summary={}",
+                result.summary
+            );
+        }
+    }
+
+    #[test]
     fn update_smart_idle_with_persist_rejects_when_disabled_without_calling_persist() {
         let dir = TempDir::new().unwrap();
         let ctx = make_ctx(&dir);

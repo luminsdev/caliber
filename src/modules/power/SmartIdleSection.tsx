@@ -194,10 +194,23 @@ export function SmartIdleSection({
     setPendingSleepConfig(null);
   };
 
+  const isPaused =
+    (keepAwakeActive && smartIdle.config.enabled) ||
+    smartIdle.phase.state === "paused_by_external_lock" ||
+    smartIdle.phase.state === "paused_by_unknown_lock";
+
   const phaseLabel = (() => {
     if (smartIdle.phase.state === "disabled") return "Disabled · Zero Cost";
     if (smartIdle.phase.state === "paused_by_keep_awake" || keepAwakeActive) {
       return "Paused · Keep Awake active";
+    }
+    if (smartIdle.phase.state === "paused_by_external_lock") {
+      return smartIdle.config.action === "sleep"
+        ? "Paused · Another app is keeping this PC awake"
+        : "Paused · Another app is keeping the display on";
+    }
+    if (smartIdle.phase.state === "paused_by_unknown_lock") {
+      return "Paused · Sleep-lock state unknown";
     }
     if (smartIdle.phase.state === "counting_down") {
       return `Triggering in ${smartIdle.phase.secondsRemaining}s`;
@@ -262,7 +275,7 @@ export function SmartIdleSection({
                   Automatic Smart Idle
                 </p>
                 <span className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 text-xs tabular-nums text-[var(--ink-secondary)]">
-                  {keepAwakeActive && smartIdle.config.enabled ? (
+                  {isPaused ? (
                     <PauseCircle
                       aria-hidden="true"
                       className="h-3 w-3 text-[var(--signal-warn)]"
@@ -447,8 +460,8 @@ export function SmartIdleSection({
               </strong>{" "}
               of inactivity when CPU &le; {pendingSleepConfig.maxCpuPercent}%
               and network &le; {pendingSleepConfig.maxNetKbps} KB/s. A 30-second
-              cancelable countdown always runs first, and Keep Awake takes
-              precedence.
+              cancelable countdown always runs first. Keep Awake and sleep locks
+              held by other apps pause it.
             </p>
           ) : undefined
         }
