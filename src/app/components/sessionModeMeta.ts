@@ -79,5 +79,7 @@ export function formatBaselineRestore(action: UndoAction): string {
       return action.enabled
         ? `Enable ${action.module}`
         : `Disable ${action.module}`;
+    case "set_launch_at_sign_in":
+      return action.enabled ? "Start at sign-in" : "Do not start at sign-in";
   }
 }

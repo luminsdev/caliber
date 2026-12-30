@@ -87,6 +87,7 @@ caliber/
 │   ├── capabilities/                 # Per-window least-privilege Tauri v2 capabilities
 │   ├── vendor/
 │   │   └── presentmon/               # Vendored MIT Intel PresentMon-2.4.1-x64.exe + LICENSE (staged via bundle.resources)
+│   ├── windows/                      # NSIS uninstaller hook
 │   └── src/
 │       ├── main.rs                   # Thin entrypoint only
 │       ├── lib.rs                    # App wiring & builder setup
@@ -98,7 +99,7 @@ caliber/
 │       │   ├── processes/
 │       │   └── hygiene/
 │       ├── ipc/                      # Thin Tauri commands + specta export
-│       └── runtime/                  # Tray, windows, global shortcuts, undo, transactional sessions, shutdown
+│       └── runtime/                  # Tray, windows, global shortcuts, sign-in launch, undo, transactional sessions, shutdown
 ├── scripts/                          # PowerShell safe-bundle & build verification helpers
 └── .github/workflows/                # CI quality gates & release packaging
 ```
@@ -159,12 +160,13 @@ Caliber manages three distinct Tauri windows, each with minimal capabilities in 
 
 | Window Label | Purpose | Visibility & Lifecycle |
 | :--- | :--- | :--- |
-| `main` | Full modular workbench (Navigation Rail + active module + Settings + Audit Log) | Shown on launch (or tray-only if start-minimized); closing hides to tray; synchronizes WebView2 controller visibility on hide/minimize/restore, suspends via `TrySuspend` after 10s hidden, and resumes/resyncs missed state snapshots on restore |
+| `main` | Full modular workbench (Navigation Rail + active module + Settings + Audit Log) | Shown on launch (or tray-only if start-minimized or started at sign-in); closing hides to tray; synchronizes WebView2 controller visibility on hide/minimize/restore, suspends via `TrySuspend` after 10s hidden, and resumes/resyncs missed state snapshots on restore |
 | `mini` | Transparent, frameless, always-on-top compact telemetry overlay | Created lazily on demand when toggled from `monitor`, Command Palette, or tray; persists bounds to `mini-window.json` and destroys immediately on dismissal. Click-through is runtime state in `runtime/windows.rs`, never persisted: every open starts clickable, and its global shortcut (`Ctrl+Alt+M`, or `Alt+Shift+M` when another app owns the first) is registered only while the window exists |
 | `palette` | Frameless, compact centered Command Palette triggered by global hotkey | Created lazily on first open (`Alt+Space`/titlebar/tray), hides its WebView2 controller on blur/Escape/execution, and destroys automatically after 5 minutes of inactivity |
 
 ### Process Containment & Shutdown
-- **Single Instance:** `tauri-plugin-single-instance` focuses the existing `main` window if Caliber is launched twice.
+- **Single Instance:** `tauri-plugin-single-instance` focuses the existing `main` window if Caliber is launched twice, unless the second launch comes from Windows at sign-in.
+- **Launch at Sign-in (`runtime/sign_in.rs`):** The per-user `Run` value `Caliber` starts the executable with `--background`, which always stays in the tray. The setting is not copied into `config.json`: its state is read from the `Run` value and from `StartupApproved`, where Task Manager and Startup Manager keep "disabled". The NSIS uninstaller removes both values (`windows/installer-hooks.nsh`), and updates keep them.
 - **Native Rust FPS Engine & Win32 Job Objects:** Caliber contains **zero `.NET` runtime or `fps-sidecar` binary**. The FPS engine lives natively in `src-tauri/src/modules/monitor/fps/` (`mod.rs`, `rtss.rs`, `presentmon.rs`): it prefers read-only RTSS shared memory and, when PresentMon fallback is active, spawns the vendored MIT Intel `PresentMon-2.4.1-x64.exe` (`src-tauri/vendor/presentmon/`, staged via Tauri `bundle.resources`). Every spawned `PresentMon` process is immediately assigned to a Win32 Job Object (`core/platform/job_object.rs`) configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`. Even an abrupt host crash guarantees zero orphaned `PresentMon` processes.
 - **Graceful Shutdown:** Tray "Quit" or OS shutdown stops modules in reverse dependency order with bounded timeouts, restores `Keep Awake` execution state (`ES_CONTINUOUS`), stops the localhost Prometheus exporter, and terminates/closes the `PresentMon` Job Object cleanly. An active session's `active-session.json` is intentionally left intact on shutdown so the next launch can offer explicit baseline restoration or keeping current state.
 

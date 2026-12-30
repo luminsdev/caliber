@@ -15,6 +15,8 @@ const mockCommands = vi.hoisted(() => ({
   getAppBootstrap: vi.fn(),
   setModuleEnabled: vi.fn(),
   updateShellSettings: vi.fn(),
+  getLaunchAtSignIn: vi.fn(),
+  setLaunchAtSignIn: vi.fn(),
   updatePaletteShortcut: vi.fn(),
   listAuditEntries: vi.fn(),
   undoAuditEntry: vi.fn(),
@@ -293,6 +295,10 @@ describe("AppShell", () => {
     mockEvents.powerStateEvent.listen.mockResolvedValue(() => {});
     mockEvents.sessionStateEvent.listen.mockResolvedValue(() => {});
     mockEvents.trayActionErrorEvent.listen.mockResolvedValue(() => {});
+    mockCommands.getLaunchAtSignIn.mockResolvedValue({
+      status: "ok",
+      data: "off",
+    });
     mockCommands.getCalibrationSnapshot.mockResolvedValue({
       status: "ok",
       data: {

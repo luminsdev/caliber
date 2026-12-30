@@ -60,14 +60,20 @@ impl Drop for HKeyGuard {
 fn open_hkcu_run_write(action_label: &str) -> Result<HKeyGuard, AppError> {
     let wide_subkey = to_wide_null(RUN_SUBKEY);
     let mut hkey = HKEY::default();
-    // SAFETY: `wide_subkey` is NUL-terminated UTF-16; opens current user's Run key for writing.
+    // A new Windows profile may not have the key yet.
+    // SAFETY: `wide_subkey` is NUL-terminated UTF-16; opens or creates the current user's Run key
+    // with `KEY_SET_VALUE`.
     let open_res = unsafe {
-        RegOpenKeyExW(
+        RegCreateKeyExW(
             HKEY_CURRENT_USER,
             PCWSTR(wide_subkey.as_ptr()),
             Some(0),
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
             KEY_SET_VALUE,
+            None,
             &mut hkey,
+            None,
         )
     };
     if open_res != ERROR_SUCCESS {
@@ -480,7 +486,7 @@ pub(super) fn set_hkcu_run_value(
     if set_res != ERROR_SUCCESS {
         return Err(AppError::internal(
             ErrorCode::RegistryError,
-            format!("Failed to restore startup entry '{name}'."),
+            format!("Failed to save startup entry '{name}'."),
         )
         .with_detail(format!("win32_error={}", set_res.0)));
     }
@@ -503,7 +509,7 @@ pub(super) fn delete_hkcu_run_value(name: &str) -> Result<(), AppError> {
     if del_res != ERROR_SUCCESS {
         return Err(AppError::internal(
             ErrorCode::RegistryError,
-            format!("Failed to disable startup entry '{name}'."),
+            format!("Failed to remove startup entry '{name}'."),
         )
         .with_detail(format!("win32_error={}", del_res.0)));
     }

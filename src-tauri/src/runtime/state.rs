@@ -25,6 +25,7 @@ use crate::modules::register_default_modules;
 use crate::runtime::session::{
     SessionKnobKind, SessionState, load_and_reconcile_recovered_session,
 };
+use crate::runtime::sign_in::SignInRegistration;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -74,6 +75,7 @@ struct AppRuntimeInner {
     power: Arc<PowerModule>,
     processes: Arc<ProcessesModule>,
     hygiene: Arc<HygieneModule>,
+    sign_in: SignInRegistration,
     context: ModuleContext,
     shutdown_done: AtomicBool,
 }
@@ -156,6 +158,7 @@ impl AppRuntime {
             monitor,
             power,
             processes,
+            sign_in: SignInRegistration::new(hygiene.platform()),
             hygiene,
             context,
             shutdown_done: AtomicBool::new(false),
@@ -876,6 +879,10 @@ impl AppRuntime {
 
     pub fn list_audit_entries(&self, limit: usize) -> Result<Vec<AuditEntry>, AppError> {
         self.0.context.audit_log.recent(limit)
+    }
+
+    pub(crate) fn sign_in_registration(&self) -> &SignInRegistration {
+        &self.0.sign_in
     }
 
     pub(crate) fn context(&self) -> &ModuleContext {

@@ -49,6 +49,7 @@ import {
   captureShortcutFromKeyEvent,
   formatShortcutDisplay,
 } from "./shortcutCapture";
+import { useLaunchAtSignIn } from "../useLaunchAtSignIn";
 
 export interface SettingsViewProps {
   appVersion: string;
@@ -202,6 +203,7 @@ export function SettingsView({
   onToggleWindow,
   onOpenCalibration,
 }: SettingsViewProps) {
+  const launchAtSignIn = useLaunchAtSignIn();
   const [selectedSessionMode, setSelectedSessionMode] =
     useState<SessionModeId>("focus");
   const [sessionAppDraft, setSessionAppDraft] = useState("");
@@ -606,7 +608,7 @@ export function SettingsView({
           </span>
         </div>
         <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
-          Everything here is stored on this PC in{" "}
+          Your settings are stored on this PC in{" "}
           <code className="rounded bg-[var(--fill)] px-1.5 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)]">
             %APPDATA%\Caliber\config.json
           </code>
@@ -619,6 +621,12 @@ export function SettingsView({
         <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
           Appearance &amp; Startup
         </h2>
+
+        <ErrorBanner
+          error={launchAtSignIn.error}
+          onDismiss={launchAtSignIn.dismissError}
+          dismissLabel="Dismiss sign-in error"
+        />
 
         <div className="caliber-ledger">
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
@@ -644,14 +652,38 @@ export function SettingsView({
           <div className="flex items-center justify-between gap-4 px-4 py-3.5">
             <div className="space-y-0.5">
               <label
+                htmlFor="launch-at-sign-in-toggle"
+                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
+              >
+                Start when you sign in to Windows
+              </label>
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+                {launchAtSignIn.state === "other_copy"
+                  ? "Windows starts a copy of Caliber from another folder. Turn this on to start this copy instead."
+                  : "Opens in the system tray, without a window. You can also change this in Task Manager."}
+              </p>
+            </div>
+            <Switch
+              id="launch-at-sign-in-toggle"
+              checked={launchAtSignIn.state === "on"}
+              disabled={launchAtSignIn.state === null}
+              busy={launchAtSignIn.saving}
+              ariaLabel="Start when you sign in to Windows"
+              onChange={(checked) => void launchAtSignIn.change(checked)}
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <label
                 htmlFor="start-minimized-toggle"
                 className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
               >
                 Start minimized to system tray
               </label>
               <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                Launch quietly into the Windows notification area without opening
-                the workbench window.
+                Applies when you start Caliber yourself. Only its tray icon
+                appears, without a window.
               </p>
             </div>
             <Switch

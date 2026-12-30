@@ -19,6 +19,7 @@ use crate::ipc::events::{
 };
 use crate::runtime::hotkeys::{is_mini_click_through_hotkey, register_initial_hotkey};
 use crate::runtime::logging::init_logging;
+use crate::runtime::sign_in::is_background_launch;
 use crate::runtime::state::AppRuntime;
 use crate::runtime::tray::{setup_tray, sync_tray_state};
 use crate::runtime::windows::{
@@ -96,7 +97,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let app_runtime = AppRuntime::initialize(data_dir)?;
     let event_bus = app_runtime.event_bus();
-    let start_minimized = app_runtime.should_start_minimized();
+    let start_in_tray =
+        app_runtime.should_start_minimized() || is_background_launch(std::env::args_os());
     let initial_theme = app_runtime.current_theme();
     let initial_shortcut = app_runtime.palette_shortcut();
 
@@ -117,8 +119,11 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(
-            |app_handle, _argv, _cwd| {
-                show_and_focus_main(app_handle);
+            |app_handle, argv, _cwd| {
+                // At sign-in Windows may start Caliber after the user already did.
+                if !is_background_launch(argv) {
+                    show_and_focus_main(app_handle);
+                }
             },
         ))
         .plugin(
@@ -385,7 +390,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             }
 
             apply_main_window_theme(&handle, initial_theme);
-            if start_minimized {
+            if start_in_tray {
                 hide_main_webview_if_hidden(&handle);
             } else {
                 show_and_focus_main(&handle);

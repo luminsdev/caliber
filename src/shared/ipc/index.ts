@@ -53,6 +53,7 @@ export type {
   IncidentExportFormat,
   KeepAwakeMode,
   KeepAwakeState,
+  LaunchAtSignIn,
   LockAppType,
   MainNavigateEvent,
   MainSection,

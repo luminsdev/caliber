@@ -2,6 +2,7 @@ pub mod calibration;
 pub mod hotkeys;
 pub mod logging;
 pub mod session;
+pub mod sign_in;
 pub mod state;
 pub mod tray;
 pub mod undo;
