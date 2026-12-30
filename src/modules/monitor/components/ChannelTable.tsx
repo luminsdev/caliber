@@ -188,9 +188,10 @@ export function ChannelTable({
       label: "GPU",
       marker: <SeriesMark color="var(--series-gpu)" />,
       now: formatPercent(gpuPercent),
-      nowClass: tick.gpu
-        ? resolveUsageColor(gpuPercent)
-        : "text-[var(--ink-muted)]",
+      nowClass:
+        gpuPercent != null
+          ? resolveUsageColor(gpuPercent)
+          : "text-[var(--ink-muted)]",
       average: tick.gpu ? formatPercent(stats.gpu.avg) : null,
       peak: tick.gpu ? formatPercent(stats.gpu.peak) : null,
       temperature: tick.gpu
@@ -199,9 +200,11 @@ export function ChannelTable({
       power: tick.gpu && !past ? formatWatts(tick.gpu.powerWatts) : null,
       detail: !tick.gpu
         ? "No GPU telemetry"
-        : vramUsedBytes != null && tick.gpu.memoryTotalBytes != null
-          ? `${formatUsedOfTotalGb(vramUsedBytes, tick.gpu.memoryTotalBytes)} VRAM`
-          : tick.gpu.name,
+        : gpuPercent == null
+          ? "Load not reported"
+          : vramUsedBytes != null && tick.gpu.memoryTotalBytes != null
+            ? `${formatUsedOfTotalGb(vramUsedBytes, tick.gpu.memoryTotalBytes)} VRAM`
+            : tick.gpu.name,
     },
     {
       id: "memory",

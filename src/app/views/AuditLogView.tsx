@@ -242,7 +242,7 @@ export function AuditLogView({
               aria-labelledby={captionId}
               className="caliber-scroll [scrollbar-gutter:auto]! max-h-[min(64vh,640px)] overflow-auto border-y border-[var(--border-subtle)]"
             >
-              <table className="w-full min-w-[680px] border-collapse text-left text-[0.875rem]">
+              <table className="w-full border-collapse text-left text-[0.875rem]">
                 <caption id={captionId} className="sr-only">
                   Recent local mutating system actions
                 </caption>
@@ -251,13 +251,13 @@ export function AuditLogView({
                     <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
                       Time
                     </th>
-                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium @max-[760px]:hidden">
                       Module
                     </th>
                     <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
                       Action
                     </th>
-                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium @max-[760px]:hidden">
                       Target
                     </th>
                     <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
@@ -292,17 +292,24 @@ export function AuditLogView({
                             {formatLocalTimestamp(entry.timestamp)}
                           </time>
                         </td>
-                        <td className="px-3.5 py-2.5 text-[0.8125rem] font-medium whitespace-nowrap text-[var(--ink-primary)]">
+                        <td className="px-3.5 py-2.5 text-[0.8125rem] font-medium whitespace-nowrap text-[var(--ink-primary)] @max-[760px]:hidden">
                           {moduleLabel}
                         </td>
                         <td
-                          className="px-3.5 py-2.5 text-[0.8125rem] whitespace-nowrap text-[var(--ink-primary)]"
+                          className="px-3.5 py-2.5 text-[0.8125rem] whitespace-nowrap text-[var(--ink-primary)] @max-[760px]:w-full @max-[760px]:whitespace-normal"
                           title={entry.action}
                         >
                           {actionLabel}
+                          {/* Narrow windows have no room for the Module and Target columns. */}
+                          <span
+                            title={entry.target}
+                            className="mt-0.5 hidden wrap-anywhere text-[var(--ink-secondary)] @max-[760px]:line-clamp-2"
+                          >
+                            {moduleLabel}: {entry.target}
+                          </span>
                         </td>
                         <td
-                          className="max-w-[200px] truncate px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
+                          className="max-w-[200px] truncate px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)] @max-[760px]:hidden"
                           title={entry.target}
                         >
                           {entry.target}
@@ -310,7 +317,7 @@ export function AuditLogView({
                         <td className="px-3.5 py-2.5 whitespace-nowrap">
                           <OutcomePill outcome={entry.outcome} />
                         </td>
-                        <td className="max-w-[240px] px-3.5 py-2.5 text-[0.8125rem] whitespace-nowrap text-[var(--ink-muted)]">
+                        <td className="max-w-[240px] px-3.5 @max-[760px]:max-w-[150px] py-2.5 text-[0.8125rem] whitespace-nowrap text-[var(--ink-muted)]">
                           {isReverted ? (
                             <span
                               className="inline-flex items-center gap-1 rounded-full bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
