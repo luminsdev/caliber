@@ -1445,6 +1445,30 @@ describe("PowerView", () => {
     ).not.toBeInTheDocument();
   });
 
+  it("treats a click right after the first snapshot appears as a refresh", async () => {
+    mockCommands.getPowerState
+      .mockResolvedValueOnce({ status: "ok", data: baseSnapshot })
+      .mockImplementationOnce(() => new Promise(() => {}));
+    const observer = new MutationObserver(() => {
+      const button = screen.queryByRole("button", {
+        name: "Refresh Power Plans",
+      });
+      if (!button) return;
+      observer.disconnect();
+      button.click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    render(<PowerView status={runningStatus} onEnable={vi.fn()} />);
+    await waitFor(() =>
+      expect(mockCommands.getPowerState).toHaveBeenCalledTimes(2),
+    );
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Refresh Power Plans" }),
+      ).toBeDisabled(),
+    );
+  });
+
   it("clears plans_refresh busy state if powerStateEvent arrives mid-refresh", async () => {
     let emitPowerState:
       | ((event: { payload: { snapshot: PowerSnapshot } }) => void)
