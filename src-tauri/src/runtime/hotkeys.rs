@@ -1,10 +1,120 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use tauri::AppHandle;
-use tauri_plugin_global_shortcut::{GlobalShortcut, GlobalShortcutExt, Modifiers, Shortcut};
+use tauri_plugin_global_shortcut::{Code, GlobalShortcut, GlobalShortcutExt, Modifiers, Shortcut};
 
 use crate::core::audit::{AuditEntry, AuditOutcome};
 use crate::core::error::{AppError, ErrorCode};
 pub use crate::core::event_bus::HotkeyStatus;
 use crate::runtime::state::AppRuntime;
+
+/// Global shortcuts that let clicks pass through Mini Mode, or stop it, in order of preference.
+/// Caliber holds the first one that no other app owns, and only while Mini Mode is open.
+const MINI_CLICK_THROUGH_SHORTCUTS: [(&str, Modifiers); 2] = [
+    ("Ctrl+Alt+M", Modifiers::CONTROL.union(Modifiers::ALT)),
+    ("Alt+Shift+M", Modifiers::ALT.union(Modifiers::SHIFT)),
+];
+
+/// Position in `MINI_CLICK_THROUGH_SHORTCUTS` of the shortcut Mini Mode holds now.
+struct HeldMiniShortcut(AtomicUsize);
+
+impl HeldMiniShortcut {
+    const NONE: usize = usize::MAX;
+
+    const fn new() -> Self {
+        Self(AtomicUsize::new(Self::NONE))
+    }
+
+    fn get(&self) -> Option<(&'static str, Shortcut)> {
+        mini_click_through_shortcut(self.0.load(Ordering::Acquire))
+    }
+
+    fn hold(&self, index: usize) {
+        self.0.store(index, Ordering::Release);
+    }
+
+    fn take(&self) -> Option<(&'static str, Shortcut)> {
+        mini_click_through_shortcut(self.0.swap(Self::NONE, Ordering::AcqRel))
+    }
+}
+
+static HELD_MINI_SHORTCUT: HeldMiniShortcut = HeldMiniShortcut::new();
+
+fn mini_click_through_shortcut(index: usize) -> Option<(&'static str, Shortcut)> {
+    MINI_CLICK_THROUGH_SHORTCUTS
+        .get(index)
+        .map(|(label, modifiers)| (*label, Shortcut::new(Some(*modifiers), Code::KeyM)))
+}
+
+fn reserved_mini_shortcut_label(shortcut: Shortcut) -> Option<&'static str> {
+    (0..MINI_CLICK_THROUGH_SHORTCUTS.len())
+        .filter_map(mini_click_through_shortcut)
+        .find_map(|(label, reserved)| (reserved == shortcut).then_some(label))
+}
+
+/// Label of the shortcut Mini Mode holds, or `None` when other apps own all of them.
+pub fn mini_click_through_hotkey_label() -> Option<&'static str> {
+    HELD_MINI_SHORTCUT.get().map(|(label, _)| label)
+}
+
+/// The Command Palette may own the same keys through an older configuration. Then Mini Mode never
+/// registered them, and the press still belongs to the palette.
+pub fn is_mini_click_through_hotkey(shortcut: &Shortcut) -> bool {
+    HELD_MINI_SHORTCUT
+        .get()
+        .is_some_and(|(_, held)| held == *shortcut)
+}
+
+pub fn register_mini_click_through_hotkey(app: &AppHandle) {
+    register_mini_hotkey_with(
+        &TauriShortcutBackend(app.global_shortcut()),
+        &HELD_MINI_SHORTCUT,
+    );
+}
+
+pub fn unregister_mini_click_through_hotkey(app: &AppHandle) {
+    unregister_mini_hotkey_with(
+        &TauriShortcutBackend(app.global_shortcut()),
+        &HELD_MINI_SHORTCUT,
+    );
+}
+
+fn register_mini_hotkey_with(backend: &dyn ShortcutBackend, held: &HeldMiniShortcut) {
+    if held.get().is_some() {
+        return;
+    }
+    for index in 0..MINI_CLICK_THROUGH_SHORTCUTS.len() {
+        let Some((label, shortcut)) = mini_click_through_shortcut(index) else {
+            continue;
+        };
+        match backend.register(shortcut) {
+            Ok(()) => {
+                held.hold(index);
+                return;
+            }
+            Err(err) => tracing::info!(
+                shortcut = label,
+                error = %err,
+                "Another owner holds this Mini Mode click-through shortcut"
+            ),
+        }
+    }
+    tracing::warn!("No Mini Mode click-through shortcut is free; only the tray can change it");
+}
+
+fn unregister_mini_hotkey_with(backend: &dyn ShortcutBackend, held: &HeldMiniShortcut) {
+    // Only release what Mini Mode registered, never a palette shortcut on the same keys.
+    let Some((label, shortcut)) = held.take() else {
+        return;
+    };
+    if let Err(err) = backend.unregister(shortcut) {
+        tracing::warn!(
+            shortcut = label,
+            error = %err,
+            "Failed to release the Mini Mode click-through shortcut"
+        );
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct HotkeyUpdateError {
@@ -304,6 +414,23 @@ fn update_registered_hotkey_with(
         .ok()
         .flatten();
 
+    if let Some((_, next_sc)) = &next_parsed
+        && let Some(reserved) = reserved_mini_shortcut_label(*next_sc)
+        && prev_parsed
+            .as_ref()
+            .is_none_or(|(_, prev_sc)| prev_sc != next_sc)
+    {
+        return Err(HotkeyUpdateError {
+            error: AppError::user(
+                ErrorCode::ShortcutConflict,
+                format!(
+                    "{reserved} is reserved for clicking through Mini Mode. Choose another shortcut"
+                ),
+            ),
+            updated_status: None,
+        });
+    }
+
     if let (Some((_, prev_sc)), Some((canonical, next_sc))) = (&prev_parsed, &next_parsed)
         && *prev_sc == *next_sc
         && backend.is_registered(*prev_sc)
@@ -494,6 +621,93 @@ mod tests {
             );
             assert_eq!(reparsed_sc, parsed);
         }
+    }
+
+    fn mini_shortcuts() -> [Shortcut; 2] {
+        [0, 1].map(|index| mini_click_through_shortcut(index).unwrap().1)
+    }
+
+    #[test]
+    fn mini_hotkey_labels_name_the_keys_they_register() {
+        for index in 0..MINI_CLICK_THROUGH_SHORTCUTS.len() {
+            let (label, shortcut) = mini_click_through_shortcut(index).unwrap();
+            let (canonical, parsed) = parse_and_validate_shortcut(label).unwrap().unwrap();
+            assert_eq!(canonical, label);
+            assert_eq!(parsed, shortcut);
+        }
+    }
+
+    #[test]
+    fn mini_hotkey_is_held_only_between_open_and_close() {
+        let [preferred, fallback] = mini_shortcuts();
+        let backend = MockShortcutBackend::new();
+        let held = HeldMiniShortcut::new();
+
+        register_mini_hotkey_with(&backend, &held);
+        register_mini_hotkey_with(&backend, &held);
+        assert!(backend.is_registered(preferred));
+        assert!(!backend.is_registered(fallback));
+        assert_eq!(backend.register_calls.lock().unwrap().len(), 1);
+        assert_eq!(held.get().unwrap().0, "Ctrl+Alt+M");
+
+        unregister_mini_hotkey_with(&backend, &held);
+        assert!(!backend.is_registered(preferred));
+        assert!(held.get().is_none());
+    }
+
+    #[test]
+    fn mini_hotkey_falls_back_when_another_app_owns_the_preferred_keys() {
+        let [preferred, fallback] = mini_shortcuts();
+        let backend = MockShortcutBackend::new();
+        let held = HeldMiniShortcut::new();
+        backend.fail_register.lock().unwrap().insert(preferred);
+
+        register_mini_hotkey_with(&backend, &held);
+        assert_eq!(held.get().unwrap().0, "Alt+Shift+M");
+        assert!(backend.is_registered(fallback));
+
+        unregister_mini_hotkey_with(&backend, &held);
+        assert_eq!(*backend.unregister_calls.lock().unwrap(), vec![fallback]);
+
+        // The preferred keys are tried again on the next open.
+        backend.fail_register.lock().unwrap().clear();
+        register_mini_hotkey_with(&backend, &held);
+        assert_eq!(held.get().unwrap().0, "Ctrl+Alt+M");
+    }
+
+    #[test]
+    fn mini_hotkey_never_releases_keys_another_owner_registered() {
+        let backend = MockShortcutBackend::new();
+        let held = HeldMiniShortcut::new();
+        for shortcut in mini_shortcuts() {
+            backend.registered.lock().unwrap().insert(shortcut);
+            backend.fail_register.lock().unwrap().insert(shortcut);
+        }
+
+        register_mini_hotkey_with(&backend, &held);
+        assert!(held.get().is_none());
+
+        unregister_mini_hotkey_with(&backend, &held);
+        assert!(backend.unregister_calls.lock().unwrap().is_empty());
+        assert!(mini_shortcuts().iter().all(|sc| backend.is_registered(*sc)));
+    }
+
+    #[test]
+    fn palette_shortcut_cannot_take_the_mini_mode_keys_but_keeps_an_existing_choice() {
+        let backend = MockShortcutBackend::new();
+        let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
+        backend.registered.lock().unwrap().insert(alt_space);
+
+        for reserved in ["ctrl+alt+m", "alt+shift+m"] {
+            let err = update_registered_hotkey_with(&backend, "Alt+Space", reserved).unwrap_err();
+            assert_eq!(err.error.code, ErrorCode::ShortcutConflict);
+        }
+        assert!(backend.is_registered(alt_space));
+        assert!(backend.unregister_calls.lock().unwrap().is_empty());
+
+        let (canonical, _) =
+            update_registered_hotkey_with(&backend, "Ctrl+Alt+M", "Ctrl+Alt+M").unwrap();
+        assert_eq!(canonical, "Ctrl+Alt+M");
     }
 
     #[test]

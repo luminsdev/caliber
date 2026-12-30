@@ -52,6 +52,8 @@ export type {
   LockAppType,
   MainNavigateEvent,
   MainSection,
+  MiniOverlayState,
+  MiniOverlayStateEvent,
   ModuleHealth,
   ModuleHealthEvent,
   ModuleId,

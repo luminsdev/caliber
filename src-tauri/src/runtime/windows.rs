@@ -17,8 +17,12 @@ use crate::core::config::ThemeMode;
 use crate::core::error::{AppError, ErrorCode};
 use crate::ipc::events::{
     AuditLogSnapshotEvent, ConfigUpdatedEvent, HotkeyStatusUpdatedEvent, MainNavigateEvent,
-    ModuleHealthEvent, MonitorIncidentsEvent, PaletteOpenedEvent, PowerStateEvent,
-    SessionStateEvent, WindowVisibilityEvent,
+    MiniOverlayStateEvent, ModuleHealthEvent, MonitorIncidentsEvent, PaletteOpenedEvent,
+    PowerStateEvent, SessionStateEvent, WindowVisibilityEvent,
+};
+use crate::runtime::hotkeys::{
+    mini_click_through_hotkey_label, register_mini_click_through_hotkey,
+    unregister_mini_click_through_hotkey,
 };
 use crate::runtime::state::AppRuntime;
 
@@ -32,12 +36,12 @@ const MAIN_DEFAULT_WIDTH: f64 = 1200.0;
 const MAIN_DEFAULT_HEIGHT: f64 = 720.0;
 const MAIN_MIN_WIDTH: f64 = 720.0;
 const MAIN_MIN_HEIGHT: f64 = 480.0;
-const MINI_DEFAULT_WIDTH: f64 = 640.0;
+const MINI_DEFAULT_WIDTH: f64 = 664.0;
 const MINI_DEFAULT_HEIGHT: f64 = 64.0;
 /// Default width before Mini Mode showed power and used/total memory. A saved width equal to it
 /// means the pill was never resized, so it follows the current default.
 const MINI_PREVIOUS_DEFAULT_WIDTH: u32 = 560;
-const MINI_MIN_WIDTH: f64 = 480.0;
+const MINI_MIN_WIDTH: f64 = 500.0;
 const MINI_MAX_WIDTH: f64 = 820.0;
 const MINI_MIN_HEIGHT: f64 = 56.0;
 const MINI_MAX_HEIGHT: f64 = 64.0;
@@ -407,6 +411,10 @@ static MINI_WINDOW_LOCK: Mutex<()> = Mutex::new(());
 /// WebviewWindow. Never lock this on the Windows main UI thread or inside
 /// `WindowEvent` handlers.
 static PALETTE_WINDOW_LOCK: Mutex<()> = Mutex::new(());
+
+/// Whether clicks currently pass through Mini Mode. Each opening of the window starts with
+/// `false`, so the pill can always be moved and closed first.
+static MINI_CLICK_THROUGH: AtomicBool = AtomicBool::new(false);
 
 static MINI_DESTROY_BARRIER: DestroyBarrier = DestroyBarrier::new();
 static PALETTE_DESTROY_BARRIER: DestroyBarrier = DestroyBarrier::new();
@@ -1043,6 +1051,9 @@ fn attach_mini_window_handlers(window: &WebviewWindow) {
             sync_monitor_visibility(window_clone.app_handle());
         }
         WindowEvent::Destroyed => {
+            // Before the barrier opens, so a waiting toggle registers the shortcut afterwards.
+            MINI_CLICK_THROUGH.store(false, Ordering::Release);
+            unregister_mini_click_through_hotkey(window_clone.app_handle());
             MINI_DESTROY_BARRIER.finish_destroy();
             sync_monitor_visibility(window_clone.app_handle());
         }
@@ -1116,11 +1127,90 @@ fn build_mini_window(app: &AppHandle) -> Result<WebviewWindow, AppError> {
     Ok(mini_window)
 }
 
-fn toggle_mini_window(app: &AppHandle) -> Result<bool, AppError> {
-    let _guard = MINI_WINDOW_LOCK.lock().unwrap_or_else(|poisoned| {
+fn lock_mini_window() -> std::sync::MutexGuard<'static, ()> {
+    MINI_WINDOW_LOCK.lock().unwrap_or_else(|poisoned| {
         tracing::error!("MINI_WINDOW_LOCK poisoned; recovering");
         poisoned.into_inner()
-    });
+    })
+}
+
+/// Live state of the Mini Mode overlay, shared by the pill and the tray menu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MiniOverlayState {
+    pub click_through: bool,
+    /// The shortcut Caliber holds now. `None` when other apps own every candidate; the tray item
+    /// still works.
+    pub shortcut: Option<String>,
+}
+
+fn build_mini_overlay_state(click_through: bool, hotkey: Option<&str>) -> MiniOverlayState {
+    MiniOverlayState {
+        click_through,
+        shortcut: hotkey.map(str::to_string),
+    }
+}
+
+pub fn mini_overlay_state() -> MiniOverlayState {
+    build_mini_overlay_state(
+        MINI_CLICK_THROUGH.load(Ordering::Acquire),
+        mini_click_through_hotkey_label(),
+    )
+}
+
+/// Prepares a Mini Mode window that is about to be shown: clicks land on it, and the global
+/// shortcut works for as long as the window lives.
+fn prepare_mini_overlay(app: &AppHandle, window: &WebviewWindow) {
+    if MINI_CLICK_THROUGH.swap(false, Ordering::AcqRel) {
+        let _ = window.set_ignore_cursor_events(false);
+    }
+    register_mini_click_through_hotkey(app);
+}
+
+fn apply_mini_click_through(
+    app: &AppHandle,
+    decide: impl FnOnce(bool) -> bool,
+) -> Result<MiniOverlayState, AppError> {
+    let _guard = lock_mini_window();
+    let window = app
+        .get_webview_window(WindowLabel::Mini.as_str())
+        .filter(|window| {
+            !MINI_DESTROY_BARRIER.is_destroying() && window.is_visible().unwrap_or(false)
+        })
+        .ok_or_else(|| AppError::unavailable("Mini Mode is not open"))?;
+
+    let enabled = decide(MINI_CLICK_THROUGH.load(Ordering::Acquire));
+    window.set_ignore_cursor_events(enabled).map_err(|err| {
+        AppError::internal(
+            ErrorCode::Internal,
+            "Failed to change how Mini Mode handles clicks",
+        )
+        .with_detail(err.to_string())
+    })?;
+    MINI_CLICK_THROUGH.store(enabled, Ordering::Release);
+
+    let state = mini_overlay_state();
+    let _ = MiniOverlayStateEvent {
+        state: state.clone(),
+    }
+    .emit_to(app, WindowLabel::Mini.as_str());
+    crate::runtime::tray::sync_tray_state(app);
+    Ok(state)
+}
+
+pub fn set_mini_click_through(
+    app: &AppHandle,
+    enabled: bool,
+) -> Result<MiniOverlayState, AppError> {
+    apply_mini_click_through(app, |_| enabled)
+}
+
+pub fn toggle_mini_click_through(app: &AppHandle) -> Result<MiniOverlayState, AppError> {
+    apply_mini_click_through(app, |current| !current)
+}
+
+fn toggle_mini_window(app: &AppHandle) -> Result<bool, AppError> {
+    let _guard = lock_mini_window();
 
     if !MINI_DESTROY_BARRIER.wait_until_idle(WINDOW_DESTROY_WAIT_TIMEOUT) {
         return Err(
@@ -1135,6 +1225,7 @@ fn toggle_mini_window(app: &AppHandle) -> Result<bool, AppError> {
             return Ok(false);
         }
         clamp_existing_mini_window(app, &existing);
+        prepare_mini_overlay(app, &existing);
         show_webview_window(&existing).map_err(|err| {
             AppError::internal(ErrorCode::Internal, "Failed to show Mini Mode window")
                 .with_detail(err.to_string())
@@ -1145,6 +1236,7 @@ fn toggle_mini_window(app: &AppHandle) -> Result<bool, AppError> {
     }
 
     let mini_window = build_mini_window(app)?;
+    prepare_mini_overlay(app, &mini_window);
     show_webview_window(&mini_window).map_err(|err| {
         AppError::internal(ErrorCode::Internal, "Failed to show Mini Mode window")
             .with_detail(err.to_string())
@@ -1322,10 +1414,7 @@ pub fn navigate_main_view(
 pub fn hide_window(app: &AppHandle, label: WindowLabel) -> Result<(), AppError> {
     match label {
         WindowLabel::Mini => {
-            let _guard = MINI_WINDOW_LOCK.lock().unwrap_or_else(|poisoned| {
-                tracing::error!("MINI_WINDOW_LOCK poisoned; recovering");
-                poisoned.into_inner()
-            });
+            let _guard = lock_mini_window();
             let Some(window) = app.get_webview_window(WindowLabel::Mini.as_str()) else {
                 sync_monitor_visibility(app);
                 return Ok(());
@@ -1584,10 +1673,10 @@ mod tests {
         // No saved bounds uses default width & 24px margin on first monitor.
         assert_eq!(
             clamp_mini_window_bounds(None, &monitors),
-            Some((24, 24, 640.0))
+            Some((24, 24, 664.0))
         );
 
-        // Width below minimum clamps to 480; disconnected far-left monitor clamps to x=0.
+        // Width below minimum clamps to 500; disconnected far-left monitor clamps to x=0.
         assert_eq!(
             clamp_mini_window_bounds(
                 Some(MiniWindowBounds {
@@ -1597,7 +1686,7 @@ mod tests {
                 }),
                 &monitors,
             ),
-            Some((0, 0, 480.0))
+            Some((0, 0, 500.0))
         );
 
         // Width above maximum clamps to 820 and keeps right edge inside secondary monitor.
@@ -1623,8 +1712,20 @@ mod tests {
                 }),
                 &monitors,
             ),
-            Some((200, 90, 640.0))
+            Some((200, 90, 664.0))
         );
+    }
+
+    #[test]
+    fn mini_overlay_state_names_the_shortcut_only_while_it_is_registered() {
+        assert_eq!(
+            build_mini_overlay_state(true, Some("Ctrl+Alt+M")),
+            MiniOverlayState {
+                click_through: true,
+                shortcut: Some("Ctrl+Alt+M".to_string()),
+            }
+        );
+        assert_eq!(build_mini_overlay_state(false, None).shortcut, None);
     }
 
     #[test]

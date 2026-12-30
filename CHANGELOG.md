@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Click Through Mini Mode:** Press `Ctrl+Alt+M`, or use the button on the pill or the tray menu, to let clicks pass through Mini Mode to the game or app below it. Mini Mode shows the shortcut that turns this off, and always opens clickable. Caliber holds the shortcut only while Mini Mode is open. If another app already uses it, Caliber takes `Alt+Shift+M` instead, and the tray menu always works.
 - **Live Progress and Cancel for Hygiene Scans:** A scan now shows which location it is measuring, how many are done, and each result as soon as it is ready. **Cancel** stops it within a second and keeps the locations that were already measured. Results also stay when you open another section before a scan or cleanup ends.
 
 ### Fixed

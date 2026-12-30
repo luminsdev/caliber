@@ -12,7 +12,8 @@ use crate::modules::power::types::{KeepAwakeMode, KeepAwakeState};
 use crate::runtime::session::{SessionModeId, SessionState, SessionStatus};
 use crate::runtime::state::AppRuntime;
 use crate::runtime::windows::{
-    WindowLabel, is_window_actively_visible, show_and_focus_main, toggle_window,
+    MiniOverlayState, WindowLabel, is_window_actively_visible, mini_overlay_state,
+    show_and_focus_main, toggle_mini_click_through, toggle_window,
 };
 use tauri_specta::Event;
 
@@ -39,6 +40,7 @@ const TRAY_KEEP_AWAKE_STOP_ID: &str = "tray-keep-awake-stop";
 
 const TRAY_SHOW_ID: &str = "tray-show-main";
 const TRAY_MINI_ID: &str = "tray-toggle-mini";
+const TRAY_MINI_CLICK_THROUGH_ID: &str = "tray-mini-click-through";
 const TRAY_PALETTE_ID: &str = "tray-toggle-palette";
 const TRAY_QUIT_ID: &str = "tray-quit";
 
@@ -50,7 +52,8 @@ pub(crate) struct TraySnapshotInput {
     pub session: SessionState,
     pub keep_awake: Option<KeepAwakeState>,
     pub power_enabled: bool,
-    pub mini_visible: bool,
+    /// `None` while Mini Mode is closed.
+    pub mini: Option<MiniOverlayState>,
     pub palette_shortcut: String,
 }
 
@@ -79,6 +82,12 @@ pub(crate) fn decide_session_mode_click(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrayMiniClickThrough {
+    pub label: String,
+    pub checked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TrayViewModel {
     pub tooltip: String,
     pub status_label: String,
@@ -89,6 +98,7 @@ pub(crate) struct TrayViewModel {
     pub keep_awake_active_mode: Option<KeepAwakeMode>,
     pub keep_awake_duration_minutes: Option<u32>,
     pub mini_toggle_label: &'static str,
+    pub mini_click_through: Option<TrayMiniClickThrough>,
     pub palette_label: String,
 }
 
@@ -229,7 +239,14 @@ pub(crate) fn build_tray_view_model(input: &TraySnapshotInput, now: Timestamp) -
         truncate_tooltip_utf16(&parts.join(" · "))
     };
 
-    let mini_toggle_label = if input.mini_visible {
+    let mini_click_through = input.mini.as_ref().map(|mini| TrayMiniClickThrough {
+        label: match &mini.shortcut {
+            Some(shortcut) => format!("Click Through Mini Mode ({shortcut})"),
+            None => "Click Through Mini Mode".to_string(),
+        },
+        checked: mini.click_through,
+    });
+    let mini_toggle_label = if input.mini.is_some() {
         "Hide Mini Mode"
     } else {
         "Show Mini Mode"
@@ -252,18 +269,19 @@ pub(crate) fn build_tray_view_model(input: &TraySnapshotInput, now: Timestamp) -
         keep_awake_active_mode,
         keep_awake_duration_minutes,
         mini_toggle_label,
+        mini_click_through,
         palette_label,
     }
 }
 
 fn snapshot_input_from_app(app: &AppHandle) -> TraySnapshotInput {
-    let mini_visible = is_window_actively_visible(app, WindowLabel::Mini);
+    let mini = is_window_actively_visible(app, WindowLabel::Mini).then(mini_overlay_state);
     if let Some(runtime) = app.try_state::<AppRuntime>() {
         TraySnapshotInput {
             session: runtime.session_state(),
             keep_awake: runtime.cached_keep_awake_state(),
             power_enabled: runtime.is_power_enabled(),
-            mini_visible,
+            mini,
             palette_shortcut: runtime.palette_shortcut(),
         }
     } else {
@@ -271,7 +289,7 @@ fn snapshot_input_from_app(app: &AppHandle) -> TraySnapshotInput {
             session: SessionState::idle(),
             keep_awake: None,
             power_enabled: false,
-            mini_visible,
+            mini,
             palette_shortcut: String::new(),
         }
     }
@@ -477,6 +495,17 @@ fn build_tray_menu(app: &AppHandle, vm: &TrayViewModel) -> tauri::Result<Menu<ta
     let nav_sep = PredefinedMenuItem::separator(app)?;
     let show_item = MenuItem::with_id(app, TRAY_SHOW_ID, "Show Caliber", true, None::<&str>)?;
     let mini_item = MenuItem::with_id(app, TRAY_MINI_ID, vm.mini_toggle_label, true, None::<&str>)?;
+    let mini_click_through_item = match &vm.mini_click_through {
+        Some(item) => Some(CheckMenuItem::with_id(
+            app,
+            TRAY_MINI_CLICK_THROUGH_ID,
+            &item.label,
+            true,
+            item.checked,
+            None::<&str>,
+        )?),
+        None => None,
+    };
     let palette_item =
         MenuItem::with_id(app, TRAY_PALETTE_ID, &vm.palette_label, true, None::<&str>)?;
     let quit_sep = PredefinedMenuItem::separator(app)?;
@@ -489,6 +518,9 @@ fn build_tray_menu(app: &AppHandle, vm: &TrayViewModel) -> tauri::Result<Menu<ta
     top_items.push(&nav_sep);
     top_items.push(&show_item);
     top_items.push(&mini_item);
+    if let Some(item) = &mini_click_through_item {
+        top_items.push(item);
+    }
     top_items.push(&palette_item);
     top_items.push(&quit_sep);
     top_items.push(&quit_item);
@@ -755,6 +787,22 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), Box<dyn std::error::Error>> {
                         }
                     });
                 }
+                TRAY_MINI_CLICK_THROUGH_ID => {
+                    let handle = app_handle.clone();
+                    tauri::async_runtime::spawn_blocking(move || {
+                        if QUIT_IN_PROGRESS.load(Ordering::Acquire) {
+                            return;
+                        }
+                        if let Err(err) = toggle_mini_click_through(&handle) {
+                            tracing::warn!(
+                                error = %err,
+                                "Failed to toggle Mini Mode click-through from tray"
+                            );
+                            emit_tray_error(&handle, err);
+                            force_sync_tray_state(&handle);
+                        }
+                    });
+                }
                 TRAY_PALETTE_ID => {
                     let handle = app_handle.clone();
                     tauri::async_runtime::spawn_blocking(move || {
@@ -822,6 +870,13 @@ mod tests {
 
     use super::*;
 
+    fn open_mini(click_through: bool) -> MiniOverlayState {
+        MiniOverlayState {
+            click_through,
+            shortcut: Some("Ctrl+Alt+M".to_string()),
+        }
+    }
+
     fn fixed_now() -> Timestamp {
         "2026-12-15T12:00:00Z".parse().unwrap()
     }
@@ -832,7 +887,7 @@ mod tests {
             session: SessionState::idle(),
             keep_awake: None,
             power_enabled: true,
-            mini_visible: false,
+            mini: None,
             palette_shortcut: "Alt+Space".to_string(),
         };
 
@@ -847,7 +902,43 @@ mod tests {
         assert_eq!(vm.keep_awake_active_mode, None);
         assert_eq!(vm.keep_awake_duration_minutes, None);
         assert_eq!(vm.mini_toggle_label, "Show Mini Mode");
+        assert_eq!(vm.mini_click_through, None);
         assert_eq!(vm.palette_label, "Command Palette (Alt+Space)");
+    }
+
+    #[test]
+    fn click_through_item_follows_mini_mode_and_survives_a_shortcut_conflict() {
+        let view_for = |mini| {
+            build_tray_view_model(
+                &TraySnapshotInput {
+                    session: SessionState::idle(),
+                    keep_awake: None,
+                    power_enabled: true,
+                    mini,
+                    palette_shortcut: String::new(),
+                },
+                fixed_now(),
+            )
+        };
+
+        assert_eq!(
+            view_for(Some(open_mini(true))).mini_click_through,
+            Some(TrayMiniClickThrough {
+                label: "Click Through Mini Mode (Ctrl+Alt+M)".to_string(),
+                checked: true,
+            })
+        );
+        assert_eq!(
+            view_for(Some(MiniOverlayState {
+                click_through: false,
+                shortcut: None,
+            }))
+            .mini_click_through,
+            Some(TrayMiniClickThrough {
+                label: "Click Through Mini Mode".to_string(),
+                checked: false,
+            })
+        );
     }
 
     #[test]
@@ -871,7 +962,7 @@ mod tests {
                 expires_at: Some(expires_at),
             }),
             power_enabled: true,
-            mini_visible: true,
+            mini: Some(open_mini(false)),
             palette_shortcut: "   ".to_string(),
         };
 
@@ -912,7 +1003,7 @@ mod tests {
                 expires_at: None,
             }),
             power_enabled: true,
-            mini_visible: false,
+            mini: None,
             palette_shortcut: "Alt+Space".to_string(),
         };
 
@@ -949,7 +1040,7 @@ mod tests {
                 expires_at: None,
             }),
             power_enabled: false,
-            mini_visible: false,
+            mini: None,
             palette_shortcut: "Alt+Space".to_string(),
         };
 
@@ -1014,13 +1105,13 @@ mod tests {
             session: SessionState::idle(),
             keep_awake: None,
             power_enabled: true,
-            mini_visible: false,
+            mini: None,
             palette_shortcut: "Alt+Space".to_string(),
         };
         let vm1 = build_tray_view_model(&input, fixed_now());
         let vm2 = build_tray_view_model(
             &TraySnapshotInput {
-                mini_visible: true,
+                mini: Some(open_mini(false)),
                 ..input
             },
             fixed_now(),

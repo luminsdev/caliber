@@ -17,7 +17,7 @@ use crate::ipc::events::{
     ModuleHealthEvent, MonitorFpsEvent, MonitorIncidentsEvent, MonitorTelemetryEvent,
     PowerStateEvent, SessionStateEvent,
 };
-use crate::runtime::hotkeys::register_initial_hotkey;
+use crate::runtime::hotkeys::{is_mini_click_through_hotkey, register_initial_hotkey};
 use crate::runtime::logging::init_logging;
 use crate::runtime::state::AppRuntime;
 use crate::runtime::tray::{setup_tray, sync_tray_state};
@@ -25,7 +25,7 @@ use crate::runtime::windows::{
     MAIN_MISSED_ALL, MAIN_MISSED_AUDIT, MAIN_MISSED_BOOTSTRAP, MAIN_MISSED_INCIDENTS,
     MAIN_MISSED_POWER, WindowLabel, apply_main_window_theme, attach_window_handlers,
     hide_main_webview_if_hidden, is_window_actively_visible, mark_main_missed_events,
-    show_and_focus_main, sync_monitor_visibility, toggle_window,
+    show_and_focus_main, sync_monitor_visibility, toggle_mini_click_through, toggle_window,
 };
 
 const ALL_WINDOWS: [WindowLabel; 3] = [WindowLabel::Main, WindowLabel::Mini, WindowLabel::Palette];
@@ -123,9 +123,20 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
         ))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app_handle, _shortcut, event| {
+                .with_handler(|app_handle, shortcut, event| {
                     if event.state == ShortcutState::Pressed {
                         let handle = app_handle.clone();
+                        if is_mini_click_through_hotkey(shortcut) {
+                            tauri::async_runtime::spawn_blocking(move || {
+                                if let Err(err) = toggle_mini_click_through(&handle) {
+                                    tracing::warn!(
+                                        error = %err,
+                                        "Failed to toggle Mini Mode click-through from global hotkey"
+                                    );
+                                }
+                            });
+                            return;
+                        }
                         tauri::async_runtime::spawn_blocking(move || {
                             if let Err(err) = toggle_window(&handle, WindowLabel::Palette) {
                                 tracing::warn!(

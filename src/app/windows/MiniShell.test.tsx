@@ -5,6 +5,7 @@ import type {
   BatteryTelemetry,
   ConfigUpdatedEvent,
   FpsSnapshot,
+  MiniOverlayStateEvent,
   ModuleHealthEvent,
   MonitorFpsEvent,
   MonitorSnapshot,
@@ -24,10 +25,13 @@ const mockCommands = vi.hoisted(() => ({
   hideWindow: vi.fn(),
   navigateMainView: vi.fn(),
   endSessionMode: vi.fn(),
+  getMiniOverlayState: vi.fn(),
+  setMiniClickThrough: vi.fn(),
 }));
 
 const mockEvents = vi.hoisted(() => ({
   configUpdatedEvent: { listen: vi.fn() },
+  miniOverlayStateEvent: { listen: vi.fn() },
   moduleHealthEvent: { listen: vi.fn() },
   monitorTelemetryEvent: { listen: vi.fn() },
   monitorFpsEvent: { listen: vi.fn() },
@@ -283,6 +287,9 @@ describe("MiniShell", () => {
   let emitPowerState:
     | ((event: { payload: PowerStateEvent }) => void)
     | undefined;
+  let emitOverlayState:
+    | ((event: { payload: MiniOverlayStateEvent }) => void)
+    | undefined;
   let emitSessionState:
     | ((event: { payload: SessionStateEvent }) => void)
     | undefined;
@@ -295,6 +302,7 @@ describe("MiniShell", () => {
     emitFps = undefined;
     emitPowerState = undefined;
     emitSessionState = undefined;
+    emitOverlayState = undefined;
 
     mockEvents.configUpdatedEvent.listen.mockImplementation((cb) => {
       emitConfig = cb;
@@ -316,6 +324,10 @@ describe("MiniShell", () => {
       emitPowerState = cb;
       return Promise.resolve(() => {});
     });
+    mockEvents.miniOverlayStateEvent.listen.mockImplementation((cb) => {
+      emitOverlayState = cb;
+      return Promise.resolve(() => {});
+    });
     mockEvents.sessionStateEvent.listen.mockImplementation((cb) => {
       emitSessionState = cb;
       return Promise.resolve(() => {});
@@ -334,6 +346,14 @@ describe("MiniShell", () => {
       data: makePowerTelemetry(),
     });
     mockCommands.hideWindow.mockResolvedValue({ status: "ok", data: null });
+    mockCommands.getMiniOverlayState.mockResolvedValue({
+      status: "ok",
+      data: { clickThrough: false, shortcut: "Ctrl+Alt+M" },
+    });
+    mockCommands.setMiniClickThrough.mockResolvedValue({
+      status: "ok",
+      data: { clickThrough: true, shortcut: "Ctrl+Alt+M" },
+    });
     mockCommands.navigateMainView.mockResolvedValue({
       status: "ok",
       data: null,
@@ -471,6 +491,84 @@ describe("MiniShell", () => {
     expect(screen.getByTestId("mini-slot-gpu")).not.toHaveTextContent("W");
     expect(screen.getByTestId("mini-slot-ram")).toHaveTextContent("44%");
     expect(screen.getByTestId("mini-slot-ram")).not.toHaveTextContent("GB");
+  });
+
+  it("replaces its buttons with the way back while clicks pass through", async () => {
+    render(<MiniShell />);
+
+    const button = await screen.findByRole("button", {
+      name: "Let clicks pass through Mini Mode",
+    });
+    await waitFor(() => {
+      expect(button).toHaveAttribute(
+        "title",
+        expect.stringContaining("Ctrl+Alt+M"),
+      );
+    });
+    fireEvent.click(button);
+    expect(mockCommands.setMiniClickThrough).toHaveBeenCalledWith(true);
+
+    act(() => {
+      emitOverlayState?.({
+        payload: { state: { clickThrough: true, shortcut: "Ctrl+Alt+M" } },
+      });
+    });
+    expect(screen.getByTestId("mini-click-through-hint")).toHaveTextContent(
+      "Ctrl+Alt+M",
+    );
+    expect(
+      screen.queryByRole("button", { name: "Hide Mini Mode" }),
+    ).not.toBeInTheDocument();
+    expect(screen.getByTestId("mini-slot-cpu")).toBeInTheDocument();
+
+    act(() => {
+      emitOverlayState?.({
+        payload: { state: { clickThrough: false, shortcut: "Ctrl+Alt+M" } },
+      });
+    });
+    expect(
+      screen.getByRole("button", { name: "Hide Mini Mode" }),
+    ).toBeInTheDocument();
+  });
+
+  it("points to the tray menu when another app owns the shortcut", async () => {
+    mockCommands.getMiniOverlayState.mockResolvedValueOnce({
+      status: "ok",
+      data: { clickThrough: true, shortcut: null },
+    });
+
+    render(<MiniShell />);
+
+    expect(
+      await screen.findByTestId("mini-click-through-hint"),
+    ).toHaveTextContent("Tray menu");
+  });
+
+  it("reports a failure to let clicks pass through", async () => {
+    mockCommands.setMiniClickThrough.mockResolvedValueOnce({
+      status: "error",
+      error: {
+        code: "unavailable",
+        category: "unavailable",
+        message: "Mini Mode is not open",
+        detail: null,
+        recoverable: true,
+      },
+    });
+
+    render(<MiniShell />);
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "Let clicks pass through Mini Mode",
+      }),
+    );
+
+    expect(await screen.findByTestId("mini-error-banner")).toHaveTextContent(
+      "Mini Mode is not open",
+    );
+    expect(
+      screen.getByRole("button", { name: "Hide Mini Mode" }),
+    ).toBeInTheDocument();
   });
 
   it("shows_disabled_status_when_monitor_module_is_disabled", async () => {

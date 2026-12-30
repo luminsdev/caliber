@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { AlertCircle, GripVertical, Loader2, RotateCcw, X } from "lucide-react";
+import {
+  AlertCircle,
+  GripVertical,
+  Loader2,
+  MousePointer2Off,
+  RotateCcw,
+  X,
+} from "lucide-react";
 import {
   commands,
   events,
@@ -7,6 +14,7 @@ import {
   type BatteryTelemetry,
   type FpsSnapshot,
   type MainSection,
+  type MiniOverlayState,
   type RamTelemetry,
   type SessionState,
   type ThemeMode,
@@ -32,10 +40,17 @@ const IDLE_SESSION: SessionState = {
   notice: null,
 };
 
+const INTERACTIVE_OVERLAY: MiniOverlayState = {
+  clickThrough: false,
+  shortcut: null,
+};
+
 const BYTES_PER_GIB = 1024 ** 3;
 
 const METRIC_SLOT_CLASS =
   "mini-slot caliber-no-drag caliber-pressable flex shrink-0 cursor-pointer items-baseline gap-1.5 whitespace-nowrap rounded-md px-1.5 py-1 text-xs transition-colors duration-150 hover:bg-[var(--fill)]";
+const WINDOW_BUTTON_CLASS =
+  "caliber-no-drag caliber-pressable flex h-6 min-h-6 w-6 min-w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-150 hover:bg-[var(--fill)] hover:text-[var(--ink-primary)]";
 const SLOT_VALUE_CLASS = "text-[0.8125rem] font-semibold tracking-[-0.01em]";
 const SLOT_DETAIL_CLASS = "text-[var(--ink-secondary)]";
 
@@ -142,9 +157,12 @@ export function MiniShell() {
   const [theme, setTheme] = useState<ThemeMode | null>(null);
   const [session, setSession] = useState<SessionState>(IDLE_SESSION);
   const [busySession, setBusySession] = useState(false);
+  const [overlay, setOverlay] =
+    useState<MiniOverlayState>(INTERACTIVE_OVERLAY);
   const [actionError, setActionError] = useState<string | null>(null);
   const liveThemeArrivedRef = useRef(false);
   const liveSessionArrivedRef = useRef(false);
+  const liveOverlayArrivedRef = useRef(false);
   const busySessionRef = useRef(false);
   const errorTimerRef = useRef<number | null>(null);
   const mountedRef = useRef(true);
@@ -229,6 +247,11 @@ export function MiniShell() {
     setSession(payload.session);
   });
 
+  useTauriEvent(events.miniOverlayStateEvent, (payload) => {
+    liveOverlayArrivedRef.current = true;
+    setOverlay(payload.state);
+  });
+
   useEffect(() => {
     mountedRef.current = true;
     document.title = "Caliber Mini";
@@ -254,7 +277,14 @@ export function MiniShell() {
       applyPowerBootstrap(boot.data);
       applyMonitorBootstrap(boot.data);
     };
+    const hydrateOverlay = async () => {
+      const res = await commands.getMiniOverlayState();
+      if (active && res.status === "ok" && !liveOverlayArrivedRef.current) {
+        setOverlay(res.data);
+      }
+    };
     void hydrate();
+    void hydrateOverlay();
 
     return () => {
       active = false;
@@ -276,6 +306,18 @@ export function MiniShell() {
       })
       .catch((err: unknown) => {
         reportUnexpectedError("Failed to hide Mini Mode", err);
+      });
+  };
+
+  const handleClickThrough = () => {
+    void Promise.resolve(commands.setMiniClickThrough(true))
+      .then((res) => {
+        if (res?.status === "error") {
+          reportError(res.error);
+        }
+      })
+      .catch((err: unknown) => {
+        reportUnexpectedError("Failed to let clicks pass through", err);
       });
   };
 
@@ -363,7 +405,8 @@ export function MiniShell() {
       <main
         data-tauri-drag-region
         data-session-mode={activeSessionModeAttr}
-        className="mini-drag-region caliber-mini-pill caliber-squircle group flex h-full w-full items-center justify-between gap-2 rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_94%,transparent)] px-3 text-[var(--ink-primary)]"
+        data-click-through={overlay.clickThrough || undefined}
+        className="mini-drag-region caliber-mini-pill caliber-squircle group flex h-full w-full items-center justify-between gap-2 rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_94%,transparent)] px-3 text-[var(--ink-primary)] data-[click-through]:bg-[color-mix(in_oklab,var(--surface)_80%,transparent)]"
       >
         <div
           data-mini-extras={
@@ -383,10 +426,12 @@ export function MiniShell() {
               className="flex shrink-0 cursor-grab items-center gap-1.5 active:cursor-grabbing"
               title={`Drag to move · Monitor: ${healthDisplay.label}`}
             >
-              <GripVertical
-                aria-hidden="true"
-                className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]/60"
-              />
+              {overlay.clickThrough ? null : (
+                <GripVertical
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]/60"
+                />
+              )}
               <span className="sr-only">
                 Monitor status: {healthDisplay.label}
               </span>
@@ -417,7 +462,7 @@ export function MiniShell() {
               )}
             </div>
 
-            {showSessionAction ? (
+            {showSessionAction && !overlay.clickThrough ? (
               <button
                 type="button"
                 aria-label={sessionActionLabel}
@@ -571,7 +616,7 @@ export function MiniShell() {
                   data-testid="mini-slot-battery"
                   title={`${batteryDisplay.tooltip} · Click to open Power`}
                   onClick={() => navigateMain("power", null)}
-                  className={METRIC_SLOT_CLASS}
+                  className={`${METRIC_SLOT_CLASS} mini-battery-slot`}
                 >
                   <span className="font-medium text-[var(--ink-muted)]">
                     BAT
@@ -590,14 +635,44 @@ export function MiniShell() {
           )}
         </div>
 
-        <button
-          type="button"
-          aria-label="Hide Mini Mode"
-          onClick={handleHide}
-          className="caliber-no-drag caliber-pressable flex h-6 min-h-6 w-6 min-w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] opacity-75 transition-opacity duration-150 group-hover:opacity-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100"
-        >
-          <X aria-hidden="true" className="h-3.5 w-3.5" />
-        </button>
+        {overlay.clickThrough ? (
+          // Nothing on the pill can be clicked now, so it says how to get it back.
+          <span
+            data-testid="mini-click-through-hint"
+            title="Clicks pass through Mini Mode"
+            className="flex shrink-0 items-center gap-1 text-xs whitespace-nowrap text-[var(--ink-secondary)]"
+          >
+            <MousePointer2Off aria-hidden="true" className="h-3 w-3" />
+            <span className="sr-only">
+              Clicks pass through Mini Mode. To stop, use
+            </span>
+            {overlay.shortcut ?? "Tray menu"}
+          </span>
+        ) : (
+          <div className="flex shrink-0 items-center">
+            <button
+              type="button"
+              aria-label="Let clicks pass through Mini Mode"
+              title={
+                overlay.shortcut
+                  ? `Let clicks pass through. ${overlay.shortcut} turns this on and off.`
+                  : "Let clicks pass through. Other apps use the shortcuts, so turn this off from the tray menu."
+              }
+              onClick={handleClickThrough}
+              className={WINDOW_BUTTON_CLASS}
+            >
+              <MousePointer2Off aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-label="Hide Mini Mode"
+              onClick={handleHide}
+              className={WINDOW_BUTTON_CLASS}
+            >
+              <X aria-hidden="true" className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </main>
     </div>
   );
