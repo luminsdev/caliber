@@ -115,7 +115,11 @@ export function CacheCleanerTab({
   onSaveConfig,
   onInspectLockedPaths,
 }: CacheCleanerTabProps) {
-  const [prevScanReport, setPrevScanReport] = useState(scanReport);
+  const [prevIncludeProjects, setPrevIncludeProjects] =
+    useState(lastIncludeProjects);
+  const [prevIncludeSpaceRadar, setPrevIncludeSpaceRadar] = useState(
+    lastIncludeSpaceRadar,
+  );
   const [includeProjectsOverride, setIncludeProjectsOverride] = useState<
     boolean | null
   >(null);
@@ -126,9 +130,13 @@ export function CacheCleanerTab({
   const [showEmptyReview, setShowEmptyReview] = useState(false);
   const [showAllArtifacts, setShowAllArtifacts] = useState(false);
 
-  if (scanReport !== prevScanReport) {
-    setPrevScanReport(scanReport);
+  // A ticked but not yet scanned choice stays until a scan really changes that part of the scope.
+  if (lastIncludeProjects !== prevIncludeProjects) {
+    setPrevIncludeProjects(lastIncludeProjects);
     setIncludeProjectsOverride(null);
+  }
+  if (lastIncludeSpaceRadar !== prevIncludeSpaceRadar) {
+    setPrevIncludeSpaceRadar(lastIncludeSpaceRadar);
     setIncludeSpaceRadarOverride(null);
   }
 
