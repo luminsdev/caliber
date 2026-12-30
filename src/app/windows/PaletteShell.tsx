@@ -745,7 +745,7 @@ export function PaletteShell() {
                         role="presentation"
                         aria-hidden="true"
                         className={cn(
-                          "px-3 pb-1 text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase",
+                          "px-3 pb-1 text-[0.8125rem] font-medium text-[var(--ink-muted)]",
                           index === 0 ? "pt-1" : "pt-2.5",
                         )}
                       >
@@ -788,7 +788,7 @@ export function PaletteShell() {
                       )}
                     >
                       <span className="flex min-w-0 items-center gap-3">
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-raised)] text-[var(--ink-secondary)]">
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
                           <Icon aria-hidden="true" className="h-3.5 w-3.5" />
                         </span>
                         <span className="min-w-0">
@@ -808,7 +808,7 @@ export function PaletteShell() {
                           </span>
                         ) : null}
                         {isExecutingItem ? (
-                          <span className="inline-flex items-center gap-1 rounded-md border border-[var(--accent-border)] bg-[var(--accent-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--accent)]">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--accent)]">
                             <Loader2
                               aria-hidden="true"
                               className="h-3 w-3 animate-spin"
@@ -816,7 +816,7 @@ export function PaletteShell() {
                             Running...
                           </span>
                         ) : item.badge ? (
-                          <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-muted)]">
+                          <span className="rounded-md bg-[var(--fill)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
                             {item.badge}
                           </span>
                         ) : isSelected && !item.disabled ? (
@@ -835,7 +835,7 @@ export function PaletteShell() {
         </div>
 
         {/* Shortcut Legend Footer */}
-        <footer className="flex h-8 shrink-0 items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--well)]/75 px-4 text-xs text-[var(--ink-muted)]">
+        <footer className="flex h-8 shrink-0 items-center justify-between border-t border-[var(--border-subtle)] px-4 text-xs text-[var(--ink-muted)]">
           <div className="flex items-center gap-3">
             <span className="inline-flex items-center gap-1">
               <Kbd>↑↓</Kbd> Navigate

@@ -81,7 +81,7 @@ export function CleanConfirmDialog({
           <div className="space-y-1.5">
             <p>
               Estimated reclaimable space:{" "}
-              <strong className="font-mono tabular-nums text-[var(--ink-primary)]">
+              <strong className="tabular-nums text-[var(--ink-primary)]">
                 {formatBytes(displaySummary.estimatedBytes)}
               </strong>{" "}
               across{" "}
@@ -157,7 +157,7 @@ export function CleanConfirmDialog({
           <p className="text-xs font-medium text-[var(--ink-secondary)]">
             Project folders ({displaySummary.artifactPaths.length})
           </p>
-          <ul className="caliber-scroll max-h-32 divide-y divide-[var(--border-subtle)] overflow-y-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-1 font-mono text-xs text-[var(--ink-primary)]">
+          <ul className="caliber-scroll max-h-32 divide-y divide-[var(--border-subtle)] overflow-y-auto rounded-lg bg-[var(--fill)] px-2.5 py-1 font-mono text-xs text-[var(--ink-primary)]">
             {displaySummary.artifactPaths.map((artifactPath) => {
               const isActive = activeArtifactPathSet.has(artifactPath);
               const isShared = sharedArtifactPathSet.has(artifactPath);
@@ -175,7 +175,7 @@ export function CleanConfirmDialog({
                     </span>
                   ) : null}
                   {isActive ? (
-                    <span className="shrink-0 rounded-full border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-1.5 py-0.5 font-sans text-xs font-medium text-[var(--signal-warn)]">
+                    <span className="shrink-0 rounded-full forced-colors:border bg-[var(--signal-warn-soft)] px-1.5 py-0.5 font-sans text-xs font-medium text-[var(--signal-warn)]">
                       Active
                     </span>
                   ) : null}
@@ -189,8 +189,8 @@ export function CleanConfirmDialog({
       <div
         className={
           permanent
-            ? "rounded-lg border border-[color-mix(in_oklab,var(--signal-danger)_38%,transparent)] bg-[var(--signal-danger-soft)] px-3 py-2.5 text-[0.8125rem] text-[var(--signal-danger)]"
-            : "rounded-lg border border-[var(--border-subtle)] bg-[var(--well)]/75 px-3 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
+            ? "rounded-lg forced-colors:border bg-[var(--signal-danger-soft)] px-3 py-2.5 text-[0.8125rem] text-[var(--signal-danger)]"
+            : "rounded-lg bg-[var(--fill)] px-3 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
         }
       >
         {permanent ? (

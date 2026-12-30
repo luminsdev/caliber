@@ -101,25 +101,19 @@ function HardwareStatusBarImpl({
   return (
     <footer
       aria-label="System hardware and metrics exporter status"
-      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-3.5 py-2 text-[0.8125rem]"
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[0.8125rem]"
     >
       {/* Left: Compact Hardware Identity + Anchored Specs Popover */}
-      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[var(--ink-secondary)]">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-[var(--ink-secondary)]">
         <span className="truncate font-medium text-[var(--ink-primary)]">
           {systemInfo.cpuName || "Unknown Processor"}
         </span>
-        <span aria-hidden="true" className="text-[var(--ink-muted)]">
-          ·
-        </span>
-        <span className="font-mono tabular-nums">{topology}</span>
-        <span aria-hidden="true" className="text-[var(--ink-muted)]">
-          ·
-        </span>
+        <span className="tabular-nums">{topology}</span>
         <span>
           Up{" "}
           <span
             aria-live="off"
-            className="font-mono tabular-nums text-[var(--ink-primary)]"
+            className="tabular-nums text-[var(--ink-primary)]"
           >
             {effectiveUptime}
           </span>
@@ -130,7 +124,7 @@ function HardwareStatusBarImpl({
           popoverTarget={specsPopoverId}
           aria-label="System hardware specifications"
           style={{ anchorName: specsAnchorName } as CSSProperties}
-          className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
         >
           Specs
           <ChevronDown aria-hidden="true" className="h-3 w-3" />
@@ -154,7 +148,7 @@ function HardwareStatusBarImpl({
             </div>
             <div className="flex items-center justify-between gap-3 py-1.5">
               <dt className="text-[var(--ink-muted)]">Memory</dt>
-              <dd className="font-mono tabular-nums text-[var(--ink-primary)]">
+              <dd className="tabular-nums text-[var(--ink-primary)]">
                 {formatBytesGb(systemInfo.ramTotalBytes)}
               </dd>
             </div>
@@ -199,14 +193,14 @@ function HardwareStatusBarImpl({
       <div className="flex flex-wrap items-center gap-2">
         {prometheus.state === "listening" ? (
           <>
-            <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-0.5 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
+            <span className="inline-flex items-center gap-1.5 text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
               <StatusDot tone="running" />
               127.0.0.1:{prometheus.port}/metrics
             </span>
             <button
               type="button"
               onClick={() => onCopyUrl(prometheus.url)}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
             >
               {copiedUrl ? (
                 <Check
@@ -234,7 +228,7 @@ function HardwareStatusBarImpl({
         <button
           type="button"
           onClick={onOpenSettings}
-          className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+          className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
           <Settings aria-hidden="true" className="h-3.5 w-3.5" />
           Configure

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { commands, type MonitorTopConsumers } from "@/shared/ipc";
-import type { MonitorChannel } from "./components/ChannelStrip";
+import type { MonitorChannel } from "./components/ChannelTable";
 
 export interface TopConsumersState {
   data: MonitorTopConsumers | null;

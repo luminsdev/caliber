@@ -148,7 +148,7 @@ export function ConfirmDialog({
         }
       }}
       className={cn(
-        "caliber-dialog m-auto w-[min(28rem,calc(100vw-2rem))] max-w-md rounded-2xl border border-[var(--border-default)] bg-[var(--surface)] p-0 text-[var(--ink-primary)] shadow-[var(--shadow-overlay)]",
+        "caliber-dialog m-auto w-[min(28rem,calc(100vw-2rem))] max-w-md rounded-xl border-0 bg-[var(--surface-raised)] p-0 text-[var(--ink-primary)] shadow-[var(--shadow-overlay)]",
         className,
       )}
     >
@@ -162,7 +162,7 @@ export function ConfirmDialog({
             <div className="min-w-0 flex-1 space-y-1.5">
               <h2
                 id={titleId}
-                className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]"
+                className="text-[1rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]"
               >
                 {title}
               </h2>
@@ -189,7 +189,7 @@ export function ConfirmDialog({
             ) : (
               <div
                 role="alert"
-                className="rounded-xl border border-[color-mix(in_oklab,var(--signal-danger)_32%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2.5 text-[0.8125rem] text-[var(--signal-danger)]"
+                className="rounded-xl forced-colors:border bg-[var(--signal-danger-soft)] px-4 py-2.5 text-[0.8125rem] text-[var(--signal-danger)]"
               >
                 <span className="min-w-0 break-words">
                   {error.message} <code className="font-mono">({error.code})</code>
@@ -204,7 +204,7 @@ export function ConfirmDialog({
               type="button"
               disabled={busy}
               onClick={onCancel}
-              className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               {cancelLabel}
             </button>
@@ -213,10 +213,10 @@ export function ConfirmDialog({
               disabled={busy || confirmDisabled}
               onClick={onConfirm}
               className={cn(
-                "caliber-pressable cursor-pointer rounded-lg px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] disabled:cursor-not-allowed disabled:opacity-50",
+                "caliber-pressable cursor-pointer rounded-lg px-3.5 py-1.5 text-[0.8125rem] font-medium disabled:cursor-not-allowed disabled:opacity-50",
                 confirmTone === "danger"
-                  ? "bg-[var(--signal-danger-solid)] hover:bg-[var(--signal-danger-solid-hover)]"
-                  : "bg-[var(--accent-solid)] hover:bg-[var(--accent-solid-hover)]",
+                  ? "bg-[var(--signal-danger-solid)] text-[var(--signal-danger-on-solid)] hover:bg-[var(--signal-danger-solid-hover)]"
+                  : "bg-[var(--accent-solid)] text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]",
               )}
             >
               {busy && busyLabel ? busyLabel : confirmLabel}

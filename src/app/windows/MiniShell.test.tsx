@@ -368,6 +368,11 @@ describe("MiniShell", () => {
     expect(screen.getByText("44%")).toBeInTheDocument();
     expect(screen.getByText("Off")).toBeInTheDocument();
 
+    // CPU and GPU power sit beside their own load; RAM shows used/total next to its share.
+    expect(screen.getByTestId("mini-slot-cpu")).toHaveTextContent("48W");
+    expect(screen.getByTestId("mini-slot-gpu")).toHaveTextContent("75W");
+    expect(screen.getByTestId("mini-slot-ram")).toHaveTextContent("14.0/32.0 GB");
+
     const liveMetricsRegion = screen.getByTestId("mini-metrics");
     expect(liveMetricsRegion).toHaveAttribute("aria-live", "off");
     expect(liveMetricsRegion).toHaveClass("tabular-nums");
@@ -442,6 +447,30 @@ describe("MiniShell", () => {
     expect(hideBtn).toHaveClass("min-h-6", "min-w-6");
     fireEvent.click(hideBtn);
     expect(mockCommands.hideWindow).toHaveBeenCalledWith("mini");
+  });
+
+  it("omits_power_and_memory_amounts_that_no_sensor_reports", async () => {
+    const tick = makeTick();
+    mockCommands.getMonitorSnapshot.mockResolvedValueOnce({
+      status: "ok",
+      data: makeSnapshot(
+        makeTick({
+          cpu: { ...tick.cpu, powerWatts: null },
+          gpu: tick.gpu ? { ...tick.gpu, powerWatts: null } : null,
+          ram: { ...tick.ram, usedBytes: null },
+        }),
+      ),
+    });
+
+    render(<MiniShell />);
+
+    await waitFor(() => {
+      expect(screen.getByText("24%")).toBeInTheDocument();
+    });
+    expect(screen.getByTestId("mini-slot-cpu")).not.toHaveTextContent("W");
+    expect(screen.getByTestId("mini-slot-gpu")).not.toHaveTextContent("W");
+    expect(screen.getByTestId("mini-slot-ram")).toHaveTextContent("44%");
+    expect(screen.getByTestId("mini-slot-ram")).not.toHaveTextContent("GB");
   });
 
   it("shows_disabled_status_when_monitor_module_is_disabled", async () => {

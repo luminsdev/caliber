@@ -56,7 +56,7 @@ Caliber is organized into four isolated vertical slices. Any module can be toggl
 
 | Module | What it handles |
 | :--- | :--- |
-| **Monitor** | Live CPU/RAM/GPU telemetry, interactive 120-sample oscilloscope, per-core matrix, on-demand `Top Active` culprits, Commit Charge pressure, zero-write in-memory Flight Recorder (with local Markdown export), read-only HWiNFO64 & filtered ACPI thermals, native Rust FPS engine (RTSS first, bundled MIT PresentMon fallback), transparent always-on-top Mini Mode, and opt-in Prometheus exporter (`127.0.0.1:9464`). |
+| **Monitor** | Live CPU/RAM/GPU telemetry, an interactive one-minute timetable plot with a per-channel table (now, average, peak, temperature, power), per-thread load, on-demand `Top Active` culprits, Commit Charge pressure, zero-write in-memory Flight Recorder (with local Markdown export), read-only HWiNFO64 & filtered ACPI thermals, native Rust FPS engine (RTSS first, bundled MIT PresentMon fallback), always-on-top Mini Mode with CPU and GPU power and used/total memory, and opt-in Prometheus exporter (`127.0.0.1:9464`). |
 | **Power** | Timed or indefinite Keep Awake (`SetThreadExecutionState`), Windows Power Plan switching, Smart Idle actions with dry-run preview, laptop battery wattage/wear/cycles telemetry, and external sleep-lock detection. |
 | **Processes** | Native Win32 process explorer with collapsible Process Tree, live per-process Disk I/O (`MB/s`), reversible `EcoQoS` Efficiency Mode (`Tame`/`Untame`), zero-driver File Lock Inspector (Windows Restart Manager), pinned-handle priority/termination controls, native Explorer reveal, and TCP/UDP Port Finder & Killer. |
 | **Hygiene** | 3-layer Cache Cleaner (Tier 1 safe caches with `%TEMP%` age guard, Tier 2 review caches, manifest-verified 7-kind Project Artifacts), native folder browser for Project Scan & Space Radar roots, strictly read-only Space Radar, Recycle Bin default deletion, Windows 11 `StartupApproved` & MSIX `StartupTask` Startup Manager, and on-demand Live Boot-Tax correlation. |
@@ -76,7 +76,7 @@ Deep-dive references live in the docs:
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — Modular monolith layout, IPC contracts, and runtime lifecycle
 - [docs/ENGINEERING_RULES.md](docs/ENGINEERING_RULES.md) — Implementation, testing, and release gates
 - [docs/adr/README.md](docs/adr/README.md) — Architecture Decision Records
-- [DESIGN.md](DESIGN.md) — Swiss Precision Foundry visual system
+- [DESIGN.md](DESIGN.md) — Graphic Timetable visual system
 - [SECURITY.md](SECURITY.md) — Security model and vulnerability reporting
 
 ## Development

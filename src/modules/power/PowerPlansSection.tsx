@@ -81,7 +81,7 @@ export function PowerPlansSection({
               type="button"
               disabled={isBusy}
               onClick={() => onSwitchPlan(previousPlanGuid)}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
               Undo ({previousPlanName})
@@ -93,7 +93,7 @@ export function PowerPlansSection({
             disabled={isBusy}
             onClick={onRefresh}
             aria-label="Refresh Power Plans"
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RefreshCw
               aria-hidden="true"
@@ -107,7 +107,7 @@ export function PowerPlansSection({
       {modernStandbyLimited ? (
         <div
           role="status"
-          className="flex items-start gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--signal-info)_30%,transparent)] bg-[var(--signal-info-soft)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
+          className="flex items-start gap-2.5 rounded-xl forced-colors:border bg-[var(--signal-info-soft)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
         >
           <Info
             aria-hidden="true"
@@ -122,14 +122,14 @@ export function PowerPlansSection({
       ) : null}
 
       {plans.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/45 px-4 py-6 text-center text-[0.8125rem] text-[var(--ink-muted)]">
+        <div className="border-y border-[var(--border-subtle)] px-4 py-6 text-center text-[0.8125rem] text-[var(--ink-muted)]">
           No Windows Power Plans were returned by the system.
         </div>
       ) : (
         <div
           role="radiogroup"
           aria-label="Windows Power Plans"
-          className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
+          className="caliber-ledger"
         >
           {plans.map((plan, index) => {
             const switchingThis = busyAction === `plan:${plan.guid}`;
@@ -173,7 +173,7 @@ export function PowerPlansSection({
                       {plan.name}
                     </span>
                     {plan.kind === "custom" ? (
-                      <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
+                      <span className="shrink-0 rounded-md bg-[var(--fill)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
                         Custom
                       </span>
                     ) : null}
@@ -182,7 +182,7 @@ export function PowerPlansSection({
 
                 <span className="shrink-0 text-[0.8125rem] font-medium">
                   {plan.isActive ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_35%,transparent)] bg-[var(--signal-ok-soft)] px-2.5 py-0.5 text-xs text-[var(--signal-ok)]">
+                    <span className="inline-flex items-center gap-1 rounded-full forced-colors:border bg-[var(--signal-ok-soft)] px-2.5 py-0.5 text-xs text-[var(--signal-ok)]">
                       <Zap aria-hidden="true" className="h-3 w-3" />
                       Active
                     </span>

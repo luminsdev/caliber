@@ -113,7 +113,7 @@ export function BatterySection({ battery }: BatterySectionProps) {
       {isDegraded && battery.degradedReason ? (
         <div
           role="status"
-          className="flex items-start gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-primary)]"
+          className="flex items-start gap-2.5 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-primary)]"
         >
           <AlertTriangle
             aria-hidden="true"
@@ -123,12 +123,12 @@ export function BatterySection({ battery }: BatterySectionProps) {
         </div>
       ) : null}
 
-      <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+      <div className="caliber-ledger">
         {/* Live Energy Strip */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div
-              className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] ${toneClass}`}
+              className={`flex h-8 w-5 shrink-0 items-center justify-center ${toneClass}`}
             >
               <Icon aria-hidden="true" className="h-4 w-4" />
             </div>
@@ -138,12 +138,12 @@ export function BatterySection({ battery }: BatterySectionProps) {
                   {chargeLabel}
                 </span>
                 {wattsLabel !== null ? (
-                  <span className="font-mono text-[0.9375rem] font-medium tabular-nums text-[var(--ink-secondary)]">
+                  <span className="text-[0.9375rem] font-medium tabular-nums text-[var(--ink-secondary)]">
                     {wattsLabel}
                   </span>
                 ) : samplingWatts ? (
                   <span
-                    className="font-mono text-[0.9375rem] font-medium tabular-nums text-[var(--ink-muted)]"
+                    className="text-[0.9375rem] font-medium tabular-nums text-[var(--ink-muted)]"
                     aria-label="Power draw sampling"
                   >
                     —
@@ -158,7 +158,7 @@ export function BatterySection({ battery }: BatterySectionProps) {
           </div>
 
           {runtimeLabel ? (
-            <span className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-secondary)]">
+            <span className="text-[0.8125rem] font-medium tabular-nums text-[var(--ink-secondary)]">
               {runtimeLabel} remaining
             </span>
           ) : null}
@@ -198,7 +198,7 @@ export function BatterySection({ battery }: BatterySectionProps) {
                   Detailed wattage not reported by battery firmware
                 </p>
               ) : capacityRatio ? (
-                <p className="font-mono text-[0.875rem] font-medium tabular-nums text-[var(--ink-primary)]">
+                <p className="text-[0.875rem] font-medium tabular-nums text-[var(--ink-primary)]">
                   {capacityRatio}
                 </p>
               ) : (

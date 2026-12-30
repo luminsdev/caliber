@@ -593,21 +593,21 @@ export function SettingsView({
 
   return (
     <div className="space-y-7">
-      <header className="space-y-1.5 border-b border-[var(--border-subtle)] pb-4">
+      <header className="space-y-1.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1
             tabIndex={-1}
-            className="text-[1.25rem] font-semibold tracking-[-0.02em] text-[var(--ink-primary)] outline-none"
+            className="text-[1.625rem] leading-tight font-semibold tracking-[-0.025em] text-[var(--ink-primary)] outline-none"
           >
             Settings
           </h1>
-          <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+          <span className="rounded-md bg-[var(--fill)] px-2 py-0.5 text-xs tabular-nums text-[var(--ink-muted)]">
             schema v{config.schemaVersion}
           </span>
         </div>
         <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
-          Local-first configuration persisted atomically in{" "}
-          <code className="rounded bg-[var(--well)] px-1.5 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)]">
+          Everything here is stored on this PC in{" "}
+          <code className="rounded bg-[var(--fill)] px-1.5 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)]">
             %APPDATA%\Caliber\config.json
           </code>
           .
@@ -620,14 +620,14 @@ export function SettingsView({
           Appearance &amp; Startup
         </h2>
 
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+        <div className="caliber-ledger">
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
             <div className="space-y-0.5">
               <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                 Color Scheme
               </p>
               <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                Switch between Mineral Basalt dark and Warm Stone light surfaces.
+                Dark, light, or the same as Windows.
               </p>
             </div>
             <SegmentedControl
@@ -667,7 +667,7 @@ export function SettingsView({
 
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
             <div className="flex items-center gap-3">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--signal-ok)]">
+              <div className="flex h-8 w-5 shrink-0 items-center justify-center text-[var(--signal-ok)]">
                 <ShieldCheck aria-hidden="true" className="h-4 w-4" />
               </div>
               <div className="space-y-0.5">
@@ -683,7 +683,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={onOpenCalibration}
-              className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+              className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
             >
               Open Calibration
             </button>
@@ -700,7 +700,7 @@ export function SettingsView({
         {hotkeyStatus.state === "conflict" ? (
           <div
             role="alert"
-            className="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-primary)]"
+            className="flex flex-wrap items-start justify-between gap-3 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-primary)]"
           >
             <div className="flex min-w-0 flex-1 items-start gap-2.5">
               <AlertTriangle
@@ -724,7 +724,7 @@ export function SettingsView({
               onClick={() => {
                 void applyShortcut(hotkeyStatus.shortcut);
               }}
-              className="caliber-pressable shrink-0 cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="caliber-pressable shrink-0 cursor-pointer rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               Retry Registration
             </button>
@@ -746,10 +746,10 @@ export function SettingsView({
           </p>
         ) : null}
 
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+        <div className="caliber-ledger">
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
             <div className="flex items-center gap-3">
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+              <div className="flex h-8 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
                 <PictureInPicture2 aria-hidden="true" className="h-4 w-4" />
               </div>
               <div className="space-y-0.5">
@@ -764,7 +764,7 @@ export function SettingsView({
             <button
               type="button"
               onClick={() => onToggleWindow("mini")}
-              className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+              className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
             >
               Toggle Mini Mode
             </button>
@@ -773,7 +773,7 @@ export function SettingsView({
           <div className="space-y-3 px-4 py-3.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
-                <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                <div className="flex h-8 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
                   <Command aria-hidden="true" className="h-4 w-4" />
                 </div>
                 <div className="space-y-0.5">
@@ -798,7 +798,7 @@ export function SettingsView({
               <button
                 type="button"
                 onClick={() => onToggleWindow("palette")}
-                className="caliber-pressable cursor-pointer rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
               >
                 Toggle Command Palette
               </button>
@@ -824,8 +824,8 @@ export function SettingsView({
                       }}
                       className={
                         isCurrent
-                          ? "cursor-pointer rounded-md border border-[var(--accent)] bg-[var(--accent-soft)] px-2 py-1 font-mono text-xs font-medium text-[var(--accent)]"
-                          : "cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-1 font-mono text-xs text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                          ? "cursor-pointer rounded-md bg-[var(--accent-solid)] px-2 py-1 text-xs font-medium text-[var(--accent-on-solid)] forced-colors:border forced-colors:border-[Highlight]"
+                          : "cursor-pointer rounded-md bg-[var(--fill)] px-2 py-1 text-xs text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                       }
                     >
                       {preset}
@@ -838,7 +838,7 @@ export function SettingsView({
                   onClick={() => {
                     void applyShortcut("");
                   }}
-                  className="cursor-pointer rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] px-2 py-1 text-xs text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="cursor-pointer rounded-md bg-[var(--fill)] px-2 py-1 text-xs text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45"
                 >
                   Disable
                 </button>
@@ -855,10 +855,10 @@ export function SettingsView({
                     setRecordingHotkey((prev) => !prev);
                   }}
                   className={cn(
-                    "caliber-pressable cursor-pointer rounded-lg border px-2.5 py-1 text-[0.8125rem] font-medium disabled:cursor-not-allowed disabled:opacity-45",
+                    "caliber-pressable cursor-pointer rounded-lg px-2.5 py-1 text-[0.8125rem] font-medium disabled:cursor-not-allowed disabled:opacity-45",
                     recordingHotkey
-                      ? "border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent)]"
-                      : "border-[var(--border-default)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]",
+                      ? "bg-[var(--accent-solid)] text-[var(--accent-on-solid)]"
+                      : "bg-[var(--fill)] text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]",
                   )}
                 >
                   {recordingHotkey ? "Listening... (Esc)" : "Record"}
@@ -876,7 +876,7 @@ export function SettingsView({
                     setShortcutOverride(e.target.value);
                   }}
                   placeholder="e.g. Ctrl+Alt+Space"
-                  className="w-36 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 font-mono text-[0.8125rem] text-[var(--ink-primary)] focus:border-[var(--accent)]"
+                  className="w-36 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-[0.8125rem] text-[var(--ink-primary)] focus:border-[var(--accent)]"
                 />
                 <button
                   type="submit"
@@ -886,7 +886,7 @@ export function SettingsView({
                     (shortcutDraft.trim() === displayConfiguredShortcut &&
                       hotkeyStatus.state !== "conflict")
                   }
-                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
                 >
                   Apply
                 </button>
@@ -907,7 +907,7 @@ export function SettingsView({
           </p>
         </div>
 
-        <ul className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+        <ul className="caliber-ledger">
           {modules.map((mod) => {
             const isBusy = busyModules.has(mod.id);
             const meta = MODULE_META[mod.id];
@@ -920,7 +920,7 @@ export function SettingsView({
                 className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors duration-100 hover:bg-[var(--surface-hover)]/50"
               >
                 <div className="flex min-w-0 flex-1 items-start gap-3">
-                  <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+                  <div className="mt-0.5 flex h-8 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
                     <Icon aria-hidden="true" className="h-4 w-4" />
                   </div>
                   <div className="min-w-0 space-y-0.5">
@@ -964,7 +964,7 @@ export function SettingsView({
           </p>
         </div>
 
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+        <div className="caliber-ledger">
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
             <div className="space-y-0.5">
               <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
@@ -972,7 +972,7 @@ export function SettingsView({
               </p>
               <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                 Choose a mode to view or edit its Efficiency mode app list (
-                <span className="font-mono tabular-nums">
+                <span className="tabular-nums">
                   {currentModeApps.length}/{MAX_SESSION_TAME_APPS}
                 </span>
                 ).
@@ -1007,7 +1007,7 @@ export function SettingsView({
                 {currentModeApps.map((app) => (
                   <li
                     key={app}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] py-1 pr-1.5 pl-2.5 font-mono text-xs text-[var(--ink-primary)]"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[var(--fill)] py-1 pr-1.5 pl-2.5 font-mono text-xs text-[var(--ink-primary)]"
                   >
                     <span>{app}</span>
                     <button
@@ -1062,7 +1062,7 @@ export function SettingsView({
                   savingSessionProfiles ||
                   currentModeApps.length >= MAX_SESSION_TAME_APPS
                 }
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <Plus aria-hidden="true" className="h-3.5 w-3.5" />
                 Add App
@@ -1093,7 +1093,7 @@ export function SettingsView({
           </p>
         </div>
 
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+        <div className="caliber-ledger">
           <div className="flex items-center justify-between gap-4 px-4 py-3.5">
             <div className="space-y-0.5">
               <label
@@ -1187,7 +1187,7 @@ export function SettingsView({
               </label>
               <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                 Serve read-only telemetry at{" "}
-                <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs tabular-nums text-[var(--ink-primary)]">
+                <code className="rounded bg-[var(--fill)] px-1 py-0.5 text-xs tabular-nums text-[var(--ink-primary)]">
                   http://127.0.0.1:{config.monitor.prometheusPort}/metrics
                 </code>{" "}
                 on localhost only.
@@ -1225,7 +1225,7 @@ export function SettingsView({
                   className="text-[0.8125rem] text-[var(--ink-muted)]"
                 >
                   Binds strictly to{" "}
-                  <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
+                  <code className="rounded bg-[var(--fill)] px-1 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
                     127.0.0.1
                   </code>{" "}
                   (localhost only). Allowed range: 1024–65535.
@@ -1262,7 +1262,7 @@ export function SettingsView({
                   }}
                   onBlur={() => setPortInteracted(true)}
                   className={cn(
-                    "w-24 rounded-lg border bg-[var(--surface)] px-2.5 py-1 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-primary)]",
+                    "w-24 rounded-lg border bg-[var(--surface)] px-2.5 py-1 text-[0.8125rem] tabular-nums text-[var(--ink-primary)]",
                     portInvalid
                       ? "border-[var(--signal-danger)] focus:border-[var(--signal-danger)]"
                       : "border-[var(--border-default)] focus:border-[var(--accent)]",
@@ -1275,7 +1275,7 @@ export function SettingsView({
                     parsedPort === null ||
                     parsedPort === config.monitor.prometheusPort
                   }
-                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
                 >
                   Save Port
                 </button>
@@ -1321,7 +1321,7 @@ export function SettingsView({
             type="button"
             onClick={() => void handleRefreshDiagnostics()}
             disabled={loadingDiagnostics}
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             <RefreshCw
               aria-hidden="true"
@@ -1340,7 +1340,7 @@ export function SettingsView({
         {diagnosticsOpen ? (
           <div
             id="self-diagnostics-panel"
-            className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
+            className="caliber-ledger"
           >
             {!diagnostics ? (
               <div className="px-4 py-4 text-[0.8125rem] text-[var(--ink-muted)]">
@@ -1356,12 +1356,12 @@ export function SettingsView({
                       <span className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                         Caliber Host Budget
                       </span>
-                      <span className="font-mono text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
+                      <span className="text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
                         {formatMegabytes(diagnostics.hostMemoryBytes)} /{" "}
                         {formatMegabytes(budgetBytes)} budget
                       </span>
                     </div>
-                    <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+                    <span className="text-xs tabular-nums text-[var(--ink-muted)]">
                       Captured{" "}
                       <time
                         dateTime={diagnostics.capturedAt}
@@ -1393,7 +1393,7 @@ export function SettingsView({
                       <dt className="text-xs font-medium text-[var(--ink-muted)]">
                         Host
                       </dt>
-                      <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
+                      <dd className="text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
                         {formatMegabytes(diagnostics.hostMemoryBytes)}
                       </dd>
                     </div>
@@ -1401,7 +1401,7 @@ export function SettingsView({
                       <dt className="text-xs font-medium text-[var(--ink-muted)]">
                         WebView2
                       </dt>
-                      <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
+                      <dd className="text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
                         {formatMegabytes(diagnostics.webviewMemoryBytes)}
                       </dd>
                     </div>
@@ -1410,7 +1410,7 @@ export function SettingsView({
                         <dt className="text-xs font-medium text-[var(--ink-muted)]">
                           PresentMon
                         </dt>
-                        <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
+                        <dd className="text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
                           {formatMegabytes(diagnostics.childMemoryBytes)}
                         </dd>
                       </div>
@@ -1419,7 +1419,7 @@ export function SettingsView({
                       <dt className="text-xs font-medium text-[var(--ink-muted)]">
                         Total Tree
                       </dt>
-                      <dd className="font-mono text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
+                      <dd className="text-[0.8125rem] font-medium tabular-nums text-[var(--ink-primary)]">
                         {formatMegabytes(diagnostics.totalMemoryBytes)}
                       </dd>
                     </div>
@@ -1436,7 +1436,7 @@ export function SettingsView({
                       <caption className="sr-only">
                         Caliber process tree memory and CPU breakdown
                       </caption>
-                      <thead className="border-b border-[var(--border-subtle)] bg-[var(--well)]/75 text-xs tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+                      <thead className="border-b border-[var(--border-subtle)] text-[0.8125rem] text-[var(--ink-muted)]">
                         <tr>
                           <th scope="col" className="px-4 py-2 font-medium">
                             Process
@@ -1467,13 +1467,13 @@ export function SettingsView({
                             <td className="px-3 py-2 text-[var(--ink-secondary)]">
                               {ROLE_LABELS[entry.role]}
                             </td>
-                            <td className="px-3 py-2 text-right font-mono tabular-nums text-[var(--ink-muted)]">
+                            <td className="px-3 py-2 text-right tabular-nums text-[var(--ink-muted)]">
                               {entry.pid}
                             </td>
-                            <td className="px-3 py-2 text-right font-mono tabular-nums text-[var(--ink-primary)]">
+                            <td className="px-3 py-2 text-right tabular-nums text-[var(--ink-primary)]">
                               {formatMegabytes(entry.memoryBytes)}
                             </td>
-                            <td className="px-4 py-2 text-right font-mono tabular-nums text-[var(--ink-secondary)]">
+                            <td className="px-4 py-2 text-right tabular-nums text-[var(--ink-secondary)]">
                               {formatCpuPercent(entry.cpuUsagePercent)}
                             </td>
                           </tr>
@@ -1505,20 +1505,20 @@ export function SettingsView({
           dismissLabel="Dismiss update check error"
         />
 
-        <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+        <div className="caliber-ledger">
           <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
             <div className="space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                   Caliber
                 </p>
-                <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
+                <span className="rounded-md bg-[var(--fill)] px-2 py-0.5 text-xs tabular-nums text-[var(--ink-secondary)]">
                   v{appVersion}
                 </span>
               </div>
               <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                 Manual release check via Windows WinHTTP against{" "}
-                <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
+                <code className="rounded bg-[var(--fill)] px-1 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
                   github.com/luminsdev/caliber
                 </code>
                 .
@@ -1530,7 +1530,7 @@ export function SettingsView({
                 type="button"
                 disabled={openingReleasePage || installingUpdate}
                 onClick={() => void handleOpenReleasePage(null)}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
                 Releases
@@ -1539,7 +1539,7 @@ export function SettingsView({
                 type="button"
                 disabled={checkingUpdates || installingUpdate}
                 onClick={() => void handleCheckForUpdates()}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <RefreshCw
                   aria-hidden="true"
@@ -1572,7 +1572,7 @@ export function SettingsView({
                             </span>
                           </p>
                           {updateResult.installerSizeBytes != null ? (
-                            <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+                            <span className="rounded-md bg-[var(--fill)] px-1.5 py-0.5 text-xs tabular-nums text-[var(--ink-muted)]">
                               {formatMegabytes(updateResult.installerSizeBytes)}
                             </span>
                           ) : null}
@@ -1592,7 +1592,7 @@ export function SettingsView({
                               <time
                                 dateTime={updateResult.publishedAt}
                                 title={updateResult.publishedAt}
-                                className="font-mono text-xs tabular-nums"
+                                className="text-xs tabular-nums"
                               >
                                 {formatLocalTimestamp(updateResult.publishedAt)}
                               </time>
@@ -1604,7 +1604,7 @@ export function SettingsView({
                           ) : (
                             <>
                               No signed installer attached — verify{" "}
-                              <code className="rounded bg-[var(--well)] px-1 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
+                              <code className="rounded bg-[var(--fill)] px-1 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
                                 SHA256SUMS.txt
                               </code>{" "}
                               on GitHub before running the installer.
@@ -1626,7 +1626,7 @@ export function SettingsView({
                               ? "Ahead of latest release"
                               : "You're up to date"}
                           </p>
-                          <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+                          <span className="text-xs tabular-nums text-[var(--ink-muted)]">
                             latest v{updateResult.latestVersion}
                           </span>
                         </div>
@@ -1635,7 +1635,7 @@ export function SettingsView({
                           <time
                             dateTime={updateResult.checkedAt}
                             title={updateResult.checkedAt}
-                            className="font-mono text-xs tabular-nums"
+                            className="text-xs tabular-nums"
                           >
                             {formatLocalTimestamp(updateResult.checkedAt)}
                           </time>
@@ -1657,7 +1657,7 @@ export function SettingsView({
                                 updateResult.releaseUrl,
                               )
                             }
-                            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
                           >
                             <ExternalLink
                               aria-hidden="true"
@@ -1673,7 +1673,7 @@ export function SettingsView({
                                 updateResult.latestVersion,
                               )
                             }
-                            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
                           >
                             <Download
                               aria-hidden="true"
@@ -1689,7 +1689,7 @@ export function SettingsView({
                           onClick={() =>
                             void handleOpenReleasePage(updateResult.releaseUrl)
                           }
-                          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
                         >
                           <ExternalLink
                             aria-hidden="true"
@@ -1707,7 +1707,7 @@ export function SettingsView({
 
           {installingUpdate && updateProgress ? (
             <div className="px-4 py-3.5">
-              <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] p-3">
+              <div className="space-y-2 rounded-lg bg-[var(--fill)] p-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p
                     aria-live="polite"
@@ -1724,7 +1724,7 @@ export function SettingsView({
                   <div className="flex items-center gap-2.5">
                     {updateProgress.stage === "downloading" ? (
                       <>
-                        <span className="font-mono text-xs tabular-nums text-[var(--ink-secondary)]">
+                        <span className="text-xs tabular-nums text-[var(--ink-secondary)]">
                           {updateProgress.totalBytes != null
                             ? `${formatMegabytes(updateProgress.downloadedBytes)} / ${formatMegabytes(updateProgress.totalBytes)}${updateProgressPercent != null ? ` (${updateProgressPercent}%)` : ""}`
                             : formatMegabytes(updateProgress.downloadedBytes)}
@@ -1733,7 +1733,7 @@ export function SettingsView({
                           type="button"
                           disabled={cancellingUpdate}
                           onClick={() => void handleCancelUpdateDownload()}
-                          className="caliber-pressable cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                          className="caliber-pressable cursor-pointer rounded-md bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
                         >
                           {cancellingUpdate ? "Cancelling..." : "Cancel"}
                         </button>

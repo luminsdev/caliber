@@ -198,11 +198,11 @@ export function KeepAwakeSection({
         </p>
       </div>
 
-      <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+      <div className="caliber-ledger">
         {/* Primary Toggle + Live Remaining Readout */}
         <div className="flex items-center justify-between gap-3 px-4 py-3.5">
           <div className="flex min-w-0 flex-1 items-center gap-3">
-            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)]">
+            <div className="flex h-8 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
               <Coffee aria-hidden="true" className="h-4 w-4" />
             </div>
             <div className="min-w-0 space-y-0.5">
@@ -211,7 +211,7 @@ export function KeepAwakeSection({
                   Prevent Windows Sleep
                 </p>
                 {keepAwake.active ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_35%,transparent)] bg-[var(--signal-ok-soft)] px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-[var(--signal-ok)]">
+                  <span className="inline-flex items-center gap-1.5 rounded-full forced-colors:border bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium tabular-nums text-[var(--signal-ok)]">
                     {remainingClock
                       ? `${remainingClock} remaining`
                       : "Indefinite"}
@@ -247,7 +247,7 @@ export function KeepAwakeSection({
                 Duration Preset
               </p>
               {isCustomDuration ? (
-                <span className="inline-flex items-center rounded-full border border-[color-mix(in_oklab,var(--accent)_35%,transparent)] bg-[var(--accent-soft)] px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-[var(--accent)]">
+                <span className="inline-flex items-center rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-medium tabular-nums text-[var(--accent)]">
                   Custom ({keepAwake.durationMinutes}m)
                 </span>
               ) : null}
@@ -318,11 +318,11 @@ export function KeepAwakeSection({
                   External Sleep Locks
                 </p>
                 {lockInfo.tone === "warn" ? (
-                  <span className="inline-flex items-center rounded-full border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-warn)]">
+                  <span className="inline-flex items-center rounded-full forced-colors:border bg-[var(--signal-warn-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-warn)]">
                     {lockInfo.badge}
                   </span>
                 ) : lockInfo.tone === "neutral" ? (
-                  <span className="inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
+                  <span className="inline-flex items-center rounded-full bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
                     {lockInfo.badge}
                   </span>
                 ) : (
@@ -349,7 +349,7 @@ export function KeepAwakeSection({
             <button
               type="button"
               onClick={() => void handleCopyPowercfg()}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--fill-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
             >
               {copiedCommand ? (
                 <>

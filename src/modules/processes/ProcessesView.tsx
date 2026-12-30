@@ -518,8 +518,8 @@ export function ProcessesView({
   return (
     <div className="space-y-5">
       <ModuleHeader
-        title="Processes & Ports"
-        description="Inspect live processes, I/O activity, TCP/UDP ports, and file locks, tame background apps into Efficiency mode, or terminate stuck tasks safely."
+        title="Processes"
+        description="Find what uses a port, a file, or your CPU, and stop it safely."
         status={status}
       />
 
@@ -594,7 +594,7 @@ export function ProcessesView({
                   type="button"
                   disabled={refreshing}
                   onClick={() => void refresh()}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50"
                 >
                   <RefreshCw
                     aria-hidden="true"
@@ -613,33 +613,33 @@ export function ProcessesView({
             <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 text-[0.8125rem] text-[var(--ink-muted)] tabular-nums">
               <div className="flex flex-wrap items-center gap-4">
                 <span>
-                  <strong className="font-mono text-[var(--ink-primary)]">
+                  <strong className="font-semibold tabular-nums text-[var(--ink-primary)]">
                     {snapshot.ports.length}
                   </strong>{" "}
                   listening ports
                 </span>
                 <span>
-                  <strong className="font-mono text-[var(--ink-primary)]">
+                  <strong className="font-semibold tabular-nums text-[var(--ink-primary)]">
                     {snapshot.processes.length}
                   </strong>{" "}
                   processes
                 </span>
                 <span>
-                  <strong className="font-mono text-[var(--ink-primary)]">
+                  <strong className="font-semibold tabular-nums text-[var(--ink-primary)]">
                     {formatCpuTenths(totalCpuTenths)}
                   </strong>{" "}
                   CPU
                 </span>
                 {snapshot.accessLimitedCount > 0 ? (
                   <span title="System or elevated processes are read-only under Standard User privileges">
-                    <strong className="font-mono text-[var(--ink-primary)]">
+                    <strong className="font-semibold tabular-nums text-[var(--ink-primary)]">
                       {snapshot.accessLimitedCount}
                     </strong>{" "}
                     read-only
                   </span>
                 ) : null}
                 {tamedCount > 0 ? (
-                  <span className="inline-flex items-center gap-1 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_30%,transparent)] bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)]">
+                  <span className="inline-flex items-center gap-1 rounded-full forced-colors:border bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)]">
                     <Leaf aria-hidden="true" className="h-2.5 w-2.5" />
                     {tamedCount} tamed
                   </span>
@@ -649,7 +649,7 @@ export function ProcessesView({
               {pauseMode === "ctrl" || pauseMode === "editing" ? (
                 <span
                   aria-live="polite"
-                  className="inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--well)] px-2.5 text-xs font-medium text-[var(--ink-primary)]"
+                  className="inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--fill)] px-2.5 text-xs font-medium text-[var(--ink-primary)]"
                 >
                   <Pause
                     aria-hidden="true"
@@ -673,8 +673,8 @@ export function ProcessesView({
                   }
                   className={
                     pauseMode === "manual"
-                      ? "caliber-pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-default)] bg-[var(--well)] px-2.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
-                      : "caliber-pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      ? "caliber-pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--fill)] px-2.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+                      : "caliber-pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--fill)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
                   }
                 >
                   {pauseMode === "manual" ? (

@@ -87,7 +87,7 @@ function renderStatusChips(
         onClick={() =>
           onInspectProcess(footprint.primaryPid, footprint.primaryProcessName)
         }
-        className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+        className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
       >
         Inspect
         <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
@@ -99,7 +99,7 @@ function renderStatusChips(
     return (
       <>
         <span
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[color-mix(in_oklab,var(--signal-ok)_32%,transparent)] bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)] tabular-nums"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full forced-colors:border bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)] tabular-nums"
           title={
             footprint.accessLimited
               ? "Elevated or protected processes cannot report full metrics in Standard User mode"
@@ -121,11 +121,11 @@ function renderStatusChips(
     const metrics = formatFootprintMetrics(footprint, cpuReady);
     return (
       <>
-        <span className="inline-flex shrink-0 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
+        <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
           Disabled for next sign-in
         </span>
         <span
-          className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 text-xs text-[var(--ink-muted)] tabular-nums"
+          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--fill)] px-2 py-0.5 text-xs text-[var(--ink-muted)] tabular-nums"
           title={
             footprint.accessLimited
               ? "Currently running with restricted metrics under Standard User mode"
@@ -141,7 +141,7 @@ function renderStatusChips(
 
   if (!entry.enabled) {
     return (
-      <span className="inline-flex shrink-0 items-center rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-muted)]">
+      <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-muted)]">
         Disabled
       </span>
     );
@@ -160,7 +160,7 @@ function renderReadOnlyControl(
         title={
           entry.readOnlyReason ?? "Managed by Windows or organization policy"
         }
-        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-1 text-xs text-[var(--ink-muted)]"
+        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--fill)] px-2.5 py-1 text-xs text-[var(--ink-muted)]"
       >
         <Shield aria-hidden="true" className="h-3 w-3" />
         Managed by policy
@@ -176,7 +176,7 @@ function renderReadOnlyControl(
         title={
           entry.readOnlyReason ?? "Manage this app in Windows Startup Settings"
         }
-        className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--surface-hover)]"
+        className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--fill-hover)]"
       >
         Windows Settings
         <ExternalLink aria-hidden="true" className="h-3 w-3" />
@@ -190,7 +190,7 @@ function renderReadOnlyControl(
         entry.readOnlyReason ??
         "System-wide startup entry requires administrator privileges"
       }
-      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-1 text-xs text-[var(--ink-muted)]"
+      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--fill)] px-2.5 py-1 text-xs text-[var(--ink-muted)]"
     >
       <Lock aria-hidden="true" className="h-3 w-3" />
       Admin required
@@ -337,7 +337,7 @@ export function StartupManagerTab({
 
   return (
     <div className="space-y-5">
-      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-3">
+      <div className="border-y border-[var(--border-subtle)] py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1.5">
             {loadingBootTax ? (
@@ -437,7 +437,7 @@ export function StartupManagerTab({
                       aria-expanded={breakdownOpen}
                       aria-controls="boot-tax-breakdown"
                       onClick={() => setShowBreakdown((prev) => !prev)}
-                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
                     >
                       Breakdown
                       <ChevronDown
@@ -452,8 +452,8 @@ export function StartupManagerTab({
                     onClick={() => setRunningOnly((prev) => !prev)}
                     className={
                       runningOnly
-                        ? "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[color-mix(in_oklab,var(--signal-ok)_36%,transparent)] bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)] transition-colors"
-                        : "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                        ? "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md forced-colors:border bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)] transition-colors"
+                        : "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
                     }
                   >
                     <span
@@ -475,7 +475,7 @@ export function StartupManagerTab({
             <button
               type="button"
               onClick={onOpenWindowsSettings}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
             >
               Windows Settings
               <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
@@ -484,7 +484,7 @@ export function StartupManagerTab({
               type="button"
               disabled={refreshing}
               onClick={onRefresh}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50"
             >
               <RefreshCw
                 aria-hidden="true"
@@ -519,7 +519,7 @@ export function StartupManagerTab({
                       }
                       aria-label={`Inspect ${entry.name} in Processes (${metricLabel})`}
                       title={`${entry.name} · ${fullMetrics} — open in Processes`}
-                      className="caliber-pressable inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-1 text-xs text-[var(--ink-primary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] tabular-nums"
+                      className="caliber-pressable inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs text-[var(--ink-primary)] transition-colors hover:bg-[var(--fill-hover)] tabular-nums"
                     >
                       <span className="max-w-[14rem] truncate font-medium">
                         {entry.name}
@@ -544,7 +544,7 @@ export function StartupManagerTab({
                   <span
                     key={entry.id}
                     title={`${entry.name} · ${fullMetrics}`}
-                    className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-1 text-xs text-[var(--ink-primary)] tabular-nums"
+                    className="inline-flex max-w-full items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs text-[var(--ink-primary)] tabular-nums"
                   >
                     <span className="max-w-[14rem] truncate font-medium">
                       {entry.name}
@@ -574,7 +574,7 @@ export function StartupManagerTab({
       {warnings.length > 0 ? (
         <div
           role="status"
-          className="flex items-start gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_32%,transparent)] bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-secondary)]"
+          className="flex items-start gap-3 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-secondary)]"
         >
           <AlertTriangle
             aria-hidden="true"
@@ -629,7 +629,7 @@ export function StartupManagerTab({
       ) : null}
 
       {entries.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-10 text-center">
+        <div className="border-y border-[var(--border-subtle)] px-6 py-10 text-center">
           <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
             No startup apps found
           </p>
@@ -639,7 +639,7 @@ export function StartupManagerTab({
           </p>
         </div>
       ) : normalizedSearch.length > 0 && totalVisibleCount === 0 ? (
-        <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-8 text-center">
+        <div className="border-y border-[var(--border-subtle)] px-6 py-8 text-center">
           <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
             No matching startup apps
           </p>
@@ -652,13 +652,13 @@ export function StartupManagerTab({
               setSearchQuery("");
               setRunningOnly(false);
             }}
-            className="caliber-pressable mt-3 inline-flex cursor-pointer items-center rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+            className="caliber-pressable mt-3 inline-flex cursor-pointer items-center rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
           >
             Clear filters
           </button>
         </div>
       ) : runningOnly && totalVisibleCount === 0 ? (
-        <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-8 text-center">
+        <div className="border-y border-[var(--border-subtle)] px-6 py-8 text-center">
           <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
             No enabled startup apps are currently running
           </p>
@@ -668,7 +668,7 @@ export function StartupManagerTab({
           <button
             type="button"
             onClick={() => setRunningOnly(false)}
-            className="caliber-pressable mt-3 inline-flex cursor-pointer items-center rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+            className="caliber-pressable mt-3 inline-flex cursor-pointer items-center rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
           >
             Show all startup apps
           </button>
@@ -680,7 +680,7 @@ export function StartupManagerTab({
               <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                 Current User Startup Apps
               </h2>
-              <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+              <div className="caliber-ledger">
                 {visibleEditable.map((entry) => {
                   const footprint = footprintByEntryId.get(entry.id);
                   return (
@@ -693,7 +693,7 @@ export function StartupManagerTab({
                           <span className="truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
                             {entry.name}
                           </span>
-                          <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
+                          <span className="shrink-0 rounded-md bg-[var(--fill)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
                             {formatStartupSourceLabel(entry.source)}
                           </span>
                           {renderStatusChips(
@@ -739,7 +739,7 @@ export function StartupManagerTab({
                   Read-only in Standard User mode
                 </span>
               </div>
-              <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+              <div className="caliber-ledger">
                 {visibleSystemOnly.map((entry) => {
                   const footprint = footprintByEntryId.get(entry.id);
                   return (
@@ -752,7 +752,7 @@ export function StartupManagerTab({
                           <span className="truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
                             {entry.name}
                           </span>
-                          <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
+                          <span className="rounded-md bg-[var(--fill)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
                             {formatStartupSourceLabel(entry.source)}
                           </span>
                           {renderStatusChips(

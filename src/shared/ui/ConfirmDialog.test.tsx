@@ -61,7 +61,7 @@ describe("ConfirmDialog", () => {
     expect(confirmBtn).toHaveClass(
       "bg-[var(--signal-danger-solid)]",
       "hover:bg-[var(--signal-danger-solid-hover)]",
-      "text-[var(--accent-on-solid)]",
+      "text-[var(--signal-danger-on-solid)]",
     );
     fireEvent.click(confirmBtn);
     expect(onConfirm).toHaveBeenCalledTimes(1);

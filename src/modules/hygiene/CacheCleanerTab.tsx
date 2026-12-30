@@ -311,9 +311,9 @@ export function CacheCleanerTab({
       />
 
       {/* Action Bar */}
-      <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-4 py-3">
+      <div className="space-y-3 border-y border-[var(--border-subtle)] py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-1 space-y-0.5">
+          <div className="min-w-0 flex-1 basis-80 space-y-0.5">
             <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
               Dry-Run Preview First
             </p>
@@ -330,7 +330,7 @@ export function CacheCleanerTab({
               type="button"
               disabled={scanning || cleaning}
               onClick={() => onScan(includeProjects, includeSpaceRadar)}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
             >
               <FlaskConical aria-hidden="true" className="h-3.5 w-3.5" />
               {scanning ? "Scanning..." : "Scan Caches (Dry Run)"}
@@ -365,7 +365,7 @@ export function CacheCleanerTab({
                 disabled={scanning || cleaning}
                 onClick={onClearSelection}
                 aria-label="Clear selected caches"
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45"
               >
                 <X aria-hidden="true" className="h-3.5 w-3.5" />
                 Clear
@@ -391,7 +391,7 @@ export function CacheCleanerTab({
                   estimatedBytes: selectedBytes,
                 })
               }
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium tabular-nums text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium tabular-nums text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
             >
               <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
               Clean Selected
@@ -474,7 +474,7 @@ export function CacheCleanerTab({
         return (
           <div
             role="status"
-            className="space-y-2 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_35%,transparent)] bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem]"
+            className="space-y-2 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem]"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 font-medium text-[var(--ink-primary)]">
@@ -519,7 +519,7 @@ export function CacheCleanerTab({
                         type="button"
                         aria-label={`Inspect lock for ${item.path}`}
                         onClick={() => onInspectLockedPaths([item.path])}
-                        className="shrink-0 cursor-pointer rounded border border-[var(--border-default)] bg-[var(--surface)] px-1.5 py-0.5 font-sans text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                        className="shrink-0 cursor-pointer rounded bg-[var(--fill)] px-1.5 py-0.5 font-sans text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
                       >
                         Inspect
                       </button>
@@ -537,7 +537,7 @@ export function CacheCleanerTab({
         <div
           aria-busy="true"
           aria-label="Scanning caches"
-          className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
+          className="caliber-ledger"
         >
           {[0, 1, 2].map((index) => (
             <div
@@ -553,8 +553,8 @@ export function CacheCleanerTab({
           ))}
         </div>
       ) : !scanReport ? (
-        <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-10 text-center">
-          <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+        <div className="border-b border-[var(--border-subtle)] px-6 py-12 text-center">
+          <p className="text-[1.0625rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
             Ready for dry-run inspection
           </p>
           <p className="mt-1 text-[0.8125rem] text-[var(--ink-muted)]">
@@ -571,7 +571,7 @@ export function CacheCleanerTab({
           {notices.length > 0 ? (
             <div
               role="status"
-              className="rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_30%,transparent)] bg-[var(--signal-warn-soft)] px-4 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
+              className="rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
             >
               {notices.join(" · ")}
             </div>
@@ -602,12 +602,12 @@ export function CacheCleanerTab({
                     Rebuilt automatically on next use
                   </span>
                 </div>
-                <span className="font-mono text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
+                <span className="text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
                   {formatBytes(safeTotalBytes)}
                 </span>
               </div>
 
-              <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+              <div className="caliber-ledger">
                 {populatedSafeTargets.map((target) => (
                   <CacheTargetRow
                     key={target.id}
@@ -633,7 +633,7 @@ export function CacheCleanerTab({
                       type="button"
                       aria-expanded={showEmptySafe}
                       onClick={() => setShowEmptySafe((prev) => !prev)}
-                      className="flex w-full cursor-pointer items-center gap-2 bg-[var(--well)]/45 px-4 py-2.5 text-left text-[0.8125rem] tabular-nums text-[var(--ink-muted)] hover:bg-[var(--well)]/80 hover:text-[var(--ink-secondary)]"
+                      className="flex w-full cursor-pointer items-center gap-2 bg-[var(--fill)] px-4 py-2.5 text-left text-[0.8125rem] tabular-nums text-[var(--ink-muted)] hover:bg-[var(--fill)] hover:text-[var(--ink-secondary)]"
                     >
                       {showEmptySafe ? (
                         <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
@@ -684,13 +684,13 @@ export function CacheCleanerTab({
                     May require re-downloading packages or rebuilding projects
                   </span>
                 </div>
-                <span className="font-mono text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
+                <span className="text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
                   {formatBytes(visibleReviewBytes)}
                 </span>
               </div>
 
               {reviewTargets.length > 0 ? (
-                <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+                <div className="caliber-ledger">
                   {populatedReviewTargets.map((target) => (
                     <CacheTargetRow
                       key={target.id}
@@ -708,7 +708,7 @@ export function CacheCleanerTab({
                         type="button"
                         aria-expanded={showEmptyReview}
                         onClick={() => setShowEmptyReview((prev) => !prev)}
-                        className="flex w-full cursor-pointer items-center gap-2 bg-[var(--well)]/45 px-4 py-2.5 text-left text-[0.8125rem] tabular-nums text-[var(--ink-muted)] hover:bg-[var(--well)]/80 hover:text-[var(--ink-secondary)]"
+                        className="flex w-full cursor-pointer items-center gap-2 bg-[var(--fill)] px-4 py-2.5 text-left text-[0.8125rem] tabular-nums text-[var(--ink-muted)] hover:bg-[var(--fill)] hover:text-[var(--ink-secondary)]"
                       >
                         {showEmptyReview ? (
                           <ChevronDown
@@ -754,7 +754,7 @@ export function CacheCleanerTab({
                       <h3 className="text-[0.8125rem] font-semibold text-[var(--ink-secondary)]">
                         Project Artifacts
                       </h3>
-                      <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+                      <span className="text-xs tabular-nums text-[var(--ink-muted)]">
                         {formatBytes(visibleArtifactsBytes)}
                       </span>
                     </div>
@@ -781,7 +781,7 @@ export function CacheCleanerTab({
                   ) : null}
 
                   {visibleArtifacts.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-4 py-5 text-center text-[0.8125rem] text-[var(--ink-muted)]">
+                    <div className="border-y border-[var(--border-subtle)] px-4 py-5 text-center text-[0.8125rem] text-[var(--ink-muted)]">
                       {artifacts.length > 0 ? (
                         <span>
                           No stale project folders older than{" "}
@@ -806,7 +806,7 @@ export function CacheCleanerTab({
                       )}
                     </div>
                   ) : (
-                    <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+                    <div className="caliber-ledger">
                       {visibleArtifacts.map((artifact) => {
                         const kindLabel = ARTIFACT_KIND_LABELS[artifact.kind];
                         return (
@@ -835,7 +835,7 @@ export function CacheCleanerTab({
                                   <span className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                                     {artifact.projectName}
                                   </span>
-                                  <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-secondary)]">
+                                  <span className="rounded-md bg-[var(--fill)] px-1.5 py-0.5 font-mono text-xs text-[var(--ink-secondary)]">
                                     {kindLabel}
                                   </span>
                                   {!artifact.isStale ? (
@@ -866,7 +866,7 @@ export function CacheCleanerTab({
 
                             <div className="flex shrink-0 items-center gap-2.5">
                               <div className="text-right tabular-nums">
-                                <p className="font-mono text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                                <p className="text-[0.9375rem] font-semibold tabular-nums text-[var(--ink-primary)]">
                                   {formatBytes(artifact.totalBytes)}
                                 </p>
                                 <p className="text-xs text-[var(--ink-muted)]">
@@ -879,7 +879,7 @@ export function CacheCleanerTab({
                                 aria-label={`Open ${artifact.projectName} ${kindLabel} folder`}
                                 title="Open folder in File Explorer"
                                 onClick={() => onRevealPath(artifact.path)}
-                                className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                                className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
                               >
                                 <FolderOpen
                                   aria-hidden="true"
@@ -898,7 +898,7 @@ export function CacheCleanerTab({
               {reviewTargets.length === 0 &&
               artifacts.length === 0 &&
               !shownScope.projectArtifacts ? (
-                <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-4 py-5 text-center text-[0.8125rem] text-[var(--ink-muted)]">
+                <div className="border-y border-[var(--border-subtle)] px-4 py-5 text-center text-[0.8125rem] text-[var(--ink-muted)]">
                   {missingLabel ??
                     "No reviewable cache targets or project folders were included in this scan."}
                 </div>

@@ -46,7 +46,7 @@ export function TerminateDialog({
         displayTarget ? (
           <>
             This will immediately end{" "}
-            <strong className="font-mono tabular-nums text-[var(--ink-primary)]">
+            <strong className="tabular-nums text-[var(--ink-primary)]">
               PID {displayTarget.pid}
             </strong>
             . Any unsaved work in this process will be lost. This action is
@@ -69,12 +69,12 @@ export function TerminateDialog({
     >
       {displayTarget ? (
         <div className="space-y-2 pl-8">
-          <div className="flex items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] px-2.5 py-2">
+          <div className="flex items-center gap-2.5 rounded-lg bg-[var(--fill)] px-2.5 py-2">
             <ProcessIcon name={displayTarget.name} iconSrc={iconSrc} size="md" />
             <div className="min-w-0 flex-1">
               <p className="truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
                 {displayTarget.name}{" "}
-                <span className="font-mono tabular-nums text-[var(--ink-muted)]">
+                <span className="tabular-nums text-[var(--ink-muted)]">
                   · PID {displayTarget.pid}
                 </span>
               </p>
@@ -92,7 +92,7 @@ export function TerminateDialog({
           {displayTarget.ports.length > 0 ? (
             <p className="text-[0.8125rem] text-[var(--ink-secondary)]">
               Listening ports:{" "}
-              <span className="font-mono tabular-nums text-[var(--ink-primary)]">
+              <span className="tabular-nums text-[var(--ink-primary)]">
                 {displayTarget.ports.join(", ")}
               </span>
             </p>

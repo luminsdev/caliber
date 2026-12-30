@@ -194,5 +194,5 @@ Milestone 3 selectively ported proven Windows telemetry capabilities from `hardw
 | `fps-sidecar` (.NET RTSS + PresentMon fallback) | Replaced with native Rust `modules/monitor/fps/{mod.rs, rtss.rs, presentmon.rs}` (zero `.NET` / zero `src-tauri/sidecar/`): read-only RTSS SHM + vendored MIT `PresentMon-2.4.1-x64.exe` (`src-tauri/vendor/presentmon/`, staged via `bundle.resources`) contained by `core/platform/job_object.rs` |
 | `metrics.rs` + `metrics_http.rs` (Prometheus exporter) | Native Rust `modules/monitor/prometheus.rs` (`127.0.0.1`-only HTTP exporter using `httparse`, controlled by `AppConfig` v5) |
 | `diagnostics.rs` (Pulse process-tree self-footprint) | Promoted to `core/diagnostics.rs` monitoring the entire Caliber process tree and surfaced in Settings |
-| Telemetry widgets & Mini Mode overlay | Swiss Precision Foundry `src/modules/monitor/` (`MonitorView`, `TelemetrySparkline`, `CoreUsageStrip`, `FpsStrip`, `HardwareFooter`) + live `MiniShell` |
+| Telemetry widgets & Mini Mode overlay | `src/modules/monitor/` (`MonitorView`, `TelemetryScope`, `ChannelTable`, `FocusLens`, `HardwareStatusBar`) + live `MiniShell` |
 | Ad-hoc `AppState` / `Result<_, String>` commands / single-page `Dashboard` | Replaced cleanly with `ModuleRegistry`, `AppError`, `tauri-specta`, and the Modular App Shell |

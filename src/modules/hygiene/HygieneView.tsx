@@ -283,8 +283,8 @@ export function HygieneView({
   return (
     <div className="space-y-5">
       <ModuleHeader
-        title="System Hygiene & Startup"
-        description="Dry-run dev & system cache cleanup (Recycle Bin default) and reversible Windows startup control."
+        title="Hygiene"
+        description="Clear caches to the Recycle Bin and choose what starts with Windows."
         status={status}
       />
 

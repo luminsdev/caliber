@@ -70,7 +70,7 @@ export function SegmentedControl<T extends string>({
       role="group"
       aria-label={ariaLabel}
       className={cn(
-        "relative inline-grid max-w-full items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--well)] p-0.5",
+        "relative inline-grid max-w-full items-center rounded-lg bg-[var(--fill)] p-0.5 forced-colors:border forced-colors:border-[ButtonBorder]",
         className,
       )}
       style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
@@ -78,7 +78,7 @@ export function SegmentedControl<T extends string>({
       {activeIndex >= 0 ? (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-[0.375rem] border border-[var(--border-subtle)] bg-[var(--surface-raised)] shadow-[var(--shadow-control)] transition-transform duration-180 ease-[var(--ease-snappy)] forced-colors:hidden"
+          className="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-[0.375rem] bg-[var(--segment)] transition-transform duration-180 ease-[var(--ease-snappy)] forced-colors:hidden"
           style={{
             width: `calc((100% - 4px) / ${count})`,
             transform: `translateX(${activeIndex * 100}%)`,
@@ -106,15 +106,15 @@ export function SegmentedControl<T extends string>({
                 ? "px-2.5 py-1 text-[0.8125rem] whitespace-nowrap"
                 : "flex flex-wrap items-center justify-center gap-x-1 px-2 py-1.5 text-[0.8125rem] leading-tight @2xl:flex-nowrap @2xl:px-3 @2xl:text-[0.875rem] @2xl:whitespace-nowrap",
               selected
-                ? "text-[var(--ink-primary)] forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
-                : "text-[var(--ink-muted)] hover:text-[var(--ink-secondary)]",
+                ? "text-[var(--segment-ink)] forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+                : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
             )}
           >
             <span>{option.label}</span>
             {option.hint ? (
               <span
                 className={cn(
-                  "text-xs font-normal text-[var(--ink-muted)]",
+                  "text-xs font-normal opacity-80",
                   selected && "forced-colors:text-[HighlightText]",
                   isCompact && "ml-1",
                 )}

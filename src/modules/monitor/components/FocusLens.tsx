@@ -1,4 +1,4 @@
-import { useId, useMemo, type CSSProperties } from "react";
+import { useId, useMemo, type CSSProperties, type ReactNode } from "react";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -22,10 +22,9 @@ import {
   type ProcessesFocusMetric,
 } from "@/shared/navigation";
 import { cn } from "@/shared/ui/cn";
-import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
+import { StatusDot } from "@/shared/ui/StatusDot";
 import {
   computeFpsPacingVerdict,
-  computeSeriesStats,
   formatBytesGb,
   formatClockMhz,
   formatFps,
@@ -35,10 +34,10 @@ import {
   formatSignedDeltaBytes,
   formatTemperature,
   formatUptime,
-  formatWatts,
+  resolveFpsTone,
 } from "../monitorFormatting";
 import type { TopConsumersState } from "../useTopConsumers";
-import type { MonitorChannel } from "./ChannelStrip";
+import type { MonitorChannel } from "./ChannelTable";
 import { CoreMatrix } from "./CoreMatrix";
 
 export interface FocusLensProps {
@@ -58,24 +57,6 @@ function resolveProviderLabel(provider: FpsProviderKind): string | null {
   if (provider === "rtss") return "RTSS";
   if (provider === "presentmon") return "PresentMon";
   return null;
-}
-
-function resolveFpsTone(fps: FpsSnapshot): HealthTone {
-  if (!fps.enabled || fps.status.state === "disabled") return "disabled";
-  if (
-    fps.status.state === "running" ||
-    fps.status.state === "waiting_for_game"
-  ) {
-    return "running";
-  }
-  if (
-    fps.status.state === "idle_paused" ||
-    fps.status.state === "permission_required" ||
-    fps.status.state === "unavailable"
-  ) {
-    return "degraded";
-  }
-  return "error";
 }
 
 function toAnchorIdent(reactId: string): string {
@@ -106,10 +87,8 @@ function TopActiveStrip({
       : [];
 
   return (
-    <div className="flex min-h-7 flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs">
-      <span className="shrink-0 font-medium text-[var(--ink-muted)]">
-        Top Active
-      </span>
+    <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-2 text-[0.8125rem]">
+      <span className="shrink-0 text-[var(--ink-muted)]">Top active</span>
 
       {isUnavailable ? (
         <span className="text-[var(--ink-muted)]">
@@ -148,17 +127,17 @@ function TopActiveStrip({
                     encodeProcessesFocusLink(metric, entry.pid, entry.name),
                   )
                 }
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--well)]/75 px-2 py-1 text-xs hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:opacity-75"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-1 text-xs hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:opacity-75"
               >
                 <span className="max-w-[18ch] truncate font-medium text-[var(--ink-primary)]">
                   {entry.name}
                 </span>
                 {entry.processCount > 1 ? (
-                  <span className="font-mono tabular-nums text-[var(--ink-muted)]">
+                  <span className="tabular-nums text-[var(--ink-muted)]">
                     ({entry.processCount})
                   </span>
                 ) : null}
-                <span className="font-mono font-medium tabular-nums text-[var(--ink-secondary)]">
+                <span className="font-medium tabular-nums text-[var(--ink-secondary)]">
                   {metricDisplay}
                 </span>
                 <ArrowUpRight
@@ -170,6 +149,146 @@ function TopActiveStrip({
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+function LensAction({
+  children,
+  onClick,
+}: {
+  children: ReactNode;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="caliber-pressable inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill)] hover:text-[var(--ink-primary)]"
+    >
+      {children}
+    </button>
+  );
+}
+
+function LensHeader({
+  title,
+  children,
+  actions,
+}: {
+  title: string;
+  children?: ReactNode;
+  actions?: ReactNode;
+}) {
+  return (
+    <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h2 className="truncate text-[1.0625rem] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+          {title}
+        </h2>
+        {children}
+      </div>
+      {actions ? (
+        <div className="-mr-2.5 flex items-center gap-1">{actions}</div>
+      ) : null}
+    </div>
+  );
+}
+
+function FactList({ children }: { children: ReactNode }) {
+  return (
+    <dl className="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-x-6 gap-y-3 text-[0.8125rem]">
+      {children}
+    </dl>
+  );
+}
+
+function Fact({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="space-y-0.5">
+      <dt className="text-[var(--ink-muted)]">{label}</dt>
+      <dd
+        aria-live="off"
+        className="flex items-center gap-1.5 text-[0.9375rem] font-medium tabular-nums text-[var(--ink-primary)]"
+      >
+        {children}
+      </dd>
+    </div>
+  );
+}
+
+function Explanation({
+  label,
+  title,
+  children,
+}: {
+  label: string;
+  title: string;
+  children: ReactNode;
+}) {
+  const popoverId = useId();
+  const anchorName = toAnchorIdent(popoverId);
+  return (
+    <>
+      <button
+        type="button"
+        popoverTarget={popoverId}
+        aria-label={label}
+        style={{ anchorName } as CSSProperties}
+        className="caliber-pressable inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--fill)] hover:text-[var(--ink-primary)]"
+      >
+        <Info aria-hidden="true" className="h-3.5 w-3.5" />
+      </button>
+      <div
+        id={popoverId}
+        popover="auto"
+        style={{ positionAnchor: anchorName } as CSSProperties}
+        className="caliber-popover caliber-anchored-popover text-[0.8125rem] leading-relaxed font-normal"
+      >
+        <p className="font-semibold text-[var(--ink-primary)]">{title}</p>
+        <p className="mt-1 text-[var(--ink-secondary)]">{children}</p>
+      </div>
+    </>
+  );
+}
+
+function UsageMeter({
+  label,
+  summary,
+  detail,
+  percent,
+  highAt,
+  tone,
+  help,
+}: {
+  label: string;
+  summary: string;
+  detail: string;
+  percent: number | null;
+  highAt: number;
+  tone: string;
+  help?: ReactNode;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 text-[0.8125rem] tabular-nums">
+        <span className="inline-flex items-center gap-1 font-medium text-[var(--ink-primary)]">
+          {summary}
+          {help}
+        </span>
+        <span className="text-[var(--ink-secondary)]">{detail}</span>
+      </div>
+      <meter
+        className="caliber-meter"
+        style={{ "--meter-tone": tone } as CSSProperties}
+        min={0}
+        max={100}
+        low={80}
+        high={highAt}
+        optimum={0}
+        value={percent ?? 0}
+        aria-label={label}
+      />
     </div>
   );
 }
@@ -186,33 +305,6 @@ export function FocusLens({
   onInspectProcesses,
   onOpenPower,
 }: FocusLensProps) {
-  const acpiPopoverId = useId();
-  const acpiAnchorName = toAnchorIdent(acpiPopoverId);
-  const commitPopoverId = useId();
-  const commitAnchorName = toAnchorIdent(commitPopoverId);
-
-  const cpuStats = useMemo(
-    () =>
-      channel === "cpu"
-        ? computeSeriesStats(history.map((p) => p.cpuUsagePercent))
-        : { avg: null, peak: null, peakIndex: null },
-    [channel, history],
-  );
-  const ramStats = useMemo(
-    () =>
-      channel === "memory"
-        ? computeSeriesStats(history.map((p) => p.ramUsagePercent))
-        : { avg: null, peak: null, peakIndex: null },
-    [channel, history],
-  );
-  const gpuStats = useMemo(
-    () =>
-      channel === "gpu"
-        ? computeSeriesStats(history.map((p) => p.gpuUsagePercent))
-        : { avg: null, peak: null, peakIndex: null },
-    [channel, history],
-  );
-
   const firstRamBytes = useMemo(
     () =>
       channel === "memory"
@@ -226,6 +318,14 @@ export function FocusLens({
     history.length >= 2
       ? tick.ram.usedBytes - firstRamBytes
       : null;
+
+  const hottestCoreC = tick.cpu.coreTemperaturesC.reduce<number | null>(
+    (hottest, value) =>
+      value !== null && Number.isFinite(value) && value > (hottest ?? 0)
+        ? value
+        : hottest,
+    null,
+  );
 
   const vramPercent =
     tick.gpu &&
@@ -254,33 +354,29 @@ export function FocusLens({
       id="monitor-lens-panel"
       role="tabpanel"
       aria-labelledby={`monitor-tab-${channel}`}
-      className="border-t border-[var(--border-subtle)] px-4 py-3.5"
+      className="space-y-5 border-t border-[var(--border-subtle)] pt-5"
     >
       {channel === "cpu" ? (
-        <div className="space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <h2 className="truncate text-[0.9375rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
-                {tick.cpu.name || "Processor"}
-              </h2>
-              <span className="font-mono text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
-                {tick.cpu.physicalCores}c / {tick.cpu.logicalCores}t
-              </span>
-            </div>
-
-            {onInspectProcesses ? (
-              <button
-                type="button"
-                onClick={() =>
-                  onInspectProcesses(encodeProcessesTopLink("cpu"))
-                }
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                Inspect CPU
-                <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
-          </div>
+        <>
+          <LensHeader
+            title={tick.cpu.name || "Processor"}
+            actions={
+            onInspectProcesses ? (
+                <LensAction
+                  onClick={() =>
+                    onInspectProcesses(encodeProcessesTopLink("cpu"))
+                  }
+                >
+                  Inspect CPU
+                  <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
+                </LensAction>
+              ) : null
+            }
+          >
+            <span className="text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
+              {tick.cpu.physicalCores} cores, {tick.cpu.logicalCores} threads
+            </span>
+          </LensHeader>
 
           <CoreMatrix
             perCoreUsage={tick.cpu.perCoreUsage}
@@ -288,420 +384,170 @@ export function FocusLens({
             physicalCores={tick.cpu.physicalCores}
           />
 
-          <dl className="grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[0.8125rem] sm:grid-cols-4">
-            <div className="space-y-0.5">
-              <dt className="text-[var(--ink-muted)]">Clock</dt>
-              <dd
-                aria-live="off"
-                className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-              >
-                {formatFrequencyGhz(tick.cpu.frequencyMhz)}
-              </dd>
-            </div>
-
-            <div className="space-y-0.5">
-              <dt className="text-[var(--ink-muted)]">Temperature</dt>
-              <dd className="flex items-center gap-1.5">
-                <span
-                  aria-live="off"
-                  className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-                >
-                  {formatTemperature(tick.cpu.temperatureC)}
-                </span>
-
-                {tick.cpu.temperatureSource === "acpi_thermal_zone" ? (
-                  <>
-                    <span className="rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 font-mono text-xs leading-none text-[var(--signal-warn)]">
-                      ACPI
-                    </span>
-                    <button
-                      type="button"
-                      popoverTarget={acpiPopoverId}
-                      aria-label="About approximate ACPI temperature"
-                      style={
-                        {
-                          anchorName: acpiAnchorName,
-                        } as CSSProperties
-                      }
-                      className="caliber-pressable inline-flex min-h-5 min-w-5 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                    >
-                      <Info aria-hidden="true" className="h-3.5 w-3.5" />
-                    </button>
-                    <div
-                      id={acpiPopoverId}
-                      popover="auto"
-                      style={
-                        {
-                          positionAnchor: acpiAnchorName,
-                        } as CSSProperties
-                      }
-                      className="caliber-popover caliber-anchored-popover text-[0.8125rem] leading-relaxed"
-                    >
-                      <p className="font-semibold text-[var(--ink-primary)]">
-                        Approximate thermal zone reading
-                      </p>
-                      <p className="mt-1 text-[var(--ink-secondary)]">
-                        Reported by the system ACPI thermal zone, which reflects
-                        motherboard or chassis sensors rather than individual
-                        CPU cores. Run HWiNFO64 with sensor sharing enabled for
-                        direct package temperatures.
-                      </p>
-                    </div>
-                  </>
-                ) : tick.cpu.temperatureSource === "hwinfo" ? (
-                  <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none text-[var(--ink-muted)]">
-                    HWiNFO
-                  </span>
-                ) : null}
-              </dd>
-            </div>
-
-            <div className="space-y-0.5">
-              <dt className="text-[var(--ink-muted)]">Package Power</dt>
-              <dd
-                aria-live="off"
-                className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-              >
-                {formatWatts(tick.cpu.powerWatts)}
-              </dd>
-            </div>
-
-            <div className="space-y-0.5">
-              <dt className="text-[var(--ink-muted)]">Session Peak</dt>
-              <dd
-                aria-live="off"
-                className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-              >
-                {formatPercent(cpuStats.peak)}
-              </dd>
-            </div>
-          </dl>
+          <FactList>
+            <Fact label="Clock">{formatFrequencyGhz(tick.cpu.frequencyMhz)}</Fact>
+            {hottestCoreC !== null ? (
+              <Fact label="Hottest core">{formatTemperature(hottestCoreC)}</Fact>
+            ) : null}
+            <Fact label="Temperature source">
+              {tick.cpu.temperatureSource === "acpi_thermal_zone" ? (
+                <>
+                  <span className="text-[var(--signal-warn)]">ACPI</span>
+                  <Explanation
+                    label="About approximate ACPI temperature"
+                    title="Approximate thermal zone reading"
+                  >
+                    Reported by the system ACPI thermal zone, which reflects
+                    motherboard or chassis sensors rather than individual CPU
+                    cores. Run HWiNFO64 with sensor sharing enabled for direct
+                    package temperatures.
+                  </Explanation>
+                </>
+              ) : tick.cpu.temperatureSource === "hwinfo" ? (
+                "HWiNFO"
+              ) : (
+                "None"
+              )}
+            </Fact>
+          </FactList>
 
           <TopActiveStrip
             metric="cpu"
             topConsumers={topConsumers}
             onInspectProcesses={onInspectProcesses}
           />
-        </div>
+        </>
       ) : channel === "memory" ? (
-        <div className="space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-[0.9375rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
-              Memory Allocation
-            </h2>
-
-            {onInspectProcesses ? (
-              <button
-                type="button"
-                onClick={() =>
-                  onInspectProcesses(encodeProcessesTopLink("memory"))
-                }
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                Inspect Memory
-                <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
-              </button>
-            ) : null}
-          </div>
+        <>
+          <LensHeader
+            title="Memory allocation"
+            actions={
+            onInspectProcesses ? (
+                <LensAction
+                  onClick={() =>
+                    onInspectProcesses(encodeProcessesTopLink("memory"))
+                  }
+                >
+                  Inspect Memory
+                  <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
+                </LensAction>
+              ) : null
+            }
+          />
 
           <div className="space-y-3">
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[0.8125rem] tabular-nums">
-                <span className="text-[var(--ink-secondary)]">
-                  <span className="font-mono font-medium text-[var(--ink-primary)]">
-                    {formatBytesGb(tick.ram.usedBytes)}
-                  </span>{" "}
-                  in use
-                </span>
-                <span className="font-mono text-[var(--ink-muted)]">
-                  {formatBytesGb(tick.ram.availableBytes)} free of{" "}
-                  {formatBytesGb(tick.ram.totalBytes)}
-                </span>
-              </div>
-              <meter
-                className="caliber-meter"
-                min={0}
-                max={100}
-                low={80}
-                high={92}
-                optimum={0}
-                value={tick.ram.usagePercent ?? 0}
-                aria-label="Memory usage"
-              />
-            </div>
-
+            <UsageMeter
+              label="Memory usage"
+              summary={`${formatBytesGb(tick.ram.usedBytes)} in use`}
+              detail={`${formatBytesGb(tick.ram.availableBytes)} free of ${formatBytesGb(tick.ram.totalBytes)}`}
+              percent={tick.ram.usagePercent}
+              highAt={92}
+              tone="var(--series-memory)"
+            />
             {tick.ram.commit ? (
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] tabular-nums">
-                  <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
-                    <span>
-                      <span className="font-mono font-medium text-[var(--ink-primary)]">
-                        {formatBytesGb(tick.ram.commit.usedBytes)}
-                      </span>{" "}
-                      committed
-                    </span>
-                    <button
-                      type="button"
-                      popoverTarget={commitPopoverId}
-                      aria-label="About committed memory"
-                      style={
-                        {
-                          anchorName: commitAnchorName,
-                        } as CSSProperties
-                      }
-                      className="caliber-pressable inline-flex min-h-5 min-w-5 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                    >
-                      <Info aria-hidden="true" className="h-3.5 w-3.5" />
-                    </button>
-                    <div
-                      id={commitPopoverId}
-                      popover="auto"
-                      style={
-                        {
-                          positionAnchor: commitAnchorName,
-                        } as CSSProperties
-                      }
-                      className="caliber-popover caliber-anchored-popover text-[0.8125rem] leading-relaxed"
-                    >
-                      <p className="font-semibold text-[var(--ink-primary)]">
-                        Committed memory limit
-                      </p>
-                      <p className="mt-1 text-[var(--ink-secondary)]">
-                        Total memory reserved by running apps across physical
-                        RAM and the Windows paging file. Apps can run out of
-                        memory near 100% commit even when physical RAM appears
-                        available.
-                      </p>
-                    </div>
-                  </span>
-                  <span className="font-mono text-[var(--ink-muted)]">
-                    {formatPercent(tick.ram.commit.usagePercent)} of{" "}
-                    {formatBytesGb(tick.ram.commit.limitBytes)} limit
-                  </span>
-                </div>
-                <meter
-                  className="caliber-meter"
-                  min={0}
-                  max={100}
-                  low={80}
-                  high={90}
-                  optimum={0}
-                  value={tick.ram.commit.usagePercent ?? 0}
-                  aria-label="Committed memory usage"
-                />
-              </div>
+              <UsageMeter
+                label="Committed memory usage"
+                summary={`${formatBytesGb(tick.ram.commit.usedBytes)} committed`}
+                detail={`${formatPercent(tick.ram.commit.usagePercent)} of ${formatBytesGb(tick.ram.commit.limitBytes)} limit`}
+                percent={tick.ram.commit.usagePercent}
+                highAt={90}
+                tone="var(--series-secondary)"
+                help={
+                  <Explanation
+                    label="About committed memory"
+                    title="Committed memory limit"
+                  >
+                    Total memory reserved by running apps across physical RAM
+                    and the Windows paging file. Apps can run out of memory near
+                    100% commit even when physical RAM appears available.
+                  </Explanation>
+                }
+              />
             ) : (
-              <p className="text-xs text-[var(--ink-muted)]">
+              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
                 Commit details unavailable
               </p>
             )}
           </div>
 
-          <dl
-            className={cn(
-              "grid grid-cols-2 gap-x-6 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[0.8125rem]",
-              tick.ram.commit
-                ? "sm:grid-cols-3 lg:grid-cols-6"
-                : "sm:grid-cols-4",
-            )}
-          >
-            <div className="space-y-0.5">
-              <dt className="text-[var(--ink-muted)]">In Use</dt>
-              <dd
-                aria-live="off"
-                className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-              >
-                {formatBytesGb(tick.ram.usedBytes)}
-              </dd>
-            </div>
-            <div className="space-y-0.5">
-              <dt className="text-[var(--ink-muted)]">Available</dt>
-              <dd
-                aria-live="off"
-                className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-              >
-                {formatBytesGb(tick.ram.availableBytes)}
-              </dd>
-            </div>
+          <FactList>
             {tick.ram.commit ? (
               <>
-                <div className="space-y-0.5">
-                  <dt className="text-[var(--ink-muted)]">Commit Peak</dt>
-                  <dd
-                    aria-live="off"
-                    className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-                  >
-                    {formatBytesGb(tick.ram.commit.peakBytes)}
-                  </dd>
-                </div>
-                <div className="space-y-0.5">
-                  <dt className="text-[var(--ink-muted)]">System Cache</dt>
-                  <dd
-                    aria-live="off"
-                    className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-                  >
-                    {formatBytesGb(tick.ram.commit.systemCacheBytes)}
-                  </dd>
-                </div>
+                <Fact label="Commit peak">
+                  {formatBytesGb(tick.ram.commit.peakBytes)}
+                </Fact>
+                <Fact label="System cache">
+                  {formatBytesGb(tick.ram.commit.systemCacheBytes)}
+                </Fact>
               </>
             ) : null}
-            <div className="space-y-0.5">
-              <dt className="text-[var(--ink-muted)]">Window Drift</dt>
-              <dd
-                aria-live="off"
-                className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-              >
-                {formatSignedDeltaBytes(ramDriftBytes)}
-              </dd>
-            </div>
-            <div className="space-y-0.5">
-              <dt className="text-[var(--ink-muted)]">Session Peak</dt>
-              <dd
-                aria-live="off"
-                className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-              >
-                {formatPercent(ramStats.peak)}
-              </dd>
-            </div>
-          </dl>
+            <Fact label="Change in this window">
+              {formatSignedDeltaBytes(ramDriftBytes)}
+            </Fact>
+          </FactList>
 
           <TopActiveStrip
             metric="memory"
             topConsumers={topConsumers}
             onInspectProcesses={onInspectProcesses}
           />
-        </div>
+        </>
       ) : channel === "gpu" ? (
-        <div className="space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <h2 className="truncate text-[0.9375rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
-                {tick.gpu ? tick.gpu.name : "GPU"}
-              </h2>
-              {tick.gpu ? (
-                <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none text-[var(--ink-muted)]">
-                  {tick.gpu.source === "nvml" ? "NVIDIA" : "HWiNFO"}
-                </span>
-              ) : null}
-            </div>
-
-            <div className="flex items-center gap-1">
-              {onOpenPower ? (
-                <button
-                  type="button"
-                  onClick={onOpenPower}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  Power Plans
-                  <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={onOpenMini}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
-                Mini HUD
-              </button>
-            </div>
-          </div>
+        <>
+          <LensHeader
+            title={tick.gpu ? tick.gpu.name : "GPU"}
+            actions={
+              <>
+                {onOpenPower ? (
+                  <LensAction onClick={onOpenPower}>
+                    Power Plans
+                    <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
+                  </LensAction>
+                ) : null}
+                <LensAction onClick={onOpenMini}>
+                  <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
+                  Mini HUD
+                </LensAction>
+              </>
+            }
+          >
+            {tick.gpu ? (
+              <span className="text-[0.8125rem] text-[var(--ink-secondary)]">
+                Read through{" "}
+                {tick.gpu.source === "nvml" ? "NVIDIA NVML" : "HWiNFO"}
+              </span>
+            ) : null}
+          </LensHeader>
 
           {tick.gpu ? (
             <>
               {vramPercent !== null ? (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-[0.8125rem] tabular-nums">
-                    <span className="text-[var(--ink-secondary)]">
-                      VRAM{" "}
-                      <span className="font-mono font-medium text-[var(--ink-primary)]">
-                        {formatBytesGb(tick.gpu.memoryUsedBytes)} /{" "}
-                        {formatBytesGb(tick.gpu.memoryTotalBytes)}
-                      </span>
-                    </span>
-                    <span className="font-mono text-[var(--ink-muted)]">
-                      {formatPercent(vramPercent)}
-                    </span>
-                  </div>
-                  <meter
-                    className="caliber-meter"
-                    min={0}
-                    max={100}
-                    low={80}
-                    high={92}
-                    optimum={0}
-                    value={vramPercent}
-                    aria-label="GPU VRAM usage"
-                  />
-                </div>
+                <UsageMeter
+                  label="GPU VRAM usage"
+                  summary={`${formatBytesGb(tick.gpu.memoryUsedBytes)} VRAM in use`}
+                  detail={`${formatPercent(vramPercent)} of ${formatBytesGb(tick.gpu.memoryTotalBytes)}`}
+                  percent={vramPercent}
+                  highAt={92}
+                  tone="var(--series-gpu)"
+                />
               ) : null}
 
-              <dl className="grid grid-cols-2 gap-x-6 gap-y-2.5 border-t border-[var(--border-subtle)] pt-3 text-[0.8125rem] sm:grid-cols-3 lg:grid-cols-6">
-                <div className="space-y-0.5">
-                  <dt className="text-[var(--ink-muted)]">Temperature</dt>
-                  <dd
-                    aria-live="off"
-                    className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-                  >
-                    {formatTemperature(tick.gpu.temperatureC)}
-                    {tick.gpu.hotspotTemperatureC != null ? (
-                      <span className="ml-1 text-[var(--ink-muted)]">
-                        (Hot {formatTemperature(tick.gpu.hotspotTemperatureC)})
-                      </span>
-                    ) : null}
-                  </dd>
-                </div>
-
-                <div className="space-y-0.5">
-                  <dt className="text-[var(--ink-muted)]">Board Power</dt>
-                  <dd
-                    aria-live="off"
-                    className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-                  >
-                    {formatWatts(tick.gpu.powerWatts)}
-                  </dd>
-                </div>
-
-                <div className="space-y-0.5">
-                  <dt className="text-[var(--ink-muted)]">Core Clock</dt>
-                  <dd
-                    aria-live="off"
-                    className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-                  >
-                    {formatClockMhz(tick.gpu.coreClockMhz)}
-                  </dd>
-                </div>
-
-                <div className="space-y-0.5">
-                  <dt className="text-[var(--ink-muted)]">Memory Clock</dt>
-                  <dd
-                    aria-live="off"
-                    className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-                  >
-                    {formatClockMhz(tick.gpu.memoryClockMhz)}
-                  </dd>
-                </div>
-
-                <div className="space-y-0.5">
-                  <dt className="text-[var(--ink-muted)]">Fan Speed</dt>
-                  <dd
-                    aria-live="off"
-                    className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-                  >
-                    {formatPercent(tick.gpu.fanSpeedPercent)}
-                  </dd>
-                </div>
-
-                <div className="space-y-0.5">
-                  <dt className="text-[var(--ink-muted)]">Session Peak</dt>
-                  <dd
-                    aria-live="off"
-                    className="font-mono font-medium tabular-nums text-[var(--ink-primary)]"
-                  >
-                    {formatPercent(gpuStats.peak)}
-                  </dd>
-                </div>
-              </dl>
+              <FactList>
+                <Fact label="Core clock">
+                  {formatClockMhz(tick.gpu.coreClockMhz)}
+                </Fact>
+                <Fact label="Memory clock">
+                  {formatClockMhz(tick.gpu.memoryClockMhz)}
+                </Fact>
+                <Fact label="Fan speed">
+                  {formatPercent(tick.gpu.fanSpeedPercent)}
+                </Fact>
+                {tick.gpu.hotspotTemperatureC != null ? (
+                  <Fact label="Hotspot">
+                    {formatTemperature(tick.gpu.hotspotTemperatureC)}
+                  </Fact>
+                ) : null}
+              </FactList>
             </>
           ) : (
             <p className="max-w-[65ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
@@ -710,117 +556,105 @@ export function FocusLens({
               with sensor sharing enabled.
             </p>
           )}
-        </div>
+        </>
       ) : (
-        /* FPS Focus Lens */
-        <div className="space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <h2 className="text-[0.9375rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
-                FPS Tracking
-              </h2>
+        <>
+          <LensHeader
+            title="FPS tracking"
+            actions={
+              <>
+                {onOpenPower ? (
+                  <LensAction onClick={onOpenPower}>
+                    Power Plans
+                    <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
+                  </LensAction>
+                ) : null}
+                <LensAction onClick={onOpenMini}>
+                  <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
+                  Mini HUD
+                </LensAction>
+              </>
+            }
+          >
+            {fpsDisabled ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-muted)]">
+                <StatusDot tone="disabled" />
+                Off
+              </span>
+            ) : (
+              <>
+                {providerLabel ? (
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--fill)] px-2 py-0.5 font-mono text-xs text-[var(--ink-secondary)]">
+                    <StatusDot tone={fpsTone} />
+                    {providerLabel}
+                  </span>
+                ) : null}
 
-              {fpsDisabled ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--well)] px-2 py-0.5 text-xs font-medium text-[var(--ink-muted)]">
-                  <StatusDot tone="disabled" />
-                  Off · Zero Cost
-                </span>
-              ) : (
-                <>
-                  {providerLabel ? (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--well)] px-2 py-0.5 font-mono text-xs text-[var(--ink-secondary)]">
-                      <StatusDot tone={fpsTone} />
-                      {providerLabel}
-                    </span>
-                  ) : null}
-
-                  {fps.status.state === "running" && fps.sample ? (
-                    onInspectProcesses ? (
-                      <button
-                        type="button"
-                        aria-label={`Inspect ${fps.sample.processName} (PID ${fps.sample.processId}) in Processes`}
-                        onClick={() => {
-                          if (!fps.sample) return;
-                          onInspectProcesses(
-                            encodeProcessesFocusLink(
-                              "cpu",
-                              fps.sample.processId,
-                              fps.sample.processName,
-                            ),
-                          );
-                        }}
-                        className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-2 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)]"
-                      >
-                        <Gamepad2
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5 text-[var(--signal-ok)]"
-                        />
-                        <span className="max-w-[26ch] truncate">
-                          {fps.sample.processName}
-                        </span>
-                        <span className="tabular-nums text-[var(--ink-muted)]">
-                          #{fps.sample.processId}
-                        </span>
-                        <ArrowUpRight
-                          aria-hidden="true"
-                          className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
-                        />
-                      </button>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)]">
-                        <Gamepad2
-                          aria-hidden="true"
-                          className="h-3.5 w-3.5 text-[var(--signal-ok)]"
-                        />
-                        <span className="max-w-[26ch] truncate">
-                          {fps.sample.processName}
-                        </span>
-                        <span className="tabular-nums text-[var(--ink-muted)]">
-                          #{fps.sample.processId}
-                        </span>
-                      </span>
-                    )
-                  ) : null}
-
-                  {pacingVerdict ? (
-                    <span
-                      className={cn(
-                        "rounded-full px-2 py-0.5 text-xs font-medium tabular-nums",
-                        pacingVerdict.tone === "ok"
-                          ? "bg-[var(--signal-ok-soft)] text-[var(--signal-ok)]"
-                          : pacingVerdict.tone === "warn"
-                            ? "bg-[var(--signal-warn-soft)] text-[var(--signal-warn)]"
-                            : "bg-[var(--signal-danger-soft)] text-[var(--signal-danger)]",
-                      )}
+                {fps.status.state === "running" && fps.sample ? (
+                  onInspectProcesses ? (
+                    <button
+                      type="button"
+                      aria-label={`Inspect ${fps.sample.processName} (PID ${fps.sample.processId}) in Processes`}
+                      onClick={() => {
+                        if (!fps.sample) return;
+                        onInspectProcesses(
+                          encodeProcessesFocusLink(
+                            "cpu",
+                            fps.sample.processId,
+                            fps.sample.processName,
+                          ),
+                        );
+                      }}
+                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
                     >
-                      {pacingVerdict.label} · {pacingVerdict.ratioPercent}% floor
+                      <Gamepad2
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 text-[var(--signal-ok)]"
+                      />
+                      <span className="max-w-[26ch] truncate">
+                        {fps.sample.processName}
+                      </span>
+                      <span className="tabular-nums text-[var(--ink-muted)]">
+                        #{fps.sample.processId}
+                      </span>
+                      <ArrowUpRight
+                        aria-hidden="true"
+                        className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
+                      />
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)]">
+                      <Gamepad2
+                        aria-hidden="true"
+                        className="h-3.5 w-3.5 text-[var(--signal-ok)]"
+                      />
+                      <span className="max-w-[26ch] truncate">
+                        {fps.sample.processName}
+                      </span>
+                      <span className="tabular-nums text-[var(--ink-muted)]">
+                        #{fps.sample.processId}
+                      </span>
                     </span>
-                  ) : null}
-                </>
-              )}
-            </div>
+                  )
+                ) : null}
 
-            <div className="flex items-center gap-1">
-              {onOpenPower ? (
-                <button
-                  type="button"
-                  onClick={onOpenPower}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  Power Plans
-                  <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
-                </button>
-              ) : null}
-              <button
-                type="button"
-                onClick={onOpenMini}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
-                Mini HUD
-              </button>
-            </div>
-          </div>
+                {pacingVerdict ? (
+                  <span
+                    className={cn(
+                      "rounded-full px-2 py-0.5 text-xs font-medium tabular-nums",
+                      pacingVerdict.tone === "ok"
+                        ? "bg-[var(--signal-ok-soft)] text-[var(--signal-ok)]"
+                        : pacingVerdict.tone === "warn"
+                          ? "bg-[var(--signal-warn-soft)] text-[var(--signal-warn)]"
+                          : "bg-[var(--signal-danger-soft)] text-[var(--signal-danger)]",
+                    )}
+                  >
+                    {pacingVerdict.label} · {pacingVerdict.ratioPercent}% floor
+                  </span>
+                ) : null}
+              </>
+            )}
+          </LensHeader>
 
           {fpsDisabled ? (
             <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
@@ -828,59 +662,22 @@ export function FocusLens({
               process runs while switched off.
             </p>
           ) : fps.status.state === "running" && fps.sample ? (
-            <dl className="grid grid-cols-2 gap-x-6 gap-y-2.5 border-t border-[var(--border-subtle)] pt-3 sm:grid-cols-4">
-              <div className="space-y-0.5">
-                <dt className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
-                  Average FPS
-                </dt>
-                <dd
-                  aria-live="off"
-                  className="text-[1.25rem] font-semibold leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]"
-                >
-                  {formatFps(fps.sample.fps)}
-                </dd>
-              </div>
-              <div className="space-y-0.5">
-                <dt className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
-                  Frame Time
-                </dt>
-                <dd
-                  aria-live="off"
-                  className="text-[1.25rem] font-semibold leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]"
-                >
-                  {formatFrameTimeMs(fps.sample.frameTimeMs)}
-                </dd>
-              </div>
-              <div className="space-y-0.5">
-                <dt className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
-                  1% Low
-                </dt>
-                <dd
-                  aria-live="off"
-                  className="text-[1.25rem] font-semibold leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]"
-                >
-                  {formatFps(fps.sample.fps1PercentLow)}
-                </dd>
-              </div>
-              <div className="space-y-0.5">
-                <dt className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
-                  0.1% Low
-                </dt>
-                <dd
-                  aria-live="off"
-                  className="text-[1.25rem] font-semibold leading-[1.3] tracking-[-0.02em] tabular-nums text-[var(--ink-primary)]"
-                >
-                  {formatFps(fps.sample.fps01PercentLow)}
-                </dd>
-              </div>
-            </dl>
+            <FactList>
+              <Fact label="Frame time">
+                {formatFrameTimeMs(fps.sample.frameTimeMs)}
+              </Fact>
+              <Fact label="1% low">{formatFps(fps.sample.fps1PercentLow)}</Fact>
+              <Fact label="0.1% low">
+                {formatFps(fps.sample.fps01PercentLow)}
+              </Fact>
+            </FactList>
           ) : fps.status.state === "waiting_for_game" ? (
             <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
               Waiting for a fullscreen or borderless game window to begin
               reporting live frame pacing.
             </p>
           ) : fps.status.state === "idle_paused" ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="max-w-[60ch] text-[0.875rem] text-[var(--ink-secondary)]">
                 Paused automatically after{" "}
                 <span className="font-medium tabular-nums text-[var(--ink-primary)]">
@@ -892,14 +689,14 @@ export function FocusLens({
                 type="button"
                 disabled={fpsBusy}
                 onClick={onResumeFps}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
               >
                 <Play aria-hidden="true" className="h-3.5 w-3.5" />
                 Resume Tracking
               </button>
             </div>
           ) : fps.status.state === "permission_required" ? (
-            <div className="flex flex-wrap items-start justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="flex min-w-0 items-start gap-2">
                 <AlertTriangle
                   aria-hidden="true"
@@ -919,14 +716,14 @@ export function FocusLens({
                 type="button"
                 disabled={fpsBusy}
                 onClick={onResumeFps}
-                className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <RotateCw aria-hidden="true" className="h-3.5 w-3.5" />
                 Retry
               </button>
             </div>
           ) : (
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                 {fps.status.state === "unavailable"
                   ? "No supported frame-rate capture provider is currently available on this system. Start RTSS or verify PresentMon is installed."
@@ -936,14 +733,14 @@ export function FocusLens({
                 type="button"
                 disabled={fpsBusy}
                 onClick={onResumeFps}
-                className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <RotateCw aria-hidden="true" className="h-3.5 w-3.5" />
                 Retry
               </button>
             </div>
           )}
-        </div>
+        </>
       )}
     </section>
   );

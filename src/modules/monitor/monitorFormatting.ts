@@ -4,6 +4,7 @@ import type {
   MonitorTelemetryTick,
   TelemetryHistoryPoint,
 } from "@/shared/ipc";
+import type { HealthTone } from "@/shared/ui/StatusDot";
 
 const EM_DASH = "—";
 const BYTES_PER_GIB = 1_073_741_824;
@@ -67,6 +68,14 @@ export function formatBytesGb(bytes: number | null | undefined): string {
     return EM_DASH;
   }
   return `${normalizeZero(gb).toFixed(1)} GB`;
+}
+
+/** "18.9 of 31.7 GB": one unit for both values, so the pair stays short. */
+export function formatUsedOfTotalGb(
+  usedBytes: number | null | undefined,
+  totalBytes: number | null | undefined,
+): string {
+  return `${formatBytesGb(usedBytes).replace(" GB", "")} of ${formatBytesGb(totalBytes)}`;
 }
 
 export function formatSignedDeltaBytes(
@@ -176,6 +185,26 @@ export function formatRelativeAgeSeconds(
   return secs > 0 ? `-${mins}m ${secs}s` : `-${mins}m`;
 }
 
+export function resolveRelativeAge(
+  history: readonly TelemetryHistoryPoint[],
+  index: number,
+  sampleIntervalMs: number,
+): number {
+  const target = history[index];
+  const latest = history.at(-1);
+  if (
+    target?.timestampMs != null &&
+    latest?.timestampMs != null &&
+    Number.isFinite(target.timestampMs) &&
+    Number.isFinite(latest.timestampMs) &&
+    latest.timestampMs >= target.timestampMs
+  ) {
+    return Math.round((latest.timestampMs - target.timestampMs) / 1000);
+  }
+  const stepsBack = Math.max(0, history.length - 1 - index);
+  return Math.round((stepsBack * Math.max(250, sampleIntervalMs)) / 1000);
+}
+
 export function computeSeriesStats(
   values: readonly (number | null | undefined)[],
 ): SeriesStats {
@@ -207,6 +236,21 @@ export function computeSeriesStats(
     peak,
     peakIndex,
   };
+}
+
+export function resolveFpsTone(fps: FpsSnapshot): HealthTone {
+  if (!fps.enabled || fps.status.state === "disabled") return "disabled";
+  switch (fps.status.state) {
+    case "running":
+    case "waiting_for_game":
+      return "running";
+    case "idle_paused":
+    case "permission_required":
+    case "unavailable":
+      return "degraded";
+    default:
+      return "error";
+  }
 }
 
 export function computeFpsPacingVerdict(

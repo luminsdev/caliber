@@ -32,9 +32,12 @@ const MAIN_DEFAULT_WIDTH: f64 = 1200.0;
 const MAIN_DEFAULT_HEIGHT: f64 = 720.0;
 const MAIN_MIN_WIDTH: f64 = 720.0;
 const MAIN_MIN_HEIGHT: f64 = 480.0;
-const MINI_DEFAULT_WIDTH: f64 = 560.0;
+const MINI_DEFAULT_WIDTH: f64 = 640.0;
 const MINI_DEFAULT_HEIGHT: f64 = 64.0;
-const MINI_MIN_WIDTH: f64 = 420.0;
+/// Default width before Mini Mode showed power and used/total memory. A saved width equal to it
+/// means the pill was never resized, so it follows the current default.
+const MINI_PREVIOUS_DEFAULT_WIDTH: u32 = 560;
+const MINI_MIN_WIDTH: f64 = 480.0;
 const MINI_MAX_WIDTH: f64 = 820.0;
 const MINI_MIN_HEIGHT: f64 = 56.0;
 const MINI_MAX_HEIGHT: f64 = 64.0;
@@ -42,8 +45,8 @@ const MINI_DEFAULT_OFFSET: f64 = 24.0;
 const MINI_BOUNDS_SAVE_DEBOUNCE_MS: u64 = 400;
 const WORK_AREA_MARGIN: f64 = 24.0;
 
-const DARK_CHASSIS_COLOR: Color = Color(9, 10, 12, 255);
-const LIGHT_CHASSIS_COLOR: Color = Color(239, 239, 237, 255);
+const DARK_CHASSIS_COLOR: Color = Color(13, 15, 17, 255);
+const LIGHT_CHASSIS_COLOR: Color = Color(240, 241, 242, 255);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct MonitorRect {
@@ -167,7 +170,9 @@ fn clamp_mini_window_bounds(
     let work_logical_w = (f64::from(monitor.work_width) / scale).max(1.0);
     let min_allowed_w = MINI_MIN_WIDTH.min(work_logical_w);
     let max_allowed_w = MINI_MAX_WIDTH.min(work_logical_w).max(min_allowed_w);
-    let requested_w = saved.map_or(MINI_DEFAULT_WIDTH, |b| f64::from(b.width));
+    let requested_w = saved
+        .filter(|b| b.width != MINI_PREVIOUS_DEFAULT_WIDTH)
+        .map_or(MINI_DEFAULT_WIDTH, |b| f64::from(b.width));
     let logical_w = requested_w.clamp(min_allowed_w, max_allowed_w).round();
 
     let phys_w = (logical_w * scale).round() as i64;
@@ -1579,10 +1584,10 @@ mod tests {
         // No saved bounds uses default width & 24px margin on first monitor.
         assert_eq!(
             clamp_mini_window_bounds(None, &monitors),
-            Some((24, 24, 560.0))
+            Some((24, 24, 640.0))
         );
 
-        // Width below minimum clamps to 420; disconnected far-left monitor clamps to x=0.
+        // Width below minimum clamps to 480; disconnected far-left monitor clamps to x=0.
         assert_eq!(
             clamp_mini_window_bounds(
                 Some(MiniWindowBounds {
@@ -1592,7 +1597,7 @@ mod tests {
                 }),
                 &monitors,
             ),
-            Some((0, 0, 420.0))
+            Some((0, 0, 480.0))
         );
 
         // Width above maximum clamps to 820 and keeps right edge inside secondary monitor.
@@ -1606,6 +1611,19 @@ mod tests {
                 &monitors,
             ),
             Some((2175, 592, 820.0))
+        );
+
+        // A pill saved at the previous default was never resized: it keeps its place and widens.
+        assert_eq!(
+            clamp_mini_window_bounds(
+                Some(MiniWindowBounds {
+                    x: 200,
+                    y: 90,
+                    width: MINI_PREVIOUS_DEFAULT_WIDTH,
+                }),
+                &monitors,
+            ),
+            Some((200, 90, 640.0))
         );
     }
 

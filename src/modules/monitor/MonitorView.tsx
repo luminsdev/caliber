@@ -27,7 +27,7 @@ import {
   type SegmentedOption,
 } from "@/shared/ui/SegmentedControl";
 import { ToastNotice } from "@/shared/ui/ToastNotice";
-import { ChannelStrip, type MonitorChannel } from "./components/ChannelStrip";
+import { ChannelTable, type MonitorChannel } from "./components/ChannelTable";
 import { FlightRecorderPanel } from "./components/FlightRecorderPanel";
 import { FocusLens } from "./components/FocusLens";
 import { HardwareStatusBar } from "./components/HardwareStatusBar";
@@ -36,6 +36,7 @@ import {
   buildTelemetrySnapshotText,
   computeOperatingPosture,
   formatUptime,
+  resolveRelativeAge,
 } from "./monitorFormatting";
 import { useMonitorState } from "./useMonitorState";
 import { useTopConsumers } from "./useTopConsumers";
@@ -72,36 +73,21 @@ function MonitorSkeleton() {
       aria-label="Loading hardware telemetry"
       className="space-y-3"
     >
-      <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
-        <div className="space-y-2.5 p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="caliber-skeleton h-6 w-48 rounded-md" />
-            <div className="caliber-skeleton h-4 w-44 rounded" />
-          </div>
-          <div className="caliber-skeleton h-[136px] w-full rounded-lg" />
-        </div>
-
-        <div className="caliber-channel-grid border-t border-[var(--border-subtle)]">
-          {[0, 1, 2, 3].map((index) => (
-            <div
-              key={index}
-              className="caliber-channel-cell space-y-2 px-4 py-3"
-            >
-              <div className="caliber-skeleton h-3.5 w-16 rounded" />
-              <div className="caliber-skeleton h-7 w-20 rounded-md" />
-              <div className="caliber-skeleton h-3 w-28 rounded" />
-            </div>
-          ))}
-        </div>
-
-        <div className="space-y-2.5 border-t border-[var(--border-subtle)] p-4">
-          <div className="caliber-skeleton h-4 w-44 rounded" />
-          <div className="caliber-skeleton h-12 w-full rounded-md" />
-        </div>
+      <div className="flex items-center justify-between gap-2">
+        <div className="caliber-skeleton h-8 w-72 rounded-lg" />
+        <div className="caliber-skeleton h-8 w-36 rounded-lg" />
       </div>
-
-      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)] px-3.5 py-2.5">
-        <div className="caliber-skeleton h-4 w-2/3 rounded" />
+      <div className="caliber-skeleton h-[clamp(12rem,38vh,30rem)] w-full rounded-lg" />
+      <div>
+        {[0, 1, 2, 3].map((index) => (
+          <div
+            key={index}
+            className="flex h-12 items-center justify-between gap-6 border-t border-[var(--border-subtle)]"
+          >
+            <div className="caliber-skeleton h-4 w-20 rounded" />
+            <div className="caliber-skeleton h-4 w-2/3 rounded" />
+          </div>
+        ))}
       </div>
     </section>
   );
@@ -127,6 +113,7 @@ export function MonitorView({
     monitor.windowVisible,
   );
   const [scopeLens, setScopeLens] = useState<ScopeLens>("all");
+  const [scrubIndex, setScrubIndex] = useState<number | null>(null);
   const [incidentsOpen, setIncidentsOpen] = useState(false);
   const [selectedIncidentId, setSelectedIncidentId] = useState<number | null>(
     null,
@@ -333,6 +320,24 @@ export function MonitorView({
   const tick = monitor.snapshot?.tick ?? null;
   const fps = monitor.snapshot?.fps ?? null;
 
+  const inspectedIndex =
+    scrubIndex === null
+      ? null
+      : Math.min(monitor.history.length - 1, scrubIndex);
+  const inspectedPoint =
+    inspectedIndex === null ? undefined : monitor.history[inspectedIndex];
+  const inspected =
+    inspectedIndex !== null && inspectedPoint
+      ? {
+          point: inspectedPoint,
+          ageSeconds: resolveRelativeAge(
+            monitor.history,
+            inspectedIndex,
+            monitor.activeConfig.sampleIntervalMs,
+          ),
+        }
+      : null;
+
   const posture = useMemo(
     () => (tick && fps ? computeOperatingPosture(tick, fps) : null),
     [tick, fps],
@@ -369,7 +374,7 @@ export function MonitorView({
       <button
         type="button"
         onClick={monitor.togglePaused}
-        className="caliber-pressable inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+        className="caliber-pressable inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
       >
         {monitor.paused ? (
           <Play
@@ -391,11 +396,6 @@ export function MonitorView({
         onChange={(next) => void monitor.setSampleIntervalMs(Number(next))}
       />
 
-      <span
-        aria-hidden="true"
-        className="hidden h-4 w-px bg-[var(--border-subtle)] @2xl:inline-block"
-      />
-
       {monitor.snapshot ? (
         <>
           <button
@@ -403,7 +403,7 @@ export function MonitorView({
             onClick={monitor.resetSessionPeaks}
             title="Reset session history and peak markers"
             aria-label="Reset session peaks"
-            className="caliber-pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="caliber-pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
           >
             <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
           </button>
@@ -413,7 +413,7 @@ export function MonitorView({
             onClick={handleCopySnapshot}
             title="Copy live hardware and peak summary"
             aria-label={copiedSnapshot ? "Snapshot copied" : "Copy snapshot"}
-            className="caliber-pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="caliber-pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
           >
             {copiedSnapshot ? (
               <Check
@@ -430,7 +430,7 @@ export function MonitorView({
       <button
         type="button"
         onClick={onOpenMini}
-        className="caliber-pressable inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--surface-hover)]"
+        className="caliber-pressable inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
       >
         <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
         Mini Mode
@@ -439,9 +439,9 @@ export function MonitorView({
   ) : null;
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-4">
       <ModuleHeader
-        title="Hardware & FPS Monitor"
+        title="Monitor"
         status={status}
         statusExtra={statusExtra}
         actions={headerActions}
@@ -468,11 +468,11 @@ export function MonitorView({
           onAction={stateAction.onAction}
         >
           {monitor.snapshot && tick && fps ? (
-            <div className="space-y-3">
+            <div className="space-y-4">
               {showInlineSensorNotice ? (
                 <div
                   data-testid="sensor-degraded-banner"
-                  className="flex items-center gap-2.5 rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_32%,transparent)] bg-[var(--signal-warn-soft)] px-3.5 py-2 text-[0.8125rem] text-[var(--ink-primary)]"
+                  className="flex items-center gap-2.5 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-3.5 py-2 text-[0.8125rem] text-[var(--ink-primary)]"
                 >
                   <AlertTriangle
                     aria-hidden="true"
@@ -488,45 +488,33 @@ export function MonitorView({
                 </div>
               ) : null}
 
-              {/* Unified Precision Instrument Console (Single-Elevation, Zero Nested Cards) */}
-              <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
-                <TelemetryScope
-                  history={monitor.history}
-                  lens={scopeLens}
-                  hasGpu={tick.gpu !== null}
-                  sampleIntervalMs={monitor.activeConfig.sampleIntervalMs}
-                  paused={monitor.paused}
-                  incidents={monitor.incidents}
-                  incidentsOpen={incidentsOpen}
-                  selectedIncidentId={effectiveSelectedIncidentId}
-                  onLensChange={handleScopeLensChange}
-                  onTogglePaused={monitor.togglePaused}
-                  onToggleIncidents={handleToggleIncidents}
-                  onSelectIncident={handleSelectIncidentFromScope}
-                />
+              <TelemetryScope
+                history={monitor.history}
+                lens={scopeLens}
+                hasGpu={tick.gpu !== null}
+                sampleIntervalMs={monitor.activeConfig.sampleIntervalMs}
+                paused={monitor.paused}
+                incidents={monitor.incidents}
+                incidentsOpen={incidentsOpen}
+                selectedIncidentId={effectiveSelectedIncidentId}
+                scrubIndex={scrubIndex}
+                onLensChange={handleScopeLensChange}
+                onScrubIndexChange={setScrubIndex}
+                onTogglePaused={monitor.togglePaused}
+                onToggleIncidents={handleToggleIncidents}
+                onSelectIncident={handleSelectIncidentFromScope}
+              />
 
-                <ChannelStrip
-                  tick={tick}
-                  fps={fps}
-                  selected={selectedChannel}
-                  fpsBusy={monitor.busyAction === "fps"}
-                  onSelect={handleChannelSelect}
-                  onToggleFps={handleToggleFps}
-                />
-
-                <FocusLens
-                  channel={selectedChannel}
-                  tick={tick}
-                  fps={fps}
-                  history={monitor.history}
-                  fpsBusy={monitor.busyAction === "fps"}
-                  topConsumers={topConsumers}
-                  onResumeFps={() => void monitor.resumeFpsTracking()}
-                  onOpenMini={onOpenMini}
-                  onInspectProcesses={onInspectProcesses}
-                  onOpenPower={onOpenPower}
-                />
-              </div>
+              <ChannelTable
+                tick={tick}
+                fps={fps}
+                history={monitor.history}
+                inspected={inspected}
+                selected={selectedChannel}
+                fpsBusy={monitor.busyAction === "fps"}
+                onSelect={handleChannelSelect}
+                onToggleFps={handleToggleFps}
+              />
 
               {incidentsOpen ? (
                 <FlightRecorderPanel
@@ -545,6 +533,19 @@ export function MonitorView({
                   onInspectProcesses={onInspectProcesses}
                 />
               ) : null}
+
+              <FocusLens
+                channel={selectedChannel}
+                tick={tick}
+                fps={fps}
+                history={monitor.history}
+                fpsBusy={monitor.busyAction === "fps"}
+                topConsumers={topConsumers}
+                onResumeFps={() => void monitor.resumeFpsTracking()}
+                onOpenMini={onOpenMini}
+                onInspectProcesses={onInspectProcesses}
+                onOpenPower={onOpenPower}
+              />
 
               <HardwareStatusBar
                 systemInfo={monitor.snapshot.systemInfo}

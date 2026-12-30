@@ -174,7 +174,7 @@ export function PortsTab({
 
   if (keyedRows.length === 0) {
     return (
-      <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-6 py-10 text-center">
+      <div className="border-y border-[var(--border-subtle)] px-6 py-10 text-center">
         <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
           {normalized
             ? `No listening ports match "${query.trim()}"`
@@ -212,15 +212,15 @@ export function PortsTab({
             onPauseChangeRef.current?.(false);
           }
         }}
-        className="caliber-table-region caliber-scroll max-h-[min(64vh,640px)] overflow-x-auto overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]"
+        className="caliber-table-region caliber-scroll max-h-[min(64vh,640px)] overflow-x-auto overflow-y-auto border-y border-[var(--border-subtle)]"
       >
         <table className="w-full border-collapse text-left text-[0.8125rem]">
           <caption id={captionId} className="sr-only">
             Active listening TCP and UDP ports with address, owner process, PID,
             and actions
           </caption>
-          <thead className="sticky top-0 z-10 bg-[var(--well)] shadow-[inset_0_-1px_0_var(--border-subtle)]">
-            <tr className="text-xs font-medium tracking-[0.04em] text-[var(--ink-muted)] uppercase">
+          <thead className="sticky top-0 z-10 bg-[var(--surface)] shadow-[inset_0_-1px_0_var(--border-subtle)]">
+            <tr className="text-[0.8125rem] font-medium text-[var(--ink-muted)] [&>th]:font-medium">
               <th
                 scope="col"
                 aria-sort={
@@ -230,7 +230,7 @@ export function PortsTab({
                       : "descending"
                     : undefined
                 }
-                className="bg-[var(--well)] px-3.5 py-2.5 @max-[1000px]:px-2"
+                className="bg-[var(--surface)] px-3.5 py-2.5 @max-[1000px]:px-2"
               >
                 <button
                   type="button"
@@ -251,7 +251,7 @@ export function PortsTab({
                       : "descending"
                     : undefined
                 }
-                className="bg-[var(--well)] px-3.5 py-2.5 @max-[1000px]:px-2"
+                className="bg-[var(--surface)] px-3.5 py-2.5 @max-[1000px]:px-2"
               >
                 <button
                   type="button"
@@ -272,7 +272,7 @@ export function PortsTab({
                       : "descending"
                     : undefined
                 }
-                className="w-full max-w-0 min-w-[190px] bg-[var(--well)] px-3.5 py-2.5 @max-[1000px]:px-2 @max-[730px]:min-w-[160px]"
+                className="w-full max-w-0 min-w-[190px] bg-[var(--surface)] px-3.5 py-2.5 @max-[1000px]:px-2 @max-[730px]:min-w-[160px]"
               >
                 <button
                   type="button"
@@ -293,7 +293,7 @@ export function PortsTab({
                       : "descending"
                     : undefined
                 }
-                className={`bg-[var(--well)] px-3.5 py-2.5 text-right @max-[1000px]:px-2 ${
+                className={`bg-[var(--surface)] px-3.5 py-2.5 text-right @max-[1000px]:px-2 ${
                   sortKey === "pid" ? "" : PID_COLUMN_HIDE_CLASS
                 }`}
               >
@@ -332,17 +332,17 @@ export function PortsTab({
                 >
                   <td className="whitespace-nowrap px-3.5 py-2.5 @max-[1000px]:px-2">
                     <div className="flex items-center gap-2">
-                      <span className="font-mono text-[0.875rem] font-medium tabular-nums text-[var(--ink-primary)]">
+                      <span className="text-[0.875rem] font-medium tabular-nums text-[var(--ink-primary)]">
                         :{binding.localPort}
                       </span>
-                      <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs uppercase text-[var(--ink-secondary)]">
+                      <span className="rounded-md bg-[var(--fill)] px-1.5 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-secondary)]">
                         {binding.protocol}
                       </span>
                     </div>
                   </td>
                   <td
                     title={binding.localAddr}
-                    className="max-w-[330px] truncate px-3.5 py-2.5 font-mono text-[0.8125rem] tabular-nums text-[var(--ink-secondary)] @max-[1000px]:max-w-[250px] @max-[1000px]:px-2 @max-[900px]:max-w-[140px]"
+                    className="max-w-[330px] truncate px-3.5 py-2.5 text-[0.8125rem] tabular-nums text-[var(--ink-secondary)] @max-[1000px]:max-w-[250px] @max-[1000px]:px-2 @max-[900px]:max-w-[140px]"
                   >
                     {binding.localAddr}
                   </td>
@@ -374,7 +374,7 @@ export function PortsTab({
                                   binding.protectedReason ??
                                   "Protected system process"
                                 }
-                                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--fill)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
                               >
                                 <Shield aria-hidden="true" className="h-2.5 w-2.5" />
                                 Protected
@@ -382,7 +382,7 @@ export function PortsTab({
                             ) : binding.accessLimited ? (
                               <span
                                 title="Requires administrator privileges to modify"
-                                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
+                                className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--fill)] px-1.5 py-0.5 text-xs font-medium text-[var(--ink-muted)]"
                               >
                                 <Lock aria-hidden="true" className="h-2.5 w-2.5" />
                                 Read-only
@@ -420,7 +420,7 @@ export function PortsTab({
                         }
                         aria-label={`Open folder for ${binding.processName} PID ${binding.pid}`}
                         onClick={() => onRevealFolder(binding.pid)}
-                        className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                        className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
                       </button>
@@ -446,7 +446,7 @@ export function PortsTab({
                               pidPorts.length > 0 ? pidPorts : [binding.localPort],
                           });
                         }}
-                        className="caliber-pressable inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_35%,transparent)] bg-[var(--signal-danger-soft)] px-2 text-xs font-medium text-[var(--signal-danger)] hover:bg-[color-mix(in_oklab,var(--signal-danger)_20%,transparent)] disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--well)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
+                        className="caliber-pressable inline-flex h-7 cursor-pointer items-center gap-1 rounded-md forced-colors:border bg-[var(--fill)] px-2 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--signal-danger-soft)] hover:text-[var(--signal-danger)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)] disabled:opacity-55"
                       >
                         <Skull aria-hidden="true" className="h-3 w-3" />
                         Terminate

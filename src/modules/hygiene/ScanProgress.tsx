@@ -34,7 +34,7 @@ export function ScanProgress({
         </p>
         <div className="flex shrink-0 items-center gap-2.5">
           {progress ? (
-            <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+            <span className="text-xs tabular-nums text-[var(--ink-muted)]">
               {locations} · {progress.scannedItems.toLocaleString()} items ·{" "}
               {formatBytes(progress.measuredBytes)}
             </span>
@@ -44,7 +44,7 @@ export function ScanProgress({
             disabled={cancelling}
             onClick={onCancel}
             aria-label="Cancel scan"
-            className="caliber-pressable cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable cursor-pointer rounded-md bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             Cancel
           </button>
@@ -58,11 +58,11 @@ export function ScanProgress({
         aria-valuemax={100}
         aria-valuenow={percent ?? undefined}
         aria-valuetext={locations}
-        className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--well)]"
+        className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--fill)]"
       >
         <div
           className={cn(
-            "h-full rounded-full bg-[var(--accent-solid)]",
+            "h-full rounded-full bg-[var(--ink-primary)]",
             percent === null
               ? "w-1/3 animate-pulse"
               : "transition-[width] duration-180 ease-[var(--ease-snappy)]",

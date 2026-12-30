@@ -22,7 +22,7 @@ export function ErrorBanner({
     <div
       role="alert"
       className={cn(
-        "flex items-center justify-between gap-3 rounded-xl border border-[color-mix(in_oklab,var(--signal-danger)_32%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2.5 text-[0.8125rem] text-[var(--signal-danger)]",
+        "flex items-center justify-between gap-3 rounded-xl forced-colors:border bg-[var(--signal-danger-soft)] px-4 py-2.5 text-[0.8125rem] text-[var(--signal-danger)]",
         className,
       )}
     >
@@ -31,7 +31,7 @@ export function ErrorBanner({
         <span className="min-w-0 break-words">{error.message}</span>
         <span
           title={error.code}
-          className="inline-flex shrink-0 items-center rounded-md border border-[color-mix(in_oklab,var(--signal-danger)_30%,transparent)] bg-[var(--surface)]/70 px-1.5 py-0.5 text-xs font-medium"
+          className="inline-flex shrink-0 items-center rounded-md bg-[var(--surface)] px-1.5 py-0.5 text-xs font-medium"
         >
           {formatErrorCodeLabel(error.code)}
         </span>

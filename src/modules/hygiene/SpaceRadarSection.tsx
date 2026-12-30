@@ -103,7 +103,7 @@ export function SpaceRadarSection({
             Never auto-deleted
           </span>
         </div>
-        <span className="font-mono text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
+        <span className="text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
           {formatBytes(totalBytes)} · {itemCountLabel}
         </span>
       </div>
@@ -111,14 +111,14 @@ export function SpaceRadarSection({
       {copyErrorMessage ? (
         <p
           role="status"
-          className="rounded-xl border border-[color-mix(in_oklab,var(--signal-warn)_30%,transparent)] bg-[var(--signal-warn-soft)] px-3.5 py-2 text-[0.8125rem] text-[var(--ink-secondary)]"
+          className="rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-3.5 py-2 text-[0.8125rem] text-[var(--ink-secondary)]"
         >
           {copyErrorMessage}
         </p>
       ) : null}
 
       {items.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-5 py-6 text-center text-[0.8125rem] text-[var(--ink-muted)]">
+        <div className="border-y border-[var(--border-subtle)] px-5 py-6 text-center text-[0.8125rem] text-[var(--ink-muted)]">
           {missingLabel ? (
             <p>{missingLabel}</p>
           ) : radarRan ? (
@@ -146,7 +146,7 @@ export function SpaceRadarSection({
                 <h3 className="text-[0.8125rem] font-semibold text-[var(--ink-secondary)]">
                   Tool-Managed
                 </h3>
-                <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+                <span className="text-xs tabular-nums text-[var(--ink-muted)]">
                   {formatBytes(
                     toolManagedItems.reduce(
                       (sum, item) => sum + (item.bytes ?? 0),
@@ -156,7 +156,7 @@ export function SpaceRadarSection({
                 </span>
               </div>
 
-              <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+              <div className="caliber-ledger">
                 {toolManagedItems.map((item) => {
                   const cmdKey = `cmd:${item.id}`;
                   const isCopied = copiedKey === cmdKey;
@@ -171,7 +171,7 @@ export function SpaceRadarSection({
                             {item.name}
                           </span>
                           {item.truncated ? (
-                            <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
+                            <span className="rounded-md bg-[var(--fill)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
                               Partial count
                             </span>
                           ) : null}
@@ -187,7 +187,7 @@ export function SpaceRadarSection({
                         </p>
                         {item.recommendedCommand ? (
                           <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                            <code className="inline-flex items-center gap-1.5 rounded-md bg-[var(--well)] px-2 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
+                            <code className="inline-flex items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-0.5 font-mono text-xs text-[var(--ink-primary)]">
                               <Terminal
                                 aria-hidden="true"
                                 className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
@@ -199,7 +199,7 @@ export function SpaceRadarSection({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-2">
-                        <div className="text-right font-mono tabular-nums">
+                        <div className="text-right tabular-nums">
                           <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                             {formatBytes(item.bytes)}
                           </p>
@@ -215,7 +215,7 @@ export function SpaceRadarSection({
                                 item.recommendedCommand!,
                               )
                             }
-                            className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                            className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--fill)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
                           >
                             {isCopied ? (
                               <Check
@@ -237,7 +237,7 @@ export function SpaceRadarSection({
                           aria-label={`Open ${item.name} folder`}
                           title="Open folder in File Explorer"
                           onClick={() => onRevealPath(item.path)}
-                          className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                          className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
                         >
                           <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
                         </button>
@@ -257,7 +257,7 @@ export function SpaceRadarSection({
                   &amp; Installers (&gt;={" "}
                   {installerThresholdMb.toLocaleString()} MB)
                 </h3>
-                <span className="font-mono text-xs tabular-nums text-[var(--ink-muted)]">
+                <span className="text-xs tabular-nums text-[var(--ink-muted)]">
                   {formatBytes(
                     heavyItems.reduce(
                       (sum, item) => sum + (item.bytes ?? 0),
@@ -267,7 +267,7 @@ export function SpaceRadarSection({
                 </span>
               </div>
 
-              <div className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-raised)]">
+              <div className="caliber-ledger">
                 {heavyItems.map((item) => {
                   const pathKey = `path:${item.id}`;
                   const isCopied = copiedKey === pathKey;
@@ -283,14 +283,14 @@ export function SpaceRadarSection({
                           <span className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                             {item.name}
                           </span>
-                          <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
+                          <span className="rounded-md bg-[var(--fill)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
                             {kindLabel}
                           </span>
                           <span className="text-xs tabular-nums text-[var(--ink-muted)]">
                             {item.daysSinceModified.toLocaleString()}d ago
                           </span>
                           {item.truncated ? (
-                            <span className="rounded-md bg-[var(--well)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
+                            <span className="rounded-md bg-[var(--fill)] px-1.5 py-0.5 text-xs text-[var(--ink-muted)]">
                               Partial count
                             </span>
                           ) : null}
@@ -307,7 +307,7 @@ export function SpaceRadarSection({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-2">
-                        <div className="text-right font-mono tabular-nums">
+                        <div className="text-right tabular-nums">
                           <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                             {formatBytes(item.bytes)}
                           </p>
@@ -317,7 +317,7 @@ export function SpaceRadarSection({
                           type="button"
                           aria-label={`Copy path for ${item.name}`}
                           onClick={() => void handleCopyText(pathKey, item.path)}
-                          className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
+                          className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--fill)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
                         >
                           {isCopied ? (
                             <Check
@@ -338,7 +338,7 @@ export function SpaceRadarSection({
                           aria-label={`Open ${item.name} folder`}
                           title="Open folder in File Explorer"
                           onClick={() => onRevealPath(item.path)}
-                          className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+                          className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
                         >
                           <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
                         </button>
