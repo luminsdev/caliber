@@ -1,10 +1,13 @@
+use std::time::{Duration, Instant};
+
 use nvml_wrapper::Nvml;
 use nvml_wrapper::enum_wrappers::device::{Clock, TemperatureSensor};
 use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
 
 use crate::core::platform::monitor::{
-    CpuFrequencyReader, CpuPowerReader, MemoryPerformanceReader, PdhCpuFrequencyReader,
-    PdhCpuPowerReader, RawSystemMemoryPerformance, Win32MemoryPerformanceReader,
+    CpuFrequencyReader, CpuPowerReader, DevicePowerReader, DisplayAdapterPower,
+    MemoryPerformanceReader, PdhCpuFrequencyReader, PdhCpuPowerReader, RawSystemMemoryPerformance,
+    Win32MemoryPerformanceReader,
 };
 use crate::modules::monitor::types::{
     CommitMemoryTelemetry, CpuTelemetry, GpuSource, GpuTelemetry, RamTelemetry, SystemHardwareInfo,
@@ -99,10 +102,56 @@ pub struct HardwareCollector {
     power_reader: Option<Box<dyn CpuPowerReader>>,
     memory_perf_reader: Option<Box<dyn MemoryPerformanceReader>>,
     nvml: Option<Nvml>,
+    gpu_gate: GpuReadGate,
     cached_cpu_name: String,
     cached_physical_cores: u32,
     cached_logical_cores: u32,
-    cached_gpu_name: Option<String>,
+    gpu_identity: Option<GpuIdentity>,
+}
+
+/// What stays the same for the NVIDIA GPU, read once while the driver starts.
+#[derive(Debug, Clone, PartialEq)]
+struct GpuIdentity {
+    name: String,
+    memory_total_bytes: Option<f64>,
+}
+
+/// How long an idle GPU is left alone between two readings, so that Windows can power it down.
+const IDLE_GPU_READ_GAP: Duration = Duration::from_secs(2);
+
+/// Decides whether the GPU may be read now. Every NVML reading wakes a sleeping GPU and restarts
+/// its idle timer, so one reading a second would keep a laptop GPU powered for nothing.
+#[derive(Default)]
+struct GpuReadGate {
+    power: Option<Box<dyn DevicePowerReader>>,
+    last: Option<(Instant, GpuTelemetry)>,
+}
+
+impl GpuReadGate {
+    /// Returns `asleep` for a sleeping GPU, the previous reading while an idle GPU is left alone,
+    /// and the result of `read` otherwise.
+    fn sample(
+        &mut self,
+        now: Instant,
+        asleep: impl FnOnce() -> GpuTelemetry,
+        read: impl FnOnce() -> Option<GpuTelemetry>,
+    ) -> Option<GpuTelemetry> {
+        if let Some(power) = &self.power {
+            if power.is_asleep() == Some(true) {
+                self.last = None;
+                return Some(asleep());
+            }
+            if let Some((read_at, telemetry)) = &self.last
+                && telemetry.usage_percent.is_none_or(|load| load <= 0.0)
+                && now.saturating_duration_since(*read_at) < IDLE_GPU_READ_GAP
+            {
+                return Some(telemetry.clone());
+            }
+        }
+        let telemetry = read()?;
+        self.last = Some((now, telemetry.clone()));
+        Some(telemetry)
+    }
 }
 
 impl HardwareCollector {
@@ -146,12 +195,20 @@ impl HardwareCollector {
         let cached_physical_cores =
             u32::try_from(System::physical_core_count().unwrap_or(0)).unwrap_or(u32::MAX);
         let cached_logical_cores = u32::try_from(cpus.len()).unwrap_or(u32::MAX);
-        let cached_gpu_name = nvml
-            .as_ref()
-            .and_then(|n| n.device_by_index(0).ok())
-            .and_then(|device| device.name().ok())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
+        let gpu = nvml.as_ref().and_then(|n| n.device_by_index(0).ok());
+        let gpu_identity = gpu.as_ref().map(|device| GpuIdentity {
+            name: device
+                .name()
+                .ok()
+                .map(|name| name.trim().to_string())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| FALLBACK_GPU_NAME.to_string()),
+            memory_total_bytes: device.memory_info().ok().map(|memory| memory.total as f64),
+        });
+        let gpu_power = gpu
+            .and_then(|device| device.pci_info().ok())
+            .and_then(|pci| DisplayAdapterPower::at_pci_address(pci.bus, pci.device))
+            .map(|power| Box::new(power) as Box<dyn DevicePowerReader>);
 
         Self {
             system,
@@ -159,10 +216,14 @@ impl HardwareCollector {
             power_reader: None,
             memory_perf_reader,
             nvml,
+            gpu_gate: GpuReadGate {
+                power: gpu_power,
+                last: None,
+            },
             cached_cpu_name,
             cached_physical_cores,
             cached_logical_cores,
-            cached_gpu_name,
+            gpu_identity,
         }
     }
 
@@ -190,16 +251,16 @@ impl HardwareCollector {
         (cpu, ram, gpu, uptime_seconds)
     }
 
-    /// Returns static system hardware identity combined with current uptime and optional GPU info.
+    /// Returns static system hardware identity combined with current uptime.
     pub fn system_info(&self) -> SystemHardwareInfo {
         let cpu_name = self.cached_cpu_name.clone();
         let cpu_cores = self.cached_physical_cores;
         let cpu_threads = self.cached_logical_cores;
         let ram_total_bytes = self.system.total_memory() as f64;
 
-        let gpu = self.collect_gpu();
-        let gpu_name = gpu.as_ref().map(|g| g.name.clone());
-        let gpu_vram_total_bytes = gpu.as_ref().and_then(|g| g.memory_total_bytes);
+        let gpu = self.gpu_identity.as_ref();
+        let gpu_name = gpu.map(|gpu| gpu.name.clone());
+        let gpu_vram_total_bytes = gpu.and_then(|gpu| gpu.memory_total_bytes);
 
         let os_name = System::name().unwrap_or_else(|| "Unknown".to_string());
         let os_version = System::os_version().unwrap_or_default();
@@ -280,52 +341,77 @@ impl HardwareCollector {
         }
     }
 
-    fn collect_gpu(&self) -> Option<GpuTelemetry> {
+    fn collect_gpu(&mut self) -> Option<GpuTelemetry> {
         let nvml = self.nvml.as_ref()?;
-        let device = nvml.device_by_index(0).ok()?;
-
-        let name = self
-            .cached_gpu_name
-            .clone()
-            .unwrap_or_else(|| "NVIDIA GPU".to_string());
-
-        let usage_percent = device
-            .utilization_rates()
-            .ok()
-            .map(|rates| sanitize_percent(rates.gpu as f32));
-
-        let memory = device.memory_info().ok();
-        let memory_total_bytes = memory.as_ref().map(|mem| mem.total as f64);
-        let memory_used_bytes = memory.as_ref().map(|mem| mem.used as f64);
-
-        let temperature_c = device
-            .temperature(TemperatureSensor::Gpu)
-            .ok()
-            .map(|temp| temp as f32);
-
-        let fan_speed_percent = device
-            .fan_speed(0)
-            .ok()
-            .map(|fan| sanitize_percent(fan as f32));
-
-        let power_watts = nvml_power_watts(device.power_usage().ok());
-        let core_clock_mhz = nvml_clock_mhz(device.clock_info(Clock::Graphics).ok());
-        let memory_clock_mhz = nvml_clock_mhz(device.clock_info(Clock::Memory).ok());
-
-        Some(GpuTelemetry {
-            name,
-            source: GpuSource::Nvml,
-            usage_percent,
-            memory_total_bytes,
-            memory_used_bytes,
-            temperature_c,
-            hotspot_temperature_c: None,
-            fan_speed_percent,
-            power_watts,
-            core_clock_mhz,
-            memory_clock_mhz,
-        })
+        let identity = self.gpu_identity.as_ref();
+        self.gpu_gate.sample(
+            Instant::now(),
+            || sleeping_gpu(identity),
+            || read_nvidia_gpu(nvml, identity),
+        )
     }
+}
+
+const FALLBACK_GPU_NAME: &str = "NVIDIA GPU";
+
+fn sleeping_gpu(identity: Option<&GpuIdentity>) -> GpuTelemetry {
+    GpuTelemetry {
+        name: identity.map_or_else(|| FALLBACK_GPU_NAME.to_string(), |gpu| gpu.name.clone()),
+        source: GpuSource::Nvml,
+        asleep: true,
+        // Without power it does no work, so its load is zero rather than unknown.
+        usage_percent: Some(0.0),
+        memory_total_bytes: identity.and_then(|gpu| gpu.memory_total_bytes),
+        memory_used_bytes: None,
+        temperature_c: None,
+        hotspot_temperature_c: None,
+        fan_speed_percent: None,
+        power_watts: None,
+        core_clock_mhz: None,
+        memory_clock_mhz: None,
+    }
+}
+
+fn read_nvidia_gpu(nvml: &Nvml, identity: Option<&GpuIdentity>) -> Option<GpuTelemetry> {
+    let device = nvml.device_by_index(0).ok()?;
+
+    let usage_percent = device
+        .utilization_rates()
+        .ok()
+        .map(|rates| sanitize_percent(rates.gpu as f32));
+
+    let memory = device.memory_info().ok();
+    let memory_total_bytes = memory.as_ref().map(|mem| mem.total as f64);
+    let memory_used_bytes = memory.as_ref().map(|mem| mem.used as f64);
+
+    let temperature_c = device
+        .temperature(TemperatureSensor::Gpu)
+        .ok()
+        .map(|temp| temp as f32);
+
+    let fan_speed_percent = device
+        .fan_speed(0)
+        .ok()
+        .map(|fan| sanitize_percent(fan as f32));
+
+    let power_watts = nvml_power_watts(device.power_usage().ok());
+    let core_clock_mhz = nvml_clock_mhz(device.clock_info(Clock::Graphics).ok());
+    let memory_clock_mhz = nvml_clock_mhz(device.clock_info(Clock::Memory).ok());
+
+    Some(GpuTelemetry {
+        name: identity.map_or_else(|| FALLBACK_GPU_NAME.to_string(), |gpu| gpu.name.clone()),
+        source: GpuSource::Nvml,
+        asleep: false,
+        usage_percent,
+        memory_total_bytes,
+        memory_used_bytes,
+        temperature_c,
+        hotspot_temperature_c: None,
+        fan_speed_percent,
+        power_watts,
+        core_clock_mhz,
+        memory_clock_mhz,
+    })
 }
 
 fn cpu_brand_name(cpus: &[sysinfo::Cpu]) -> String {
@@ -345,6 +431,8 @@ fn sanitize_percent(value: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
     use crate::core::platform::monitor::{
         CpuFrequencyReader, MemoryPerformanceReader, RawSystemMemoryPerformance,
@@ -516,6 +604,130 @@ mod tests {
         assert_eq!(nvml_clock_mhz(Some(0)), None);
         assert_eq!(nvml_clock_mhz(None), None);
         assert_eq!(nvml_clock_mhz(Some(2100)), Some(2100));
+    }
+
+    struct FakeGpuPower(Arc<Mutex<Option<bool>>>);
+
+    impl DevicePowerReader for FakeGpuPower {
+        fn is_asleep(&self) -> Option<bool> {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    fn gpu_with_load(usage_percent: Option<f32>) -> GpuTelemetry {
+        GpuTelemetry {
+            asleep: false,
+            usage_percent,
+            temperature_c: Some(45.0),
+            ..sleeping_gpu(None)
+        }
+    }
+
+    /// Samples the gate at `second` and reports the telemetry and whether the GPU was read.
+    fn sample_gate(
+        gate: &mut GpuReadGate,
+        start: Instant,
+        second: f64,
+        load: Option<f32>,
+    ) -> (GpuTelemetry, bool) {
+        let mut was_read = false;
+        let telemetry = gate
+            .sample(
+                start + Duration::from_secs_f64(second),
+                || sleeping_gpu(None),
+                || {
+                    was_read = true;
+                    Some(gpu_with_load(load))
+                },
+            )
+            .unwrap();
+        (telemetry, was_read)
+    }
+
+    #[test]
+    fn a_sleeping_gpu_is_never_read_and_is_read_again_once_it_wakes() {
+        let asleep = Arc::new(Mutex::new(Some(true)));
+        let mut gate = GpuReadGate {
+            power: Some(Box::new(FakeGpuPower(Arc::clone(&asleep)))),
+            last: None,
+        };
+        let start = Instant::now();
+
+        for second in 0..5 {
+            let (gpu, was_read) = sample_gate(&mut gate, start, f64::from(second), Some(0.0));
+            assert!(gpu.asleep && !was_read, "second {second}");
+            assert_eq!(gpu.temperature_c, None);
+        }
+
+        *asleep.lock().unwrap() = Some(false);
+        let (gpu, was_read) = sample_gate(&mut gate, start, 5.0, Some(60.0));
+        assert!(!gpu.asleep && was_read);
+        assert_eq!(gpu.usage_percent, Some(60.0));
+    }
+
+    #[test]
+    fn an_idle_gpu_is_left_alone_long_enough_to_fall_asleep() {
+        let asleep = Arc::new(Mutex::new(Some(false)));
+        let mut gate = GpuReadGate {
+            power: Some(Box::new(FakeGpuPower(Arc::clone(&asleep)))),
+            last: None,
+        };
+        let start = Instant::now();
+
+        for idle_load in [Some(0.0), None] {
+            gate.last = None;
+            let reads: Vec<bool> = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5]
+                .map(|second| sample_gate(&mut gate, start, second, idle_load).1)
+                .to_vec();
+            assert_eq!(reads, [true, false, false, false, true, false]);
+        }
+        let (kept, _) = sample_gate(&mut gate, start, 3.0, None);
+        assert_eq!(kept.temperature_c, Some(45.0));
+
+        // It fell asleep in the gap: the kept reading must not be shown as live.
+        *asleep.lock().unwrap() = Some(true);
+        assert!(sample_gate(&mut gate, start, 3.5, None).0.asleep);
+    }
+
+    #[test]
+    fn a_busy_gpu_and_one_without_a_power_state_are_read_every_time() {
+        let start = Instant::now();
+        let unknown = FakeGpuPower(Arc::new(Mutex::new(None)));
+        let awake = FakeGpuPower(Arc::new(Mutex::new(Some(false))));
+        for (power, load) in [
+            (None, Some(0.0)),
+            (Some(unknown), Some(35.0)),
+            (Some(awake), Some(35.0)),
+        ] {
+            let mut gate = GpuReadGate {
+                power: power.map(|reader| Box::new(reader) as Box<dyn DevicePowerReader>),
+                last: None,
+            };
+            for second in [0.0, 0.5, 1.0] {
+                assert!(sample_gate(&mut gate, start, second, load).1, "{load:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_gpu_reading_reports_no_gpu() {
+        let mut gate = GpuReadGate::default();
+        assert!(
+            gate.sample(Instant::now(), || sleeping_gpu(None), || None)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_sleeping_gpu_keeps_its_name_and_memory_size() {
+        let identity = GpuIdentity {
+            name: "NVIDIA GeForce RTX 3050 6GB Laptop GPU".to_string(),
+            memory_total_bytes: Some(6_442_450_944.0),
+        };
+        let gpu = sleeping_gpu(Some(&identity));
+        assert_eq!(gpu.name, identity.name);
+        assert_eq!(gpu.memory_total_bytes, identity.memory_total_bytes);
+        assert_eq!((gpu.usage_percent, gpu.power_watts), (Some(0.0), None));
     }
 
     #[test]

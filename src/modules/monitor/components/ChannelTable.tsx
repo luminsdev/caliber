@@ -144,6 +144,7 @@ export function ChannelTable({
 
   const cpuPercent = past ? past.cpuUsagePercent : tick.cpu.usagePercent;
   const gpuPercent = past ? past.gpuUsagePercent : tick.gpu?.usagePercent;
+  const gpuAsleep = !past && tick.gpu?.asleep === true;
   const ramPercent = past ? past.ramUsagePercent : tick.ram.usagePercent;
   const ramUsedBytes = past ? past.ramUsedBytes : tick.ram.usedBytes;
   const commitPercent = past
@@ -187,9 +188,9 @@ export function ChannelTable({
       id: "gpu",
       label: "GPU",
       marker: <SeriesMark color="var(--series-gpu)" />,
-      now: formatPercent(gpuPercent),
+      now: gpuAsleep ? "Asleep" : formatPercent(gpuPercent),
       nowClass:
-        gpuPercent != null
+        gpuPercent != null && !gpuAsleep
           ? resolveUsageColor(gpuPercent)
           : "text-[var(--ink-muted)]",
       average: tick.gpu ? formatPercent(stats.gpu.avg) : null,
@@ -200,9 +201,11 @@ export function ChannelTable({
       power: tick.gpu && !past ? formatWatts(tick.gpu.powerWatts) : null,
       detail: !tick.gpu
         ? "No GPU telemetry"
-        : gpuPercent == null
-          ? "Load not reported"
-          : vramUsedBytes != null && tick.gpu.memoryTotalBytes != null
+        : gpuAsleep
+          ? "Powered down while idle"
+          : gpuPercent == null
+            ? "Load not reported"
+            : vramUsedBytes != null && tick.gpu.memoryTotalBytes != null
             ? `${formatUsedOfTotalGb(vramUsedBytes, tick.gpu.memoryTotalBytes)} VRAM`
             : tick.gpu.name,
     },

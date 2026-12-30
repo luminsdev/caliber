@@ -162,6 +162,12 @@ pub trait CpuPowerReader: Send {
     fn read_package_milliwatts(&mut self) -> Option<f64>;
 }
 
+/// Reads the power state that Windows last recorded for a device, without waking the device.
+pub trait DevicePowerReader: Send {
+    /// `None` when Windows does not report a state.
+    fn is_asleep(&self) -> Option<bool>;
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcpiZoneReading {
     pub instance_name: String,
@@ -240,6 +246,12 @@ mod win32_impl {
     use std::ptr;
     use std::sync::Mutex;
 
+    use windows::Win32::Devices::DeviceAndDriverInstallation::{
+        CM_DRP_ADDRESS, CM_DRP_BUSNUMBER, CM_DRP_DEVICE_POWER_DATA, CM_GETIDLIST_FILTER_CLASS,
+        CM_GETIDLIST_FILTER_PRESENT, CM_Get_DevNode_Registry_PropertyW,
+        CM_Get_Device_ID_List_SizeW, CM_Get_Device_ID_ListW, CM_LOCATE_DEVNODE_NORMAL,
+        CM_Locate_DevNodeW, CR_SUCCESS,
+    };
     use windows::Win32::Foundation::{
         CloseHandle, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
         ERROR_INVALID_PARAMETER, ERROR_SUCCESS, ERROR_WMI_INSTANCE_NOT_FOUND, GetLastError, HANDLE,
@@ -257,13 +269,16 @@ mod win32_impl {
         PdhCloseQuery, PdhCollectQueryData, PdhExpandWildCardPathW, PdhGetFormattedCounterValue,
         PdhOpenQueryW,
     };
+    use windows::Win32::System::Power::{
+        CM_POWER_DATA, DEVICE_POWER_STATE, PowerDeviceD3, PowerDeviceUnspecified,
+    };
     use windows::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
     use windows::Win32::System::SystemInformation::GetTickCount;
     use windows::Win32::System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
     };
-    use windows::core::{PCWSTR, PWSTR};
+    use windows::core::{PCWSTR, PWSTR, w};
 
     use super::*;
     use crate::core::platform::cpu_tracker::{CpuDeltaTracker, CpuTickContext, ProcessCacheKey};
@@ -555,6 +570,87 @@ mod win32_impl {
                 .filter_map(|index| self.0.value(index))
                 .reduce(|total, package| total + package)
         }
+    }
+
+    /// One display adapter, found through the Plug and Play manager.
+    pub struct DisplayAdapterPower {
+        device_node: u32,
+    }
+
+    impl DisplayAdapterPower {
+        pub fn at_pci_address(bus: u32, device: u32) -> Option<Self> {
+            // The setup class of display adapters (`GUID_DEVCLASS_DISPLAY`).
+            let class = w!("{4d36e968-e325-11ce-bfc1-08002be10318}");
+            let flags = CM_GETIDLIST_FILTER_CLASS | CM_GETIDLIST_FILTER_PRESENT;
+            let mut length = 0u32;
+            // SAFETY: `length` is a valid out-pointer and `class` is a NUL-terminated constant.
+            if unsafe { CM_Get_Device_ID_List_SizeW(&raw mut length, class, flags) } != CR_SUCCESS {
+                return None;
+            }
+            let mut ids = vec![0u16; usize::try_from(length).ok()?];
+            if ids.is_empty() {
+                return None;
+            }
+            // SAFETY: `ids` is a live buffer and its length is passed along with it.
+            if unsafe { CM_Get_Device_ID_ListW(class, &mut ids, flags) } != CR_SUCCESS {
+                return None;
+            }
+            ids.split(|&unit| unit == 0)
+                .filter(|id| !id.is_empty())
+                .filter_map(locate_device_node)
+                .find(|&node| {
+                    let property = |id| read_device_dwords(node, id).map(|dwords| dwords[0]);
+                    // The address of a PCI device holds its device number in the high word.
+                    property(CM_DRP_BUSNUMBER) == Some(bus)
+                        && property(CM_DRP_ADDRESS).is_some_and(|address| address >> 16 == device)
+                })
+                .map(|device_node| Self { device_node })
+        }
+    }
+
+    impl DevicePowerReader for DisplayAdapterPower {
+        fn is_asleep(&self) -> Option<bool> {
+            // `CM_POWER_DATA` starts with its size, followed by the most recent power state.
+            let state = read_device_dwords(self.device_node, CM_DRP_DEVICE_POWER_DATA)?[1];
+            let state = DEVICE_POWER_STATE(i32::try_from(state).ok()?);
+            (state != PowerDeviceUnspecified).then_some(state == PowerDeviceD3)
+        }
+    }
+
+    fn locate_device_node(device_id: &[u16]) -> Option<u32> {
+        let device_id: Vec<u16> = device_id.iter().copied().chain([0]).collect();
+        let mut node = 0u32;
+        // SAFETY: `node` is a valid out-pointer and `device_id` is NUL-terminated and outlives
+        // the call.
+        let result = unsafe {
+            CM_Locate_DevNodeW(
+                &raw mut node,
+                PCWSTR(device_id.as_ptr()),
+                CM_LOCATE_DEVNODE_NORMAL,
+            )
+        };
+        (result == CR_SUCCESS).then_some(node)
+    }
+
+    const DEVICE_PROPERTY_DWORDS: usize = size_of::<CM_POWER_DATA>() / size_of::<u32>();
+
+    /// Reads a device property made of 32-bit values. Entries past its end stay zero.
+    fn read_device_dwords(node: u32, property: u32) -> Option<[u32; DEVICE_PROPERTY_DWORDS]> {
+        let mut dwords = [0u32; DEVICE_PROPERTY_DWORDS];
+        let mut length = u32::try_from(size_of_val(&dwords)).ok()?;
+        // SAFETY: `dwords` is a live buffer of `length` bytes, every bit pattern is a valid `u32`,
+        // and `length` is a valid in-out pointer.
+        let result = unsafe {
+            CM_Get_DevNode_Registry_PropertyW(
+                node,
+                property,
+                None,
+                Some(dwords.as_mut_ptr().cast()),
+                &raw mut length,
+                0,
+            )
+        };
+        (result == CR_SUCCESS).then_some(dwords)
     }
 
     pub struct PdhAcpiThermalReader {
@@ -989,6 +1085,20 @@ mod fallback_impl {
         }
     }
 
+    pub struct DisplayAdapterPower;
+
+    impl DisplayAdapterPower {
+        pub fn at_pci_address(_bus: u32, _device: u32) -> Option<Self> {
+            None
+        }
+    }
+
+    impl DevicePowerReader for DisplayAdapterPower {
+        fn is_asleep(&self) -> Option<bool> {
+            None
+        }
+    }
+
     pub struct PdhAcpiThermalReader;
 
     impl PdhAcpiThermalReader {
@@ -1048,14 +1158,14 @@ mod fallback_impl {
 
 #[cfg(windows)]
 pub use win32_impl::{
-    PdhAcpiThermalReader, PdhCpuFrequencyReader, PdhCpuPowerReader, Win32ProcessUsageReader,
-    monotonic_tick_count_ms,
+    DisplayAdapterPower, PdhAcpiThermalReader, PdhCpuFrequencyReader, PdhCpuPowerReader,
+    Win32ProcessUsageReader, monotonic_tick_count_ms,
 };
 
 #[cfg(not(windows))]
 pub use fallback_impl::{
-    PdhAcpiThermalReader, PdhCpuFrequencyReader, PdhCpuPowerReader, Win32ProcessUsageReader,
-    monotonic_tick_count_ms,
+    DisplayAdapterPower, PdhAcpiThermalReader, PdhCpuFrequencyReader, PdhCpuPowerReader,
+    Win32ProcessUsageReader, monotonic_tick_count_ms,
 };
 
 #[cfg(test)]
@@ -1118,6 +1228,11 @@ mod tests {
 
         let max_valid = "A".repeat(MAX_ETW_LOGGER_NAME_UNITS - 1);
         assert!(controller.stop_session(&max_valid).is_ok());
+    }
+
+    #[test]
+    fn no_display_adapter_is_found_at_an_impossible_pci_address() {
+        assert!(DisplayAdapterPower::at_pci_address(u32::MAX, u32::MAX).is_none());
     }
 
     #[test]

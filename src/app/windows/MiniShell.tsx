@@ -380,11 +380,11 @@ export function MiniShell() {
   const cpuUsage = monitorEnabled && tick ? formatPercent(tick.cpu.usagePercent) : "—";
   const cpuTemp = monitorEnabled && tick ? formatTemperature(tick.cpu.temperatureC) : null;
   const cpuPower = monitorEnabled && tick ? formatWatts(tick.cpu.powerWatts) : null;
-  // An idle laptop GPU can report temperature and power but no load.
+  // Windows powers down an idle laptop GPU. Awake but idle, it can report no load.
   const gpu = monitorEnabled ? (tick?.gpu ?? null) : null;
   const gpuLoadKnown =
     gpu?.usagePercent != null && Number.isFinite(gpu.usagePercent);
-  const gpuUsage = gpuLoadKnown ? formatPercent(gpu.usagePercent) : "—";
+  const gpuUsage = gpu?.asleep ? "Asleep" : formatPercent(gpu?.usagePercent);
   const gpuTemp = formatTemperature(gpu?.temperatureC);
   const gpuPower = formatWatts(gpu?.powerWatts);
   const ramUsage = monitorEnabled && tick ? formatPercent(tick.ram.usagePercent) : "—";
@@ -544,9 +544,11 @@ export function MiniShell() {
                 type="button"
                 data-testid="mini-slot-gpu"
                 title={
-                  gpu && !gpuLoadKnown
-                    ? "The driver is not reporting the GPU load. Click to open Monitor"
-                    : "Click to open Monitor"
+                  gpu?.asleep
+                    ? "Windows powered the GPU down because no app uses it. Click to open Monitor"
+                    : gpu && !gpuLoadKnown
+                      ? "The driver is not reporting the GPU load. Click to open Monitor"
+                      : "Click to open Monitor"
                 }
                 onClick={() => navigateMain("monitor", null)}
                 className={METRIC_SLOT_CLASS}
@@ -557,7 +559,8 @@ export function MiniShell() {
                 <span
                   className={cn(
                     SLOT_VALUE_CLASS,
-                    !gpuLoadKnown && "text-[var(--ink-muted)]",
+                    (!gpuLoadKnown || gpu.asleep) &&
+                      "text-[var(--ink-muted)]",
                   )}
                 >
                   {gpuUsage}

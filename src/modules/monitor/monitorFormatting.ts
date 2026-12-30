@@ -429,7 +429,11 @@ export function buildTelemetrySnapshotText(
     );
   }
 
-  if (tick.gpu) {
+  if (tick.gpu?.asleep) {
+    lines.push(
+      `GPU: ${tick.gpu.name} — Asleep, powered down by Windows (Peak ${formatPercent(gpuPeak)})`,
+    );
+  } else if (tick.gpu) {
     lines.push(
       `GPU: ${tick.gpu.name} — ${formatPercent(tick.gpu.usagePercent)} · VRAM ${formatBytesGb(tick.gpu.memoryUsedBytes)} / ${formatBytesGb(tick.gpu.memoryTotalBytes)} · Temp ${formatTemperature(tick.gpu.temperatureC)} · Power ${formatWatts(tick.gpu.powerWatts)} · Clock ${formatClockMhz(tick.gpu.coreClockMhz)} (Peak ${formatPercent(gpuPeak)})`,
     );

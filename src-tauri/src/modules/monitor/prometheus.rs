@@ -739,6 +739,7 @@ mod tests {
             gpu: Some(GpuTelemetry {
                 name: "NVIDIA GeForce RTX 4080".to_string(),
                 source: GpuSource::Nvml,
+                asleep: false,
                 usage_percent: Some(40.0),
                 memory_total_bytes: Some(17_179_869_184.0),
                 memory_used_bytes: Some(4_294_967_296.0),

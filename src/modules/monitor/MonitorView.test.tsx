@@ -100,6 +100,7 @@ function makeSnapshot(
       gpu: {
         name: "NVIDIA GeForce RTX 4080",
         source: "nvml",
+        asleep: false,
         usagePercent: 52.0,
         memoryTotalBytes: 17_179_869_184,
         memoryUsedBytes: 6_442_450_944,
@@ -620,6 +621,48 @@ describe("MonitorView", () => {
     );
   });
 
+  it("explains a sleeping GPU instead of listing empty readings", async () => {
+    const tick = makeSnapshot().tick;
+    mockCommands.getMonitorSnapshot.mockResolvedValueOnce({
+      status: "ok",
+      data: makeSnapshot({
+        tick: {
+          ...tick,
+          gpu: tick.gpu
+            ? {
+                ...tick.gpu,
+                asleep: true,
+                usagePercent: 0,
+                memoryUsedBytes: null,
+                temperatureC: null,
+                powerWatts: null,
+              }
+            : null,
+        },
+      }),
+    });
+
+    render(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    const gpuTab = await screen.findByRole("tab", { name: /GPU/i });
+    expect(gpuTab).toHaveAccessibleName(
+      /Now Asleep.*Powered down while idle/,
+    );
+
+    fireEvent.click(gpuTab);
+    const panel = screen.getByRole("tabpanel");
+    expect(panel).toHaveTextContent(/reading its sensors would wake it up/);
+    expect(panel).not.toHaveTextContent("Core clock");
+  });
+
   it("displays_acpi_approximate_badge_and_accessible_popovers_without_win32_jargon", async () => {
     const acpiSnapshot = makeSnapshot({
       tick: {
@@ -632,6 +675,7 @@ describe("MonitorView", () => {
         gpu: {
           name: "AMD Radeon RX 7900 XTX",
           source: "hwinfo_only",
+          asleep: false,
           usagePercent: null,
           memoryTotalBytes: null,
           memoryUsedBytes: null,
