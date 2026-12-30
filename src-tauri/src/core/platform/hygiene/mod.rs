@@ -183,9 +183,26 @@ pub struct RadarEnvRoots {
     pub downloads: Option<PathBuf>,
     pub pnpm_store: Option<PathBuf>,
     pub local_pnpm_store_fallback: Option<PathBuf>,
+    pub uv_cache: Option<PathBuf>,
+    pub bun_cache: Option<PathBuf>,
     pub docker_wsl: Option<PathBuf>,
     pub packages_dir: Option<PathBuf>,
     pub onedrive_roots: Vec<PathBuf>,
+}
+
+impl RadarEnvRoots {
+    /// Stores that only their own tool may clean. Space Radar lists each one once.
+    pub fn tool_managed_roots(&self) -> impl Iterator<Item = &Path> {
+        [
+            &self.pnpm_store,
+            &self.local_pnpm_store_fallback,
+            &self.uv_cache,
+            &self.bun_cache,
+            &self.docker_wsl,
+        ]
+        .into_iter()
+        .filter_map(|root| root.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -798,6 +815,20 @@ mod tests {
         assert!(radar_roots.local_appdata.is_some());
         assert!(radar_roots.user_profile.is_some());
         assert!(radar_roots.downloads.is_some());
+        assert_eq!(
+            radar_roots.uv_cache,
+            radar_roots
+                .local_appdata
+                .as_ref()
+                .map(|local| local.join(r"uv\cache"))
+        );
+        assert_eq!(
+            radar_roots.bun_cache,
+            radar_roots
+                .user_profile
+                .as_ref()
+                .map(|profile| profile.join(r".bun\install\cache"))
+        );
 
         // 4. reveal_path_in_explorer refuses an NTFS junction without invoking ShellExecuteW
         let outside = dir.path().join("target-dir");

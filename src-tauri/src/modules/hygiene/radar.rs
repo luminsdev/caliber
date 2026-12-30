@@ -220,14 +220,7 @@ fn build_excluded_paths(covered_specs: &[KnownCacheSpec], env: &RadarEnvRoots) -
         }
     }
 
-    for part_a_root in [
-        env.pnpm_store.as_deref(),
-        env.local_pnpm_store_fallback.as_deref(),
-        env.docker_wsl.as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    {
+    for part_a_root in env.tool_managed_roots() {
         insert_excluded_path(&mut excluded, part_a_root);
     }
 
@@ -332,6 +325,14 @@ fn walk_dir_bounded(
     }
 }
 
+struct LinkedStore<'a> {
+    id: &'static str,
+    name: &'static str,
+    roots: [Option<&'a Path>; 2],
+    reason: &'static str,
+    command: &'static str,
+}
+
 fn scan_part_a_tool_managed(
     platform: &dyn HygienePlatform,
     env: &RadarEnvRoots,
@@ -339,21 +340,46 @@ fn scan_part_a_tool_managed(
 ) -> Vec<SpaceRadarItem> {
     let mut part_a = Vec::new();
 
-    // 1. Global pnpm Store (primary `pnpm_store`, else `local_pnpm_store_fallback`).
-    let pnpm_dir = env
-        .pnpm_store
-        .as_deref()
-        .and_then(canonicalize_non_reparse_dir)
-        .or_else(|| {
-            env.local_pnpm_store_fallback
-                .as_deref()
-                .and_then(canonicalize_non_reparse_dir)
-        });
-    if let Some(canon_pnpm) = pnpm_dir {
+    // 1. Package stores hard-linked into projects. pnpm uses the first root that exists.
+    let linked_stores = [
+        LinkedStore {
+            id: "tool:pnpm_store",
+            name: "pnpm Global Store",
+            roots: [
+                env.pnpm_store.as_deref(),
+                env.local_pnpm_store_fallback.as_deref(),
+            ],
+            reason: "Shared via hard links. Prune unused packages with pnpm instead of deleting the folder directly.",
+            command: "pnpm store prune",
+        },
+        LinkedStore {
+            id: "tool:uv_cache",
+            name: "uv Package Cache",
+            roots: [env.uv_cache.as_deref(), None],
+            reason: "Shared via hard links with Python environments. Prune unused entries with uv instead of deleting the folder directly.",
+            command: "uv cache prune",
+        },
+        LinkedStore {
+            id: "tool:bun_cache",
+            name: "Bun Install Cache",
+            roots: [env.bun_cache.as_deref(), None],
+            reason: "Shared via hard links with node_modules. Run this command in a project folder to clear the whole cache. Projects that use Bun's global store then need bun install again.",
+            command: "bun pm cache rm",
+        },
+    ];
+    for store in linked_stores {
+        let Some(canon_store) = store
+            .roots
+            .into_iter()
+            .flatten()
+            .find_map(canonicalize_non_reparse_dir)
+        else {
+            continue;
+        };
         let mut walk = DirWalkResult::default();
         walk_dir_bounded(
             platform,
-            &canon_pnpm,
+            &canon_store,
             0,
             WalkOptions {
                 max_depth: MAX_RADAR_DEPTH,
@@ -365,15 +391,15 @@ fn scan_part_a_tool_managed(
         );
         if walk.bytes > 0 {
             part_a.push(SpaceRadarItem {
-                id: "tool:pnpm_store".to_string(),
-                name: "pnpm Global Store".to_string(),
-                path: strip_verbatim_prefix(&canon_pnpm),
+                id: store.id.to_string(),
+                name: store.name.to_string(),
+                path: strip_verbatim_prefix(&canon_store),
                 bytes: walk.bytes as f64,
                 file_count: walk.file_count,
                 kind: RadarItemKind::ToolManaged,
-                reason: "Shared via hard links. Prune unused packages with pnpm instead of deleting the folder directly.".to_string(),
-                recommended_command: Some("pnpm store prune".to_string()),
-                days_since_modified: days_since_modified_path(&canon_pnpm, limits.now),
+                reason: store.reason.to_string(),
+                recommended_command: Some(store.command.to_string()),
+                days_since_modified: days_since_modified_path(&canon_store, limits.now),
                 truncated: walk.truncated,
             });
         }
@@ -1378,6 +1404,65 @@ mod tests {
         assert_eq!(items[3].name, "HeavyApp34");
         assert_eq!(items[32].name, "HeavyApp05");
         assert!(items[3..].iter().all(|i| i.kind == RadarItemKind::AppData));
+    }
+
+    #[test]
+    fn uv_and_bun_caches_are_tool_managed_and_not_counted_again_in_parent_folders() {
+        let dir = TempDir::new().unwrap();
+        let local_appdata = dir.path().join("local");
+        let user_profile = dir.path().join("profile");
+        let uv_cache = local_appdata.join("uv").join("cache");
+        let bun_cache = user_profile.join(".bun").join("install").join("cache");
+        write_bytes(&uv_cache.join("archive-v0").join("wheel.py"), 5_000);
+        write_bytes(&local_appdata.join("uv").join("other.bin"), 2_100);
+        write_bytes(&bun_cache.join("zod@4.3.6").join("index.js"), 4_000);
+        write_bytes(
+            &user_profile.join(".bun").join("bin").join("bun.exe"),
+            2_200,
+        );
+
+        let platform = MockRadarPlatform::new(RadarEnvRoots {
+            local_appdata: Some(local_appdata),
+            user_profile: Some(user_profile),
+            uv_cache: Some(uv_cache),
+            bun_cache: Some(bun_cache),
+            ..RadarEnvRoots::default()
+        });
+
+        let (items, warnings) = scan_space_radar_with_limits(
+            &platform,
+            &HygieneConfig::default(),
+            &[],
+            RadarLimits {
+                folder_threshold_bytes: 2_048,
+                installer_threshold_bytes: 2_048,
+                max_entries_per_item: MAX_RADAR_ENTRIES_PER_ITEM,
+                max_container_entries: MAX_RADAR_CONTAINER_ENTRIES,
+                now: SystemTime::now(),
+            },
+        );
+
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        let summary: Vec<(&str, f64, Option<&str>)> = items
+            .iter()
+            .map(|i| (i.name.as_str(), i.bytes, i.recommended_command.as_deref()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("uv Package Cache", 5_000.0, Some("uv cache prune")),
+                ("Bun Install Cache", 4_000.0, Some("bun pm cache rm")),
+                (".bun", 2_200.0, None),
+                ("uv", 2_100.0, None),
+            ]
+        );
+        assert_eq!(items[0].id, "tool:uv_cache");
+        assert_eq!(items[1].id, "tool:bun_cache");
+        assert!(
+            items[..2]
+                .iter()
+                .all(|i| i.kind == RadarItemKind::ToolManaged)
+        );
     }
 
     #[test]

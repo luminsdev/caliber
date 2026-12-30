@@ -143,7 +143,12 @@ const CLEAN_TARGET_ALIASES: Record<
   npm: { id: "npm_cache", name: "npm Cache" },
   pip: { id: "pip_cache", name: "pip Cache" },
   nuget: { id: "nuget_cache", name: "NuGet HTTP Cache" },
-  uv: { id: "uv_cache", name: "uv cache" },
+  uv: {
+    id: "radar",
+    name: "uv cache",
+    description:
+      "Inspect uv cache in Hygiene Space Radar (`uv cache prune`)",
+  },
   temp: { id: "windows_temp", name: "Windows User Temp" },
   shaders: { id: "directx_shaders", name: "DirectX Shader Cache" },
   dx: { id: "directx_shaders", name: "DirectX Shader Cache" },

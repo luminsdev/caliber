@@ -18,6 +18,7 @@ import type {
   DriveStorageOverview,
   HygieneConfig,
   ProjectArtifactKind,
+  ProjectArtifactSummary,
 } from "@/shared/ipc";
 import {
   SegmentedControl,
@@ -42,6 +43,18 @@ const ARTIFACT_KIND_LABELS: Record<ProjectArtifactKind, string> = {
   dotnet_build: "bin/obj",
   local_pnpm_store: ".pnpm-store",
 };
+
+const SHARED_ARTIFACTS_NOTE_ID = "shared-artifacts-note";
+
+/** Bytes that deleting the folder can free. Files shared through hard links stay on disk. */
+function reclaimableArtifactBytes(
+  artifacts: readonly ProjectArtifactSummary[],
+): number {
+  return artifacts.reduce(
+    (sum, a) => sum + (a.sharedStorage ? 0 : (a.totalBytes ?? 0)),
+    0,
+  );
+}
 
 export interface CacheCleanerTabProps {
   config: HygieneConfig;
@@ -162,6 +175,9 @@ export function CacheCleanerTab({
   const selectedActiveArtifacts = validSelectedArtifacts.filter(
     (a) => !a.isStale,
   );
+  const selectedSharedArtifacts = validSelectedArtifacts.filter(
+    (a) => a.sharedStorage,
+  );
   const selectedActiveArtifactCount = selectedActiveArtifacts.length;
   const selectedActiveArtifactPaths = selectedActiveArtifacts.map(
     (a) => a.path,
@@ -173,7 +189,7 @@ export function CacheCleanerTab({
     populatedSafeTargets.every((t) => selectedTargetIds.includes(t.id));
   const selectedBytes =
     validSelectedTargets.reduce((sum, t) => sum + (t.totalBytes ?? 0), 0) +
-    validSelectedArtifacts.reduce((sum, a) => sum + (a.totalBytes ?? 0), 0);
+    reclaimableArtifactBytes(validSelectedArtifacts);
 
   const safeTotalBytes = safeTargets.reduce(
     (sum, t) => sum + (t.totalBytes ?? 0),
@@ -183,10 +199,7 @@ export function CacheCleanerTab({
     (sum, t) => sum + (t.totalBytes ?? 0),
     0,
   );
-  const visibleArtifactsBytes = visibleArtifacts.reduce(
-    (sum, a) => sum + (a.totalBytes ?? 0),
-    0,
-  );
+  const visibleArtifactsBytes = reclaimableArtifactBytes(visibleArtifacts);
   const visibleReviewBytes = reviewTargetsBytes + visibleArtifactsBytes;
   const spaceRadarTotalBytes = spaceRadarItems.reduce(
     (sum, item) => sum + (item.bytes ?? 0),
@@ -319,6 +332,12 @@ export function CacheCleanerTab({
                   artifactPaths: validSelectedArtifacts.map((a) => a.path),
                   activeArtifactCount: selectedActiveArtifactCount,
                   activeArtifactPaths: selectedActiveArtifactPaths,
+                  sharedArtifactPaths: selectedSharedArtifacts.map(
+                    (a) => a.path,
+                  ),
+                  suggestPnpmPrune: selectedSharedArtifacts.some(
+                    (a) => a.kind === "node_modules",
+                  ),
                   estimatedBytes: selectedBytes,
                 })
               }
@@ -680,6 +699,16 @@ export function CacheCleanerTab({
                     ) : null}
                   </div>
 
+                  {visibleArtifacts.some((a) => a.sharedStorage) ? (
+                    <p
+                      id={SHARED_ARTIFACTS_NOTE_ID}
+                      className="text-xs text-[var(--ink-muted)]"
+                    >
+                      Shared folders are not counted: their files are
+                      hard-linked, so deleting one alone frees little space.
+                    </p>
+                  ) : null}
+
                   {visibleArtifacts.length === 0 ? (
                     <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-4 py-5 text-center text-[0.8125rem] text-[var(--ink-muted)]">
                       {artifacts.length > 0 ? (
@@ -722,6 +751,11 @@ export function CacheCleanerTab({
                                 )}
                                 disabled={cleaning}
                                 aria-label={`Select ${artifact.projectName} ${kindLabel}`}
+                                aria-describedby={
+                                  artifact.sharedStorage
+                                    ? SHARED_ARTIFACTS_NOTE_ID
+                                    : undefined
+                                }
                                 onChange={() => onToggleArtifact(artifact.path)}
                                 className="mt-0.5 h-4 w-4 shrink-0 rounded border-[var(--border-default)] accent-[var(--accent-solid)]"
                               />
@@ -736,6 +770,13 @@ export function CacheCleanerTab({
                                   {!artifact.isStale ? (
                                     <span className="rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--signal-warn)]">
                                       Active
+                                    </span>
+                                  ) : null}
+                                  {artifact.sharedStorage ? (
+                                    <span className="rounded-md bg-[var(--signal-info-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--signal-info)]">
+                                      {artifact.kind === "local_pnpm_store"
+                                        ? "Shared with node_modules"
+                                        : "Shared with pnpm store"}
                                     </span>
                                   ) : null}
                                   <span className="text-xs tabular-nums text-[var(--ink-muted)]">

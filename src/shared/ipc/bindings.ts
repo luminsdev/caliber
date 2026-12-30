@@ -614,6 +614,7 @@ export type ProjectArtifactSummary = {
 	totalBytes: number | null,
 	daysSinceModified: number,
 	isStale: boolean,
+	sharedStorage: boolean,
 };
 
 export type PrometheusStatus = { state: "disabled" } | { state: "listening"; url: string; port: number } | { state: "error"; message: string; port: number };

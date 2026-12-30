@@ -1204,6 +1204,11 @@ mod tests {
         fs::create_dir_all(&denied_roaming_ms).unwrap();
 
         let user_profile = dir.path().join("profile");
+        // Tool-managed caches stay revealable wherever they are, including outside Radar zones.
+        let uv_cache = dir.path().join("uv-cache");
+        let bun_cache = dir.path().join("bun-cache");
+        fs::create_dir_all(&uv_cache).unwrap();
+        fs::create_dir_all(&bun_cache).unwrap();
         let dot_sub = user_profile.join(".mytool").join("sub");
         let non_dot = user_profile.join("Notes").join("private.txt");
         fs::create_dir_all(&dot_sub).unwrap();
@@ -1250,6 +1255,8 @@ mod tests {
                 appdata: Some(appdata.clone()),
                 user_profile: Some(user_profile.clone()),
                 packages_dir: Some(local_appdata.join("Packages")),
+                uv_cache: Some(uv_cache.clone()),
+                bun_cache: Some(bun_cache.clone()),
                 ..RadarEnvRoots::default()
             },
             ..MockHygienePlatform::empty()
@@ -1280,6 +1287,8 @@ mod tests {
             allowed_roaming_app.clone(),
             dot_sub.clone(),
             wsl_vhdx.clone(),
+            uv_cache.clone(),
+            bun_cache.clone(),
         ];
         for allowed in &allowed_cases {
             let before = platform.revealed_paths.lock().unwrap().len();

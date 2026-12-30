@@ -56,6 +56,9 @@ pub struct ProjectArtifactSummary {
     pub total_bytes: f64,
     pub days_since_modified: u32,
     pub is_stale: bool,
+    // File data is hard-linked with a pnpm store or project, so deleting this folder alone frees
+    // little space. Excluded from every byte total in `CacheScanReport`.
+    pub shared_storage: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
