@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - **Smart Idle Respects Other Apps' Sleep Locks:** Smart Idle no longer puts the PC to sleep while another app holds a system, display, or away-mode lock, and no longer turns the display off while another app keeps it on (for example during video playback). Background audio alone does not block display-off. If Windows does not report sleep locks, Smart Idle pauses and says so.
+- **Row Actions Always Visible in Processes & Ports:** Terminate and the other row actions are no longer cut off in Port Finder, Processes, and File Locks at the default or minimum window size. The Actions column stays pinned to the right edge, the I/O and PID columns step aside in narrow windows unless the table is sorted by them, and long names keep priority over badges.
 
 ## [1.1.2] - 2026-12-20
 
