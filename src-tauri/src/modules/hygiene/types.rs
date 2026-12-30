@@ -109,6 +109,36 @@ pub struct CacheScanReport {
     pub total_active_artifact_bytes: f64,
     pub scanned_at: String,
     pub warnings: Vec<String>,
+    // The scan was cancelled or could not finish. Rows that are present are complete, but other
+    // locations are missing.
+    pub incomplete: bool,
+    pub finished_locations: u32,
+    pub total_locations: u32,
+}
+
+/// One finished row of a running scan.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ScanRow {
+    Target(CacheTargetSummary),
+    Artifact(ProjectArtifactSummary),
+    Radar(SpaceRadarItem),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HygieneScanProgress {
+    pub scan_id: String,
+    pub finished_locations: u32,
+    // Grows while project folders are still being found.
+    pub total_locations: u32,
+    pub scanned_items: u32,
+    pub measured_bytes: f64,
+    pub current_location: String,
+    // Rows finished since the previous event. `CacheScanReport` stays authoritative because a
+    // suspended window misses events.
+    pub targets: Vec<CacheTargetSummary>,
+    pub project_artifacts: Vec<ProjectArtifactSummary>,
+    pub space_radar: Vec<SpaceRadarItem>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]

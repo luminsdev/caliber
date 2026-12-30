@@ -18,11 +18,9 @@ import {
   CleanConfirmDialog,
   type CleanConfirmSummary,
 } from "./CleanConfirmDialog";
+import type { HygieneSession } from "./hygieneSession";
 import { StartupManagerTab } from "./StartupManagerTab";
-import {
-  useHygieneState,
-  type HygieneCacheState,
-} from "./useHygieneState";
+import { useHygieneState } from "./useHygieneState";
 
 export type HygieneTab = "caches" | "startup";
 
@@ -34,11 +32,10 @@ const TAB_OPTIONS: readonly SegmentedOption<HygieneTab>[] = [
 export interface HygieneViewProps {
   status: ModuleStatus;
   config: HygieneConfig;
+  session: HygieneSession;
   onEnable: () => void;
   activeTab?: HygieneTab;
   onTabChange?: (tab: HygieneTab) => void;
-  persistedCacheState?: HygieneCacheState;
-  onCacheStateChange?: (next: HygieneCacheState) => void;
   initialQuery?: string | null;
   initialQueryNonce?: number;
   onConsumeInitialQuery?: () => void;
@@ -50,11 +47,10 @@ export interface HygieneViewProps {
 export function HygieneView({
   status,
   config,
+  session,
   onEnable,
   activeTab,
   onTabChange,
-  persistedCacheState,
-  onCacheStateChange,
   initialQuery,
   initialQueryNonce,
   onConsumeInitialQuery,
@@ -117,10 +113,7 @@ export function HygieneView({
     setPrevNav({ query: null, nonce: initialQueryNonce });
   }
 
-  const state = useHygieneState(isModuleActive, tab === "startup", {
-    persistedCacheState,
-    onCacheStateChange,
-  });
+  const state = useHygieneState(isModuleActive, tab === "startup", session);
 
   const { runDryRunScan } = state;
   const lastConsumedKeyRef = useRef<string | null>(null);
@@ -329,11 +322,16 @@ export function HygieneView({
               storageOverview={state.storageOverview}
               loadingOverview={state.loadingOverview}
               overviewError={state.overviewError}
-              scanReport={state.scanReport}
+              scanReport={state.scanReport ?? state.liveReport}
+              live={state.scanReport === null && state.liveReport !== null}
+              shownScope={state.shownScope}
               lastIncludeProjects={state.lastIncludeProjects}
               lastIncludeSpaceRadar={state.lastIncludeSpaceRadar}
               scanning={state.scanning}
+              scanProgress={state.scanProgress}
+              cancellingScan={state.cancellingScan}
               cleaning={state.cleaning}
+              cleaningInBackground={state.cleaning && pendingClean === null}
               savingConfig={state.savingConfig}
               lastCleanResult={state.lastCleanResult}
               tierFilter={tierFilter}
@@ -355,6 +353,7 @@ export function HygieneView({
                   includeSpaceRadar,
                 })
               }
+              onCancelScan={() => void state.cancelScan()}
               onRequestClean={handleRequestClean}
               onSaveConfig={async (next) => {
                 const updated = await state.updateHygieneConfig(next);

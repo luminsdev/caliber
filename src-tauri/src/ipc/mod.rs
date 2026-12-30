@@ -66,6 +66,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::pick_lock_target_path,
             commands::get_hygiene_storage_overview,
             commands::scan_hygiene_caches,
+            commands::cancel_hygiene_scan,
             commands::clean_hygiene_caches,
             commands::reveal_hygiene_path,
             commands::open_recycle_bin,
@@ -107,6 +108,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             events::SessionStateEvent,
             events::TrayActionErrorEvent,
             events::UpdateDownloadProgressEvent,
+            events::HygieneScanProgressEvent,
         ])
 }
 

@@ -11,16 +11,17 @@ use std::time::{Duration, SystemTime};
 use crate::core::config::HygieneConfig;
 use crate::core::platform::hygiene::{HygienePlatform, KnownCacheSpec, RadarEnvRoots};
 use crate::core::platform::strip_verbatim_prefix;
-use crate::modules::hygiene::cache::map_bounded_parallel;
 use crate::modules::hygiene::path_guard::{
     is_unc_path, metadata_is_cloud_or_reparse, normalize_comparable,
     path_is_same_or_under_comparable, validate_allowlisted_root,
 };
-use crate::modules::hygiene::types::{RadarItemKind, SpaceRadarItem};
+use crate::modules::hygiene::types::{RadarItemKind, ScanRow, SpaceRadarItem};
+use crate::modules::hygiene::walker::{
+    CancelToken, FolderTotals, ScanUnit, UnitPlan, WalkFolder, WalkRules, physical_len,
+};
 
-pub const MAX_RADAR_DEPTH: usize = 16;
-pub const MAX_RADAR_ENTRIES_PER_ITEM: usize = 150_000;
-pub const MAX_RADAR_CONTAINER_ENTRIES: usize = 300_000;
+/// Safety cap per measured folder. Reaching it marks the item as `truncated`.
+pub const MAX_RADAR_ENTRIES_PER_ITEM: u64 = 2_000_000;
 pub const MAX_RADAR_PART_B_ITEMS: usize = 30;
 pub const LARGE_INSTALLER_THRESHOLD_BYTES: u64 = 100 * 1024 * 1024;
 
@@ -50,17 +51,8 @@ const ZONE4_INSTALLER_EXTENSIONS: &[&str] =
 struct RadarLimits {
     folder_threshold_bytes: u64,
     installer_threshold_bytes: u64,
-    max_entries_per_item: usize,
-    max_container_entries: usize,
+    max_entries_per_item: u64,
     now: SystemTime,
-}
-
-#[derive(Debug, Default)]
-struct DirWalkResult {
-    bytes: u64,
-    file_count: u32,
-    entries_visited: usize,
-    truncated: bool,
 }
 
 enum RadarWorkItem {
@@ -82,34 +74,84 @@ enum RadarWorkItem {
     SingleFile {
         name: String,
         path: PathBuf,
-        file_attributes: u32,
-        logical_len: u64,
+        meta: fs::Metadata,
         days_since_modified: u32,
     },
 }
 
-pub fn scan_space_radar(
-    platform: &dyn HygienePlatform,
-    config: &HygieneConfig,
-    covered_specs: &[KnownCacheSpec],
-) -> (Vec<SpaceRadarItem>, Vec<String>) {
-    let folder_threshold_bytes = u64::from(config.radar_threshold_mb)
-        .saturating_mul(1024)
-        .saturating_mul(1024);
-    let installer_threshold_bytes = folder_threshold_bytes.min(LARGE_INSTALLER_THRESHOLD_BYTES);
+/// Everything the Space Radar scan units borrow, prepared once per scan.
+pub(crate) struct RadarScan<'a> {
+    platform: &'a dyn HygienePlatform,
+    env: RadarEnvRoots,
+    excluded: HashSet<String>,
+    limits: RadarLimits,
+}
 
-    scan_space_radar_with_limits(
-        platform,
-        config,
-        covered_specs,
-        RadarLimits {
-            folder_threshold_bytes,
-            installer_threshold_bytes,
-            max_entries_per_item: MAX_RADAR_ENTRIES_PER_ITEM,
-            max_container_entries: MAX_RADAR_CONTAINER_ENTRIES,
-            now: SystemTime::now(),
-        },
-    )
+impl<'a> RadarScan<'a> {
+    pub fn new(
+        platform: &'a dyn HygienePlatform,
+        config: &HygieneConfig,
+        covered_specs: &[KnownCacheSpec],
+        now: SystemTime,
+    ) -> Self {
+        let folder_threshold_bytes = u64::from(config.radar_threshold_mb)
+            .saturating_mul(1024)
+            .saturating_mul(1024);
+        Self::with_limits(
+            platform,
+            covered_specs,
+            RadarLimits {
+                folder_threshold_bytes,
+                installer_threshold_bytes: folder_threshold_bytes
+                    .min(LARGE_INSTALLER_THRESHOLD_BYTES),
+                max_entries_per_item: MAX_RADAR_ENTRIES_PER_ITEM,
+                now,
+            },
+        )
+    }
+
+    fn with_limits(
+        platform: &'a dyn HygienePlatform,
+        covered_specs: &[KnownCacheSpec],
+        limits: RadarLimits,
+    ) -> Self {
+        let env = platform.resolve_radar_env_roots();
+        Self {
+            excluded: build_excluded_paths(covered_specs, &env),
+            platform,
+            env,
+            limits,
+        }
+    }
+
+    /// One scan unit per tool-managed store and per folder found in Zones 1-5, plus a warning for
+    /// each configured root that was refused.
+    pub fn units(&self, config: &HygieneConfig) -> (Vec<ScanUnit<'_, ScanRow>>, Vec<String>) {
+        let mut warnings = Vec::new();
+        let mut units = self.tool_managed_units();
+        units.extend(
+            collect_part_b_work_items(
+                config,
+                &self.env,
+                &self.excluded,
+                self.limits.now,
+                &mut warnings,
+            )
+            .into_iter()
+            .map(|work| self.work_item_unit(work)),
+        );
+        (units, warnings)
+    }
+
+    /// Sizes count allocated bytes and leave out folders that another row already reports.
+    fn folder_rules(&self) -> WalkRules<'_> {
+        WalkRules {
+            max_entries: Some(self.limits.max_entries_per_item),
+            excluded: Some(&self.excluded),
+            physical_sizes: Some(self.platform),
+            ..WalkRules::default()
+        }
+    }
 }
 
 fn normalized_for_metadata(path: &Path) -> PathBuf {
@@ -117,24 +159,6 @@ fn normalized_for_metadata(path: &Path) -> PathBuf {
         return PathBuf::new();
     }
     path.components().collect()
-}
-
-fn file_attributes_from_meta(meta: &fs::Metadata) -> u32 {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes()
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = meta;
-        0
-    }
-}
-
-fn physical_len(platform: &dyn HygienePlatform, path: &Path, meta: &fs::Metadata) -> u64 {
-    let attrs = file_attributes_from_meta(meta);
-    platform.physical_file_size(path, attrs, meta.len())
 }
 
 fn days_since_modified_meta(meta: &fs::Metadata, now: SystemTime) -> u32 {
@@ -263,66 +287,8 @@ fn dotfile_reason(kind: RadarItemKind) -> &'static str {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct WalkOptions<'a> {
-    max_depth: usize,
-    entry_budget: usize,
-    excluded: Option<&'a HashSet<String>>,
-    vhdx_only: bool,
-}
-
-fn walk_dir_bounded(
-    platform: &dyn HygienePlatform,
-    dir: &Path,
-    depth: usize,
-    opts: WalkOptions<'_>,
-    result: &mut DirWalkResult,
-) {
-    if depth > opts.max_depth || result.truncated {
-        return;
-    }
-
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-
-    for entry in entries.flatten() {
-        if result.entries_visited >= opts.entry_budget {
-            result.truncated = true;
-            return;
-        }
-        result.entries_visited = result.entries_visited.saturating_add(1);
-
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if metadata_is_cloud_or_reparse(&meta) {
-            continue;
-        }
-
-        let path = entry.path();
-        if let Some(excl) = opts.excluded
-            && is_excluded_exact(excl, &path)
-        {
-            continue;
-        }
-
-        if meta.is_dir() {
-            if depth < opts.max_depth {
-                walk_dir_bounded(platform, &path, depth + 1, opts, result);
-                if result.truncated {
-                    return;
-                }
-            }
-        } else if meta.is_file() {
-            if opts.vhdx_only && !has_extension_ci(&path, &["vhdx"]) {
-                continue;
-            }
-            let size = physical_len(platform, &path, &meta);
-            result.bytes = result.bytes.saturating_add(size);
-            result.file_count = result.file_count.saturating_add(1);
-        }
-    }
+fn is_vhdx(path: &Path) -> bool {
+    has_extension_ci(path, &["vhdx"])
 }
 
 struct LinkedStore<'a> {
@@ -333,123 +299,121 @@ struct LinkedStore<'a> {
     command: &'static str,
 }
 
-fn scan_part_a_tool_managed(
-    platform: &dyn HygienePlatform,
-    env: &RadarEnvRoots,
-    limits: RadarLimits,
-) -> Vec<SpaceRadarItem> {
-    let mut part_a = Vec::new();
+/// Tool-managed stores. Their items are exempt from the size threshold and the Part B cap.
+impl RadarScan<'_> {
+    fn tool_managed_units(&self) -> Vec<ScanUnit<'_, ScanRow>> {
+        let env = &self.env;
 
-    // 1. Package stores hard-linked into projects. pnpm uses the first root that exists.
-    let linked_stores = [
-        LinkedStore {
-            id: "tool:pnpm_store",
-            name: "pnpm Global Store",
-            roots: [
-                env.pnpm_store.as_deref(),
-                env.local_pnpm_store_fallback.as_deref(),
-            ],
-            reason: "Shared via hard links. Prune unused packages with pnpm instead of deleting the folder directly.",
-            command: "pnpm store prune",
-        },
-        LinkedStore {
-            id: "tool:uv_cache",
-            name: "uv Package Cache",
-            roots: [env.uv_cache.as_deref(), None],
-            reason: "Shared via hard links with Python environments. Prune unused entries with uv instead of deleting the folder directly.",
-            command: "uv cache prune",
-        },
-        LinkedStore {
-            id: "tool:bun_cache",
-            name: "Bun Install Cache",
-            roots: [env.bun_cache.as_deref(), None],
-            reason: "Shared via hard links with node_modules. Run this command in a project folder to clear the whole cache. Projects that use Bun's global store then need bun install again.",
-            command: "bun pm cache rm",
-        },
-    ];
-    for store in linked_stores {
-        let Some(canon_store) = store
+        // Package stores hard-linked into projects. pnpm uses the first root that exists.
+        let linked_stores = [
+            LinkedStore {
+                id: "tool:pnpm_store",
+                name: "pnpm Global Store",
+                roots: [
+                    env.pnpm_store.as_deref(),
+                    env.local_pnpm_store_fallback.as_deref(),
+                ],
+                reason: "Shared via hard links. Prune unused packages with pnpm instead of deleting the folder directly.",
+                command: "pnpm store prune",
+            },
+            LinkedStore {
+                id: "tool:uv_cache",
+                name: "uv Package Cache",
+                roots: [env.uv_cache.as_deref(), None],
+                reason: "Shared via hard links with Python environments. Prune unused entries with uv instead of deleting the folder directly.",
+                command: "uv cache prune",
+            },
+            LinkedStore {
+                id: "tool:bun_cache",
+                name: "Bun Install Cache",
+                roots: [env.bun_cache.as_deref(), None],
+                reason: "Shared via hard links with node_modules. Run this command in a project folder to clear the whole cache. Projects that use Bun's global store then need bun install again.",
+                command: "bun pm cache rm",
+            },
+        ];
+        let store_rules = WalkRules {
+            excluded: None,
+            ..self.folder_rules()
+        };
+        let docker = LinkedStore {
+            id: "tool:docker_wsl",
+            name: "Docker Desktop WSL Disk",
+            roots: [env.docker_wsl.as_deref(), None],
+            reason: "Docker Desktop WSL virtual disk. Compact or prune safely through Docker CLI.",
+            command: "docker system prune",
+        };
+        let docker_rules = WalkRules {
+            max_depth: Some(DOCKER_WSL_MAX_DEPTH),
+            accepts_file: Some(is_vhdx),
+            ..store_rules
+        };
+
+        let mut units: Vec<ScanUnit<'_, ScanRow>> = linked_stores
+            .into_iter()
+            .map(|store| (store, store_rules))
+            .chain([(docker, docker_rules)])
+            .map(|(store, rules)| ScanUnit::new(store.name, move |_| self.plan_store(store, rules)))
+            .collect();
+        if let Some(packages) = env.packages_dir.as_deref() {
+            units.push(ScanUnit::new("WSL disks", move |cancel| {
+                UnitPlan::ready(self.wsl_disks(packages, cancel))
+            }));
+        }
+        units
+    }
+
+    fn plan_store<'s>(
+        &'s self,
+        store: LinkedStore<'s>,
+        rules: WalkRules<'s>,
+    ) -> UnitPlan<'s, ScanRow> {
+        let Some(root) = store
             .roots
             .into_iter()
             .flatten()
             .find_map(canonicalize_non_reparse_dir)
         else {
-            continue;
+            return UnitPlan::ready(Vec::new());
         };
-        let mut walk = DirWalkResult::default();
-        walk_dir_bounded(
-            platform,
-            &canon_store,
-            0,
-            WalkOptions {
-                max_depth: MAX_RADAR_DEPTH,
-                entry_budget: limits.max_entries_per_item,
-                excluded: None,
-                vhdx_only: false,
-            },
-            &mut walk,
-        );
-        if walk.bytes > 0 {
-            part_a.push(SpaceRadarItem {
-                id: store.id.to_string(),
-                name: store.name.to_string(),
-                path: strip_verbatim_prefix(&canon_store),
-                bytes: walk.bytes as f64,
-                file_count: walk.file_count,
-                kind: RadarItemKind::ToolManaged,
-                reason: store.reason.to_string(),
-                recommended_command: Some(store.command.to_string()),
-                days_since_modified: days_since_modified_path(&canon_store, limits.now),
-                truncated: walk.truncated,
-            });
-        }
+        let folder = WalkFolder {
+            path: root.clone(),
+            rules,
+        };
+        UnitPlan::measure(vec![folder], move |totals| {
+            totals
+                .iter()
+                .filter(|folder| folder.bytes > 0)
+                .map(|folder| {
+                    ScanRow::Radar(SpaceRadarItem {
+                        id: store.id.to_string(),
+                        name: store.name.to_string(),
+                        path: strip_verbatim_prefix(&root),
+                        bytes: folder.bytes as f64,
+                        file_count: folder.file_count,
+                        kind: RadarItemKind::ToolManaged,
+                        reason: store.reason.to_string(),
+                        recommended_command: Some(store.command.to_string()),
+                        days_since_modified: days_since_modified_path(&root, self.limits.now),
+                        truncated: folder.capped,
+                    })
+                })
+                .collect()
+        })
     }
 
-    // 2. Docker Desktop WSL Virtual Disks (bounded depth 4, summing `.vhdx` physical sizes).
-    if let Some(canon_docker) = env
-        .docker_wsl
-        .as_deref()
-        .and_then(canonicalize_non_reparse_dir)
-    {
-        let mut walk = DirWalkResult::default();
-        walk_dir_bounded(
-            platform,
-            &canon_docker,
-            0,
-            WalkOptions {
-                max_depth: DOCKER_WSL_MAX_DEPTH,
-                entry_budget: limits.max_entries_per_item,
-                excluded: None,
-                vhdx_only: true,
-            },
-            &mut walk,
-        );
-        if walk.bytes > 0 {
-            part_a.push(SpaceRadarItem {
-                id: "tool:docker_wsl".to_string(),
-                name: "Docker Desktop WSL Disk".to_string(),
-                path: strip_verbatim_prefix(&canon_docker),
-                bytes: walk.bytes as f64,
-                file_count: walk.file_count,
-                kind: RadarItemKind::ToolManaged,
-                reason:
-                    "Docker Desktop WSL virtual disk. Compact or prune safely through Docker CLI."
-                        .to_string(),
-                recommended_command: Some("docker system prune".to_string()),
-                days_since_modified: days_since_modified_path(&canon_docker, limits.now),
-                truncated: walk.truncated,
-            });
-        }
-    }
-
-    // 3. WSL Distribution Disks (shallow `<packages_dir>\<pkg>\LocalState\*.vhdx` ONLY).
-    if let Some(canon_packages) = env
-        .packages_dir
-        .as_deref()
-        .and_then(canonicalize_non_reparse_dir)
-        && let Ok(pkg_entries) = fs::read_dir(&canon_packages)
-    {
+    /// WSL distribution disks (shallow `<packages_dir>\<pkg>\LocalState\*.vhdx` ONLY).
+    fn wsl_disks(&self, packages_dir: &Path, cancel: &CancelToken) -> Vec<ScanRow> {
+        let mut disks = Vec::new();
+        let Some(canon_packages) = canonicalize_non_reparse_dir(packages_dir) else {
+            return disks;
+        };
+        let Ok(pkg_entries) = fs::read_dir(&canon_packages) else {
+            return disks;
+        };
         for pkg_entry in pkg_entries.flatten() {
+            if cancel.is_cancelled() {
+                return disks;
+            }
             let Ok(pkg_meta) = pkg_entry.metadata() else {
                 continue;
             };
@@ -475,12 +439,12 @@ fn scan_part_a_tool_managed(
                     continue;
                 }
                 let vhdx_path = file_entry.path();
-                if !has_extension_ci(&vhdx_path, &["vhdx"]) {
+                if !is_vhdx(&vhdx_path) {
                     continue;
                 }
-                let physical_size = physical_len(platform, &vhdx_path, &file_meta);
+                let physical_size = physical_len(self.platform, &vhdx_path, &file_meta);
                 if physical_size > 0 {
-                    part_a.push(SpaceRadarItem {
+                    disks.push(ScanRow::Radar(SpaceRadarItem {
                         id: format!("wsl:{}", normalize_comparable(&vhdx_path)),
                         name: format!("WSL Disk ({pkg_name})"),
                         path: strip_verbatim_prefix(&vhdx_path),
@@ -490,17 +454,14 @@ fn scan_part_a_tool_managed(
                         reason: "WSL Linux virtual disk image. Manage or compact via WSL tools."
                             .to_string(),
                         recommended_command: Some("wsl --shutdown".to_string()),
-                        days_since_modified: days_since_modified_meta(&file_meta, limits.now),
+                        days_since_modified: days_since_modified_meta(&file_meta, self.limits.now),
                         truncated: false,
-                    });
+                    }));
                 }
             }
         }
+        disks
     }
-
-    part_a.sort_by(|a, b| b.bytes.total_cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
-
-    part_a
 }
 
 fn push_with_canonical(list: &mut Vec<PathBuf>, path: PathBuf) {
@@ -875,8 +836,7 @@ fn collect_part_b_work_items(
                 work_items.push(RadarWorkItem::SingleFile {
                     name,
                     path: child_path,
-                    file_attributes: file_attributes_from_meta(&meta),
-                    logical_len: meta.len(),
+                    meta,
                     days_since_modified,
                 });
             }
@@ -886,302 +846,251 @@ fn collect_part_b_work_items(
     work_items
 }
 
-fn evaluate_dotfile_container(
-    platform: &dyn HygienePlatform,
-    container_name: &str,
-    container_path: &Path,
-    container_days_since_modified: u32,
-    excluded: &HashSet<String>,
-    limits: RadarLimits,
-) -> Vec<SpaceRadarItem> {
-    let Ok(read_dir) = fs::read_dir(container_path) else {
-        return Vec::new();
-    };
-
-    let mut entries: Vec<(String, fs::DirEntry)> = read_dir
-        .flatten()
-        .map(|entry| {
-            let key = entry.file_name().to_string_lossy().to_ascii_lowercase();
-            (key, entry)
-        })
-        .collect();
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
-
-    let mut emitted = Vec::new();
-    let mut container_remaining = limits.max_container_entries;
-    let mut residual_bytes: u64 = 0;
-    let mut residual_files: u32 = 0;
-    let mut residual_truncated = false;
-
-    for (_, entry) in entries {
-        if container_remaining == 0 {
-            residual_truncated = true;
-            break;
-        }
-
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if metadata_is_cloud_or_reparse(&meta) {
-            continue;
-        }
-
-        let child_path = entry.path();
-        if is_excluded_exact(excluded, &child_path) {
-            continue;
-        }
-
-        container_remaining = container_remaining.saturating_sub(1);
-
-        if meta.is_file() {
-            let size = physical_len(platform, &child_path, &meta);
-            residual_bytes = residual_bytes.saturating_add(size);
-            residual_files = residual_files.saturating_add(1);
-        } else if meta.is_dir() {
-            let child_budget = limits.max_entries_per_item.min(container_remaining);
-            let mut walk = DirWalkResult::default();
-            walk_dir_bounded(
-                platform,
-                &child_path,
-                0,
-                WalkOptions {
-                    max_depth: MAX_RADAR_DEPTH,
-                    entry_budget: child_budget,
-                    excluded: Some(excluded),
-                    vhdx_only: false,
-                },
-                &mut walk,
-            );
-            container_remaining = container_remaining.saturating_sub(walk.entries_visited);
-
-            if walk.bytes >= limits.folder_threshold_bytes {
-                let child_name = entry.file_name().to_string_lossy().into_owned();
-                let kind = classify_dotfile_kind(&child_name);
-                emitted.push(SpaceRadarItem {
-                    id: format!("radar:{}", normalize_comparable(&child_path)),
-                    name: format!("{container_name}/{child_name}"),
-                    path: strip_verbatim_prefix(&child_path),
-                    bytes: walk.bytes as f64,
-                    file_count: walk.file_count,
-                    kind,
-                    reason: dotfile_reason(kind).to_string(),
-                    recommended_command: None,
-                    days_since_modified: days_since_modified_meta(&meta, limits.now),
-                    truncated: walk.truncated,
-                });
-            } else {
-                residual_bytes = residual_bytes.saturating_add(walk.bytes);
-                residual_files = residual_files.saturating_add(walk.file_count);
-                residual_truncated |= walk.truncated;
-            }
-        }
-    }
-
-    if residual_bytes >= limits.folder_threshold_bytes {
-        emitted.push(SpaceRadarItem {
-            id: format!("radar:other:{}", normalize_comparable(container_path)),
-            name: format!("{container_name} (other)"),
-            path: strip_verbatim_prefix(container_path),
-            bytes: residual_bytes as f64,
-            file_count: residual_files,
-            kind: RadarItemKind::DotfileData,
-            reason: "Combined remaining files and smaller subfolders under this user configuration directory.".to_string(),
-            recommended_command: None,
-            days_since_modified: container_days_since_modified,
-            truncated: residual_truncated,
-        });
-    }
-
-    emitted
-}
-
-fn walk_downloads_bounded(
-    platform: &dyn HygienePlatform,
-    dir: &Path,
-    depth: usize,
-    excluded: &HashSet<String>,
-    limits: RadarLimits,
-    entries_visited: &mut usize,
-    out: &mut Vec<SpaceRadarItem>,
-) {
-    if depth > DOWNLOADS_MAX_DEPTH || *entries_visited >= limits.max_entries_per_item {
-        return;
-    }
-
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-
-    for entry in entries.flatten() {
-        if *entries_visited >= limits.max_entries_per_item {
-            return;
-        }
-        *entries_visited = entries_visited.saturating_add(1);
-
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if metadata_is_cloud_or_reparse(&meta) {
-            continue;
-        }
-
-        let path = entry.path();
-        if is_excluded_exact(excluded, &path) {
-            continue;
-        }
-
-        if meta.is_dir() {
-            if depth < DOWNLOADS_MAX_DEPTH {
-                walk_downloads_bounded(
-                    platform,
-                    &path,
-                    depth + 1,
-                    excluded,
-                    limits,
-                    entries_visited,
-                    out,
-                );
-            }
-        } else if meta.is_file() && has_extension_ci(&path, ZONE4_INSTALLER_EXTENSIONS) {
-            let size = physical_len(platform, &path, &meta);
-            if size >= limits.installer_threshold_bytes {
-                out.push(SpaceRadarItem {
-                    id: format!("radar:{}", normalize_comparable(&path)),
-                    name: entry.file_name().to_string_lossy().into_owned(),
-                    path: strip_verbatim_prefix(&path),
-                    bytes: size as f64,
-                    file_count: 1,
-                    kind: RadarItemKind::LargeInstaller,
-                    reason: "Large installer or archive in Downloads.".to_string(),
-                    recommended_command: None,
-                    days_since_modified: days_since_modified_meta(&meta, limits.now),
-                    truncated: false,
-                });
-            }
-        }
-    }
-}
-
-fn evaluate_work_item(
-    platform: &dyn HygienePlatform,
-    work: &RadarWorkItem,
-    excluded: &HashSet<String>,
-    limits: RadarLimits,
-) -> Vec<SpaceRadarItem> {
-    match work {
-        RadarWorkItem::Directory {
-            name,
-            path,
-            kind,
-            reason,
-            days_since_modified,
-        } => {
-            let mut walk = DirWalkResult::default();
-            walk_dir_bounded(
-                platform,
+/// Per-user folders and custom roots (Zones 1-5).
+impl RadarScan<'_> {
+    fn work_item_unit(&self, work: RadarWorkItem) -> ScanUnit<'_, ScanRow> {
+        match work {
+            RadarWorkItem::Directory {
+                name,
                 path,
-                0,
-                WalkOptions {
-                    max_depth: MAX_RADAR_DEPTH,
-                    entry_budget: limits.max_entries_per_item,
-                    excluded: Some(excluded),
-                    vhdx_only: false,
-                },
-                &mut walk,
-            );
-            if walk.bytes >= limits.folder_threshold_bytes {
-                vec![SpaceRadarItem {
-                    id: format!("radar:{}", normalize_comparable(path)),
-                    name: name.clone(),
-                    path: strip_verbatim_prefix(path),
-                    bytes: walk.bytes as f64,
-                    file_count: walk.file_count,
-                    kind: *kind,
-                    reason: (*reason).to_string(),
-                    recommended_command: None,
-                    days_since_modified: *days_since_modified,
-                    truncated: walk.truncated,
-                }]
-            } else {
-                Vec::new()
+                kind,
+                reason,
+                days_since_modified,
+            } => ScanUnit::new(&name.clone(), move |_| {
+                let folder = WalkFolder {
+                    path: path.clone(),
+                    rules: self.folder_rules(),
+                };
+                UnitPlan::measure(vec![folder], move |totals| {
+                    totals
+                        .iter()
+                        .filter(|folder| folder.bytes >= self.limits.folder_threshold_bytes)
+                        .map(|folder| {
+                            ScanRow::Radar(SpaceRadarItem {
+                                id: format!("radar:{}", normalize_comparable(&path)),
+                                name: name.clone(),
+                                path: strip_verbatim_prefix(&path),
+                                bytes: folder.bytes as f64,
+                                file_count: folder.file_count,
+                                kind,
+                                reason: reason.to_string(),
+                                recommended_command: None,
+                                days_since_modified,
+                                truncated: folder.capped,
+                            })
+                        })
+                        .collect()
+                })
+            }),
+            RadarWorkItem::DotfileContainer {
+                container_name,
+                container_path,
+                days_since_modified,
+            } => ScanUnit::new(&container_name.clone(), move |cancel| {
+                self.plan_dotfile_container(
+                    container_name,
+                    container_path,
+                    days_since_modified,
+                    cancel,
+                )
+            }),
+            RadarWorkItem::DownloadsRoot { downloads_path } => {
+                ScanUnit::new("Downloads", move |cancel| {
+                    let mut items = Vec::new();
+                    let mut entries_visited = 0;
+                    self.walk_downloads(
+                        &downloads_path,
+                        0,
+                        cancel,
+                        &mut entries_visited,
+                        &mut items,
+                    );
+                    UnitPlan::ready(items)
+                })
             }
-        }
-        RadarWorkItem::DotfileContainer {
-            container_name,
-            container_path,
-            days_since_modified,
-        } => evaluate_dotfile_container(
-            platform,
-            container_name,
-            container_path,
-            *days_since_modified,
-            excluded,
-            limits,
-        ),
-        RadarWorkItem::DownloadsRoot { downloads_path } => {
-            let mut items = Vec::new();
-            let mut entries_visited = 0;
-            walk_downloads_bounded(
-                platform,
-                downloads_path,
-                0,
-                excluded,
-                limits,
-                &mut entries_visited,
-                &mut items,
-            );
-            items
-        }
-        RadarWorkItem::SingleFile {
-            name,
-            path,
-            file_attributes,
-            logical_len,
-            days_since_modified,
-        } => {
-            let size = platform.physical_file_size(path, *file_attributes, *logical_len);
-            if size >= limits.folder_threshold_bytes {
-                vec![SpaceRadarItem {
-                    id: format!("radar:{}", normalize_comparable(path)),
-                    name: name.clone(),
-                    path: strip_verbatim_prefix(path),
+            RadarWorkItem::SingleFile {
+                name,
+                path,
+                meta,
+                days_since_modified,
+            } => ScanUnit::new(&name.clone(), move |_| {
+                let size = physical_len(self.platform, &path, &meta);
+                if size < self.limits.folder_threshold_bytes {
+                    return UnitPlan::ready(Vec::new());
+                }
+                UnitPlan::ready(vec![ScanRow::Radar(SpaceRadarItem {
+                    id: format!("radar:{}", normalize_comparable(&path)),
+                    name,
+                    path: strip_verbatim_prefix(&path),
                     bytes: size as f64,
                     file_count: 1,
                     kind: RadarItemKind::CustomRootItem,
                     reason: "Large file inside a user-configured Space Radar root.".to_string(),
                     recommended_command: None,
-                    days_since_modified: *days_since_modified,
+                    days_since_modified,
                     truncated: false,
-                }]
-            } else {
-                Vec::new()
+                })])
+            }),
+        }
+    }
+
+    /// Reports large children of `.config`, `.cache`, or `.local` on their own and everything else
+    /// as one `<container> (other)` item.
+    fn plan_dotfile_container(
+        &self,
+        container_name: String,
+        container_path: PathBuf,
+        container_days_since_modified: u32,
+        cancel: &CancelToken,
+    ) -> UnitPlan<'_, ScanRow> {
+        struct Child {
+            name: String,
+            path: PathBuf,
+            days_since_modified: u32,
+        }
+
+        let mut residual = FolderTotals::default();
+        let mut children: Vec<Child> = Vec::new();
+        let mut folders: Vec<WalkFolder<'_>> = Vec::new();
+        for entry in fs::read_dir(&container_path)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            if cancel.is_cancelled() {
+                return UnitPlan::ready(Vec::new());
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let child_path = entry.path();
+            if metadata_is_cloud_or_reparse(&meta) || is_excluded_exact(&self.excluded, &child_path)
+            {
+                continue;
+            }
+            if meta.is_file() {
+                residual.bytes += physical_len(self.platform, &child_path, &meta);
+                residual.file_count += 1;
+            } else if meta.is_dir() {
+                folders.push(WalkFolder {
+                    path: child_path.clone(),
+                    rules: self.folder_rules(),
+                });
+                children.push(Child {
+                    name: entry.file_name().to_string_lossy().into_owned(),
+                    path: child_path,
+                    days_since_modified: days_since_modified_meta(&meta, self.limits.now),
+                });
+            }
+        }
+
+        UnitPlan::measure(folders, move |totals| {
+            let threshold = self.limits.folder_threshold_bytes;
+            let mut rows = Vec::new();
+            for (child, folder) in children.into_iter().zip(totals) {
+                if folder.bytes < threshold {
+                    residual.bytes += folder.bytes;
+                    residual.file_count += folder.file_count;
+                    residual.capped |= folder.capped;
+                    continue;
+                }
+                let kind = classify_dotfile_kind(&child.name);
+                rows.push(ScanRow::Radar(SpaceRadarItem {
+                    id: format!("radar:{}", normalize_comparable(&child.path)),
+                    name: format!("{container_name}/{}", child.name),
+                    path: strip_verbatim_prefix(&child.path),
+                    bytes: folder.bytes as f64,
+                    file_count: folder.file_count,
+                    kind,
+                    reason: dotfile_reason(kind).to_string(),
+                    recommended_command: None,
+                    days_since_modified: child.days_since_modified,
+                    truncated: folder.capped,
+                }));
+            }
+            if residual.bytes >= threshold {
+                rows.push(ScanRow::Radar(SpaceRadarItem {
+                    id: format!("radar:other:{}", normalize_comparable(&container_path)),
+                    name: format!("{container_name} (other)"),
+                    path: strip_verbatim_prefix(&container_path),
+                    bytes: residual.bytes as f64,
+                    file_count: residual.file_count,
+                    kind: RadarItemKind::DotfileData,
+                    reason: "Combined remaining files and smaller subfolders under this user configuration directory.".to_string(),
+                    recommended_command: None,
+                    days_since_modified: container_days_since_modified,
+                    truncated: residual.capped,
+                }));
+            }
+            rows
+        })
+    }
+
+    /// Lists large installers and archives. Read directly because every match is its own row.
+    fn walk_downloads(
+        &self,
+        dir: &Path,
+        depth: usize,
+        cancel: &CancelToken,
+        entries_visited: &mut u64,
+        out: &mut Vec<ScanRow>,
+    ) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+
+        for entry in entries.flatten() {
+            if cancel.is_cancelled() || *entries_visited >= self.limits.max_entries_per_item {
+                return;
+            }
+            *entries_visited += 1;
+
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if metadata_is_cloud_or_reparse(&meta) {
+                continue;
+            }
+
+            let path = entry.path();
+            if is_excluded_exact(&self.excluded, &path) {
+                continue;
+            }
+
+            if meta.is_dir() {
+                if depth < DOWNLOADS_MAX_DEPTH {
+                    self.walk_downloads(&path, depth + 1, cancel, entries_visited, out);
+                }
+            } else if meta.is_file() && has_extension_ci(&path, ZONE4_INSTALLER_EXTENSIONS) {
+                let size = physical_len(self.platform, &path, &meta);
+                if size >= self.limits.installer_threshold_bytes {
+                    out.push(ScanRow::Radar(SpaceRadarItem {
+                        id: format!("radar:{}", normalize_comparable(&path)),
+                        name: entry.file_name().to_string_lossy().into_owned(),
+                        path: strip_verbatim_prefix(&path),
+                        bytes: size as f64,
+                        file_count: 1,
+                        kind: RadarItemKind::LargeInstaller,
+                        reason: "Large installer or archive in Downloads.".to_string(),
+                        recommended_command: None,
+                        days_since_modified: days_since_modified_meta(&meta, self.limits.now),
+                        truncated: false,
+                    }));
+                }
             }
         }
     }
 }
 
-fn scan_space_radar_with_limits(
-    platform: &dyn HygienePlatform,
-    config: &HygieneConfig,
-    covered_specs: &[KnownCacheSpec],
-    limits: RadarLimits,
-) -> (Vec<SpaceRadarItem>, Vec<String>) {
-    let env = platform.resolve_radar_env_roots();
-    let excluded_paths = build_excluded_paths(covered_specs, &env);
-    let mut warnings = Vec::new();
-
-    // Part A: Tool-Managed Stores (exempt from threshold and top-30 Part B cap).
-    let part_a = scan_part_a_tool_managed(platform, &env, limits);
-
-    // Part B: Collect all candidate work items across Zones 1–5 first, then evaluate in a
-    // SINGLE bounded parallel pool (zero nested thread pools).
-    let work_items =
-        collect_part_b_work_items(config, &env, &excluded_paths, limits.now, &mut warnings);
-    let evaluated = map_bounded_parallel(&work_items, |work| {
-        evaluate_work_item(platform, work, &excluded_paths, limits)
+/// Lists tool-managed stores first, then the largest 30 other items without duplicates.
+pub(crate) fn finalize_radar_items(items: Vec<SpaceRadarItem>) -> Vec<SpaceRadarItem> {
+    let (mut part_a, mut part_b): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| {
+        matches!(
+            item.kind,
+            RadarItemKind::ToolManaged | RadarItemKind::VirtualDisk
+        )
     });
-
-    let mut part_b: Vec<SpaceRadarItem> = evaluated.into_iter().flatten().collect();
+    part_a.sort_by(|a, b| b.bytes.total_cmp(&a.bytes).then_with(|| a.id.cmp(&b.id)));
     part_b.sort_by(|a, b| {
         b.bytes
             .total_cmp(&a.bytes)
@@ -1196,11 +1105,10 @@ fn scan_space_radar_with_limits(
         let key = normalize_comparable(Path::new(&item.path));
         !key.is_empty() && seen_part_b.insert((is_other, key))
     });
-
     part_b.truncate(MAX_RADAR_PART_B_ITEMS);
 
-    let combined = part_a.into_iter().chain(part_b).collect();
-    (combined, warnings)
+    part_a.extend(part_b);
+    part_a
 }
 
 #[cfg(test)]
@@ -1216,6 +1124,7 @@ mod tests {
         DeleteStatus, RadarEnvRoots, RawRegistryStartupEntry, StartupFolders,
     };
     use crate::modules::hygiene::types::{CacheCategory, CacheSafetyTier, RadarItemKind};
+    use crate::modules::hygiene::walker::run_units;
 
     use super::*;
 
@@ -1295,6 +1204,26 @@ mod tests {
         }
     }
 
+    fn scan_space_radar_with_limits(
+        platform: &dyn HygienePlatform,
+        config: &HygieneConfig,
+        covered_specs: &[KnownCacheSpec],
+        limits: RadarLimits,
+    ) -> (Vec<SpaceRadarItem>, Vec<String>) {
+        let scan = RadarScan::with_limits(platform, covered_specs, limits);
+        let (units, warnings) = scan.units(config);
+        let outcome = run_units(units, &CancelToken::default(), &mut |_| true);
+        let items = outcome
+            .rows
+            .into_iter()
+            .filter_map(|row| match row {
+                ScanRow::Radar(item) => Some(item),
+                _ => None,
+            })
+            .collect();
+        (finalize_radar_items(items), warnings)
+    }
+
     fn write_bytes(path: &Path, len: usize) {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).unwrap();
@@ -1363,7 +1292,6 @@ mod tests {
                 folder_threshold_bytes: 2_048,
                 installer_threshold_bytes: 2_048,
                 max_entries_per_item: MAX_RADAR_ENTRIES_PER_ITEM,
-                max_container_entries: MAX_RADAR_CONTAINER_ENTRIES,
                 now: SystemTime::now(),
             },
         );
@@ -1437,7 +1365,6 @@ mod tests {
                 folder_threshold_bytes: 2_048,
                 installer_threshold_bytes: 2_048,
                 max_entries_per_item: MAX_RADAR_ENTRIES_PER_ITEM,
-                max_container_entries: MAX_RADAR_CONTAINER_ENTRIES,
                 now: SystemTime::now(),
             },
         );
@@ -1530,7 +1457,6 @@ mod tests {
                 folder_threshold_bytes: 2_000,
                 installer_threshold_bytes: 2_000,
                 max_entries_per_item: MAX_RADAR_ENTRIES_PER_ITEM,
-                max_container_entries: MAX_RADAR_CONTAINER_ENTRIES,
                 now: SystemTime::now(),
             },
         );
@@ -1622,7 +1548,6 @@ mod tests {
                 folder_threshold_bytes: 2_000,
                 installer_threshold_bytes: 2_000,
                 max_entries_per_item: MAX_RADAR_ENTRIES_PER_ITEM,
-                max_container_entries: MAX_RADAR_CONTAINER_ENTRIES,
                 now: SystemTime::now(),
             },
         );
@@ -1674,8 +1599,7 @@ mod tests {
         assert_eq!(old_dot.kind, RadarItemKind::BackupFolder);
         assert_eq!(old_dot.bytes, 3_500.0);
 
-        // Verify truncated propagation into `<container> (other)` when a sub-threshold child or
-        // container entry budget is exhausted.
+        // A small child that reached its entry cap makes `<container> (other)` a lower bound.
         for idx in 0..10_usize {
             write_bytes(
                 &dot_config
@@ -1692,17 +1616,16 @@ mod tests {
                 folder_threshold_bytes: 1_500,
                 installer_threshold_bytes: 1_500,
                 max_entries_per_item: 4,
-                max_container_entries: 12,
                 now: SystemTime::now(),
             },
         );
         let truncated_other = budget_items
             .iter()
             .find(|i| i.name == ".config (other)")
-            .expect(".config (other) should still be emitted under tight container budget");
+            .expect(".config (other) should still be emitted when a child is capped");
         assert!(
             truncated_other.truncated,
-            "container budget exhaustion must propagate truncated=true to .config (other)"
+            "a capped child must propagate truncated=true to .config (other)"
         );
     }
 
@@ -1812,7 +1735,6 @@ mod tests {
                 folder_threshold_bytes: 2_000,
                 installer_threshold_bytes: 2_000,
                 max_entries_per_item: MAX_RADAR_ENTRIES_PER_ITEM,
-                max_container_entries: MAX_RADAR_CONTAINER_ENTRIES,
                 now: SystemTime::now(),
             },
         );
@@ -1880,7 +1802,6 @@ mod tests {
                 folder_threshold_bytes: 2_000,
                 installer_threshold_bytes: 1_000,
                 max_entries_per_item: 10,
-                max_container_entries: 100,
                 now: SystemTime::now(),
             },
         );

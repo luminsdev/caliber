@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { formatBytes } from "@/shared/format";
 import { useUndoableNotice } from "@/shared/hooks/useUndoableNotice";
 import {
@@ -10,10 +16,18 @@ import {
   type CleanCachesResult,
   type DriveStorageOverview,
   type HygieneConfig,
+  type HygieneScanProgress,
   type StartupBootTaxSnapshot,
   type StartupSnapshot,
 } from "@/shared/ipc";
-import { markItemsCleaned, mergeScanReport } from "./scanReport";
+import type { HygieneSession, HygieneSessionState } from "./hygieneSession";
+import {
+  dropOutdatedRows,
+  hasScanRows,
+  markItemsCleaned,
+  mergeScanReport,
+  type ReportScope,
+} from "./scanReport";
 
 const BOOT_TAX_CPU_PRIME_MS = 400;
 
@@ -23,35 +37,20 @@ const BOOT_TAX_CPU_PRIME_MS = 400;
  */
 export type ScanMode = "replace" | "merge";
 
-export interface HygieneCacheState {
-  storageOverview: DriveStorageOverview | null;
-  scanReport: CacheScanReport | null;
-  lastCleanResult: CleanCachesResult | null;
-  lastIncludeProjects: boolean;
-  lastIncludeSpaceRadar: boolean;
-}
-
-export const EMPTY_HYGIENE_CACHE_STATE: HygieneCacheState = {
-  storageOverview: null,
-  scanReport: null,
-  lastCleanResult: null,
-  lastIncludeProjects: false,
-  lastIncludeSpaceRadar: false,
-};
-
-export interface UseHygieneStateOptions {
-  persistedCacheState?: HygieneCacheState;
-  onCacheStateChange?: (next: HygieneCacheState) => void;
-}
-
 export interface UseHygieneStateResult {
   storageOverview: DriveStorageOverview | null;
   loadingOverview: boolean;
   overviewError: string | null;
   scanReport: CacheScanReport | null;
+  /** Rows of the running scan while there is no `scanReport`. */
+  liveReport: CacheScanReport | null;
+  /** Sections that the shown rows cover, or will cover once the running scan ends. */
+  shownScope: ReportScope;
   lastIncludeProjects: boolean;
   lastIncludeSpaceRadar: boolean;
   scanning: boolean;
+  scanProgress: HygieneScanProgress | null;
+  cancellingScan: boolean;
   cleaning: boolean;
   lastCleanResult: CleanCachesResult | null;
   startupSnapshot: StartupSnapshot | null;
@@ -70,6 +69,7 @@ export interface UseHygieneStateResult {
   undoingNotice: boolean;
   refreshStorageOverview: () => Promise<void>;
   runDryRunScan: (options: CacheScanOptions, mode?: ScanMode) => Promise<void>;
+  cancelScan: () => Promise<void>;
   cleanSelected: (
     targetIds: string[],
     artifactPaths: string[],
@@ -89,20 +89,17 @@ export interface UseHygieneStateResult {
 export function useHygieneState(
   active: boolean,
   startupTabActive: boolean,
-  options?: UseHygieneStateOptions,
+  session: HygieneSession,
 ): UseHygieneStateResult {
-  const persistedCacheState = options?.persistedCacheState;
-  const onCacheStateChange = options?.onCacheStateChange;
+  const sessionState = useSyncExternalStore(
+    session.subscribe,
+    session.getState,
+  );
 
   const [prevActive, setPrevActive] = useState(active);
-  const [localCacheState, setLocalCacheState] = useState<HygieneCacheState>(
-    () => persistedCacheState ?? EMPTY_HYGIENE_CACHE_STATE,
-  );
   const [overviewSettled, setOverviewSettled] = useState(false);
   const [loadingOverviewManual, setLoadingOverviewManual] = useState(false);
   const [rawOverviewError, setRawOverviewError] = useState<string | null>(null);
-  const [scanning, setScanning] = useState(false);
-  const [cleaning, setCleaning] = useState(false);
 
   const [rawStartup, setRawStartup] = useState<StartupSnapshot | null>(null);
   const [startupSettled, setStartupSettled] = useState(false);
@@ -116,18 +113,18 @@ export function useHygieneState(
   const [busyEntryId, setBusyEntryId] = useState<string | null>(null);
   const [savingConfig, setSavingConfig] = useState(false);
 
-  const [actionError, setActionError] = useState<AppError | null>(null);
+  const setActionError = useCallback(
+    (actionError: AppError | null) => session.update({ actionError }),
+    [session],
+  );
 
   // Render-time reset when module flips inactive (react-hooks/set-state-in-effect compliant).
   if (active !== prevActive) {
     setPrevActive(active);
     if (!active) {
-      setLocalCacheState(EMPTY_HYGIENE_CACHE_STATE);
       setOverviewSettled(false);
       setLoadingOverviewManual(false);
       setRawOverviewError(null);
-      setScanning(false);
-      setCleaning(false);
       setRawStartup(null);
       setStartupSettled(false);
       setRefreshingStartup(false);
@@ -137,27 +134,19 @@ export function useHygieneState(
       setRawBootTaxError(null);
       setBusyEntryId(null);
       setSavingConfig(false);
-      setActionError(null);
     }
   }
-
-  const cacheState = persistedCacheState ?? localCacheState;
 
   const mountedRef = useRef(true);
   const activeRef = useRef(active);
   const startupTabActiveRef = useRef(startupTabActive);
-  const sessionSeqRef = useRef(0);
-  const cacheStateRef = useRef(cacheState);
-  const onCacheStateChangeRef = useRef(onCacheStateChange);
+  const activationSeqRef = useRef(0);
   const rawStartupRef = useRef(rawStartup);
   const rawBootTaxRef = useRef(rawBootTax);
   const refreshStartupRef = useRef<(() => Promise<void>) | null>(null);
   const overviewSeqRef = useRef(0);
   const overviewFetchedRef = useRef(false);
   const overviewSettledRef = useRef(false);
-  const scanSeqRef = useRef(0);
-  // Scans whose result may still be applied. A `replace` scan supersedes every older one.
-  const liveScansRef = useRef(new Map<number, CacheScanOptions>());
   const startupSeqRef = useRef(0);
   const startupFetchedRef = useRef(false);
   const startupSettledRef = useRef(false);
@@ -181,15 +170,18 @@ export function useHygieneState(
     };
   }, [clearBootTaxTimer]);
 
+  // An error that was already shown does not come back with the view. One that arrives while
+  // another section is open stays until the user returns.
+  useEffect(() => () => session.update({ actionError: null }), [session]);
+
   useEffect(() => {
     activeRef.current = active;
     if (!active) {
       clearBootTaxTimer();
-      sessionSeqRef.current += 1;
+      activationSeqRef.current += 1;
       overviewSeqRef.current += 1;
       overviewFetchedRef.current = false;
       overviewSettledRef.current = false;
-      liveScansRef.current.clear();
       startupSeqRef.current += 1;
       startupFetchedRef.current = false;
       startupSettledRef.current = false;
@@ -197,12 +189,9 @@ export function useHygieneState(
       return;
     }
 
-    // Live scans are not cleared here: StrictMode runs this cleanup right after mounting, which
-    // would drop a deep-link scan that has just started. `mountedRef` covers a real unmount.
-
     return () => {
       clearBootTaxTimer();
-      sessionSeqRef.current += 1;
+      activationSeqRef.current += 1;
       overviewSeqRef.current += 1;
       overviewFetchedRef.current = false;
       overviewSettledRef.current = false;
@@ -220,14 +209,6 @@ export function useHygieneState(
       bootTaxSeqRef.current += 1;
     }
   }, [startupTabActive, clearBootTaxTimer]);
-
-  useEffect(() => {
-    cacheStateRef.current = cacheState;
-  }, [cacheState]);
-
-  useEffect(() => {
-    onCacheStateChangeRef.current = onCacheStateChange;
-  }, [onCacheStateChange]);
 
   useEffect(() => {
     rawStartupRef.current = rawStartup;
@@ -257,7 +238,7 @@ export function useHygieneState(
   const triggerBootTaxMeasurement = useCallback(() => {
     if (!activeRef.current || !startupTabActiveRef.current) return;
     clearBootTaxTimer();
-    const session = sessionSeqRef.current;
+    const activation = activationSeqRef.current;
     const seq = ++bootTaxSeqRef.current;
     setRawBootTaxError(null);
     if (rawBootTaxRef.current === null) {
@@ -270,7 +251,7 @@ export function useHygieneState(
           !mountedRef.current ||
           !activeRef.current ||
           !startupTabActiveRef.current ||
-          session !== sessionSeqRef.current ||
+          activation !== activationSeqRef.current ||
           seq !== bootTaxSeqRef.current
         ) {
           return;
@@ -287,7 +268,7 @@ export function useHygieneState(
                 !mountedRef.current ||
                 !activeRef.current ||
                 !startupTabActiveRef.current ||
-                session !== sessionSeqRef.current ||
+                activation !== activationSeqRef.current ||
                 seq !== bootTaxSeqRef.current
               ) {
                 return;
@@ -305,19 +286,6 @@ export function useHygieneState(
     runSample(true);
   }, [clearBootTaxTimer]);
 
-  const updateCacheState = useCallback((patch: Partial<HygieneCacheState>) => {
-    const next: HygieneCacheState = {
-      ...cacheStateRef.current,
-      ...patch,
-    };
-    cacheStateRef.current = next;
-    if (onCacheStateChangeRef.current) {
-      onCacheStateChangeRef.current(next);
-    } else {
-      setLocalCacheState(next);
-    }
-  }, []);
-
   // Fetch lightweight C: drive & Recycle Bin overview when the Cache Cleaner tab is active.
   useEffect(() => {
     if (!active || startupTabActive) return;
@@ -325,7 +293,7 @@ export function useHygieneState(
 
     overviewFetchedRef.current = true;
     let cancelled = false;
-    const session = sessionSeqRef.current;
+    const activation = activationSeqRef.current;
     const seq = ++overviewSeqRef.current;
 
     void commands.getHygieneStorageOverview().then((res) => {
@@ -333,13 +301,13 @@ export function useHygieneState(
         cancelled ||
         !mountedRef.current ||
         !activeRef.current ||
-        session !== sessionSeqRef.current ||
+        activation !== activationSeqRef.current ||
         seq !== overviewSeqRef.current
       ) {
         return;
       }
       if (res.status === "ok") {
-        updateCacheState({ storageOverview: res.data });
+        session.update({ storageOverview: res.data });
         setRawOverviewError(null);
       } else {
         setRawOverviewError(res.error.message);
@@ -354,7 +322,7 @@ export function useHygieneState(
         overviewFetchedRef.current = false;
       }
     };
-  }, [active, startupTabActive, updateCacheState]);
+  }, [active, startupTabActive, session]);
 
   // Defer startup enumeration until the user actually opens the Startup tab,
   // then chain the on-demand 2-sample Boot-Tax measurement (zero background polling).
@@ -369,7 +337,7 @@ export function useHygieneState(
 
     startupFetchedRef.current = true;
     let cancelled = false;
-    const session = sessionSeqRef.current;
+    const activation = activationSeqRef.current;
     const seq = ++startupSeqRef.current;
 
     void commands.listStartupEntries().then((res) => {
@@ -377,7 +345,7 @@ export function useHygieneState(
         cancelled ||
         !mountedRef.current ||
         !activeRef.current ||
-        session !== sessionSeqRef.current ||
+        activation !== activationSeqRef.current ||
         seq !== startupSeqRef.current
       ) {
         return;
@@ -407,7 +375,7 @@ export function useHygieneState(
     };
   }, [active, startupTabActive, emitNotice, triggerBootTaxMeasurement]);
 
-  const storageOverview = active ? cacheState.storageOverview : null;
+  const storageOverview = active ? sessionState.storageOverview : null;
   const overviewError = active ? rawOverviewError : null;
   const loadingOverview =
     active &&
@@ -437,7 +405,7 @@ export function useHygieneState(
   const refreshStorageOverview = useCallback(async () => {
     if (!activeRef.current) return;
     overviewFetchedRef.current = true;
-    const session = sessionSeqRef.current;
+    const activation = activationSeqRef.current;
     const seq = ++overviewSeqRef.current;
     setLoadingOverviewManual(true);
     setRawOverviewError(null);
@@ -447,13 +415,13 @@ export function useHygieneState(
       if (
         !mountedRef.current ||
         !activeRef.current ||
-        session !== sessionSeqRef.current ||
+        activation !== activationSeqRef.current ||
         seq !== overviewSeqRef.current
       ) {
         return;
       }
       if (res.status === "ok") {
-        updateCacheState({ storageOverview: res.data });
+        session.update({ storageOverview: res.data });
         setRawOverviewError(null);
       } else {
         setRawOverviewError(res.error.message);
@@ -464,98 +432,141 @@ export function useHygieneState(
       if (
         mountedRef.current &&
         activeRef.current &&
-        session === sessionSeqRef.current &&
+        activation === activationSeqRef.current &&
         seq === overviewSeqRef.current
       ) {
         setLoadingOverviewManual(false);
       }
     }
-  }, [updateCacheState]);
+  }, [session]);
 
   const undoOfferedRef = useRef(false);
   useEffect(() => {
     undoOfferedRef.current = undoEntry !== null;
   }, [undoEntry]);
 
+  // Scan and cleanup notices must not replace an Undo offer or appear on the Startup tab.
+  useEffect(
+    () =>
+      session.onNotice((message) => {
+        if (!startupTabActiveRef.current && !undoOfferedRef.current) {
+          emitNotice(message);
+        }
+      }),
+    [emitNotice, session],
+  );
+
+  // Scan and cleanup results go to `session`, which decides by id whether they still apply. They
+  // are therefore kept when the user leaves Hygiene before the work ends.
   const performScan = useCallback(
     async (
       scanOptions: CacheScanOptions,
       mode: ScanMode,
     ): Promise<CacheScanReport | null> => {
-      const liveScans = liveScansRef.current;
-      const seq = ++scanSeqRef.current;
       if (mode === "replace") {
-        liveScans.clear();
+        const superseded = session.getState().liveScans;
+        session.update({ liveScans: [], scanProgress: null, liveReport: null });
+        for (const scan of superseded) {
+          void commands.cancelHygieneScan(scan.id);
+        }
       }
-      liveScans.set(seq, scanOptions);
-      setScanning(true);
-      setActionError(null);
+      const scanId = session.startScan(scanOptions);
 
       try {
-        const res = await commands.scanHygieneCaches(scanOptions);
-        if (
-          !mountedRef.current ||
-          !activeRef.current ||
-          !liveScans.has(seq)
-        ) {
-          return null;
-        }
+        const res = await commands.scanHygieneCaches(scanId, scanOptions);
+        if (!session.isScanLive(scanId)) return null;
         if (res.status === "error") {
-          setActionError(res.error);
+          session.update({ actionError: res.error });
           return null;
         }
 
-        const current = cacheStateRef.current;
-        const previous = mode === "merge" ? current.scanReport : null;
-        const patch: Partial<HygieneCacheState> = {
-          scanReport: previous
-            ? mergeScanReport(previous, res.data, scanOptions)
-            : res.data,
-          lastIncludeProjects:
+        const report = res.data;
+        const current = session.getState();
+        const hasRows = hasScanRows(report);
+        const { partlyCleaned } = current;
+        const kept =
+          mode === "merge" || report.incomplete ? current.scanReport : null;
+        const previous =
+          kept && partlyCleaned && report.incomplete
+            ? dropOutdatedRows(kept, report, partlyCleaned)
+            : kept;
+        const patch: Partial<HygieneSessionState> = {};
+        if (mode === "replace" || report.incomplete) {
+          patch.partlyCleaned = null;
+        }
+        if (hasRows || !report.incomplete) {
+          patch.scanReport = previous
+            ? mergeScanReport(previous, report, scanOptions, {
+                projectArtifacts: current.lastIncludeProjects,
+                spaceRadar: current.lastIncludeSpaceRadar,
+              })
+            : report;
+          patch.lastIncludeProjects =
             scanOptions.includeProjectArtifacts ||
-            (previous !== null && current.lastIncludeProjects),
-          lastIncludeSpaceRadar:
+            (previous !== null && current.lastIncludeProjects);
+          patch.lastIncludeSpaceRadar =
             scanOptions.includeSpaceRadar ||
-            (previous !== null && current.lastIncludeSpaceRadar),
-        };
-        if (res.data.storageOverview !== null) {
+            (previous !== null && current.lastIncludeSpaceRadar);
+        } else if (previous !== kept) {
+          patch.scanReport = previous;
+        }
+        if (report.storageOverview !== null) {
           overviewSeqRef.current += 1;
           overviewSettledRef.current = true;
           setOverviewSettled(true);
           setLoadingOverviewManual(false);
           setRawOverviewError(null);
-          patch.storageOverview = res.data.storageOverview;
+          patch.storageOverview = report.storageOverview;
         }
-        updateCacheState(patch);
+        session.update(patch);
 
-        // The rest of the report looks unchanged, so say which row was updated, unless that would
-        // replace an Undo offer or appear on the Startup tab.
-        const updated = res.data.targets[0];
-        if (
-          previous &&
-          scanOptions.targetIds !== null &&
-          updated &&
-          !startupTabActiveRef.current &&
-          !undoOfferedRef.current
-        ) {
-          emitNotice(
+        // The list alone does not show what a cancelled or targeted scan changed.
+        const updated = report.targets[0];
+        if (report.incomplete) {
+          const announced = current.liveScans.some(
+            (scan) => scan.id === scanId && scan.cancelAnnounced,
+          );
+          if (hasRows) {
+            session.notify(
+              `Scan cancelled after ${report.finishedLocations} of ${report.totalLocations} locations.${previous ? " Other sizes are from earlier scans." : ""}`,
+            );
+          } else if (previous !== kept) {
+            session.notify(
+              "Scan cancelled. Scan again to see what the cleanup left behind.",
+            );
+          } else if (!announced) {
+            session.notify(
+              `Scan cancelled. No ${previous ? "sizes were updated" : "locations were measured"}.`,
+            );
+          }
+          // One Cancel can end several scans. Those that never started have nothing to add.
+          session.update({
+            liveScans: current.liveScans.map((scan) =>
+              scan.cancelRequested ? { ...scan, cancelAnnounced: true } : scan,
+            ),
+          });
+        } else if (previous && scanOptions.targetIds !== null && updated) {
+          session.notify(
             `Updated ${updated.name}: ${formatBytes(updated.totalBytes)}.`,
           );
         }
-        return res.data;
+        return report;
       } finally {
-        if (
-          liveScans.delete(seq) &&
-          liveScans.size === 0 &&
-          mountedRef.current &&
-          activeRef.current
-        ) {
-          setScanning(false);
-        }
+        session.endScan(scanId);
       }
     },
-    [emitNotice, updateCacheState],
+    [session],
   );
+
+  const cancelScan = useCallback(async () => {
+    const { liveScans } = session.getState();
+    session.update({
+      liveScans: liveScans.map((scan) => ({ ...scan, cancelRequested: true })),
+    });
+    await Promise.all(
+      liveScans.map((scan) => commands.cancelHygieneScan(scan.id)),
+    );
+  }, [session]);
 
   const runDryRunScan = useCallback(
     async (scanOptions: CacheScanOptions, mode: ScanMode = "replace") => {
@@ -572,10 +583,10 @@ export function useHygieneState(
       permanent: boolean,
     ): Promise<boolean> => {
       if (!activeRef.current) return false;
-      const session = sessionSeqRef.current;
-      setCleaning(true);
-      setActionError(null);
+      const cleaningId = crypto.randomUUID();
+      session.update({ cleaningId, actionError: null });
       clearActionNotice();
+      undoOfferedRef.current = false;
 
       try {
         const res = await commands.cleanHygieneCaches(
@@ -583,52 +594,61 @@ export function useHygieneState(
           artifactPaths,
           permanent,
         );
-        if (
-          !mountedRef.current ||
-          !activeRef.current ||
-          session !== sessionSeqRef.current
-        ) {
-          return false;
-        }
+        const {
+          cleaningId: currentCleaningId,
+          scanReport,
+          lastIncludeProjects,
+          lastIncludeSpaceRadar,
+          liveScans: superseded,
+          partlyCleaned,
+        } = session.getState();
+        if (currentCleaningId !== cleaningId) return false;
 
         if (res.status === "error") {
-          setActionError(res.error);
+          session.update({ actionError: res.error });
           return false;
         }
 
-        const { scanReport, lastIncludeProjects, lastIncludeSpaceRadar } =
-          cacheStateRef.current;
         const cleanedFully =
           res.data.deletedCount > 0 &&
           res.data.failedCount === 0 &&
           res.data.skippedLockedCount === 0;
-        updateCacheState({
+        session.update({
           lastCleanResult: res.data,
           scanReport:
             scanReport && cleanedFully
               ? markItemsCleaned(scanReport, targetIds, artifactPaths)
               : scanReport,
+          partlyCleaned:
+            res.data.deletedCount > 0 && !cleanedFully
+              ? {
+                  targetIds: [...(partlyCleaned?.targetIds ?? []), ...targetIds],
+                  artifactPaths: [
+                    ...(partlyCleaned?.artifactPaths ?? []),
+                    ...artifactPaths,
+                  ],
+                }
+              : partlyCleaned,
         });
         const dest = res.data.permanent
           ? "permanently removed"
           : "moved to Recycle Bin";
-        emitNotice(
+        session.notify(
           `Cleanup complete: ${res.data.deletedCount} item(s) ${dest}.`,
         );
 
         // Deletion is done, so refresh the report in the background with the same scope, widened
         // to cover any scan that this one supersedes.
-        const superseded = [...liveScansRef.current.values()];
         void performScan(
           {
             targetIds: null,
             includeProjectArtifacts:
               lastIncludeProjects ||
               artifactPaths.length > 0 ||
-              superseded.some((scan) => scan.includeProjectArtifacts),
+              superseded.some((scan) => scan.options.includeProjectArtifacts),
             includeSpaceRadar:
               lastIncludeSpaceRadar ||
-              superseded.some((scan) => scan.includeSpaceRadar),
+              superseded.some((scan) => scan.options.includeSpaceRadar),
           },
           "replace",
         ).then((refreshed) =>
@@ -638,79 +658,69 @@ export function useHygieneState(
         );
         return true;
       } finally {
-        if (
-          mountedRef.current &&
-          activeRef.current &&
-          session === sessionSeqRef.current
-        ) {
-          setCleaning(false);
+        if (session.getState().cleaningId === cleaningId) {
+          session.update({ cleaningId: null });
         }
       }
     },
-    [
-      clearActionNotice,
-      emitNotice,
-      performScan,
-      refreshStorageOverview,
-      updateCacheState,
-    ],
+    [clearActionNotice, performScan, refreshStorageOverview, session],
   );
 
   const revealPath = useCallback(async (path: string) => {
     if (!activeRef.current) return;
-    const session = sessionSeqRef.current;
+    const activation = activationSeqRef.current;
     setActionError(null);
     const res = await commands.revealHygienePath(path);
     if (
       !mountedRef.current ||
       !activeRef.current ||
-      session !== sessionSeqRef.current
+      activation !== activationSeqRef.current
     ) {
       return;
     }
     if (res.status === "error") {
       setActionError(res.error);
     }
-  }, []);
+  }, [setActionError]);
 
   const openRecycleBin = useCallback(async () => {
     if (!activeRef.current) return;
-    const session = sessionSeqRef.current;
+    const activation = activationSeqRef.current;
     setActionError(null);
     const res = await commands.openRecycleBin();
     if (
       !mountedRef.current ||
       !activeRef.current ||
-      session !== sessionSeqRef.current
+      activation !== activationSeqRef.current
     ) {
       return;
     }
     if (res.status === "error") {
       setActionError(res.error);
     }
-  }, []);
+  }, [setActionError]);
 
   const openWindowsStartupSettings = useCallback(async () => {
     if (!activeRef.current) return;
-    const session = sessionSeqRef.current;
+    const activation = activationSeqRef.current;
     setActionError(null);
     const res = await commands.openWindowsStartupSettings();
     if (
       !mountedRef.current ||
       !activeRef.current ||
-      session !== sessionSeqRef.current
+      activation !== activationSeqRef.current
     ) {
       return;
     }
     if (res.status === "error") {
       setActionError(res.error);
     }
-  }, []);
+  }, [setActionError]);
 
   const updateHygieneConfig = useCallback(
     async (config: HygieneConfig): Promise<AppConfig | null> => {
       if (!activeRef.current) return null;
-      const session = sessionSeqRef.current;
+      const activation = activationSeqRef.current;
       setSavingConfig(true);
       setActionError(null);
 
@@ -719,7 +729,7 @@ export function useHygieneState(
         if (
           !mountedRef.current ||
           !activeRef.current ||
-          session !== sessionSeqRef.current
+          activation !== activationSeqRef.current
         ) {
           return null;
         }
@@ -734,13 +744,13 @@ export function useHygieneState(
         if (
           mountedRef.current &&
           activeRef.current &&
-          session === sessionSeqRef.current
+          activation === activationSeqRef.current
         ) {
           setSavingConfig(false);
         }
       }
     },
-    [emitNotice],
+    [emitNotice, setActionError],
   );
 
   const refreshStartup = useCallback(async () => {
@@ -748,7 +758,7 @@ export function useHygieneState(
     startupFetchedRef.current = true;
     clearBootTaxTimer();
     bootTaxSeqRef.current += 1;
-    const session = sessionSeqRef.current;
+    const activation = activationSeqRef.current;
     const seq = ++startupSeqRef.current;
     setActionError(null);
 
@@ -766,7 +776,7 @@ export function useHygieneState(
       if (
         !mountedRef.current ||
         !activeRef.current ||
-        session !== sessionSeqRef.current ||
+        activation !== activationSeqRef.current ||
         seq !== startupSeqRef.current
       ) {
         return;
@@ -792,13 +802,18 @@ export function useHygieneState(
       if (
         mountedRef.current &&
         activeRef.current &&
-        session === sessionSeqRef.current &&
+        activation === activationSeqRef.current &&
         seq === startupSeqRef.current
       ) {
         setRefreshingStartup(false);
       }
     }
-  }, [clearBootTaxTimer, emitNotice, triggerBootTaxMeasurement]);
+  }, [
+    clearBootTaxTimer,
+    emitNotice,
+    setActionError,
+    triggerBootTaxMeasurement,
+  ]);
 
   useEffect(() => {
     refreshStartupRef.current = refreshStartup;
@@ -807,7 +822,7 @@ export function useHygieneState(
   const toggleStartupEntry = useCallback(
     async (entryId: string, enabled: boolean) => {
       if (!activeRef.current) return;
-      const session = sessionSeqRef.current;
+      const activation = activationSeqRef.current;
       setBusyEntryId(entryId);
       setActionError(null);
 
@@ -816,7 +831,7 @@ export function useHygieneState(
         if (
           !mountedRef.current ||
           !activeRef.current ||
-          session !== sessionSeqRef.current
+          activation !== activationSeqRef.current
         ) {
           return;
         }
@@ -853,27 +868,48 @@ export function useHygieneState(
         if (
           mountedRef.current &&
           activeRef.current &&
-          session === sessionSeqRef.current
+          activation === activationSeqRef.current
         ) {
           setBusyEntryId(null);
         }
       }
     },
-    [emitNotice],
+    [emitNotice, setActionError],
   );
 
-  const clearActionError = useCallback(() => setActionError(null), []);
+  const clearActionError = useCallback(
+    () => setActionError(null),
+    [setActionError],
+  );
+  const { liveScans } = sessionState;
 
   return {
     storageOverview,
     loadingOverview,
     overviewError,
-    scanReport: active ? cacheState.scanReport : null,
-    lastIncludeProjects: active ? cacheState.lastIncludeProjects : false,
-    lastIncludeSpaceRadar: active ? cacheState.lastIncludeSpaceRadar : false,
-    scanning: active ? scanning : false,
-    cleaning: active ? cleaning : false,
-    lastCleanResult: active ? cacheState.lastCleanResult : null,
+    scanReport: active ? sessionState.scanReport : null,
+    liveReport: active ? sessionState.liveReport : null,
+    shownScope: sessionState.scanReport
+      ? {
+          projectArtifacts: sessionState.lastIncludeProjects,
+          spaceRadar: sessionState.lastIncludeSpaceRadar,
+        }
+      : {
+          projectArtifacts: liveScans.some(
+            (scan) => scan.options.includeProjectArtifacts,
+          ),
+          spaceRadar: liveScans.some((scan) => scan.options.includeSpaceRadar),
+        },
+    lastIncludeProjects: active && sessionState.lastIncludeProjects,
+    lastIncludeSpaceRadar: active && sessionState.lastIncludeSpaceRadar,
+    scanning: active && liveScans.length > 0,
+    scanProgress: active ? sessionState.scanProgress : null,
+    cancellingScan:
+      active &&
+      liveScans.length > 0 &&
+      liveScans.every((scan) => scan.cancelRequested),
+    cleaning: active && sessionState.cleaningId !== null,
+    lastCleanResult: active ? sessionState.lastCleanResult : null,
     startupSnapshot,
     loadingStartup,
     refreshingStartup: active ? refreshingStartup : false,
@@ -883,13 +919,14 @@ export function useHygieneState(
     bootTaxError,
     busyEntryId: active ? busyEntryId : null,
     savingConfig: active ? savingConfig : false,
-    actionError: active ? actionError : null,
+    actionError: active ? sessionState.actionError : null,
     actionNotice,
     noticeKey,
     canUndoNotice: undoEntry !== null,
     undoingNotice,
     refreshStorageOverview,
     runDryRunScan,
+    cancelScan,
     cleanSelected,
     revealPath,
     openRecycleBin,

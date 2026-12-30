@@ -6,9 +6,8 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use crate::core::error::{AppError, ErrorCode};
@@ -18,10 +17,10 @@ use crate::modules::hygiene::path_guard::{
     path_is_same_or_under_comparable, validate_allowlisted_root,
     validate_candidate_under_canonical_root,
 };
-use crate::modules::hygiene::types::{ProjectArtifactKind, ProjectArtifactSummary};
+use crate::modules::hygiene::types::{ProjectArtifactKind, ProjectArtifactSummary, ScanRow};
+use crate::modules::hygiene::walker::{CancelToken, ScanUnit, UnitPlan, WalkFolder, WalkRules};
 
 const MAX_PROJECT_SCAN_DEPTH: usize = 6;
-const MAX_ARTIFACT_MEASURE_DEPTH: usize = 32;
 
 /// VCS and generic non-manifest output directories skipped during project traversal.
 /// Note: `.venv` and `.next` MUST NOT appear here because they are handled directly as
@@ -215,36 +214,6 @@ fn is_pnpm_workspace_member(node_modules: &Path) -> bool {
         .is_some_and(|root| has_any_entry(&root.join("node_modules"), &[".modules.yaml"]))
 }
 
-#[derive(Default)]
-struct ArtifactStats {
-    file_count: u32,
-    total_bytes: u64,
-}
-
-fn measure_artifact_dir(dir: &Path, depth: usize, stats: &mut ArtifactStats) {
-    if depth > MAX_ARTIFACT_MEASURE_DEPTH {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let Ok(meta) = entry.metadata() else {
-            continue;
-        };
-        if metadata_is_cloud_or_reparse(&meta) {
-            continue;
-        }
-        if meta.is_dir() {
-            let path = entry.path();
-            measure_artifact_dir(&path, depth + 1, stats);
-        } else if meta.is_file() {
-            stats.file_count = stats.file_count.saturating_add(1);
-            stats.total_bytes = stats.total_bytes.saturating_add(meta.len());
-        }
-    }
-}
-
 fn days_since_modified_meta(meta: &fs::Metadata, now: SystemTime) -> u32 {
     let modified = meta.modified().unwrap_or(now);
     let elapsed = now.duration_since(modified).unwrap_or(Duration::ZERO);
@@ -286,18 +255,61 @@ fn project_activity_days(parent_dir: &Path, artifact_dir: &Path, now: SystemTime
     freshest
 }
 
-struct DiscoveredArtifact {
-    comparable_key: String,
-    summary: ProjectArtifactSummary,
+/// A manifest-verified artifact folder that has not been measured yet.
+struct FoundArtifact {
+    project_dir: PathBuf,
+    path: PathBuf,
+    kind: ProjectArtifactKind,
 }
 
-fn walk_project_dir(
+impl FoundArtifact {
+    fn project_name(&self) -> &str {
+        self.project_dir
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("project")
+    }
+
+    fn into_unit<'a>(self, stale_days: u32, now: SystemTime) -> ScanUnit<'a, ScanRow> {
+        let folder_name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        let label = format!("{} {folder_name}", self.project_name());
+        ScanUnit::new(&label, move |_| {
+            let folder = WalkFolder {
+                path: self.path.clone(),
+                rules: WalkRules::default(),
+            };
+            UnitPlan::measure(vec![folder], move |totals| {
+                totals
+                    .iter()
+                    .filter(|folder| folder.bytes > 0)
+                    .map(|folder| {
+                        let days_since_modified =
+                            project_activity_days(&self.project_dir, &self.path, now);
+                        let canonical =
+                            fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+                        ScanRow::Artifact(ProjectArtifactSummary {
+                            path: strip_verbatim_prefix(&canonical),
+                            project_name: self.project_name().to_string(),
+                            kind: self.kind,
+                            file_count: folder.file_count,
+                            total_bytes: folder.bytes as f64,
+                            days_since_modified,
+                            is_stale: days_since_modified >= stale_days,
+                            shared_storage: has_shared_storage(self.kind, &self.path),
+                        })
+                    })
+                    .collect()
+            })
+        })
+    }
+}
+
+fn find_project_artifacts(
     dir: &Path,
     depth: usize,
-    stale_days: u32,
     expanded_pnpm_stores: &[PathBuf],
-    now: SystemTime,
-    out: &mut Vec<DiscoveredArtifact>,
+    cancel: &CancelToken,
+    out: &mut Vec<FoundArtifact>,
 ) {
     if depth > MAX_PROJECT_SCAN_DEPTH {
         return;
@@ -308,6 +320,9 @@ fn walk_project_dir(
     };
 
     for entry in entries.flatten() {
+        if cancel.is_cancelled() {
+            return;
+        }
         let Ok(meta) = entry.metadata() else {
             continue;
         };
@@ -327,32 +342,11 @@ fn walk_project_dir(
                 let excluded = kind == ProjectArtifactKind::LocalPnpmStore
                     && is_excluded_pnpm_store(&path, expanded_pnpm_stores);
                 if !excluded {
-                    let mut stats = ArtifactStats::default();
-                    measure_artifact_dir(&path, 0, &mut stats);
-                    if stats.total_bytes > 0 {
-                        let days_since_modified = project_activity_days(dir, &path, now);
-                        let is_stale = days_since_modified >= stale_days;
-                        let project_name = dir
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("project")
-                            .to_string();
-                        let canon_for_key =
-                            fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                        out.push(DiscoveredArtifact {
-                            comparable_key: normalize_comparable(&canon_for_key),
-                            summary: ProjectArtifactSummary {
-                                path: strip_verbatim_prefix(&canon_for_key),
-                                project_name,
-                                kind,
-                                file_count: stats.file_count,
-                                total_bytes: stats.total_bytes as f64,
-                                days_since_modified,
-                                is_stale,
-                                shared_storage: has_shared_storage(kind, &path),
-                            },
-                        });
-                    }
+                    out.push(FoundArtifact {
+                        project_dir: dir.to_path_buf(),
+                        path,
+                        kind,
+                    });
                 }
             }
             // NEVER recurse into recognized artifact directories (whether matched or unmarked).
@@ -363,8 +357,7 @@ fn walk_project_dir(
             continue;
         }
 
-        let path = entry.path();
-        walk_project_dir(&path, depth + 1, stale_days, expanded_pnpm_stores, now, out);
+        find_project_artifacts(&entry.path(), depth + 1, expanded_pnpm_stores, cancel, out);
     }
 }
 
@@ -383,64 +376,15 @@ fn deduplicate_nested_roots(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
     deduped
 }
 
-fn map_bounded_parallel<T, R, F>(items: &[T], work: F) -> Vec<R>
-where
-    T: Sync,
-    R: Send,
-    F: Fn(&T) -> R + Sync,
-{
-    if items.is_empty() {
-        return Vec::new();
-    }
-    if items.len() == 1 {
-        return vec![work(&items[0])];
-    }
-
-    let worker_count = std::thread::available_parallelism()
-        .map(NonZeroUsize::get)
-        .unwrap_or(4)
-        .clamp(2, 6)
-        .min(items.len());
-    let next_index = AtomicUsize::new(0);
-
-    let mut indexed: Vec<(usize, R)> = std::thread::scope(|scope| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for _ in 0..worker_count {
-            handles.push(scope.spawn(|| {
-                let mut local = Vec::new();
-                loop {
-                    let idx = next_index.fetch_add(1, Ordering::Relaxed);
-                    let Some(item) = items.get(idx) else {
-                        break;
-                    };
-                    local.push((idx, work(item)));
-                }
-                local
-            }));
-        }
-
-        let mut merged = Vec::with_capacity(items.len());
-        for handle in handles {
-            if let Ok(mut local) = handle.join() {
-                merged.append(&mut local);
-            }
-        }
-        merged
-    });
-
-    indexed.sort_by_key(|(idx, _)| *idx);
-    indexed.into_iter().map(|(_, res)| res).collect()
-}
-
-/// Discovers all non-empty, manifest-verified project artifacts (both stale and active)
-/// under `scan_roots`, deduplicating overlapping roots and discovered artifacts, and
-/// excluding any `.pnpm-store` overlapping `global_pnpm_stores`.
-pub fn discover_project_artifacts(
+/// Scan units that find every manifest-verified project artifact (stale and active) under
+/// `scan_roots`, plus a warning for each root that was refused. Overlapping roots are scanned once
+/// and any `.pnpm-store` overlapping `global_pnpm_stores` is excluded.
+pub(crate) fn artifact_units<'a>(
     scan_roots: &[String],
     stale_days: u32,
     global_pnpm_stores: &[PathBuf],
     now: SystemTime,
-) -> (Vec<ProjectArtifactSummary>, Vec<String>) {
+) -> (Vec<ScanUnit<'a, ScanRow>>, Vec<String>) {
     let mut validated_roots: Vec<PathBuf> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
 
@@ -458,32 +402,59 @@ pub fn discover_project_artifacts(
         }
     }
 
-    let deduped_roots = deduplicate_nested_roots(validated_roots);
-    let expanded_pnpm_stores = expand_global_pnpm_stores(global_pnpm_stores);
+    let expanded_pnpm_stores: Arc<[PathBuf]> = expand_global_pnpm_stores(global_pnpm_stores).into();
+    let units = deduplicate_nested_roots(validated_roots)
+        .into_iter()
+        .map(|root| {
+            let stores = Arc::clone(&expanded_pnpm_stores);
+            ScanUnit::new(&strip_verbatim_prefix(&root), move |cancel| {
+                let mut found = Vec::new();
+                find_project_artifacts(&root, 0, &stores, cancel, &mut found);
+                UnitPlan::discovered(
+                    found
+                        .into_iter()
+                        .map(|artifact| artifact.into_unit(stale_days, now))
+                        .collect(),
+                )
+            })
+        })
+        .collect();
+    (units, warnings)
+}
 
-    let per_root = map_bounded_parallel(&deduped_roots, |root| {
-        let mut found = Vec::new();
-        walk_project_dir(root, 0, stale_days, &expanded_pnpm_stores, now, &mut found);
-        found
-    });
-
-    let mut seen_keys: HashSet<String> = HashSet::new();
-    let mut artifacts: Vec<ProjectArtifactSummary> = Vec::new();
-    for found in per_root {
-        for item in found {
-            if seen_keys.insert(item.comparable_key) {
-                artifacts.push(item.summary);
-            }
-        }
-    }
-
+/// Removes duplicates and sorts the largest artifact first.
+pub(crate) fn finalize_artifacts(
+    mut artifacts: Vec<ProjectArtifactSummary>,
+) -> Vec<ProjectArtifactSummary> {
+    let mut seen: HashSet<String> = HashSet::new();
+    artifacts.retain(|artifact| seen.insert(normalize_comparable(Path::new(&artifact.path))));
     artifacts.sort_by(|a, b| {
         b.total_bytes
             .total_cmp(&a.total_bytes)
             .then_with(|| a.path.cmp(&b.path))
     });
+    artifacts
+}
 
-    (artifacts, warnings)
+#[cfg(test)]
+pub(crate) fn discover_project_artifacts(
+    scan_roots: &[String],
+    stale_days: u32,
+    global_pnpm_stores: &[PathBuf],
+    now: SystemTime,
+) -> (Vec<ProjectArtifactSummary>, Vec<String>) {
+    let (units, warnings) = artifact_units(scan_roots, stale_days, global_pnpm_stores, now);
+    let outcome =
+        crate::modules::hygiene::walker::run_units(units, &CancelToken::default(), &mut |_| true);
+    let artifacts = outcome
+        .rows
+        .into_iter()
+        .filter_map(|row| match row {
+            ScanRow::Artifact(artifact) => Some(artifact),
+            _ => None,
+        })
+        .collect();
+    (finalize_artifacts(artifacts), warnings)
 }
 
 fn normalized_for_metadata(path: &Path) -> PathBuf {

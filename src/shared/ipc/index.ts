@@ -44,6 +44,8 @@ export type {
   HotkeyStatus,
   HotkeyStatusUpdatedEvent,
   HygieneConfig,
+  HygieneScanProgress,
+  HygieneScanProgressEvent,
   IncidentExportFormat,
   KeepAwakeMode,
   KeepAwakeState,

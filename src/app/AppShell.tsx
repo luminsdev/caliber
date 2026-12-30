@@ -42,10 +42,7 @@ import { ModuleStateView } from "@/shared/ui/ModuleStateView";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
 import { ToastNotice } from "@/shared/ui/ToastNotice";
 import { HygieneView, type HygieneTab } from "@/modules/hygiene/HygieneView";
-import {
-  EMPTY_HYGIENE_CACHE_STATE,
-  type HygieneCacheState,
-} from "@/modules/hygiene/useHygieneState";
+import { useHygieneSession } from "@/modules/hygiene/hygieneSession";
 import { MonitorView } from "@/modules/monitor/MonitorView";
 import { PowerView } from "@/modules/power/PowerView";
 import {
@@ -263,9 +260,6 @@ export function AppShell() {
   const [active, setActive] = useState<NavSection>("monitor");
   const [processesTab, setProcessesTab] = useState<ProcessesTab>("ports");
   const [hygieneTab, setHygieneTab] = useState<HygieneTab>("caches");
-  const [hygieneCacheState, setHygieneCacheState] = useState<HygieneCacheState>(
-    EMPTY_HYGIENE_CACHE_STATE,
-  );
   const [navRequest, setNavRequest] = useState<NavigationRequest>({
     section: "monitor",
     query: null,
@@ -340,14 +334,7 @@ export function AppShell() {
   const hygieneDisabled =
     hygieneModule !== undefined &&
     (!hygieneModule.enabled || hygieneModule.health.state === "disabled");
-  const [prevHygieneDisabled, setPrevHygieneDisabled] =
-    useState(hygieneDisabled);
-  if (hygieneDisabled !== prevHygieneDisabled) {
-    setPrevHygieneDisabled(hygieneDisabled);
-    if (hygieneDisabled) {
-      setHygieneCacheState(EMPTY_HYGIENE_CACHE_STATE);
-    }
-  }
+  const hygieneSession = useHygieneSession(!hygieneDisabled);
 
   const [isCompactViewport, setIsCompactViewport] =
     useState<boolean>(getCompactBreakpoint);
@@ -1007,11 +994,10 @@ export function AppShell() {
               <HygieneView
                 status={findModule("hygiene")}
                 config={bootstrap.config.hygiene}
+                session={hygieneSession}
                 onEnable={() => void toggleModule("hygiene", true)}
                 activeTab={hygieneTab}
                 onTabChange={setHygieneTab}
-                persistedCacheState={hygieneCacheState}
-                onCacheStateChange={setHygieneCacheState}
                 initialQuery={
                   navRequest.section === "hygiene" ? navRequest.query : null
                 }

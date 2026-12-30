@@ -6,8 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Live Progress and Cancel for Hygiene Scans:** A scan now shows which location it is measuring, how many are done, and each result as soon as it is ready. **Cancel** stops it within a second and keeps the locations that were already measured. Results also stay when you open another section before a scan or cleanup ends.
+
 ### Fixed
 
+- **Space Radar Counts Large Folders Completely:** Folders with more than 150,000 items or very deep nesting, such as big pnpm and uv stores, no longer show a size that is too small.
+- **Turning Off Hygiene No Longer Waits:** Disabling Hygiene or quitting Caliber stops a running scan at once instead of waiting for it. A running cleanup stops before its next step and is still recorded in the Audit Log.
 - **Smart Idle Respects Other Apps' Sleep Locks:** Smart Idle no longer puts the PC to sleep while another app holds a system, display, or away-mode lock, and no longer turns the display off while another app keeps it on (for example during video playback). Background audio alone does not block display-off. If Windows does not report sleep locks, Smart Idle pauses and says so.
 - **Row Actions Always Visible in Processes & Ports:** Terminate and the other row actions are no longer cut off in Port Finder, Processes, and File Locks at the default or minimum window size. The Actions column stays pinned to the right edge, the I/O and PID columns step aside in narrow windows unless the table is sorted by them, and long names keep priority over badges.
 - **Honest Reclaimable Totals for Hard-Linked Packages:** The uv and Bun caches are no longer part of one-click **Safe** cleanup, because their files are shared with your Python environments and `node_modules`. They now appear in read-only Space Radar with `uv cache prune` and `bun pm cache rm`, and `clean uv` in the Command Palette opens Space Radar. pnpm-managed `node_modules` and project-local `.pnpm-store` folders still show their size, but are marked as shared and no longer count as reclaimable space.

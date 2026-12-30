@@ -17,6 +17,8 @@ export interface SpaceRadarSectionProps {
   items: SpaceRadarItem[];
   radarThresholdMb: number;
   radarRan: boolean;
+  /** Replaces the empty message while results are still missing. */
+  missingLabel: string | null;
   onRevealPath: (path: string) => void;
   onCopyError?: (message: string) => void;
 }
@@ -25,6 +27,7 @@ export function SpaceRadarSection({
   items,
   radarThresholdMb,
   radarRan,
+  missingLabel,
   onRevealPath,
   onCopyError,
 }: SpaceRadarSectionProps) {
@@ -116,7 +119,9 @@ export function SpaceRadarSection({
 
       {items.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--well)]/60 px-5 py-6 text-center text-[0.8125rem] text-[var(--ink-muted)]">
-          {radarRan ? (
+          {missingLabel ? (
+            <p>{missingLabel}</p>
+          ) : radarRan ? (
             <p>
               No tool-managed stores, installers, or folders above{" "}
               <span className="tabular-nums">

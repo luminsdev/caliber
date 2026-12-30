@@ -115,6 +115,8 @@ Every feature module implements a uniform lifecycle interface:
 
 **Invariant:** A disabled module must hold **zero active threads, timers, child processes, or OS hooks**. Toggling a module in Settings starts or stops it cleanly at runtime without restarting Caliber.
 
+**Invariant:** `stop()` must not wait for long work to finish on its own. `hygiene` signals running scans and cleanups to end before it waits for them. Work that `stop()` waits for must never wait for the main thread, because `stop()` runs there when Caliber exits.
+
 ### 3.2 Internal `EventBus`
 - Single producer per telemetry stream. For example, `monitor` publishes merged `TelemetrySnapshot` samples onto the internal bus.
 - Downstream consumers (frontend `system-stats` bridge, optional Prometheus exporter, `power` Smart Idle watcher, future v1.1 alert/session engines) subscribe to the bus rather than spawning independent polling loops.
@@ -147,6 +149,7 @@ Every feature module implements a uniform lifecycle interface:
 
 - **Contract-first generation:** Use `tauri-specta` (preferred for Tauri v2 typed commands + events) to generate `src/shared/ipc/bindings.ts` directly from Rust types and command signatures.
 - **Thin IPC handlers:** Files in `src-tauri/src/ipc/` only deserialize/validate arguments, invoke a module or core service, and return `Result<T, AppError>`.
+- **Cancellable scans:** The caller gives `scan_hygiene_caches` a scan id. `cancel_hygiene_scan` ends that scan, which then returns the locations it finished and is marked `incomplete`. `HygieneScanProgressEvent` reports counts and newly finished rows at most five times per second while `main` is visible. The command result stays authoritative because a suspended WebView2 misses events.
 - **Frontend discipline:** Components and module hooks only import from `src/shared/ipc/`. Generated files are never hand-edited.
 
 ## 5. Multi-Window & Runtime Model
