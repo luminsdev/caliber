@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { ArrowDown, ArrowUp, FolderOpen, Lock, Shield, Skull } from "lucide-react";
 import type { PortBinding } from "@/shared/ipc";
 import { ProcessIcon } from "./ProcessIcon";
+import { revealFocusedControl } from "./revealFocusedControl";
 import type { TerminateTarget } from "./TerminateDialog";
 
 type PortSortKey = "port" | "address" | "process" | "pid";
@@ -198,7 +199,8 @@ export function PortsTab({
         tabIndex={0}
         role="region"
         aria-labelledby={captionId}
-        onFocusCapture={() => {
+        onFocusCapture={(event) => {
+          revealFocusedControl(event.currentTarget, event.target);
           focusedRef.current = true;
           onPauseChangeRef.current?.(true);
         }}
@@ -353,7 +355,16 @@ export function PortsTab({
                       />
                       <div className="min-w-0 flex-1">
                         <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="max-w-full shrink-0 truncate font-medium text-[var(--ink-primary)]">
+                          <span
+                            title={
+                              binding.protected
+                                ? `${binding.processName} · Protected`
+                                : binding.accessLimited
+                                  ? `${binding.processName} · Read-only`
+                                  : binding.processName
+                            }
+                            className="max-w-full shrink-0 truncate font-medium text-[var(--ink-primary)]"
+                          >
                             {binding.processName}
                           </span>
                           <div className="caliber-badge-run">

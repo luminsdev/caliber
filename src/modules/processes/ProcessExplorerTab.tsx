@@ -36,6 +36,7 @@ import {
   type SortDirection,
 } from "./processTree";
 import { ProcessIcon } from "./ProcessIcon";
+import { revealFocusedControl } from "./revealFocusedControl";
 import type { TerminateTarget } from "./TerminateDialog";
 import { useTableWindow } from "./useTableWindow";
 
@@ -249,6 +250,19 @@ const ProcessRow = memo(function ProcessRow({
       ? `Efficiency ${subtreeTamedCount}/${subtreeEligibleCount}`
       : "Efficiency";
 
+  // Badges hide when the row is narrow, so the name tooltip repeats all of them.
+  const nameTooltip = [
+    proc.name,
+    showEfficiencyPill ? efficiencyPillLabel : null,
+    proc.protected ? "Protected" : proc.accessLimited ? "Read-only" : null,
+    hasChildren ? `${descendantCount + 1} processes` : null,
+    proc.listeningPorts.length > 0
+      ? `${proc.listeningPorts.length === 1 ? "Port" : "Ports"} ${proc.listeningPorts.join(", ")}`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
   const tameDisabled = rolledUp
     ? subtreeEligibleCount === 0 || isBusy
     : readOnly || isBusy;
@@ -338,31 +352,13 @@ const ProcessRow = memo(function ProcessRow({
 
           <div className="flex h-[42px] min-w-0 flex-1 flex-col justify-center overflow-hidden">
             <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
-              <span className="max-w-full shrink-0 truncate leading-tight font-medium text-[var(--ink-primary)]">
+              <span
+                title={nameTooltip}
+                className="max-w-full shrink-0 truncate leading-tight font-medium text-[var(--ink-primary)]"
+              >
                 {proc.name}
               </span>
               <div className="caliber-badge-run">
-                {hasChildren ? (
-                  <span
-                    title={`${descendantCount} child ${childLabel}`}
-                    className="shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
-                  >
-                    {descendantCount + 1}
-                  </span>
-                ) : null}
-                {proc.listeningPorts.slice(0, 3).map((port) => (
-                  <span
-                    key={port}
-                    className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
-                  >
-                    :{port}
-                  </span>
-                ))}
-                {proc.listeningPorts.length > 3 ? (
-                  <span className="shrink-0 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)]">
-                    +{proc.listeningPorts.length - 3}
-                  </span>
-                ) : null}
                 {showEfficiencyPill ? (
                   <span
                     title="Running in Windows Efficiency mode (reversible)"
@@ -387,6 +383,27 @@ const ProcessRow = memo(function ProcessRow({
                   >
                     <Lock aria-hidden="true" className="h-2.5 w-2.5" />
                     Read-only
+                  </span>
+                ) : null}
+                {hasChildren ? (
+                  <span
+                    title={`${descendantCount} child ${childLabel}`}
+                    className="shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--well)] px-1.5 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
+                  >
+                    {descendantCount + 1}
+                  </span>
+                ) : null}
+                {proc.listeningPorts.slice(0, 3).map((port) => (
+                  <span
+                    key={port}
+                    className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--well)] px-1 py-0.5 font-mono text-xs leading-none tabular-nums text-[var(--ink-secondary)]"
+                  >
+                    :{port}
+                  </span>
+                ))}
+                {proc.listeningPorts.length > 3 ? (
+                  <span className="shrink-0 font-mono text-xs leading-none tabular-nums text-[var(--ink-muted)]">
+                    +{proc.listeningPorts.length - 3}
                   </span>
                 ) : null}
               </div>
@@ -1074,7 +1091,8 @@ export function ProcessExplorerTab({
           }
           reconcileFocus(event.currentTarget);
         }}
-        onFocusCapture={() => {
+        onFocusCapture={(event) => {
+          revealFocusedControl(event.currentTarget, event.target);
           focusedRef.current = true;
           onPauseChangeRef.current?.(true);
         }}
