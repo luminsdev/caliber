@@ -3,7 +3,7 @@ import type { PortBinding, ProcessInfo } from "@/shared/ipc";
 import {
   commandArguments,
   createPortOwnerLookup,
-  describePortOwnerParent,
+  describePortOwnerContext,
 } from "./portOwner";
 
 const NODE = "C:\\Program Files\\nodejs\\node.exe";
@@ -91,7 +91,7 @@ describe("createPortOwnerLookup", () => {
       commandArguments: "server.js",
       parent: { kind: "running", pid: 1000, name: "Code.exe" },
     });
-    expect(describePortOwnerParent(owner.parent)).toBe(
+    expect(describePortOwnerContext(owner)).toBe(
       "Started by Code.exe (PID 1000)",
     );
   });
@@ -104,8 +104,8 @@ describe("createPortOwnerLookup", () => {
     ])(makeBinding(3120));
 
     expect(reused.parent).toEqual({ kind: "exited" });
-    expect(describePortOwnerParent(reused.parent)).toBe(
-      "Started by a process that has exited",
+    expect(describePortOwnerContext(reused)).toBe(
+      "Started by a process that has exited · Command unavailable",
     );
   });
 
@@ -136,19 +136,22 @@ describe("createPortOwnerLookup", () => {
     ["is recorded as its own parent", 3120],
   ])("reports the parent as unavailable when the listener %s", (_label, parentPid) => {
     const owner = createPortOwnerLookup([
-      makeProc(3120, "node.exe", { parentPid }),
+      makeProc(3120, "node.exe", { parentPid, commandLine: "node app.js" }),
     ])(makeBinding(3120));
 
-    expect(describePortOwnerParent(owner.parent)).toBe(
-      "Parent process unavailable",
-    );
+    expect(describePortOwnerContext(owner)).toBe("Parent unavailable");
   });
 
   it("reports everything as unavailable when the listener is missing from the snapshot", () => {
-    expect(createPortOwnerLookup([])(makeBinding(3120))).toEqual({
+    const owner = createPortOwnerLookup([])(makeBinding(3120));
+
+    expect(owner).toEqual({
       commandLine: null,
       commandArguments: null,
       parent: { kind: "unavailable" },
     });
+    expect(describePortOwnerContext(owner)).toBe(
+      "Command and parent unavailable",
+    );
   });
 });

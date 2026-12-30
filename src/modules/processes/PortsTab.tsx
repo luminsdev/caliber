@@ -11,7 +11,7 @@ import {
 import type { PortBinding, ProcessInfo } from "@/shared/ipc";
 import {
   createPortOwnerLookup,
-  describePortOwnerParent,
+  describePortOwnerContext,
   type PortOwner,
 } from "./portOwner";
 import { ProcessIcon } from "./ProcessIcon";
@@ -371,11 +371,10 @@ export function PortsTab({
                       </span>
                     </div>
                   </td>
-                  <td
-                    title={binding.localAddr}
-                    className="max-w-[330px] truncate px-3.5 py-2.5 text-[0.8125rem] tabular-nums text-[var(--ink-secondary)] @max-[1000px]:max-w-[250px] @max-[1000px]:px-2 @max-[900px]:max-w-[140px]"
-                  >
-                    {binding.localAddr}
+                  <td className="px-3.5 py-2.5 text-[0.8125rem] tabular-nums text-[var(--ink-secondary)] @max-[1000px]:px-2">
+                    <div className="w-max max-w-[152px] break-all @max-[900px]:max-w-[116px] @max-[730px]:max-w-[100px]">
+                      {binding.localAddr}
+                    </div>
                   </td>
                   <td className="w-full max-w-0 min-w-[190px] px-3.5 py-2.5 @max-[1000px]:px-2 @max-[730px]:min-w-[160px]">
                     <div className="flex min-w-0 items-center gap-2">
@@ -430,10 +429,7 @@ export function PortsTab({
                           </p>
                         ) : null}
                         <p className="mt-0.5 text-xs text-[var(--ink-muted)]">
-                          {owner.commandLine === null
-                            ? "Command line unavailable · "
-                            : null}
-                          {describePortOwnerParent(owner.parent)}
+                          {describePortOwnerContext(owner)}
                         </p>
                       </div>
                     </div>
