@@ -123,7 +123,7 @@ const MODULE_META: Record<
     icon: Cpu,
   },
   hygiene: {
-    description: "Dry-run cache cleanup (Recycle Bin) and Startup Manager",
+    description: "Cache cleanup, disk space, and apps that start with Windows",
     icon: Sparkles,
   },
 };

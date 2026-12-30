@@ -7,6 +7,7 @@ import type {
   SessionProfilesConfig,
   SessionState,
 } from "@/shared/ipc";
+import { formatLocalTime } from "@/shared/format";
 import { cn } from "@/shared/ui/cn";
 import { StatusDot } from "@/shared/ui/StatusDot";
 import { ModeReticleMark } from "./ModeReticleMark";
@@ -32,15 +33,6 @@ type PopoverElement = HTMLDivElement & {
 
 function toAnchorIdent(reactId: string): string {
   return `--caliber-session-${reactId.replace(/[^a-zA-Z0-9_-]/g, "")}`;
-}
-
-function formatStartedTime(iso: string | null): string | null {
-  if (!iso) return null;
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) {
-    return iso;
-  }
-  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 function knobStatusBadge(status: SessionKnobStatus): {
@@ -190,7 +182,9 @@ export function SessionModePopover({
   }, [open, supportsPopover]);
 
   const activeMeta = modeMeta(session.mode);
-  const startedLabel = formatStartedTime(session.startedAt);
+  const startedLabel = session.startedAt
+    ? formatLocalTime(session.startedAt)
+    : null;
   const restorableCount = session.knobs.filter(
     (k) => k.status !== "overridden" && k.undoAction !== null,
   ).length;

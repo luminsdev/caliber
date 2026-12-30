@@ -44,6 +44,7 @@ export const commands = {
 	inspectFileLocks: (paths: string[], options?: InvokeOptions) => typedError<FileLockReport, AppError>(__TAURI_INVOKE("inspect_file_locks", { paths }, options)),
 	pickLockTargetPath: (pickFolder: boolean, options?: InvokeOptions) => typedError<string | null, AppError>(__TAURI_INVOKE("pick_lock_target_path", { pickFolder }, options)),
 	getHygieneStorageOverview: (options?: InvokeOptions) => typedError<DriveStorageOverview, AppError>(__TAURI_INVOKE("get_hygiene_storage_overview", undefined, options)),
+	getHygieneProjectRootSuggestions: (options?: InvokeOptions) => typedError<string[], AppError>(__TAURI_INVOKE("get_hygiene_project_root_suggestions", undefined, options)),
 	scanHygieneCaches: (scanId: string, scanOptions: CacheScanOptions, options?: InvokeOptions) => typedError<CacheScanReport, AppError>(__TAURI_INVOKE("scan_hygiene_caches", { scanId, scanOptions }, options)),
 	cancelHygieneScan: (scanId: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("cancel_hygiene_scan", { scanId }, options)),
 	cleanHygieneCaches: (targetIds: string[], artifactPaths: string[], permanent: boolean, options?: InvokeOptions) => typedError<CleanCachesResult, AppError>(__TAURI_INVOKE("clean_hygiene_caches", { targetIds, artifactPaths, permanent }, options)),

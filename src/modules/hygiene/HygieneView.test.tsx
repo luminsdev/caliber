@@ -11,6 +11,7 @@ import {
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AuditEntry,
+  CacheScanOptions,
   CacheScanReport,
   CleanCachesResult,
   DriveStorageOverview,
@@ -18,6 +19,7 @@ import type {
   HygieneScanProgress,
   HygieneScanProgressEvent,
   ModuleStatus,
+  SpaceRadarItem,
   StartupBootTaxSnapshot,
   StartupSnapshot,
 } from "@/shared/ipc";
@@ -26,6 +28,7 @@ const mockCommands = vi.hoisted(() => ({
   getHygieneStorageOverview: vi.fn(),
   scanHygieneCaches: vi.fn(),
   cancelHygieneScan: vi.fn(),
+  getHygieneProjectRootSuggestions: vi.fn(),
   cleanHygieneCaches: vi.fn(),
   revealHygienePath: vi.fn(),
   openRecycleBin: vi.fn(),
@@ -134,6 +137,19 @@ const sampleScan: CacheScanReport = {
   incomplete: false,
   finishedLocations: 1,
   totalLocations: 1,
+};
+
+const wslDisk: SpaceRadarItem = {
+  id: "radar:wsl",
+  name: "WSL Ubuntu Disk",
+  path: "C:\\Users\\Test\\AppData\\Local\\Packages\\Ubuntu\\ext4.vhdx",
+  bytes: 8_589_934_592,
+  fileCount: 1,
+  kind: "virtual_disk",
+  reason: "Managed by WSL2.",
+  recommendedCommand: "wsl --shutdown",
+  daysSinceModified: 1,
+  truncated: false,
 };
 
 const sampleStartup: StartupSnapshot = {
@@ -258,7 +274,7 @@ describe("HygieneView", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     );
     await waitFor(() => {
       expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
@@ -296,7 +312,7 @@ describe("HygieneView", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+    fireEvent.click(screen.getByRole("button", { name: "Startup" }));
 
     await waitFor(() => {
       expect(screen.getByText("DevHelper")).toBeInTheDocument();
@@ -368,7 +384,7 @@ describe("HygieneView", () => {
 
     // defaultConfig has projectScanRoots, so includeProjects starts true.
     fireEvent.click(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     );
     await waitFor(() => {
       expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith(expect.any(String), {
@@ -456,13 +472,13 @@ describe("HygieneView", () => {
     });
 
     expect(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     ).toBeEnabled();
     // Cleaned target selection must be cleared after cleanup completes.
     expect(screen.getByLabelText("Select Cargo Registry Cache")).not.toBeChecked();
   });
 
-  it("does not eagerly call listStartupEntries while on default Caches tab and loads lazily on switching to Startup tab", async () => {
+  it("does not eagerly call listStartupEntries while on the default Clean Up tab and loads lazily on switching to Startup tab", async () => {
     render(
       <HygieneView
         status={runningStatus}
@@ -476,7 +492,7 @@ describe("HygieneView", () => {
     });
     expect(mockCommands.listStartupEntries).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+    fireEvent.click(screen.getByRole("button", { name: "Startup" }));
 
     await waitFor(() => {
       expect(mockCommands.listStartupEntries).toHaveBeenCalledTimes(1);
@@ -666,9 +682,6 @@ describe("HygieneView", () => {
     const browseProjectBtn = screen.getByRole("button", {
       name: "Browse project scan directory",
     });
-    const browseRadarBtn = screen.getByRole("button", {
-      name: "Browse Space Radar directory",
-    });
 
     // Cancelled picker is a silent no-op.
     mockCommands.pickHygieneProjectRoot.mockResolvedValueOnce({
@@ -806,7 +819,14 @@ describe("HygieneView", () => {
         },
       },
     });
-    fireEvent.click(browseRadarBtn);
+    fireEvent.click(screen.getByRole("button", { name: "Space" }));
+    expect(
+      screen.getByText("250 MB threshold · 0 custom folders"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Scanner Settings" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Browse Space Radar directory" }),
+    );
     await waitFor(() => {
       expect(mockCommands.updateHygieneConfig).toHaveBeenLastCalledWith({
         ...defaultConfig,
@@ -1019,7 +1039,7 @@ describe("HygieneView", () => {
       await Promise.resolve();
     });
     expect(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     ).toBeEnabled();
     expect(screen.getByLabelText("Select npm Cache")).toBeChecked();
     expect(screen.getByText("old-app")).toBeInTheDocument();
@@ -1029,7 +1049,7 @@ describe("HygieneView", () => {
     ).not.toHaveLength(0);
     // The next full scan still includes project folders.
     expect(
-      screen.getByRole("checkbox", { name: "Project Folders" }),
+      screen.getByRole("checkbox", { name: "Project folders" }),
     ).toBeChecked();
 
     // `clean safe` covers every cache but not projects, which must also stay.
@@ -1146,7 +1166,7 @@ describe("HygieneView", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+    fireEvent.click(screen.getByRole("button", { name: "Startup" }));
     await waitFor(() => {
       expect(screen.getByText("DevHelper")).toBeInTheDocument();
     });
@@ -1194,7 +1214,7 @@ describe("HygieneView", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("renders_drive_overview_and_recycle_bin_strip_and_opens_recycle_bin", async () => {
+  it("shows the drive and Recycle Bin on the Space tab and opens the Recycle Bin", async () => {
     const lowSpaceOverview: DriveStorageOverview = {
       driveRoot: "C:\\",
       totalBytes: 500_000_000_000,
@@ -1217,6 +1237,7 @@ describe("HygieneView", () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole("button", { name: "Space" }));
     await waitFor(() => {
       expect(screen.getByText("C:\\")).toBeInTheDocument();
     });
@@ -1321,7 +1342,7 @@ describe("HygieneView", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     );
     await waitFor(() => {
       expect(screen.getByText("Windows Temp")).toBeInTheDocument();
@@ -1347,7 +1368,6 @@ describe("HygieneView", () => {
     const selectSafeButton = screen.getByRole("button", {
       name: "Select All Safe",
     });
-    expect(selectSafeButton).toHaveAttribute("aria-pressed", "false");
     fireEvent.click(selectSafeButton);
     expect(safeCheckbox).toBeChecked();
     expect(reviewCheckbox).toBeChecked();
@@ -1357,14 +1377,13 @@ describe("HygieneView", () => {
     const deselectSafeButton = screen.getByRole("button", {
       name: "Deselect Safe",
     });
-    expect(deselectSafeButton).toHaveAttribute("aria-pressed", "true");
     fireEvent.click(deselectSafeButton);
     expect(safeCheckbox).not.toBeChecked();
     expect(reviewCheckbox).toBeChecked();
     expect(artifactCheckbox).toBeChecked();
     expect(
       screen.getByRole("button", { name: "Select All Safe" }),
-    ).toHaveAttribute("aria-pressed", "false");
+    ).toBeInTheDocument();
 
     // Re-select safe targets, then Clear resets every selected target and artifact in one click.
     fireEvent.click(screen.getByRole("button", { name: "Select All Safe" }));
@@ -1425,7 +1444,7 @@ describe("HygieneView", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     );
     await waitFor(() => {
       expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
@@ -1503,7 +1522,7 @@ describe("HygieneView", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     );
     await waitFor(() => {
       expect(screen.getByText("stale-app")).toBeInTheDocument();
@@ -1529,16 +1548,15 @@ describe("HygieneView", () => {
     // Select both stale and active artifacts.
     fireEvent.click(screen.getByLabelText("Select stale-app node_modules"));
     fireEvent.click(screen.getByLabelText("Select active-app target"));
-    expect(
-      screen.getByRole("button", { name: /Clean Selected/i }),
-    ).toHaveTextContent("600.0 MB");
+    const selection = screen.getByRole("region", {
+      name: "Selected for cleanup",
+    });
+    expect(selection).toHaveTextContent("2 selected · 600.0 MB");
 
     // Toggle back to Stale >= 14d -> active-app must be pruned from selection and excluded from Clean dialog!
     fireEvent.click(screen.getByRole("button", { name: /Stale >= 14d/i }));
     expect(screen.queryByText("active-app")).not.toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: /Clean Selected/i }),
-    ).toHaveTextContent("100.0 MB");
+    expect(selection).toHaveTextContent("1 selected · 100.0 MB");
 
     // Confirming Clean Selected only submits the stale path, NEVER the pruned active path.
     fireEvent.click(screen.getByRole("button", { name: /Clean Selected/i }));
@@ -1611,7 +1629,7 @@ describe("HygieneView", () => {
       />,
     );
     fireEvent.click(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     );
     await waitFor(() => {
       expect(screen.getByText("pnpm-app")).toBeInTheDocument();
@@ -1633,15 +1651,17 @@ describe("HygieneView", () => {
       ).getByRole("button", { name: /Review/i }),
     ).toHaveTextContent("100.0 MB");
 
-    const cleanButton = screen.getByRole("button", { name: /Clean Selected/i });
     fireEvent.click(screen.getByLabelText("Select npm-app node_modules"));
+    const cleanButton = screen.getByRole("button", { name: "Clean Selected" });
     fireEvent.click(cleanButton);
     const dialog = document.querySelector("dialog.caliber-dialog") as HTMLElement;
     expect(within(dialog).queryByText(/pnpm store prune/)).toBeNull();
     fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
 
     fireEvent.click(screen.getByLabelText("Select pnpm-app node_modules"));
-    expect(cleanButton).toHaveTextContent("Clean Selected (2 · 100.0 MB)");
+    expect(
+      screen.getByRole("region", { name: "Selected for cleanup" }),
+    ).toHaveTextContent("2 selected · 100.0 MB");
     fireEvent.click(cleanButton);
     expect(within(dialog).getByText("100.0 MB")).toBeInTheDocument();
     expect(within(dialog).getAllByText("Shared")).toHaveLength(1);
@@ -1729,19 +1749,23 @@ describe("HygieneView", () => {
         />,
       );
 
-      fireEvent.click(screen.getByLabelText("Space Radar"));
-      fireEvent.click(
-        screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      fireEvent.click(screen.getByRole("button", { name: "Space" }));
+      expect(screen.getByText("See what fills your drive")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Measure Folders" }));
+      const radarRegion = await screen.findByRole("region", {
+        name: "Space Radar",
+      });
+      expect(mockCommands.scanHygieneCaches).toHaveBeenCalledExactlyOnceWith(
+        expect.any(String),
+        {
+          targetIds: [],
+          includeProjectArtifacts: false,
+          includeSpaceRadar: true,
+        },
       );
-      await waitFor(() => {
-        expect(screen.getByText("Space Radar · Read-Only")).toBeInTheDocument();
-      });
-
-      const radarRegion = screen.getByRole("region", {
-        name: /Space Radar/i,
-      });
-      // Strictly read-only: ZERO checkboxes and ZERO delete/clean buttons inside Space Radar.
-      expect(within(radarRegion).queryAllByRole("checkbox")).toHaveLength(0);
+      expect(radarRegion).toHaveTextContent("15.0 GB in 2 places");
+      // Strictly read-only: nothing on the tab can be selected or deleted.
+      expect(screen.queryAllByRole("checkbox")).toHaveLength(0);
       expect(
         within(radarRegion).queryByRole("button", { name: /delete|clean|remove/i }),
       ).not.toBeInTheDocument();
@@ -1804,7 +1828,7 @@ describe("HygieneView", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     );
     await waitFor(() => {
       expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
@@ -1833,124 +1857,124 @@ describe("HygieneView", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("palette_clean_safe_and_clean_radar_work_even_with_controlled_active_tab", async () => {
-    const onTabChange = vi.fn();
-    const dualScan: CacheScanReport = {
-      storageOverview: sampleOverview,
-      targets: [
-        sampleScan.targets[0]!,
-        {
-          id: "nuget_cache",
-          name: "NuGet Global Packages",
-          description: "Cached .NET packages.",
-          impact: "Packages re-download on next restore.",
-          tier: "review",
-          category: "developer",
-          rootPath: "C:\\Users\\Test\\.nuget\\packages",
-          exists: true,
-          fileCount: 20,
-          totalBytes: 104_857_600,
-          topEntries: [],
-          reparseSkippedCount: 0,
-          minAgeHours: null,
-          skippedRecentCount: 0,
-        },
-      ],
-      projectArtifacts: [],
-      spaceRadar: [
-        {
-          id: "radar:wsl",
-          name: "WSL Ubuntu Disk",
-          path: "C:\\Users\\Test\\AppData\\Local\\Packages\\Ubuntu\\ext4.vhdx",
-          bytes: 8_589_934_592,
-          fileCount: 1,
-          kind: "virtual_disk",
-          reason: "Managed by WSL2.",
-          recommendedCommand: "wsl --shutdown",
-          daysSinceModified: 1,
-          truncated: false,
-        },
-      ],
-      totalReclaimableBytes: 157_286_400,
-      totalSafeBytes: 52_428_800,
-      totalReviewBytes: 104_857_600,
-      totalActiveArtifactBytes: 0,
-      scannedAt: "2026-12-09T03:00:00Z",
-      warnings: [],
-      incomplete: false,
-      finishedLocations: 1,
-      totalLocations: 1,
-    };
-
-    mockCommands.scanHygieneCaches.mockResolvedValue({
-      status: "ok",
-      data: dualScan,
-    });
-
-    const { rerender } = render(
+  it("opens the tab and filter that a palette link names", async () => {
+    const cargo = sampleScan.targets[0]!;
+    mockCommands.scanHygieneCaches.mockImplementation(
+      (_scanId: string, options: CacheScanOptions) =>
+        Promise.resolve({
+          status: "ok",
+          data: options.includeSpaceRadar
+            ? { ...sampleScan, targets: [], spaceRadar: [wslDisk] }
+            : {
+                ...sampleScan,
+                targets: [
+                  cargo,
+                  { ...cargo, id: "nuget", name: "NuGet Packages", tier: "review" },
+                ],
+              },
+        }),
+    );
+    const view = (query: string, nonce: number) => (
       <HygieneView
         status={runningStatus}
         config={defaultConfig}
         onEnable={vi.fn()}
-        activeTab="caches"
-        onTabChange={onTabChange}
-        initialQuery="clean:safe"
-        initialQueryNonce={1}
-      />,
+        initialQuery={query}
+        initialQueryNonce={nonce}
+      />
     );
 
-    await waitFor(() => {
-      expect(mockCommands.scanHygieneCaches).toHaveBeenCalledWith(expect.any(String), {
+    const { rerender } = render(view("clean:safe", 1));
+    expect(await screen.findByText("Cargo Registry Cache")).toBeInTheDocument();
+    expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith(
+      expect.any(String),
+      {
         targetIds: null,
         includeProjectArtifacts: false,
         includeSpaceRadar: false,
-      });
-      expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
-    });
-
-    // Tier filter must have switched to "safe" even though activeTab is controlled by AppShell!
-    const tierFilterGroup = screen.getByRole("group", {
-      name: "Cache tier filter",
-    });
+      },
+    );
     expect(
-      within(tierFilterGroup).getByRole("button", { name: /^Safe/i }),
+      within(
+        screen.getByRole("group", { name: "Cache tier filter" }),
+      ).getByRole("button", { name: /^Safe/i }),
     ).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByText("NuGet Global Packages")).not.toBeInTheDocument();
-    expect(screen.queryByText("WSL Ubuntu Disk")).not.toBeInTheDocument();
+    expect(screen.queryByText("NuGet Packages")).not.toBeInTheDocument();
 
-    // Now navigate to clean:radar with fresh nonce while still controlled.
-    rerender(
-      <HygieneView
-        status={runningStatus}
-        config={defaultConfig}
-        onEnable={vi.fn()}
-        activeTab="caches"
-        onTabChange={onTabChange}
-        initialQuery="clean:radar"
-        initialQueryNonce={2}
-      />,
+    rerender(view("clean:radar", 2));
+    expect(await screen.findByText("WSL Ubuntu Disk")).toBeInTheDocument();
+    expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith(
+      expect.any(String),
+      {
+        targetIds: [],
+        includeProjectArtifacts: false,
+        includeSpaceRadar: true,
+      },
+    );
+    expect(screen.getByRole("button", { name: "Space" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
     );
 
-    await waitFor(() => {
-      expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith(expect.any(String), {
+    rerender(view("clean:all", 3));
+    expect(await screen.findByText("NuGet Packages")).toBeInTheDocument();
+    expect(screen.queryByText("WSL Ubuntu Disk")).not.toBeInTheDocument();
+    expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith(
+      expect.any(String),
+      {
         targetIds: null,
         includeProjectArtifacts: true,
-        includeSpaceRadar: true,
-      });
-      expect(screen.getByText("WSL Ubuntu Disk")).toBeInTheDocument();
+        includeSpaceRadar: false,
+      },
+    );
+  });
+
+  it("offers existing project folders only while none are set, and adds one on request", async () => {
+    mockCommands.getHygieneProjectRootSuggestions.mockResolvedValue({
+      status: "ok",
+      data: ["C:\\Dev", "C:\\Users\\Test\\source\\repos"],
     });
+    mockCommands.updateHygieneConfig.mockResolvedValue({
+      status: "ok",
+      data: { hygiene: defaultConfig },
+    });
+    const view = (config: HygieneConfig) => (
+      <HygieneView status={runningStatus} config={config} onEnable={vi.fn()} />
+    );
+    const withoutRoots = { ...defaultConfig, projectScanRoots: [] };
+    const { rerender } = render(view(withoutRoots));
+
+    const add = await screen.findByRole("button", {
+      name: "Add project folder C:\\Dev",
+    });
+    expect(mockCommands.updateHygieneConfig).not.toHaveBeenCalled();
     expect(
-      within(tierFilterGroup).getByRole("button", { name: /^Space Radar/i }),
-    ).toHaveAttribute("aria-pressed", "true");
-    expect(screen.queryByText("Cargo Registry Cache")).not.toBeInTheDocument();
+      screen.queryByRole("checkbox", { name: "Project folders" }),
+    ).not.toBeInTheDocument();
+
+    fireEvent.click(add);
+    await waitFor(() => {
+      expect(mockCommands.updateHygieneConfig).toHaveBeenCalledExactlyOnceWith({
+        ...withoutRoots,
+        projectScanRoots: ["C:\\Dev"],
+      });
+    });
+
+    rerender(view(defaultConfig));
+    expect(
+      screen.queryByRole("button", { name: /^Add project folder/ }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("checkbox", { name: "Project folders" }),
+    ).toBeChecked();
   });
 });
 
 describe("Hygiene scan continuity", () => {
   const cargoOnly = {
+    section: "cleanUp" as const,
     targetIds: ["cargo_cache"],
-    includeProjectArtifacts: false,
-    includeSpaceRadar: false,
+    includeProjects: false,
   };
   const cleanResult: CleanCachesResult = {
     permanent: false,
@@ -2002,7 +2026,7 @@ describe("Hygiene scan continuity", () => {
       { initialProps: { startupTab: false } },
     );
     await act(async () => {
-      await result.current.runDryRunScan(cargoOnly);
+      await result.current.runScan(cargoOnly);
     });
     rerender({ startupTab: true });
     await waitFor(() => {
@@ -2024,10 +2048,10 @@ describe("Hygiene scan continuity", () => {
     });
     expect(result.current.canUndoNotice).toBe(true);
 
-    // Also when the user is back on the caches tab while the toast is still offered.
+    // Also when the user is back on Clean Up while the toast is still offered.
     rerender({ startupTab: false });
     await act(async () => {
-      await result.current.runDryRunScan(cargoOnly, "merge");
+      await result.current.runScan(cargoOnly, "merge");
     });
     expect(result.current.canUndoNotice).toBe(true);
   });
@@ -2046,12 +2070,12 @@ describe("Hygiene scan continuity", () => {
     );
     expect(await screen.findByText("Cargo Registry Cache")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     ).toBeEnabled();
     expect(mockCommands.scanHygieneCaches).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps a scope checkbox that was ticked before a targeted scan", async () => {
+  it("keeps a scope checkbox that was changed before a targeted scan", async () => {
     const view = (query: string | null) => (
       <HygieneView
         status={runningStatus}
@@ -2063,11 +2087,12 @@ describe("Hygiene scan continuity", () => {
     );
     const { rerender } = render(view(null));
     fireEvent.click(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     );
     await screen.findByText("Cargo Registry Cache");
-    const radar = screen.getByRole("checkbox", { name: "Space Radar" });
-    fireEvent.click(radar);
+    const projects = screen.getByRole("checkbox", { name: "Project folders" });
+    fireEvent.click(projects);
+    expect(projects).not.toBeChecked();
 
     rerender(view("clean:cargo_cache"));
     await waitFor(() => {
@@ -2075,7 +2100,7 @@ describe("Hygiene scan continuity", () => {
         screen.getAllByText("Updated Cargo Registry Cache: 50.0 MB."),
       ).not.toHaveLength(0);
     });
-    expect(radar).toBeChecked();
+    expect(projects).not.toBeChecked();
   });
 
   it("widens the rescan after a cleanup to cover a scan it supersedes", async () => {
@@ -2088,16 +2113,16 @@ describe("Hygiene scan continuity", () => {
     );
     const { result } = renderHook(() => useHygieneState(true, false));
     await act(async () => {
-      await result.current.runDryRunScan({ ...cargoOnly, targetIds: null });
+      await result.current.runScan({ ...cargoOnly, targetIds: null });
     });
 
     mockCommands.scanHygieneCaches.mockReturnValueOnce(new Promise(() => {}));
     await act(async () => {
       void result.current.cleanSelected(["cargo_cache"], [], false);
-      void result.current.runDryRunScan({
+      void result.current.runScan({
+        section: "cleanUp",
         targetIds: null,
-        includeProjectArtifacts: true,
-        includeSpaceRadar: true,
+        includeProjects: true,
       });
     });
     await act(async () => {
@@ -2107,7 +2132,7 @@ describe("Hygiene scan continuity", () => {
     expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith(expect.any(String), {
       targetIds: null,
       includeProjectArtifacts: true,
-      includeSpaceRadar: true,
+      includeSpaceRadar: false,
     });
   });
 
@@ -2121,14 +2146,14 @@ describe("Hygiene scan continuity", () => {
     });
     const { result } = renderHook(() => useHygieneState(true, false));
     await act(async () => {
-      await result.current.runDryRunScan({ ...cargoOnly, targetIds: null });
+      await result.current.runScan({ ...cargoOnly, targetIds: null });
     });
     mockCommands.scanHygieneCaches.mockReturnValueOnce(new Promise(() => {}));
     await act(async () => {
       await result.current.cleanSelected(["cargo_cache"], [], false);
     });
-    expect(result.current.scanning).toBe(true);
-    expect(result.current.scanReport?.targets[0]?.totalBytes).toBe(52_428_800);
+    expect(result.current.cleanUp.scanning).toBe(true);
+    expect(result.current.cleanUp.report?.targets[0]?.totalBytes).toBe(52_428_800);
   });
 });
 
@@ -2194,7 +2219,7 @@ describe("Hygiene scan cancellation and progress", () => {
 
   const startScan = () =>
     fireEvent.click(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     );
 
   const view = (session: HygieneSession) => (
@@ -2227,10 +2252,6 @@ describe("Hygiene scan cancellation and progress", () => {
     expect(screen.getByLabelText("Select Cargo Registry Cache")).toBeDisabled();
     expect(screen.getByText("Still measuring...")).toBeInTheDocument();
     expect(screen.queryByText(/No project artifact folders/)).toBeNull();
-    expect(
-      screen.getByText(/Space Radar was not included/),
-    ).toBeInTheDocument();
-
     const cancel = screen.getByRole("button", { name: "Cancel scan" });
     cancel.focus();
     fireEvent.click(cancel);
@@ -2258,7 +2279,7 @@ describe("Hygiene scan cancellation and progress", () => {
       "Scan cancelled after 1 of 4 locations.",
     );
     expect(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     ).toHaveFocus();
   });
 
@@ -2270,14 +2291,14 @@ describe("Hygiene scan cancellation and progress", () => {
         onEnable={vi.fn()}
       />,
     );
-    const radar = screen.getByRole("checkbox", { name: "Space Radar" });
-    fireEvent.click(radar);
+    const projects = screen.getByRole("checkbox", { name: "Project folders" });
+    fireEvent.click(projects);
     startScan();
     fireEvent.click(screen.getByRole("button", { name: "Cancel scan" }));
     await finishScan({ incomplete: true, targets: [], finishedLocations: 0 });
 
-    expect(screen.getByText("Ready for dry-run inspection")).toBeInTheDocument();
-    expect(radar).toBeChecked();
+    expect(screen.getByText("Nothing is deleted by a scan")).toBeInTheDocument();
+    expect(projects).not.toBeChecked();
     expect(screen.getByRole("region", { name: "Notifications" })).toHaveTextContent(
       "Scan cancelled. No locations were measured.",
     );
@@ -2286,32 +2307,32 @@ describe("Hygiene scan cancellation and progress", () => {
   it("keeps earlier sizes for the locations that a cancelled rescan did not reach", async () => {
     const { result } = renderHook(() => useHygieneState(true, false));
     const scan = {
+      section: "cleanUp" as const,
       targetIds: null,
-      includeProjectArtifacts: false,
-      includeSpaceRadar: false,
+      includeProjects: false,
     };
-    act(() => void result.current.runDryRunScan(scan));
+    act(() => void result.current.runScan(scan));
     await finishScan({ targets: [cargo, npm] });
 
-    act(() => void result.current.runDryRunScan(scan));
+    act(() => void result.current.runScan(scan));
     await reportProgress({ targets: [{ ...npm, totalBytes: 4_096 }] });
-    expect(result.current.liveReport).toBeNull();
-    await act(() => result.current.cancelScan());
-    expect(result.current.cancellingScan).toBe(true);
+    expect(result.current.cleanUp.live).toBe(false);
+    await act(() => result.current.cancelScan("cleanUp"));
+    expect(result.current.cleanUp.cancelling).toBe(true);
     await finishScan({
       incomplete: true,
       targets: [{ ...npm, totalBytes: 4_096 }],
     });
 
     expect(
-      result.current.scanReport?.targets.map((t) => [t.id, t.totalBytes]),
+      result.current.cleanUp.report?.targets.map((t) => [t.id, t.totalBytes]),
     ).toEqual([
       ["cargo_cache", 52_428_800],
       ["npm_cache", 4_096],
     ]);
-    expect(result.current.scanReport?.incomplete).toBe(false);
+    expect(result.current.cleanUp.report?.incomplete).toBe(false);
     expect(result.current.actionNotice).toMatch(/earlier scans/);
-    expect(result.current.scanning).toBe(false);
+    expect(result.current.cleanUp.scanning).toBe(false);
   });
 
   it("does not keep sizes from before a partial cleanup when its rescan is cancelled", async () => {
@@ -2328,60 +2349,60 @@ describe("Hygiene scan cancellation and progress", () => {
     });
     const { result } = renderHook(() => useHygieneState(true, false));
     const scan = {
+      section: "cleanUp" as const,
       targetIds: null,
-      includeProjectArtifacts: false,
-      includeSpaceRadar: false,
+      includeProjects: false,
     };
-    act(() => void result.current.runDryRunScan(scan));
+    act(() => void result.current.runScan(scan));
     await finishScan({ targets: [cargo, npm] });
 
     await act(async () => {
       await result.current.cleanSelected(["cargo_cache"], [], false);
     });
-    expect(result.current.scanning).toBe(true);
-    expect(result.current.scanReport?.targets).toHaveLength(2);
-    await act(() => result.current.cancelScan());
+    expect(result.current.cleanUp.scanning).toBe(true);
+    expect(result.current.cleanUp.report?.targets).toHaveLength(2);
+    await act(() => result.current.cancelScan("cleanUp"));
     await finishScan({ incomplete: true, targets: [], storageOverview: null });
 
-    expect(result.current.scanReport?.targets.map((t) => t.id)).toEqual([
+    expect(result.current.cleanUp.report?.targets.map((t) => t.id)).toEqual([
       "npm_cache",
     ]);
-    expect(result.current.scanReport?.totalSafeBytes).toBe(1_024);
-    expect(result.current.scanReport?.incomplete).toBe(true);
+    expect(result.current.cleanUp.report?.totalSafeBytes).toBe(1_024);
+    expect(result.current.cleanUp.report?.incomplete).toBe(true);
     expect(result.current.actionNotice).toMatch(/scan again/i);
 
-    act(() => void result.current.runDryRunScan(scan));
+    act(() => void result.current.runScan(scan));
     await finishScan({ targets: [{ ...cargo, totalBytes: 2_048 }, npm] });
-    act(() => void result.current.runDryRunScan(scan));
-    await act(() => result.current.cancelScan());
+    act(() => void result.current.runScan(scan));
+    await act(() => result.current.cancelScan("cleanUp"));
     await finishScan({ incomplete: true, targets: [] });
-    expect(result.current.scanReport?.targets).toHaveLength(2);
-    expect(result.current.scanReport?.incomplete).toBe(false);
+    expect(result.current.cleanUp.report?.targets).toHaveLength(2);
+    expect(result.current.cleanUp.report?.incomplete).toBe(false);
   });
 
   it("keeps the notice with the result when one Cancel ends several scans", async () => {
     const { result } = renderHook(() => useHygieneState(true, false));
     act(
       () =>
-        void result.current.runDryRunScan({
+        void result.current.runScan({
+          section: "cleanUp",
           targetIds: null,
-          includeProjectArtifacts: false,
-          includeSpaceRadar: false,
+          includeProjects: false,
         }),
     );
     const finishRunning = finishScan;
     act(
       () =>
-        void result.current.runDryRunScan(
+        void result.current.runScan(
           {
+            section: "cleanUp",
             targetIds: ["npm_cache"],
-            includeProjectArtifacts: false,
-            includeSpaceRadar: false,
+            includeProjects: false,
           },
           "merge",
         ),
     );
-    await act(() => result.current.cancelScan());
+    await act(() => result.current.cancelScan("cleanUp"));
     expect(mockCommands.cancelHygieneScan).toHaveBeenCalledTimes(2);
 
     await finishRunning({
@@ -2392,33 +2413,77 @@ describe("Hygiene scan cancellation and progress", () => {
     await finishScan({ incomplete: true, targets: [], finishedLocations: 0 });
 
     expect(result.current.actionNotice).toMatch(/after 7 of 30 locations/);
-    expect(result.current.scanning).toBe(false);
+    expect(result.current.cleanUp.scanning).toBe(false);
   });
 
   it("stops a superseded scan and ignores its progress and result", async () => {
     const { result } = renderHook(() => useHygieneState(true, false));
     const scan = {
+      section: "cleanUp" as const,
       targetIds: null,
-      includeProjectArtifacts: false,
-      includeSpaceRadar: false,
+      includeProjects: false,
     };
-    act(() => void result.current.runDryRunScan(scan));
+    act(() => void result.current.runScan(scan));
     const firstId = lastScanId();
     const finishFirst = finishScan;
-    act(() => void result.current.runDryRunScan(scan));
+    act(() => void result.current.runScan(scan));
     expect(mockCommands.cancelHygieneScan).toHaveBeenCalledExactlyOnceWith(
       firstId,
     );
 
     await reportProgress({ scanId: firstId, targets: [npm] });
     await finishFirst({ incomplete: true, targets: [npm] });
-    expect(result.current.scanProgress).toBeNull();
-    expect(result.current.liveReport).toBeNull();
-    expect(result.current.scanReport).toBeNull();
-    expect(result.current.scanning).toBe(true);
+    expect(result.current.cleanUp.progress).toBeNull();
+    expect(result.current.cleanUp.live).toBe(false);
+    expect(result.current.cleanUp.report).toBeNull();
+    expect(result.current.cleanUp.scanning).toBe(true);
 
     await finishScan({});
-    expect(result.current.scanReport?.targets).toHaveLength(1);
+    expect(result.current.cleanUp.report?.targets).toHaveLength(1);
+  });
+
+  it("keeps the scans of Clean Up and Space apart", async () => {
+    const { result } = renderHook(() => useHygieneState(true, false));
+    act(
+      () =>
+        void result.current.runScan({
+          section: "cleanUp",
+          targetIds: null,
+          includeProjects: false,
+        }),
+    );
+    const cleanUpId = lastScanId();
+    const finishCleanUp = finishScan;
+    act(() => void result.current.runScan({ section: "space" }));
+    const spaceId = lastScanId();
+    const finishSpace = finishScan;
+    // Starting one does not stop the other.
+    expect(mockCommands.cancelHygieneScan).not.toHaveBeenCalled();
+
+    await reportProgress({ scanId: cleanUpId, targets: [cargo] });
+    expect(result.current.cleanUp.live).toBe(true);
+    expect(result.current.space.progress).toBeNull();
+    expect(result.current.space.report).toBeNull();
+
+    await act(() => result.current.cancelScan("space"));
+    expect(mockCommands.cancelHygieneScan).toHaveBeenCalledExactlyOnceWith(
+      spaceId,
+    );
+    expect(result.current.space.cancelling).toBe(true);
+    expect(result.current.cleanUp.cancelling).toBe(false);
+
+    await finishSpace({ incomplete: true, targets: [], spaceRadar: [wslDisk] });
+    await finishCleanUp({});
+    expect(result.current.cleanUp.report?.incomplete).toBe(false);
+    expect(result.current.cleanUp.report?.spaceRadar).toEqual([]);
+    expect(result.current.space.report?.incomplete).toBe(true);
+    expect(result.current.space.report?.spaceRadar).toEqual([wslDisk]);
+
+    // A cancelled second measurement keeps the earlier rows.
+    act(() => void result.current.runScan({ section: "space" }));
+    await act(() => result.current.cancelScan("space"));
+    await finishScan({ incomplete: true, targets: [], spaceRadar: [] });
+    expect(result.current.space.report?.spaceRadar).toEqual([wslDisk]);
   });
 
   it("applies a scan that ends while another section is open", async () => {
@@ -2431,7 +2496,7 @@ describe("Hygiene scan cancellation and progress", () => {
     render(view(session));
     expect(screen.getByLabelText("Select Cargo Registry Cache")).toBeEnabled();
     expect(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     ).toBeEnabled();
   });
 
@@ -2485,7 +2550,7 @@ describe("Hygiene scan cancellation and progress", () => {
     const reopened = render(view(session));
     expect(screen.getByText("Cleanup is still running...")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     ).toBeDisabled();
     reopened.unmount();
 
@@ -2495,7 +2560,7 @@ describe("Hygiene scan cancellation and progress", () => {
 
     render(view(session));
     expect(screen.getByText(/1 locked skipped/)).toBeInTheDocument();
-    expect(session.getState().scanReport?.targets[0]?.totalBytes).toBe(2_048);
+    expect(session.getState().results.cleanUp.report?.targets[0]?.totalBytes).toBe(2_048);
   });
 
   it("drops results that arrive after Hygiene was turned off", async () => {
@@ -2505,17 +2570,17 @@ describe("Hygiene scan cancellation and progress", () => {
     );
     act(
       () =>
-        void result.current.runDryRunScan({
+        void result.current.runScan({
+          section: "cleanUp",
           targetIds: null,
-          includeProjectArtifacts: false,
-          includeSpaceRadar: false,
+          includeProjects: false,
         }),
     );
     rerender({ active: false });
     await finishScan({ incomplete: true });
     rerender({ active: true });
-    expect(result.current.scanReport).toBeNull();
-    expect(result.current.scanning).toBe(false);
+    expect(result.current.cleanUp.report).toBeNull();
+    expect(result.current.cleanUp.scanning).toBe(false);
   });
 
   it("shows a scan error that happened while another section was open", async () => {
@@ -2600,7 +2665,7 @@ describe("useHygieneState v2", () => {
     });
   });
 
-  it("auto-fetches storageOverview on active caches tab, avoids loading flash when hydrated, and resets cleanly on disable", async () => {
+  it("auto-fetches storageOverview while Clean Up is open, avoids loading flash when hydrated, and resets cleanly on disable", async () => {
     const session = createHygieneSession();
     session.update({ storageOverview: sampleOverview });
 
@@ -2674,7 +2739,7 @@ describe("useHygieneState v2", () => {
     expect(staleResult.current.storageOverview).toBeNull();
   });
 
-  it("persists lastIncludeSpaceRadar across cleanSelected rescan, falls back to refreshStorageOverview when scan omits overview, and surfaces reveal/recycle errors", async () => {
+  it("rescans project folders after a cleanup but not Space, falls back to refreshStorageOverview when scan omits overview, and surfaces reveal/recycle errors", async () => {
     const refreshedOverview: DriveStorageOverview = {
       ...sampleOverview,
       freeBytes: 125_000_000_000,
@@ -2696,14 +2761,13 @@ describe("useHygieneState v2", () => {
     });
 
     await act(async () => {
-      await result.current.runDryRunScan({
+      await result.current.runScan({
+        section: "cleanUp",
         targetIds: null,
-        includeProjectArtifacts: true,
-        includeSpaceRadar: true,
+        includeProjects: true,
       });
     });
     expect(result.current.lastIncludeProjects).toBe(true);
-    expect(result.current.lastIncludeSpaceRadar).toBe(true);
 
     await act(async () => {
       await result.current.cleanSelected(["cargo_cache"], [], false);
@@ -2711,7 +2775,7 @@ describe("useHygieneState v2", () => {
     expect(mockCommands.scanHygieneCaches).toHaveBeenLastCalledWith(expect.any(String), {
       targetIds: null,
       includeProjectArtifacts: true,
-      includeSpaceRadar: true,
+      includeSpaceRadar: false,
     });
     expect(mockCommands.getHygieneStorageOverview).toHaveBeenCalledTimes(2);
     expect(result.current.storageOverview).toEqual(refreshedOverview);
@@ -2747,7 +2811,7 @@ describe("useHygieneState v2", () => {
     expect(result.current.actionError?.code).toBe("unavailable");
   });
 
-  it("clears loadingOverview when runDryRunScan supersedes an in-flight refreshStorageOverview", async () => {
+  it("clears loadingOverview when a scan supersedes an in-flight refreshStorageOverview", async () => {
     type OverviewResult = { status: "ok"; data: DriveStorageOverview };
     let resolveManualRefresh!: (value: OverviewResult) => void;
 
@@ -2789,10 +2853,10 @@ describe("useHygieneState v2", () => {
     expect(result.current.loadingOverview).toBe(true);
 
     await act(async () => {
-      await result.current.runDryRunScan({
+      await result.current.runScan({
+        section: "cleanUp",
         targetIds: null,
-        includeProjectArtifacts: false,
-        includeSpaceRadar: false,
+        includeProjects: false,
       });
     });
 
@@ -2844,7 +2908,7 @@ describe("useHygieneState v2", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     );
     await waitFor(() => {
       expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
@@ -3656,7 +3720,7 @@ describe("useHygieneState v2", () => {
       expect(screen.getByText("RecoveredApp")).toBeInTheDocument();
     });
 
-    // Also verify Cache Cleaner surfaces scan errors in ErrorBanner and recovers on re-scan.
+    // Also verify Clean Up surfaces scan errors in ErrorBanner and recovers on re-scan.
     mockCommands.scanHygieneCaches.mockResolvedValueOnce({
       status: "error",
       error: {
@@ -3673,13 +3737,13 @@ describe("useHygieneState v2", () => {
         status={runningStatus}
         config={defaultConfig}
         onEnable={vi.fn()}
-        activeTab="caches"
+        activeTab="cleanUp"
         onTabChange={vi.fn()}
       />,
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     );
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(
@@ -3778,7 +3842,7 @@ describe("useHygieneState v2", () => {
     );
 
     fireEvent.click(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     );
     await waitFor(() => {
       expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
@@ -3818,7 +3882,7 @@ describe("useHygieneState v2", () => {
     expect(screen.getAllByRole("alert")).toHaveLength(1);
   });
 
-  it("keeps Cache Cleaner tab accessible when Startup Manager fails to load and shows read-only count inline", async () => {
+  it("keeps Clean Up accessible when Startup fails to load and shows read-only count inline", async () => {
     mockCommands.listStartupEntries.mockResolvedValueOnce({
       status: "error",
       error: {
@@ -3838,17 +3902,17 @@ describe("useHygieneState v2", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+    fireEvent.click(screen.getByRole("button", { name: "Startup" }));
     await waitFor(() => {
       expect(
         screen.getByText("Startup registry query failed."),
       ).toBeInTheDocument();
     });
 
-    // Tab switcher must stay accessible so the user can return to Cache Cleaner.
-    fireEvent.click(screen.getByRole("button", { name: "Cache Cleaner" }));
+    // Tab switcher must stay accessible so the user can return to Clean Up.
+    fireEvent.click(screen.getByRole("button", { name: "Clean Up" }));
     expect(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     ).toBeInTheDocument();
 
     // Standard-User readOnlyCount > 0 displays inline, NOT as a degraded banner.
@@ -3876,7 +3940,7 @@ describe("useHygieneState v2", () => {
       },
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+    fireEvent.click(screen.getByRole("button", { name: "Startup" }));
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => {
       expect(screen.getByText("1 read-only")).toBeInTheDocument();
@@ -3885,7 +3949,7 @@ describe("useHygieneState v2", () => {
     unmount();
   });
 
-  it("uses container-query responsive dividers on StorageOverviewStrip and wraps CacheCleaner tier control", async () => {
+  it("uses container-query responsive dividers on StorageOverviewStrip and wraps the Clean Up tier control", async () => {
     mockCommands.getHygieneStorageOverview.mockResolvedValueOnce({
       status: "ok",
       data: sampleOverview,
@@ -3903,6 +3967,7 @@ describe("useHygieneState v2", () => {
       />,
     );
 
+    fireEvent.click(screen.getByRole("button", { name: "Space" }));
     const overview = await screen.findByRole("region", {
       name: "Drive storage overview",
     });
@@ -3912,8 +3977,9 @@ describe("useHygieneState v2", () => {
     expect(recycleBlock.className).toContain("@3xl:border-l");
     expect(recycleBlock.className).not.toContain("sm:border-l");
 
+    fireEvent.click(screen.getByRole("button", { name: "Clean Up" }));
     fireEvent.click(
-      screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+      screen.getByRole("button", { name: "Scan Caches" }),
     );
     const tierGroup = await screen.findByRole("group", {
       name: "Cache tier filter",
@@ -3922,7 +3988,7 @@ describe("useHygieneState v2", () => {
     expect(tierGroup.className).toContain("@2xl:w-auto");
   });
 
-  it("collapses ScannerSettingsPanel by default with inline config summary and supports Startup Manager search and sort", async () => {
+  it("collapses ScannerSettingsPanel by default with inline config summary and supports Startup search and sort", async () => {
     mockCommands.listStartupEntries.mockResolvedValueOnce({
       status: "ok",
       data: {
@@ -4000,13 +4066,13 @@ describe("useHygieneState v2", () => {
     const toggle = screen.getByRole("button", { name: "Scanner Settings" });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(
-      screen.getByText(/1 project root · 14d stale · 24h guard · 250 MB radar/),
+      screen.getByText("1 project folder · 14d stale · 24h guard"),
     ).toBeInTheDocument();
     expect(
       screen.queryByLabelText("Add project scan directory"),
     ).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+    fireEvent.click(screen.getByRole("button", { name: "Startup" }));
     await waitFor(() => {
       expect(screen.getByText("AlphaSync")).toBeInTheDocument();
       expect(screen.getByText("ZetaHelper")).toBeInTheDocument();

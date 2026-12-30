@@ -27,6 +27,7 @@ const mockCommands = vi.hoisted(() => ({
   getHygieneStorageOverview: vi.fn(),
   scanHygieneCaches: vi.fn(),
   cancelHygieneScan: vi.fn(),
+  getHygieneProjectRootSuggestions: vi.fn(),
   cleanHygieneCaches: vi.fn(),
   revealHygienePath: vi.fn(),
   openRecycleBin: vi.fn(),
@@ -317,6 +318,7 @@ describe("AppShell", () => {
         calibration: { dismissed: true },
       },
     });
+    mockCommands.getHygieneProjectRootSuggestions.mockResolvedValue({ status: "ok", data: [] });
     mockCommands.pickHygieneProjectRoot.mockResolvedValue({
       status: "ok",
       data: null,
@@ -1035,13 +1037,13 @@ describe("AppShell", () => {
       // Switch to Hygiene, run dry-run scan, switch to Startup tab, navigate away and return.
       fireEvent.click(within(nav).getByRole("button", { name: "Hygiene" }));
       fireEvent.click(
-        screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+        screen.getByRole("button", { name: "Scan Caches" }),
       );
       await waitFor(() => {
         expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
       });
 
-      fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+      fireEvent.click(screen.getByRole("button", { name: "Startup" }));
       await waitFor(() => {
         expect(screen.getByText("No startup apps found")).toBeInTheDocument();
       });
@@ -1050,11 +1052,11 @@ describe("AppShell", () => {
       fireEvent.click(within(nav).getByRole("button", { name: "Monitor" }));
       fireEvent.click(within(nav).getByRole("button", { name: "Hygiene" }));
       const startupTabBtn = await screen.findByRole("button", {
-        name: "Startup Manager",
+        name: "Startup",
       });
       expect(startupTabBtn).toHaveAttribute("aria-pressed", "true");
 
-      fireEvent.click(screen.getByRole("button", { name: "Cache Cleaner" }));
+      fireEvent.click(screen.getByRole("button", { name: "Clean Up" }));
       expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
 
       // Disable Hygiene in Settings -> clears cached scan report so re-enable starts fresh.
@@ -1102,12 +1104,12 @@ describe("AppShell", () => {
       });
 
       fireEvent.click(within(nav).getByRole("button", { name: "Hygiene" }));
-      expect(screen.getByText("Ready for dry-run inspection")).toBeInTheDocument();
+      expect(screen.getByText("Nothing is deleted by a scan")).toBeInTheDocument();
       expect(screen.queryByText("Cargo Registry Cache")).not.toBeInTheDocument();
 
       // Re-scan, then verify configUpdatedEvent disabling Hygiene also clears cached scan state.
       fireEvent.click(
-        screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+        screen.getByRole("button", { name: "Scan Caches" }),
       );
       await waitFor(() => {
         expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
@@ -1152,14 +1154,14 @@ describe("AppShell", () => {
 
       await waitFor(() => {
         expect(
-          screen.getByText("Ready for dry-run inspection"),
+          screen.getByText("Nothing is deleted by a scan"),
         ).toBeInTheDocument();
       });
       expect(screen.queryByText("Cargo Registry Cache")).not.toBeInTheDocument();
 
       // Re-scan, then verify moduleHealthEvent reporting Hygiene disabled also clears cached scan state.
       fireEvent.click(
-        screen.getByRole("button", { name: "Scan Caches (Dry Run)" }),
+        screen.getByRole("button", { name: "Scan Caches" }),
       );
       await waitFor(() => {
         expect(screen.getByText("Cargo Registry Cache")).toBeInTheDocument();
@@ -1193,7 +1195,7 @@ describe("AppShell", () => {
 
       await waitFor(() => {
         expect(
-          screen.getByText("Ready for dry-run inspection"),
+          screen.getByText("Nothing is deleted by a scan"),
         ).toBeInTheDocument();
       });
       expect(screen.queryByText("Cargo Registry Cache")).not.toBeInTheDocument();
@@ -1754,7 +1756,7 @@ describe("AppShell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Hygiene/i }));
     await screen.findByRole("heading", { name: "Hygiene" });
-    fireEvent.click(screen.getByRole("button", { name: "Startup Manager" }));
+    fireEvent.click(screen.getByRole("button", { name: "Startup" }));
 
     const inspectBtn = await screen.findByRole("button", {
       name: /Inspect Spotify/i,

@@ -941,7 +941,7 @@ export function buildPaletteCommands(
       id: "open-startup",
       label: "startup",
       description:
-        "Open Windows Startup Manager with live Boot-Tax and app controls",
+        "Open Startup in Hygiene with live Boot-Tax and app controls",
       keywords:
         "startup run keys boot apps boot tax msix windows apps hygiene",
       group: "Hygiene",

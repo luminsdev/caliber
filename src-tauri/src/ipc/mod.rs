@@ -67,6 +67,7 @@ pub fn build_specta_builder() -> Builder<tauri::Wry> {
             commands::inspect_file_locks,
             commands::pick_lock_target_path,
             commands::get_hygiene_storage_overview,
+            commands::get_hygiene_project_root_suggestions,
             commands::scan_hygiene_caches,
             commands::cancel_hygiene_scan,
             commands::clean_hygiene_caches,

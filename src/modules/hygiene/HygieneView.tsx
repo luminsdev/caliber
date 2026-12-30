@@ -13,20 +13,21 @@ import {
   type SegmentedOption,
 } from "@/shared/ui/SegmentedControl";
 import { ToastNotice } from "@/shared/ui/ToastNotice";
-import { CacheCleanerTab, type CacheTierFilter } from "./CacheCleanerTab";
 import {
   CleanConfirmDialog,
   type CleanConfirmSummary,
 } from "./CleanConfirmDialog";
+import { CleanUpTab, type CacheTierFilter } from "./CleanUpTab";
 import type { HygieneSession } from "./hygieneSession";
+import { hygieneTabForLink, type HygieneTab } from "./hygieneTabs";
+import { SpaceTab } from "./SpaceTab";
 import { StartupManagerTab } from "./StartupManagerTab";
 import { useHygieneState } from "./useHygieneState";
 
-export type HygieneTab = "caches" | "startup";
-
 const TAB_OPTIONS: readonly SegmentedOption<HygieneTab>[] = [
-  { value: "caches", label: "Cache Cleaner" },
-  { value: "startup", label: "Startup Manager" },
+  { value: "cleanUp", label: "Clean Up" },
+  { value: "space", label: "Space" },
+  { value: "startup", label: "Startup" },
 ];
 
 export interface HygieneViewProps {
@@ -61,7 +62,7 @@ export function HygieneView({
   const isModuleActive = isModuleStatusActive(status);
 
   const [prevActive, setPrevActive] = useState(isModuleActive);
-  const [localTab, setLocalTab] = useState<HygieneTab>("caches");
+  const [localTab, setLocalTab] = useState<HygieneTab>("cleanUp");
   const [tierFilter, setTierFilter] = useState<CacheTierFilter>("all");
   const [prevNav, setPrevNav] = useState<{
     query: string | null;
@@ -95,19 +96,12 @@ export function HygieneView({
       initialQueryNonce !== prevNav.nonce)
   ) {
     setPrevNav({ query: normalizedInitialQuery, nonce: initialQueryNonce });
-    if (!isControlledTab) {
-      if (normalizedInitialQuery === "startup") {
-        setLocalTab("startup");
-      } else if (normalizedInitialQuery.startsWith("clean:")) {
-        setLocalTab("caches");
-      }
+    const linkedTab = hygieneTabForLink(normalizedInitialQuery);
+    if (!isControlledTab && linkedTab) {
+      setLocalTab(linkedTab);
     }
-    if (normalizedInitialQuery === "clean:safe") {
-      setTierFilter("safe");
-    } else if (normalizedInitialQuery === "clean:radar") {
-      setTierFilter("radar");
-    } else if (normalizedInitialQuery.startsWith("clean:")) {
-      setTierFilter("all");
+    if (linkedTab === "cleanUp") {
+      setTierFilter(normalizedInitialQuery === "clean:safe" ? "safe" : "all");
     }
   } else if (!normalizedInitialQuery && prevNav.query !== null) {
     setPrevNav({ query: null, nonce: initialQueryNonce });
@@ -115,7 +109,8 @@ export function HygieneView({
 
   const state = useHygieneState(isModuleActive, tab === "startup", session);
 
-  const { runDryRunScan } = state;
+  const { runScan } = state;
+  const hasProjectRoots = config.projectScanRoots.length > 0;
   const lastConsumedKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -135,36 +130,23 @@ export function HygieneView({
 
     if (normalizedInitialQuery.startsWith("clean:")) {
       const target = normalizedInitialQuery.slice("clean:".length);
-      if (target === "safe") {
-        void runDryRunScan(
-          {
-            targetIds: null,
-            includeProjectArtifacts: false,
-            includeSpaceRadar: false,
-          },
-          "merge",
-        );
-      } else if (target === "radar" || target === "all") {
-        void runDryRunScan({
+      if (target === "radar") {
+        void runScan({ section: "space" });
+      } else if (target === "all" || !target) {
+        void runScan({
+          section: "cleanUp",
           targetIds: null,
-          includeProjectArtifacts: config.projectScanRoots.length > 0,
-          includeSpaceRadar: true,
+          includeProjects: hasProjectRoots,
         });
-      } else if (target) {
-        void runDryRunScan(
-          {
-            targetIds: [target],
-            includeProjectArtifacts: false,
-            includeSpaceRadar: false,
-          },
-          "merge",
-        );
       } else {
-        void runDryRunScan({
-          targetIds: null,
-          includeProjectArtifacts: config.projectScanRoots.length > 0,
-          includeSpaceRadar: true,
-        });
+        void runScan(
+          {
+            section: "cleanUp",
+            targetIds: target === "safe" ? null : [target],
+            includeProjects: false,
+          },
+          "merge",
+        );
       }
     }
     onConsumeInitialQuery?.();
@@ -172,8 +154,8 @@ export function HygieneView({
     normalizedInitialQuery,
     initialQueryNonce,
     isModuleActive,
-    runDryRunScan,
-    config.projectScanRoots.length,
+    runScan,
+    hasProjectRoots,
     onConsumeInitialQuery,
   ]);
 
@@ -255,6 +237,13 @@ export function HygieneView({
     [state],
   );
 
+  const handleSaveConfig = async (next: HygieneConfig): Promise<boolean> => {
+    const updated = await state.updateHygieneConfig(next);
+    if (updated === null) return false;
+    onConfigUpdated?.(updated);
+    return true;
+  };
+
   const handleCancelClean = useCallback(() => {
     state.clearActionError();
     setPendingClean(null);
@@ -284,7 +273,7 @@ export function HygieneView({
     <div className="space-y-5">
       <ModuleHeader
         title="Hygiene"
-        description="Clear caches to the Recycle Bin and choose what starts with Windows."
+        description="Clear caches, see what fills your drive, and choose what starts with Windows."
         status={status}
       />
 
@@ -316,20 +305,13 @@ export function HygieneView({
             />
           </div>
 
-          {tab === "caches" ? (
-            <CacheCleanerTab
+          {tab === "cleanUp" ? (
+            <CleanUpTab
               config={config}
-              storageOverview={state.storageOverview}
-              loadingOverview={state.loadingOverview}
-              overviewError={state.overviewError}
-              scanReport={state.scanReport ?? state.liveReport}
-              live={state.scanReport === null && state.liveReport !== null}
-              shownScope={state.shownScope}
+              scan={state.cleanUp}
+              projectsCovered={state.projectsCovered}
               lastIncludeProjects={state.lastIncludeProjects}
-              lastIncludeSpaceRadar={state.lastIncludeSpaceRadar}
-              scanning={state.scanning}
-              scanProgress={state.scanProgress}
-              cancellingScan={state.cancellingScan}
+              storageOverview={state.storageOverview}
               cleaning={state.cleaning}
               cleaningInBackground={state.cleaning && pendingClean === null}
               savingConfig={state.savingConfig}
@@ -338,7 +320,6 @@ export function HygieneView({
               selectedTargetIds={selectedTargetIds}
               selectedArtifacts={selectedArtifacts}
               onTierFilterChange={setTierFilter}
-              onRefreshOverview={() => void state.refreshStorageOverview()}
               onOpenRecycleBin={() => void state.openRecycleBin()}
               onRevealPath={(path) => void state.revealPath(path)}
               onToggleTarget={handleToggleTarget}
@@ -346,29 +327,37 @@ export function HygieneView({
               onToggleAllSafe={handleToggleAllSafe}
               onClearSelection={handleClearSelection}
               onPruneSelectedArtifacts={handlePruneSelectedArtifacts}
-              onScan={(includeProjects, includeSpaceRadar) =>
-                void state.runDryRunScan({
+              onScan={(includeProjects) =>
+                void state.runScan({
+                  section: "cleanUp",
                   targetIds: null,
-                  includeProjectArtifacts: includeProjects,
-                  includeSpaceRadar,
+                  includeProjects,
                 })
               }
-              onCancelScan={() => void state.cancelScan()}
+              onCancelScan={() => void state.cancelScan("cleanUp")}
               onRequestClean={handleRequestClean}
-              onSaveConfig={async (next) => {
-                const updated = await state.updateHygieneConfig(next);
-                if (updated !== null) {
-                  onConfigUpdated?.(updated);
-                  return true;
-                }
-                return false;
-              }}
+              onSaveConfig={handleSaveConfig}
               onInspectLockedPaths={onInspectLockedPaths}
+            />
+          ) : tab === "space" ? (
+            <SpaceTab
+              config={config}
+              scan={state.space}
+              storageOverview={state.storageOverview}
+              loadingOverview={state.loadingOverview}
+              overviewError={state.overviewError}
+              savingConfig={state.savingConfig}
+              onScan={() => void state.runScan({ section: "space" })}
+              onCancelScan={() => void state.cancelScan("space")}
+              onRefreshOverview={() => void state.refreshStorageOverview()}
+              onOpenRecycleBin={() => void state.openRecycleBin()}
+              onRevealPath={(path) => void state.revealPath(path)}
+              onSaveConfig={handleSaveConfig}
             />
           ) : (
             <ModuleStateView
               state={startupUiState}
-              title="Startup Manager"
+              title="Startup"
               loadingLabel="Loading Windows startup entries..."
               error={state.startupLoadError}
               actionLabel={startupUiState === "error" ? "Retry" : undefined}

@@ -41,7 +41,8 @@ import { resolveModuleHealthBadge } from "@/shared/ui/moduleState";
 import { ModuleStateView } from "@/shared/ui/ModuleStateView";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
 import { ToastNotice } from "@/shared/ui/ToastNotice";
-import { HygieneView, type HygieneTab } from "@/modules/hygiene/HygieneView";
+import { HygieneView } from "@/modules/hygiene/HygieneView";
+import { hygieneTabForLink, type HygieneTab } from "@/modules/hygiene/hygieneTabs";
 import { useHygieneSession } from "@/modules/hygiene/hygieneSession";
 import { MonitorView } from "@/modules/monitor/MonitorView";
 import { PowerView } from "@/modules/power/PowerView";
@@ -258,7 +259,7 @@ function SidebarNavItem({
 export function AppShell() {
   const [active, setActive] = useState<NavSection>("monitor");
   const [processesTab, setProcessesTab] = useState<ProcessesTab>("ports");
-  const [hygieneTab, setHygieneTab] = useState<HygieneTab>("caches");
+  const [hygieneTab, setHygieneTab] = useState<HygieneTab>("cleanUp");
   const [navRequest, setNavRequest] = useState<NavigationRequest>({
     section: "monitor",
     query: null,
@@ -359,11 +360,8 @@ export function AppShell() {
           setProcessesTab("locks");
         }
       } else if (next === "hygiene") {
-        if (query === "startup") {
-          setHygieneTab("startup");
-        } else if (query?.startsWith("clean:")) {
-          setHygieneTab("caches");
-        }
+        const linkedTab = hygieneTabForLink(query);
+        if (linkedTab) setHygieneTab(linkedTab);
       }
 
       const nonce = ++navNonceRef.current;

@@ -1,23 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useState } from "react";
 import {
   AlertTriangle,
-  CheckSquare,
   ChevronDown,
   ChevronRight,
-  FlaskConical,
+  ExternalLink,
   FolderOpen,
   Lock,
-  Square,
-  Trash2,
-  X,
 } from "lucide-react";
-import { formatBytes } from "@/shared/format";
+import { formatBytes, formatLocalTime } from "@/shared/format";
 import type {
-  CacheScanReport,
   CleanCachesResult,
   DriveStorageOverview,
   HygieneConfig,
-  HygieneScanProgress,
   ProjectArtifactKind,
   ProjectArtifactSummary,
 } from "@/shared/ipc";
@@ -25,15 +19,18 @@ import {
   SegmentedControl,
   type SegmentedOption,
 } from "@/shared/ui/SegmentedControl";
+import { cn } from "@/shared/ui/cn";
 import { CacheTargetRow } from "./CacheTargetRow";
 import type { CleanConfirmSummary } from "./CleanConfirmDialog";
-import { ScanProgress } from "./ScanProgress";
+import { ProjectFolderPrompt } from "./ProjectFolderPrompt";
+import { ScanNotices } from "./ScanNotices";
 import { ScannerSettingsPanel } from "./ScannerSettingsPanel";
-import type { ReportScope } from "./scanReport";
-import { SpaceRadarSection } from "./SpaceRadarSection";
-import { StorageOverviewStrip } from "./StorageOverviewStrip";
+import { ScanSkeleton } from "./ScanSkeleton";
+import { ScanToolbar } from "./ScanToolbar";
+import { SelectionBar } from "./SelectionBar";
+import type { SectionScan } from "./useHygieneState";
 
-export type CacheTierFilter = "all" | "safe" | "review" | "radar";
+export type CacheTierFilter = "all" | "safe" | "review";
 
 type ArtifactFilterMode = "stale" | "all";
 
@@ -48,9 +45,6 @@ const ARTIFACT_KIND_LABELS: Record<ProjectArtifactKind, string> = {
 };
 
 const SHARED_ARTIFACTS_NOTE_ID = "shared-artifacts-note";
-const INCOMPLETE_SCAN_NOTICE =
-  "The last scan was cancelled before it finished, so some locations are missing and totals may be too low.";
-
 /** Bytes that deleting the folder can free. Files shared through hard links stay on disk. */
 function reclaimableArtifactBytes(
   artifacts: readonly ProjectArtifactSummary[],
@@ -61,20 +55,13 @@ function reclaimableArtifactBytes(
   );
 }
 
-export interface CacheCleanerTabProps {
+export interface CleanUpTabProps {
   config: HygieneConfig;
-  storageOverview: DriveStorageOverview | null;
-  loadingOverview: boolean;
-  overviewError: string | null;
-  scanReport: CacheScanReport | null;
-  /** `scanReport` holds only the rows that the running scan has finished so far. */
-  live: boolean;
-  shownScope: ReportScope;
+  scan: SectionScan;
+  /** The shown rows cover project folders, or will once the running scan ends. */
+  projectsCovered: boolean;
   lastIncludeProjects: boolean;
-  lastIncludeSpaceRadar: boolean;
-  scanning: boolean;
-  scanProgress: HygieneScanProgress | null;
-  cancellingScan: boolean;
+  storageOverview: DriveStorageOverview | null;
   cleaning: boolean;
   /** A cleanup is running without its dialog, because the user left Hygiene and came back. */
   cleaningInBackground: boolean;
@@ -84,7 +71,6 @@ export interface CacheCleanerTabProps {
   selectedTargetIds: string[];
   selectedArtifacts: string[];
   onTierFilterChange: (filter: CacheTierFilter) => void;
-  onRefreshOverview: () => void;
   onOpenRecycleBin: () => void;
   onRevealPath: (path: string) => void;
   onToggleTarget: (id: string) => void;
@@ -92,26 +78,20 @@ export interface CacheCleanerTabProps {
   onToggleAllSafe: (safeTargetIds: string[]) => void;
   onClearSelection: () => void;
   onPruneSelectedArtifacts: (allowedPaths: Set<string>) => void;
-  onScan: (includeProjectArtifacts: boolean, includeSpaceRadar: boolean) => void;
+  onScan: (includeProjects: boolean) => void;
   onCancelScan: () => void;
   onRequestClean: (summary: CleanConfirmSummary) => void;
   onSaveConfig: (config: HygieneConfig) => Promise<boolean>;
   onInspectLockedPaths?: (paths: string[]) => void;
 }
 
-export function CacheCleanerTab({
+/** Finds and deletes caches and build folders. The only tab that can delete. */
+export function CleanUpTab({
   config,
-  storageOverview,
-  loadingOverview,
-  overviewError,
-  scanReport,
-  live,
-  shownScope,
+  scan,
+  projectsCovered,
   lastIncludeProjects,
-  lastIncludeSpaceRadar,
-  scanning,
-  scanProgress,
-  cancellingScan,
+  storageOverview,
   cleaning,
   cleaningInBackground,
   savingConfig,
@@ -120,7 +100,6 @@ export function CacheCleanerTab({
   selectedTargetIds,
   selectedArtifacts,
   onTierFilterChange,
-  onRefreshOverview,
   onOpenRecycleBin,
   onRevealPath,
   onToggleTarget,
@@ -133,51 +112,28 @@ export function CacheCleanerTab({
   onRequestClean,
   onSaveConfig,
   onInspectLockedPaths,
-}: CacheCleanerTabProps) {
+}: CleanUpTabProps) {
+  const { report: scanReport, live, scanning } = scan;
   const [prevIncludeProjects, setPrevIncludeProjects] =
     useState(lastIncludeProjects);
-  const [prevIncludeSpaceRadar, setPrevIncludeSpaceRadar] = useState(
-    lastIncludeSpaceRadar,
-  );
   const [includeProjectsOverride, setIncludeProjectsOverride] = useState<
-    boolean | null
-  >(null);
-  const [includeSpaceRadarOverride, setIncludeSpaceRadarOverride] = useState<
     boolean | null
   >(null);
   const [showEmptySafe, setShowEmptySafe] = useState(false);
   const [showEmptyReview, setShowEmptyReview] = useState(false);
   const [showAllArtifacts, setShowAllArtifacts] = useState(false);
 
-  const scanButtonRef = useRef<HTMLButtonElement>(null);
-  const cancelledFromHereRef = useRef(false);
-  useEffect(() => {
-    if (scanning || !cancelledFromHereRef.current) return;
-    cancelledFromHereRef.current = false;
-    // The Cancel button is gone, so keyboard focus would restart at the top of the page.
-    if (document.activeElement === document.body) {
-      scanButtonRef.current?.focus();
-    }
-  }, [scanning]);
-
   // A ticked but not yet scanned choice stays until a scan really changes that part of the scope.
   if (lastIncludeProjects !== prevIncludeProjects) {
     setPrevIncludeProjects(lastIncludeProjects);
     setIncludeProjectsOverride(null);
   }
-  if (lastIncludeSpaceRadar !== prevIncludeSpaceRadar) {
-    setPrevIncludeSpaceRadar(lastIncludeSpaceRadar);
-    setIncludeSpaceRadarOverride(null);
-  }
 
+  const hasProjectRoots = config.projectScanRoots.length > 0;
   const includeProjects =
-    includeProjectsOverride ??
-    (scanReport !== null && !live
-      ? lastIncludeProjects
-      : config.projectScanRoots.length > 0);
-  const includeSpaceRadar =
-    includeSpaceRadarOverride ??
-    (scanReport !== null && !live ? lastIncludeSpaceRadar : false);
+    hasProjectRoots &&
+    (includeProjectsOverride ??
+      (scanReport !== null && !live ? lastIncludeProjects : true));
 
   // While locations are missing, an empty section does not mean that nothing was found.
   const missingLabel = live
@@ -185,14 +141,9 @@ export function CacheCleanerTab({
     : scanReport?.incomplete
       ? "Not measured before the scan was cancelled."
       : null;
-  const notices = [
-    ...(scanReport?.incomplete && !live ? [INCOMPLETE_SCAN_NOTICE] : []),
-    ...(scanReport?.warnings ?? []),
-  ];
 
   const targets = scanReport?.targets ?? [];
   const artifacts = scanReport?.projectArtifacts ?? [];
-  const spaceRadarItems = scanReport?.spaceRadar ?? [];
 
   const safeTargets = targets.filter((t) => t.tier === "safe");
   const populatedSafeTargets = safeTargets.filter(
@@ -227,10 +178,6 @@ export function CacheCleanerTab({
   const selectedSharedArtifacts = validSelectedArtifacts.filter(
     (a) => a.sharedStorage,
   );
-  const selectedActiveArtifactCount = selectedActiveArtifacts.length;
-  const selectedActiveArtifactPaths = selectedActiveArtifacts.map(
-    (a) => a.path,
-  );
   const selectedCount =
     validSelectedTargets.length + validSelectedArtifacts.length;
   const allSafeSelected =
@@ -250,20 +197,10 @@ export function CacheCleanerTab({
   );
   const visibleArtifactsBytes = reclaimableArtifactBytes(visibleArtifacts);
   const visibleReviewBytes = reviewTargetsBytes + visibleArtifactsBytes;
-  const spaceRadarTotalBytes = spaceRadarItems.reduce(
-    (sum, item) => sum + (item.bytes ?? 0),
-    0,
-  );
-
   const tierFilterOptions: readonly SegmentedOption<CacheTierFilter>[] = [
     { value: "all", label: "All" },
     { value: "safe", label: "Safe", hint: formatBytes(safeTotalBytes) },
     { value: "review", label: "Review", hint: formatBytes(visibleReviewBytes) },
-    {
-      value: "radar",
-      label: "Space Radar",
-      hint: formatBytes(spaceRadarTotalBytes),
-    },
   ];
 
   const artifactModeOptions: readonly SegmentedOption<ArtifactFilterMode>[] = [
@@ -292,175 +229,91 @@ export function CacheCleanerTab({
 
   const showSafeSection = tierFilter === "all" || tierFilter === "safe";
   const showReviewSection = tierFilter === "all" || tierFilter === "review";
-  const showRadarSection = tierFilter === "all" || tierFilter === "radar";
 
   const hiddenSelectedCount =
     validSelectedTargets.filter((t) =>
       t.tier === "safe" ? !showSafeSection : !showReviewSection,
     ).length + (showReviewSection ? 0 : validSelectedArtifacts.length);
 
+  const handleRequestClean = () =>
+    onRequestClean({
+      targetIds: validSelectedTargets.map((t) => t.id),
+      targetNames: validSelectedTargets.map((t) => t.name),
+      artifactPaths: validSelectedArtifacts.map((a) => a.path),
+      activeArtifactCount: selectedActiveArtifacts.length,
+      activeArtifactPaths: selectedActiveArtifacts.map((a) => a.path),
+      sharedArtifactPaths: selectedSharedArtifacts.map((a) => a.path),
+      suggestPnpmPrune: selectedSharedArtifacts.some(
+        (a) => a.kind === "node_modules",
+      ),
+      estimatedBytes: selectedBytes,
+    });
+
+  const handleAddProjectRoot = async (path: string) => {
+    const saved = await onSaveConfig({ ...config, projectScanRoots: [path] });
+    if (saved) setIncludeProjectsOverride(true);
+  };
+
   return (
     <div className="space-y-5">
-      {/* Drive Storage & Recycle Bin Strip */}
-      <StorageOverviewStrip
-        overview={storageOverview}
-        loading={loadingOverview}
-        error={overviewError}
-        onRefresh={onRefreshOverview}
-        onOpenRecycleBin={onOpenRecycleBin}
-      />
-
-      {/* Action Bar */}
-      <div className="space-y-3 border-y border-[var(--border-subtle)] py-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-1 basis-80 space-y-0.5">
-            <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
-              Dry-Run Preview First
-            </p>
-            <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-muted)]">
-              Inspect safe caches, review targets, and read-only Space Radar
-              before removing anything. Cleanup moves files to the Windows
-              Recycle Bin by default.
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              ref={scanButtonRef}
-              type="button"
-              disabled={scanning || cleaning}
-              onClick={() => onScan(includeProjects, includeSpaceRadar)}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <FlaskConical aria-hidden="true" className="h-3.5 w-3.5" />
-              {scanning ? "Scanning..." : "Scan Caches (Dry Run)"}
-            </button>
-
-            <button
-              type="button"
-              aria-pressed={allSafeSelected}
-              disabled={
-                scanning || cleaning || populatedSafeTargets.length === 0
-              }
-              onClick={() =>
-                onToggleAllSafe(populatedSafeTargets.map((t) => t.id))
-              }
-              className={`caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[0.8125rem] font-medium disabled:cursor-not-allowed disabled:opacity-45 ${
-                allSafeSelected
-                  ? "border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
-                  : "border-[var(--border-default)] bg-[var(--surface)] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)]"
-              }`}
-            >
-              {allSafeSelected ? (
-                <Square aria-hidden="true" className="h-3.5 w-3.5" />
-              ) : (
-                <CheckSquare aria-hidden="true" className="h-3.5 w-3.5" />
-              )}
-              {allSafeSelected ? "Deselect Safe" : "Select All Safe"}
-            </button>
-
-            {selectedCount > 0 ? (
-              <button
-                type="button"
+      <ScanToolbar
+        scan={scan}
+        label="Scan Caches"
+        busyLabel="Scanning..."
+        disabled={cleaning}
+        onScan={() => onScan(includeProjects)}
+        onCancel={onCancelScan}
+        options={
+          hasProjectRoots ? (
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[var(--ink-secondary)]">
+              <input
+                type="checkbox"
+                checked={includeProjects}
                 disabled={scanning || cleaning}
-                onClick={onClearSelection}
-                aria-label="Clear selected caches"
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                <X aria-hidden="true" className="h-3.5 w-3.5" />
-                Clear
-              </button>
-            ) : null}
-
+                onChange={(event) =>
+                  setIncludeProjectsOverride(event.target.checked)
+                }
+                className="h-3.5 w-3.5 rounded accent-[var(--accent-solid)]"
+              />
+              Project folders
+            </label>
+          ) : null
+        }
+      >
+        {storageOverview ? (
+          <>
+            <span className="tabular-nums">
+              {formatBytes(storageOverview.freeBytes)} free on{" "}
+              {storageOverview.driveRoot}
+            </span>
             <button
               type="button"
-              disabled={cleaning || scanning || selectedCount === 0}
-              onClick={() =>
-                onRequestClean({
-                  targetIds: validSelectedTargets.map((t) => t.id),
-                  targetNames: validSelectedTargets.map((t) => t.name),
-                  artifactPaths: validSelectedArtifacts.map((a) => a.path),
-                  activeArtifactCount: selectedActiveArtifactCount,
-                  activeArtifactPaths: selectedActiveArtifactPaths,
-                  sharedArtifactPaths: selectedSharedArtifacts.map(
-                    (a) => a.path,
-                  ),
-                  suggestPnpmPrune: selectedSharedArtifacts.some(
-                    (a) => a.kind === "node_modules",
-                  ),
-                  estimatedBytes: selectedBytes,
-                })
-              }
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium tabular-nums text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
+              aria-label="Open Recycle Bin"
+              onClick={onOpenRecycleBin}
+              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md tabular-nums text-[var(--ink-secondary)] underline decoration-[var(--border-strong)] underline-offset-4 hover:text-[var(--ink-primary)]"
             >
-              <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
-              Clean Selected
-              {selectedCount > 0
-                ? ` (${selectedCount} · ${formatBytes(selectedBytes)})`
-                : ""}
+              Recycle Bin {formatBytes(storageOverview.recycleBinBytes)}
+              <ExternalLink aria-hidden="true" className="h-3 w-3" />
             </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-4 border-t border-[var(--border-subtle)] pt-2.5 text-[0.8125rem] text-[var(--ink-secondary)]">
-          <label className="inline-flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={includeProjects}
-              disabled={scanning || cleaning}
-              onChange={(event) =>
-                setIncludeProjectsOverride(event.target.checked)
-              }
-              className="h-3.5 w-3.5 rounded accent-[var(--accent-solid)]"
-            />
-            <span>Project Folders</span>
-          </label>
-
-          <label className="inline-flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={includeSpaceRadar}
-              disabled={scanning || cleaning}
-              onChange={(event) =>
-                setIncludeSpaceRadarOverride(event.target.checked)
-              }
-              className="h-3.5 w-3.5 rounded accent-[var(--accent-solid)]"
-            />
-            <span>Space Radar</span>
-          </label>
-
-          {hiddenSelectedCount > 0 ? (
-            <span
-              role="status"
-              className="ml-auto text-xs font-medium tabular-nums text-[var(--signal-info)]"
-            >
-              Includes {hiddenSelectedCount} selected{" "}
-              {hiddenSelectedCount === 1 ? "item" : "items"} outside the current
-              filter.
-            </span>
-          ) : null}
-        </div>
-
-        {cleaningInBackground ? (
-          <p
-            role="status"
-            className="border-t border-[var(--border-subtle)] pt-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
-          >
-            Cleanup is still running...
-          </p>
+          </>
         ) : null}
+      </ScanToolbar>
 
-        {scanning ? (
-          <ScanProgress
-            progress={scanProgress}
-            cancelling={cancellingScan}
-            onCancel={() => {
-              cancelledFromHereRef.current = true;
-              onCancelScan();
-            }}
-          />
-        ) : null}
-      </div>
+      {cleaningInBackground ? (
+        <p
+          role="status"
+          className="text-[0.8125rem] text-[var(--ink-secondary)]"
+        >
+          Cleanup is still running...
+        </p>
+      ) : null}
+
+      {hasProjectRoots ? null : (
+        <ProjectFolderPrompt
+          disabled={savingConfig || cleaning}
+          onAdd={(path) => void handleAddProjectRoot(path)}
+        />
+      )}
 
       {/* Partial / Locked Files Banner after Clean */}
       {lastCleanResult &&
@@ -534,48 +387,26 @@ export function CacheCleanerTab({
 
       {/* Dry-Run Results */}
       {!scanReport && scanning ? (
-        <div
-          aria-busy="true"
-          aria-label="Scanning caches"
-          className="caliber-ledger"
-        >
-          {[0, 1, 2].map((index) => (
-            <div
-              key={index}
-              className="flex items-center justify-between gap-4 px-4 py-3.5"
-            >
-              <div className="space-y-1.5">
-                <div className="caliber-skeleton h-4 w-44 rounded-md" />
-                <div className="caliber-skeleton h-3 w-72 rounded-md" />
-              </div>
-              <div className="caliber-skeleton h-4 w-20 rounded-md" />
-            </div>
-          ))}
-        </div>
+        <ScanSkeleton label="Scanning caches" />
       ) : !scanReport ? (
-        <div className="border-b border-[var(--border-subtle)] px-6 py-12 text-center">
+        <div
+          className={cn(
+            "border-b border-[var(--border-subtle)] px-6 py-12 text-center",
+            // The project folder prompt above already ends in a rule.
+            hasProjectRoots && "border-t",
+          )}
+        >
           <p className="text-[1.0625rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
-            Ready for dry-run inspection
+            Nothing is deleted by a scan
           </p>
-          <p className="mt-1 text-[0.8125rem] text-[var(--ink-muted)]">
-            Click{" "}
-            <strong className="text-[var(--ink-primary)]">
-              Scan Caches (Dry Run)
-            </strong>{" "}
-            to measure safe caches, reviewable stores, and Space Radar without
-            modifying any files.
+          <p className="mx-auto mt-1 max-w-[56ch] text-[0.8125rem] text-[var(--ink-muted)]">
+            Caliber measures caches first. You then choose what to clean, and it
+            goes to the Recycle Bin unless you decide otherwise.
           </p>
         </div>
       ) : (
         <div className="space-y-5" aria-busy={live}>
-          {notices.length > 0 ? (
-            <div
-              role="status"
-              className="rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
-            >
-              {notices.join(" · ")}
-            </div>
-          ) : null}
+          <ScanNotices {...scan} />
 
           <div className="flex flex-wrap items-center justify-between gap-3">
             <SegmentedControl
@@ -585,6 +416,11 @@ export function CacheCleanerTab({
               onChange={onTierFilterChange}
               className="w-full tabular-nums @2xl:w-auto"
             />
+            {scanReport.scannedAt ? (
+              <span className="text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
+                Scanned {formatLocalTime(scanReport.scannedAt)}
+              </span>
+            ) : null}
           </div>
 
           {/* Tier 1: Safe Cleanup */}
@@ -602,9 +438,23 @@ export function CacheCleanerTab({
                     Rebuilt automatically on next use
                   </span>
                 </div>
-                <span className="text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
-                  {formatBytes(safeTotalBytes)}
-                </span>
+                <div className="flex items-baseline gap-3 text-[0.8125rem]">
+                  <button
+                    type="button"
+                    disabled={
+                      scanning || cleaning || populatedSafeTargets.length === 0
+                    }
+                    onClick={() =>
+                      onToggleAllSafe(populatedSafeTargets.map((t) => t.id))
+                    }
+                    className="cursor-pointer rounded-md font-medium text-[var(--ink-primary)] underline decoration-[var(--border-strong)] underline-offset-4 hover:decoration-[var(--ink-primary)] disabled:cursor-not-allowed disabled:text-[var(--ink-muted)] disabled:no-underline"
+                  >
+                    {allSafeSelected ? "Deselect Safe" : "Select All Safe"}
+                  </button>
+                  <span className="tabular-nums text-[var(--ink-muted)]">
+                    {formatBytes(safeTotalBytes)}
+                  </span>
+                </div>
               </div>
 
               <div className="caliber-ledger">
@@ -747,7 +597,7 @@ export function CacheCleanerTab({
               ) : null}
 
               {/* Project Artifacts Subsection */}
-              {artifacts.length > 0 || shownScope.projectArtifacts ? (
+              {artifacts.length > 0 || projectsCovered ? (
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-baseline gap-2">
@@ -897,7 +747,7 @@ export function CacheCleanerTab({
 
               {reviewTargets.length === 0 &&
               artifacts.length === 0 &&
-              !shownScope.projectArtifacts ? (
+              !projectsCovered ? (
                 <div className="border-y border-[var(--border-subtle)] px-4 py-5 text-center text-[0.8125rem] text-[var(--ink-muted)]">
                   {missingLabel ??
                     "No reviewable cache targets or project folders were included in this scan."}
@@ -906,27 +756,27 @@ export function CacheCleanerTab({
             </section>
           ) : null}
 
-          {/* Tier 3: Space Radar (Strictly Read-Only) */}
-          {showRadarSection ? (
-            <SpaceRadarSection
-              items={spaceRadarItems}
-              radarThresholdMb={config.radarThresholdMb}
-              radarRan={shownScope.spaceRadar}
-              missingLabel={shownScope.spaceRadar ? missingLabel : null}
-              onRevealPath={onRevealPath}
-            />
-          ) : null}
         </div>
       )}
 
-      {/* Scanner Settings */}
       <ScannerSettingsPanel
+        section="cleanUp"
         config={config}
         savingConfig={savingConfig}
         onSaveConfig={onSaveConfig}
-        onProjectRootAdded={() => setIncludeProjectsOverride(true)}
-        onProjectRootsEmptied={() => setIncludeProjectsOverride(null)}
+        onRootAdded={() => setIncludeProjectsOverride(true)}
       />
+
+      {selectedCount > 0 ? (
+        <SelectionBar
+          count={selectedCount}
+          bytes={selectedBytes}
+          hiddenCount={hiddenSelectedCount}
+          disabled={scanning || cleaning}
+          onClear={onClearSelection}
+          onClean={handleRequestClean}
+        />
+      ) : null}
     </div>
   );
 }

@@ -6,7 +6,7 @@ import {
   Folder,
   FolderOpen,
 } from "lucide-react";
-import { formatBytes } from "@/shared/format";
+import { formatBytes, formatDaysAgo } from "@/shared/format";
 import type { CacheTargetSummary } from "@/shared/ipc";
 
 export interface CacheTargetRowProps {
@@ -158,7 +158,7 @@ export function CacheTargetRow({
 
                 <div className="flex shrink-0 items-center gap-3 tabular-nums">
                   <span className="text-xs text-[var(--ink-muted)]">
-                    {entry.daysSinceModified.toLocaleString()}d ago
+                    {formatDaysAgo(entry.daysSinceModified)}
                   </span>
                   <span className="min-w-[4.5rem] text-right text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
                     {formatBytes(entry.bytes)}

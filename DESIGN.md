@@ -205,6 +205,10 @@ Only overlays have a shadow (`--shadow-overlay`): dialogs, popovers, and the Com
 
 A list of settings or results: hairlines between rows, name and description on the left, one control on the right. It has no outer box and no horizontal padding.
 
+### Selection Bar
+
+Appears only while rows are selected for a bulk action, and sticks to the bottom of the sheet: count and size on the left, Clear and the primary action on the right. The sheet color fills the gap below it, and keyboard focus always scrolls to a row above it. Notices move up so they never cover its buttons.
+
 ### Tables
 
 Headers use label type on `--surface`, sticky and opaque. Row actions are neutral icon buttons pinned to the right edge.

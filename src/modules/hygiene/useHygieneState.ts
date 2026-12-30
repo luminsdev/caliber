@@ -11,7 +11,6 @@ import {
   commands,
   type AppConfig,
   type AppError,
-  type CacheScanOptions,
   type CacheScanReport,
   type CleanCachesResult,
   type DriveStorageOverview,
@@ -20,13 +19,18 @@ import {
   type StartupBootTaxSnapshot,
   type StartupSnapshot,
 } from "@/shared/ipc";
-import type { HygieneSession, HygieneSessionState } from "./hygieneSession";
+import {
+  toScanOptions,
+  type HygieneSession,
+  type HygieneSessionState,
+  type ScanRequest,
+  type ScanSection,
+} from "./hygieneSession";
 import {
   dropOutdatedRows,
   hasScanRows,
   markItemsCleaned,
   mergeScanReport,
-  type ReportScope,
 } from "./scanReport";
 
 const BOOT_TAX_CPU_PRIME_MS = 400;
@@ -37,20 +41,55 @@ const BOOT_TAX_CPU_PRIME_MS = 400;
  */
 export type ScanMode = "replace" | "merge";
 
+/** What one tab shows about its scans. */
+export interface SectionScan {
+  report: CacheScanReport | null;
+  /** `report` holds only the rows that the running scan has finished so far. */
+  live: boolean;
+  scanning: boolean;
+  progress: HygieneScanProgress | null;
+  cancelling: boolean;
+}
+
+const NO_SCAN: SectionScan = {
+  report: null,
+  live: false,
+  scanning: false,
+  progress: null,
+  cancelling: false,
+};
+
+function selectSectionScan(
+  state: HygieneSessionState,
+  section: ScanSection,
+): SectionScan {
+  const { report, liveReport, progress } = state.results[section];
+  const scans = state.liveScans.filter(
+    (scan) => scan.request.section === section,
+  );
+  return {
+    report: report ?? liveReport,
+    live: report === null && liveReport !== null,
+    scanning: scans.length > 0,
+    progress,
+    cancelling:
+      scans.length > 0 && scans.every((scan) => scan.cancelRequested),
+  };
+}
+
+function coversProjects(request: ScanRequest): boolean {
+  return request.section === "cleanUp" && request.includeProjects;
+}
+
 export interface UseHygieneStateResult {
   storageOverview: DriveStorageOverview | null;
   loadingOverview: boolean;
   overviewError: string | null;
-  scanReport: CacheScanReport | null;
-  /** Rows of the running scan while there is no `scanReport`. */
-  liveReport: CacheScanReport | null;
-  /** Sections that the shown rows cover, or will cover once the running scan ends. */
-  shownScope: ReportScope;
+  cleanUp: SectionScan;
+  space: SectionScan;
+  /** The shown Clean Up rows cover project folders, or will once the running scan ends. */
+  projectsCovered: boolean;
   lastIncludeProjects: boolean;
-  lastIncludeSpaceRadar: boolean;
-  scanning: boolean;
-  scanProgress: HygieneScanProgress | null;
-  cancellingScan: boolean;
   cleaning: boolean;
   lastCleanResult: CleanCachesResult | null;
   startupSnapshot: StartupSnapshot | null;
@@ -68,8 +107,8 @@ export interface UseHygieneStateResult {
   canUndoNotice: boolean;
   undoingNotice: boolean;
   refreshStorageOverview: () => Promise<void>;
-  runDryRunScan: (options: CacheScanOptions, mode?: ScanMode) => Promise<void>;
-  cancelScan: () => Promise<void>;
+  runScan: (request: ScanRequest, mode?: ScanMode) => Promise<void>;
+  cancelScan: (section: ScanSection) => Promise<void>;
   cleanSelected: (
     targetIds: string[],
     artifactPaths: string[],
@@ -286,7 +325,7 @@ export function useHygieneState(
     runSample(true);
   }, [clearBootTaxTimer]);
 
-  // Fetch lightweight C: drive & Recycle Bin overview when the Cache Cleaner tab is active.
+  // Fetch lightweight C: drive & Recycle Bin overview when Clean Up or Space is open.
   useEffect(() => {
     if (!active || startupTabActive) return;
     if (overviewFetchedRef.current) return;
@@ -460,17 +499,17 @@ export function useHygieneState(
   // are therefore kept when the user leaves Hygiene before the work ends.
   const performScan = useCallback(
     async (
-      scanOptions: CacheScanOptions,
+      request: ScanRequest,
       mode: ScanMode,
     ): Promise<CacheScanReport | null> => {
+      const { section } = request;
       if (mode === "replace") {
-        const superseded = session.getState().liveScans;
-        session.update({ liveScans: [], scanProgress: null, liveReport: null });
-        for (const scan of superseded) {
+        for (const scan of session.supersedeScans(section)) {
           void commands.cancelHygieneScan(scan.id);
         }
       }
-      const scanId = session.startScan(scanOptions);
+      const scanOptions = toScanOptions(request);
+      const scanId = session.startScan(request);
 
       try {
         const res = await commands.scanHygieneCaches(scanId, scanOptions);
@@ -482,33 +521,38 @@ export function useHygieneState(
 
         const report = res.data;
         const current = session.getState();
+        const isCleanUp = section === "cleanUp";
         const hasRows = hasScanRows(report);
-        const { partlyCleaned } = current;
+        const partlyCleaned = isCleanUp ? current.partlyCleaned : null;
         const kept =
-          mode === "merge" || report.incomplete ? current.scanReport : null;
+          mode === "merge" || report.incomplete
+            ? current.results[section].report
+            : null;
         const previous =
           kept && partlyCleaned && report.incomplete
             ? dropOutdatedRows(kept, report, partlyCleaned)
             : kept;
         const patch: Partial<HygieneSessionState> = {};
-        if (mode === "replace" || report.incomplete) {
+        if (isCleanUp && (mode === "replace" || report.incomplete)) {
           patch.partlyCleaned = null;
         }
         if (hasRows || !report.incomplete) {
-          patch.scanReport = previous
-            ? mergeScanReport(previous, report, scanOptions, {
-                projectArtifacts: current.lastIncludeProjects,
-                spaceRadar: current.lastIncludeSpaceRadar,
-              })
-            : report;
-          patch.lastIncludeProjects =
-            scanOptions.includeProjectArtifacts ||
-            (previous !== null && current.lastIncludeProjects);
-          patch.lastIncludeSpaceRadar =
-            scanOptions.includeSpaceRadar ||
-            (previous !== null && current.lastIncludeSpaceRadar);
+          session.setReport(
+            section,
+            previous
+              ? mergeScanReport(previous, report, scanOptions, {
+                  projectArtifacts: isCleanUp && current.lastIncludeProjects,
+                  spaceRadar: !isCleanUp,
+                })
+              : report,
+          );
+          if (isCleanUp) {
+            patch.lastIncludeProjects =
+              scanOptions.includeProjectArtifacts ||
+              (previous !== null && current.lastIncludeProjects);
+          }
         } else if (previous !== kept) {
-          patch.scanReport = previous;
+          session.setReport(section, previous);
         }
         if (report.storageOverview !== null) {
           overviewSeqRef.current += 1;
@@ -542,10 +586,12 @@ export function useHygieneState(
           // One Cancel can end several scans. Those that never started have nothing to add.
           session.update({
             liveScans: current.liveScans.map((scan) =>
-              scan.cancelRequested ? { ...scan, cancelAnnounced: true } : scan,
+              scan.cancelRequested && scan.request.section === section
+                ? { ...scan, cancelAnnounced: true }
+                : scan,
             ),
           });
-        } else if (previous && scanOptions.targetIds !== null && updated) {
+        } else if (previous && updated && scanOptions.targetIds !== null) {
           session.notify(
             `Updated ${updated.name}: ${formatBytes(updated.totalBytes)}.`,
           );
@@ -558,20 +604,29 @@ export function useHygieneState(
     [session],
   );
 
-  const cancelScan = useCallback(async () => {
-    const { liveScans } = session.getState();
-    session.update({
-      liveScans: liveScans.map((scan) => ({ ...scan, cancelRequested: true })),
-    });
-    await Promise.all(
-      liveScans.map((scan) => commands.cancelHygieneScan(scan.id)),
-    );
-  }, [session]);
+  const cancelScan = useCallback(
+    async (section: ScanSection) => {
+      const isAffected = (scan: { request: ScanRequest }) =>
+        scan.request.section === section;
+      const { liveScans } = session.getState();
+      session.update({
+        liveScans: liveScans.map((scan) =>
+          isAffected(scan) ? { ...scan, cancelRequested: true } : scan,
+        ),
+      });
+      await Promise.all(
+        liveScans
+          .filter(isAffected)
+          .map((scan) => commands.cancelHygieneScan(scan.id)),
+      );
+    },
+    [session],
+  );
 
-  const runDryRunScan = useCallback(
-    async (scanOptions: CacheScanOptions, mode: ScanMode = "replace") => {
+  const runScan = useCallback(
+    async (request: ScanRequest, mode: ScanMode = "replace") => {
       if (!activeRef.current) return;
-      await performScan(scanOptions, mode);
+      await performScan(request, mode);
     },
     [performScan],
   );
@@ -596,10 +651,9 @@ export function useHygieneState(
         );
         const {
           cleaningId: currentCleaningId,
-          scanReport,
+          results,
           lastIncludeProjects,
-          lastIncludeSpaceRadar,
-          liveScans: superseded,
+          liveScans,
           partlyCleaned,
         } = session.getState();
         if (currentCleaningId !== cleaningId) return false;
@@ -613,12 +667,15 @@ export function useHygieneState(
           res.data.deletedCount > 0 &&
           res.data.failedCount === 0 &&
           res.data.skippedLockedCount === 0;
+        const { report } = results.cleanUp;
+        if (report && cleanedFully) {
+          session.setReport(
+            "cleanUp",
+            markItemsCleaned(report, targetIds, artifactPaths),
+          );
+        }
         session.update({
           lastCleanResult: res.data,
-          scanReport:
-            scanReport && cleanedFully
-              ? markItemsCleaned(scanReport, targetIds, artifactPaths)
-              : scanReport,
           partlyCleaned:
             res.data.deletedCount > 0 && !cleanedFully
               ? {
@@ -641,14 +698,12 @@ export function useHygieneState(
         // to cover any scan that this one supersedes.
         void performScan(
           {
+            section: "cleanUp",
             targetIds: null,
-            includeProjectArtifacts:
+            includeProjects:
               lastIncludeProjects ||
               artifactPaths.length > 0 ||
-              superseded.some((scan) => scan.options.includeProjectArtifacts),
-            includeSpaceRadar:
-              lastIncludeSpaceRadar ||
-              superseded.some((scan) => scan.options.includeSpaceRadar),
+              liveScans.some(({ request }) => coversProjects(request)),
           },
           "replace",
         ).then((refreshed) =>
@@ -881,33 +936,16 @@ export function useHygieneState(
     () => setActionError(null),
     [setActionError],
   );
-  const { liveScans } = sessionState;
-
   return {
     storageOverview,
     loadingOverview,
     overviewError,
-    scanReport: active ? sessionState.scanReport : null,
-    liveReport: active ? sessionState.liveReport : null,
-    shownScope: sessionState.scanReport
-      ? {
-          projectArtifacts: sessionState.lastIncludeProjects,
-          spaceRadar: sessionState.lastIncludeSpaceRadar,
-        }
-      : {
-          projectArtifacts: liveScans.some(
-            (scan) => scan.options.includeProjectArtifacts,
-          ),
-          spaceRadar: liveScans.some((scan) => scan.options.includeSpaceRadar),
-        },
+    cleanUp: active ? selectSectionScan(sessionState, "cleanUp") : NO_SCAN,
+    space: active ? selectSectionScan(sessionState, "space") : NO_SCAN,
+    projectsCovered: sessionState.results.cleanUp.report
+      ? sessionState.lastIncludeProjects
+      : sessionState.liveScans.some(({ request }) => coversProjects(request)),
     lastIncludeProjects: active && sessionState.lastIncludeProjects,
-    lastIncludeSpaceRadar: active && sessionState.lastIncludeSpaceRadar,
-    scanning: active && liveScans.length > 0,
-    scanProgress: active ? sessionState.scanProgress : null,
-    cancellingScan:
-      active &&
-      liveScans.length > 0 &&
-      liveScans.every((scan) => scan.cancelRequested),
     cleaning: active && sessionState.cleaningId !== null,
     lastCleanResult: active ? sessionState.lastCleanResult : null,
     startupSnapshot,
@@ -925,7 +963,7 @@ export function useHygieneState(
     canUndoNotice: undoEntry !== null,
     undoingNotice,
     refreshStorageOverview,
-    runDryRunScan,
+    runScan,
     cancelScan,
     cleanSelected,
     revealPath,

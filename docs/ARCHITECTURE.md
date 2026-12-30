@@ -149,7 +149,7 @@ Every feature module implements a uniform lifecycle interface:
 
 - **Contract-first generation:** Use `tauri-specta` (preferred for Tauri v2 typed commands + events) to generate `src/shared/ipc/bindings.ts` directly from Rust types and command signatures.
 - **Thin IPC handlers:** Files in `src-tauri/src/ipc/` only deserialize/validate arguments, invoke a module or core service, and return `Result<T, AppError>`.
-- **Cancellable scans:** The caller gives `scan_hygiene_caches` a scan id. `cancel_hygiene_scan` ends that scan, which then returns the locations it finished and is marked `incomplete`. `HygieneScanProgressEvent` reports counts and newly finished rows at most five times per second while `main` is visible. The command result stays authoritative because a suspended WebView2 misses events.
+- **Cancellable scans:** The caller gives `scan_hygiene_caches` a scan id. `cancel_hygiene_scan` ends that scan, which then returns the locations it finished and is marked `incomplete`. `HygieneScanProgressEvent` reports counts and newly finished rows at most five times per second while `main` is visible. The command result stays authoritative because a suspended WebView2 misses events. One scan measures either Clean Up or Space, so each tab keeps its own results, progress, and Cancel.
 - **Frontend discipline:** Components and module hooks only import from `src/shared/ipc/`. Generated files are never hand-edited.
 
 ## 5. Multi-Window & Runtime Model
