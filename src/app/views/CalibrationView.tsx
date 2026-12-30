@@ -987,8 +987,7 @@ export function CalibrationView({
                   ) : snapshot.hwinfoShm === "connected" ? (
                     <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
                       Connected to HWiNFO64 read-only shared memory for detailed
-                      CPU temperatures, package power draw, and extended GPU
-                      sensors.
+                      CPU temperatures and extended GPU sensors.
                     </p>
                   ) : snapshot.hwinfoShm === "access_denied" ? (
                     <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
@@ -1002,7 +1001,7 @@ export function CalibrationView({
                       <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
                         NVIDIA GPU metrics already work out of the box. Running
                         HWiNFO64 (read-only) optionally adds per-core CPU
-                        temperatures, CPU package power, and GPU hotspot.
+                        temperatures and GPU hotspot.
                       </p>
                       <p className="text-xs text-[var(--ink-muted)]">
                         In HWiNFO64: open Settings → enable Shared Memory

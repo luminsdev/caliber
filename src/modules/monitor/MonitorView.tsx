@@ -483,7 +483,10 @@ export function MonitorView({
                       Optional sensors offline:
                     </span>{" "}
                     Start HWiNFO64 in Sensors-only mode with Shared Memory
-                    Support enabled for package temperatures and power readings.
+                    Support enabled for{" "}
+                    {tick.cpu.powerWatts === null
+                      ? "CPU temperatures and power."
+                      : "CPU temperatures."}
                   </p>
                 </div>
               ) : null}

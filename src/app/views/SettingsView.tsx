@@ -1136,8 +1136,8 @@ export function SettingsView({
                 Hardware Sensors (HWiNFO64 &amp; ACPI)
               </label>
               <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-                Read-only CPU and GPU temperatures, power, and clocks without
-                kernel drivers.
+                Read-only CPU and GPU temperatures, power, and clocks from
+                these sources, without kernel drivers.
               </p>
             </div>
             <Switch

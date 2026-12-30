@@ -193,7 +193,7 @@ Milestone 3 selectively ported proven Windows telemetry capabilities from `hardw
 
 | Pulse Component | Milestone 3 Disposition in Caliber |
 | :--- | :--- |
-| Core CPU/RAM/GPU/Disk/Network telemetry | Native Rust `modules/monitor/{types.rs, collector.rs}` + `core/platform/monitor.rs` (PDH boost clock, NVML GPU metrics, bounded history ring) |
+| Core CPU/RAM/GPU/Disk/Network telemetry | Native Rust `modules/monitor/{types.rs, collector.rs}` + `core/platform/monitor.rs` (PDH boost clock and `Energy Meter` CPU package power, NVML GPU metrics, bounded history ring) |
 | `hwinfo_sensors.rs` (HWiNFO64 shared memory reader & mapping) | Native Rust `modules/monitor/sensors.rs` + `core/platform/monitor.rs` read-only HWiNFO64 SHM adapter with filtered ACPI thermal fallback |
 | `fps-sidecar` (.NET RTSS + PresentMon fallback) | Replaced with native Rust `modules/monitor/fps/{mod.rs, rtss.rs, presentmon.rs}` (zero `.NET` / zero `src-tauri/sidecar/`): read-only RTSS SHM + vendored MIT `PresentMon-2.4.1-x64.exe` (`src-tauri/vendor/presentmon/`, staged via `bundle.resources`) contained by `core/platform/job_object.rs` |
 | `metrics.rs` + `metrics_http.rs` (Prometheus exporter) | Native Rust `modules/monitor/prometheus.rs` (`127.0.0.1`-only HTTP exporter using `httparse`, controlled by `AppConfig` v5) |

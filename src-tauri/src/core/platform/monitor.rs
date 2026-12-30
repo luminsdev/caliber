@@ -157,6 +157,11 @@ pub trait CpuFrequencyReader: Send {
     fn refresh_performance_percent(&mut self) -> Option<f64>;
 }
 
+/// Reads the power that the whole processor draws, from the Windows energy meter.
+pub trait CpuPowerReader: Send {
+    fn read_package_milliwatts(&mut self) -> Option<f64>;
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AcpiZoneReading {
     pub instance_name: String,
@@ -250,7 +255,7 @@ mod win32_impl {
         PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE,
         PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddCounterW, PdhAddEnglishCounterW,
         PdhCloseQuery, PdhCollectQueryData, PdhExpandWildCardPathW, PdhGetFormattedCounterValue,
-        PdhOpenQueryW, PdhRemoveCounter,
+        PdhOpenQueryW,
     };
     use windows::Win32::System::ProcessStatus::{K32GetPerformanceInfo, PERFORMANCE_INFORMATION};
     use windows::Win32::System::SystemInformation::GetTickCount;
@@ -271,6 +276,8 @@ mod win32_impl {
     const CPU_PERFORMANCE_COUNTER_PATH: &str =
         r"\Processor Information(_Total)\% Processor Performance";
     const ACPI_THERMAL_WILDCARD_PATH: &str = r"\Thermal Zone Information(*)\Temperature";
+    /// Dual-socket workstations have two processor packages.
+    const MAX_CPU_PACKAGES: u32 = 2;
     const MAX_EXPANDED_PATH_UTF16_LEN: u32 = 65_536;
     const MAX_IMAGE_PATH_UTF16_LEN: usize = 32_768;
 
@@ -417,220 +424,173 @@ mod win32_impl {
         }
     }
 
-    pub struct PdhCpuFrequencyReader {
+    /// An open PDH query with its counters. Closing the query also frees the counters.
+    struct PdhQuery {
         query: PDH_HQUERY,
-        counter: PDH_HCOUNTER,
+        counters: Vec<PDH_HCOUNTER>,
     }
 
-    // SAFETY: `PdhCpuFrequencyReader` exclusively owns its PDH query and counter handles;
-    // all operations require `&mut self`, so handles are never accessed concurrently.
-    unsafe impl Send for PdhCpuFrequencyReader {}
+    // SAFETY: `PdhQuery` exclusively owns its handles, and its readers use it only through
+    // `&mut self`, so the handles are never accessed concurrently.
+    unsafe impl Send for PdhQuery {}
+
+    impl PdhQuery {
+        fn open() -> Option<Self> {
+            let mut query = PDH_HQUERY::default();
+            // SAFETY: `PdhOpenQueryW` initializes `query` on `ERROR_SUCCESS`; on success
+            // it is immediately placed in `Self` so `Drop` always closes it.
+            let status = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) };
+            (status == ERROR_SUCCESS.0 && !query.is_invalid()).then_some(Self {
+                query,
+                counters: Vec::new(),
+            })
+        }
+
+        /// Adds a counter by its English path, which works in every Windows language.
+        fn add_english(&mut self, path: &str) -> bool {
+            let wide_path = to_wide_null(path);
+            let mut counter = PDH_HCOUNTER::default();
+            // SAFETY: `self.query` is an open PDH query handle and `wide_path` is a valid
+            // NUL-terminated UTF-16 English counter path.
+            let status = unsafe {
+                PdhAddEnglishCounterW(self.query, PCWSTR(wide_path.as_ptr()), 0, &mut counter)
+            };
+            self.keep(status, counter)
+        }
+
+        /// Adds a counter by a path that `PdhExpandWildCardPathW` returned.
+        fn add_expanded(&mut self, path: &str) -> bool {
+            let wide_path = to_wide_null(path);
+            let mut counter = PDH_HCOUNTER::default();
+            // SAFETY: `self.query` is an open PDH query and `wide_path` is a valid
+            // NUL-terminated UTF-16 counter path returned by `PdhExpandWildCardPathW`.
+            let status =
+                unsafe { PdhAddCounterW(self.query, PCWSTR(wide_path.as_ptr()), 0, &mut counter) };
+            self.keep(status, counter)
+        }
+
+        fn keep(&mut self, status: u32, counter: PDH_HCOUNTER) -> bool {
+            let added = status == ERROR_SUCCESS.0 && !counter.is_invalid();
+            if added {
+                self.counters.push(counter);
+            }
+            added
+        }
+
+        fn collect(&mut self) -> bool {
+            // SAFETY: `self.query` is a valid open PDH query owned exclusively by `&mut self`.
+            unsafe { PdhCollectQueryData(self.query) == ERROR_SUCCESS.0 }
+        }
+
+        /// The last collected value of the counter at `index`, in the order of adding.
+        fn value(&self, index: usize) -> Option<f64> {
+            let counter = *self.counters.get(index)?;
+            let mut value = PDH_FMT_COUNTERVALUE::default();
+            // SAFETY: `counter` is attached to `self.query` and `value` is a valid
+            // stack-allocated output struct for `PDH_FMT_DOUBLE`.
+            let status =
+                unsafe { PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, None, &mut value) };
+            if status != ERROR_SUCCESS.0
+                || (value.CStatus != PDH_CSTATUS_VALID_DATA
+                    && value.CStatus != PDH_CSTATUS_NEW_DATA)
+            {
+                return None;
+            }
+            // SAFETY: `PdhGetFormattedCounterValue` succeeded with `PDH_FMT_DOUBLE`,
+            // initializing the `doubleValue` union variant.
+            let number = unsafe { value.Anonymous.doubleValue };
+            number.is_finite().then_some(number)
+        }
+    }
+
+    impl Drop for PdhQuery {
+        fn drop(&mut self) {
+            // SAFETY: `self.query` is an owned PDH query handle closed exactly once.
+            unsafe {
+                let _ = PdhCloseQuery(self.query);
+            }
+        }
+    }
+
+    pub struct PdhCpuFrequencyReader(PdhQuery);
 
     impl PdhCpuFrequencyReader {
         pub fn new() -> Option<Self> {
-            let mut query = PDH_HQUERY::default();
-
-            // SAFETY: `PdhOpenQueryW` initializes `query` on `ERROR_SUCCESS`; on success
-            // it is immediately placed in `Self` so `Drop` always closes it.
-            let open_status = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) };
-            if open_status != ERROR_SUCCESS.0 || query.is_invalid() {
-                return None;
-            }
-
-            let mut reader = Self {
-                query,
-                counter: PDH_HCOUNTER::default(),
-            };
-
-            let wide_path = to_wide_null(CPU_PERFORMANCE_COUNTER_PATH);
-            // SAFETY: `reader.query` is an open PDH query handle and `wide_path` is a valid
-            // NUL-terminated UTF-16 English counter path.
-            let add_status = unsafe {
-                PdhAddEnglishCounterW(
-                    reader.query,
-                    PCWSTR(wide_path.as_ptr()),
-                    0,
-                    &mut reader.counter,
-                )
-            };
-            if add_status != ERROR_SUCCESS.0 || reader.counter.is_invalid() {
-                return None;
-            }
-
-            // Prime the two-sample rate counter so the next refresh yields a formatted delta.
-            // SAFETY: `reader.query` is a valid open PDH query with an attached counter.
-            let prime_status = unsafe { PdhCollectQueryData(reader.query) };
-            if prime_status != ERROR_SUCCESS.0 {
-                return None;
-            }
-
-            Some(reader)
+            let mut query = PdhQuery::open()?;
+            // The first sample primes the rate counter, so the next refresh yields a delta.
+            (query.add_english(CPU_PERFORMANCE_COUNTER_PATH) && query.collect())
+                .then_some(Self(query))
         }
     }
 
     impl CpuFrequencyReader for PdhCpuFrequencyReader {
         fn refresh_performance_percent(&mut self) -> Option<f64> {
-            // SAFETY: `self.query` is a valid open PDH query owned exclusively by `&mut self`.
-            let collect_status = unsafe { PdhCollectQueryData(self.query) };
-            if collect_status != ERROR_SUCCESS.0 {
+            if !self.0.collect() {
                 return None;
             }
-
-            let mut value = PDH_FMT_COUNTERVALUE::default();
-            // SAFETY: `self.counter` is attached to `self.query` and `value` is a valid
-            // stack-allocated output struct for `PDH_FMT_DOUBLE`.
-            let fmt_status = unsafe {
-                PdhGetFormattedCounterValue(self.counter, PDH_FMT_DOUBLE, None, &mut value)
-            };
-            if fmt_status != ERROR_SUCCESS.0 {
-                return None;
-            }
-            if value.CStatus != PDH_CSTATUS_VALID_DATA && value.CStatus != PDH_CSTATUS_NEW_DATA {
-                return None;
-            }
-
-            // SAFETY: `PdhGetFormattedCounterValue` succeeded with `PDH_FMT_DOUBLE`,
-            // initializing the `doubleValue` union variant.
-            let pct = unsafe { value.Anonymous.doubleValue };
-            if pct.is_finite() && pct >= 0.0 {
-                Some(pct)
-            } else {
-                None
-            }
+            self.0.value(0).filter(|&percent| percent >= 0.0)
         }
     }
 
-    impl Drop for PdhCpuFrequencyReader {
-        fn drop(&mut self) {
-            if !self.counter.is_invalid() {
-                // SAFETY: `self.counter` is an owned PDH counter handle removed once on drop.
-                unsafe {
-                    let _ = PdhRemoveCounter(self.counter);
-                }
-                self.counter = PDH_HCOUNTER::default();
+    pub struct PdhCpuPowerReader(PdhQuery);
+
+    impl PdhCpuPowerReader {
+        /// `None` when Windows has no energy meter for the processor, as in virtual machines.
+        pub fn new() -> Option<Self> {
+            let mut query = PdhQuery::open()?;
+            for package in 0..MAX_CPU_PACKAGES {
+                // A package that does not exist is accepted here and reads as invalid later.
+                query.add_english(&format!(r"\Energy Meter(RAPL_Package{package}_PKG)\Power"));
             }
-            if !self.query.is_invalid() {
-                // SAFETY: `self.query` is an owned PDH query handle closed once on drop.
-                unsafe {
-                    let _ = PdhCloseQuery(self.query);
-                }
-                self.query = PDH_HQUERY::default();
+            (!query.counters.is_empty() && query.collect()).then_some(Self(query))
+        }
+    }
+
+    impl CpuPowerReader for PdhCpuPowerReader {
+        fn read_package_milliwatts(&mut self) -> Option<f64> {
+            if !self.0.collect() {
+                return None;
             }
+            (0..self.0.counters.len())
+                .filter_map(|index| self.0.value(index))
+                .reduce(|total, package| total + package)
         }
     }
 
     pub struct PdhAcpiThermalReader {
-        query: PDH_HQUERY,
-        counters: Vec<(String, PDH_HCOUNTER)>,
+        query: PdhQuery,
+        zones: Vec<String>,
     }
-
-    // SAFETY: `PdhAcpiThermalReader` exclusively owns its PDH query and counter handles;
-    // all operations require `&mut self`, so handles are never accessed concurrently.
-    unsafe impl Send for PdhAcpiThermalReader {}
 
     impl PdhAcpiThermalReader {
         pub fn new() -> Option<Self> {
-            let expanded_paths = expand_acpi_thermal_paths()?;
-            if expanded_paths.is_empty() {
-                return None;
-            }
-
-            let mut query = PDH_HQUERY::default();
-            // SAFETY: `PdhOpenQueryW` initializes `query` on `ERROR_SUCCESS`; on success
-            // it is immediately placed in `Self` so `Drop` always closes it.
-            let open_status = unsafe { PdhOpenQueryW(PCWSTR::null(), 0, &mut query) };
-            if open_status != ERROR_SUCCESS.0 || query.is_invalid() {
-                return None;
-            }
-
-            let mut reader = Self {
-                query,
-                counters: Vec::with_capacity(expanded_paths.len()),
-            };
-
-            for path in expanded_paths {
-                let wide_path = to_wide_null(&path);
-                let mut counter = PDH_HCOUNTER::default();
-                // SAFETY: `reader.query` is an open PDH query and `wide_path` is a valid
-                // NUL-terminated UTF-16 counter path returned by `PdhExpandWildCardPathW`.
-                let add_status = unsafe {
-                    PdhAddCounterW(reader.query, PCWSTR(wide_path.as_ptr()), 0, &mut counter)
-                };
-                if add_status == ERROR_SUCCESS.0 && !counter.is_invalid() {
-                    reader
-                        .counters
-                        .push((extract_pdh_instance_name(&path), counter));
-                }
-            }
-
-            if reader.counters.is_empty() {
-                return None;
-            }
-
-            Some(reader)
+            let paths = expand_acpi_thermal_paths()?;
+            let mut query = PdhQuery::open()?;
+            let zones: Vec<String> = paths
+                .iter()
+                .filter(|path| query.add_expanded(path))
+                .map(|path| extract_pdh_instance_name(path))
+                .collect();
+            (!zones.is_empty()).then_some(Self { query, zones })
         }
     }
 
     impl AcpiThermalReader for PdhAcpiThermalReader {
         fn read_zones(&mut self) -> Vec<AcpiZoneReading> {
-            if self.counters.is_empty() {
+            if !self.query.collect() {
                 return Vec::new();
             }
-
-            // SAFETY: `self.query` is a valid open PDH query owned exclusively by `&mut self`.
-            let collect_status = unsafe { PdhCollectQueryData(self.query) };
-            if collect_status != ERROR_SUCCESS.0 {
-                return Vec::new();
-            }
-
-            let mut readings = Vec::with_capacity(self.counters.len());
-            for (instance_name, counter) in &self.counters {
-                let mut value = PDH_FMT_COUNTERVALUE::default();
-                // SAFETY: `*counter` is attached to `self.query` and `value` is a valid
-                // stack-allocated output struct for `PDH_FMT_DOUBLE`.
-                let fmt_status = unsafe {
-                    PdhGetFormattedCounterValue(*counter, PDH_FMT_DOUBLE, None, &mut value)
-                };
-                if fmt_status != ERROR_SUCCESS.0 {
-                    continue;
-                }
-                if value.CStatus != PDH_CSTATUS_VALID_DATA && value.CStatus != PDH_CSTATUS_NEW_DATA
-                {
-                    continue;
-                }
-
-                // SAFETY: `PdhGetFormattedCounterValue` succeeded with `PDH_FMT_DOUBLE`,
-                // initializing the `doubleValue` union variant.
-                let kelvin = unsafe { value.Anonymous.doubleValue };
-                if kelvin.is_finite() && kelvin > 0.0 {
-                    readings.push(AcpiZoneReading {
+            self.zones
+                .iter()
+                .enumerate()
+                .filter_map(|(index, instance_name)| {
+                    let kelvin = self.query.value(index).filter(|&kelvin| kelvin > 0.0)?;
+                    Some(AcpiZoneReading {
                         instance_name: instance_name.clone(),
                         celsius: (kelvin - 273.15) as f32,
-                    });
-                }
-            }
-
-            readings
-        }
-    }
-
-    impl Drop for PdhAcpiThermalReader {
-        fn drop(&mut self) {
-            for (_, counter) in self.counters.drain(..) {
-                if !counter.is_invalid() {
-                    // SAFETY: `counter` is an owned PDH counter handle removed once on drop.
-                    unsafe {
-                        let _ = PdhRemoveCounter(counter);
-                    }
-                }
-            }
-            if !self.query.is_invalid() {
-                // SAFETY: `self.query` is an owned PDH query handle closed once on drop.
-                unsafe {
-                    let _ = PdhCloseQuery(self.query);
-                }
-                self.query = PDH_HQUERY::default();
-            }
+                    })
+                })
+                .collect()
         }
     }
 
@@ -1015,6 +975,20 @@ mod fallback_impl {
         }
     }
 
+    pub struct PdhCpuPowerReader;
+
+    impl PdhCpuPowerReader {
+        pub fn new() -> Option<Self> {
+            None
+        }
+    }
+
+    impl CpuPowerReader for PdhCpuPowerReader {
+        fn read_package_milliwatts(&mut self) -> Option<f64> {
+            None
+        }
+    }
+
     pub struct PdhAcpiThermalReader;
 
     impl PdhAcpiThermalReader {
@@ -1074,12 +1048,14 @@ mod fallback_impl {
 
 #[cfg(windows)]
 pub use win32_impl::{
-    PdhAcpiThermalReader, PdhCpuFrequencyReader, Win32ProcessUsageReader, monotonic_tick_count_ms,
+    PdhAcpiThermalReader, PdhCpuFrequencyReader, PdhCpuPowerReader, Win32ProcessUsageReader,
+    monotonic_tick_count_ms,
 };
 
 #[cfg(not(windows))]
 pub use fallback_impl::{
-    PdhAcpiThermalReader, PdhCpuFrequencyReader, Win32ProcessUsageReader, monotonic_tick_count_ms,
+    PdhAcpiThermalReader, PdhCpuFrequencyReader, PdhCpuPowerReader, Win32ProcessUsageReader,
+    monotonic_tick_count_ms,
 };
 
 #[cfg(test)]
@@ -1151,6 +1127,14 @@ mod tests {
             .expect("expected PdhCpuFrequencyReader::new() to initialize on Windows");
         let _sample = reader.refresh_performance_percent();
         drop(reader);
+
+        // Virtual machines have no energy meter. Where one exists, the draw must be plausible.
+        if let Some(mut power) = PdhCpuPowerReader::new() {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            if let Some(milliwatts) = power.read_package_milliwatts() {
+                assert!((0.0..2_000_000.0).contains(&milliwatts), "{milliwatts}");
+            }
+        }
 
         // ACPI thermal zones may not exist on all VMs/desktops; construction/drop must never panic.
         if let Some(mut acpi) = PdhAcpiThermalReader::new() {

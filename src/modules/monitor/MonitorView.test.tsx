@@ -447,6 +447,8 @@ describe("MonitorView", () => {
     ).toHaveLength(0);
     const sensorNotice = screen.getByTestId("sensor-degraded-banner");
     expect(within(sensorNotice).getByText(/HWiNFO64/i)).toBeInTheDocument();
+    // Windows already reports the package power here, so only temperatures need HWiNFO64.
+    expect(sensorNotice).toHaveTextContent(/enabled for CPU temperatures\.$/);
 
     // 5. Error state with structured ErrorCode alert
     const loadErr: AppError = {

@@ -41,8 +41,8 @@ const MAX_TRACKED_ACPI_ZONES: usize = 64;
 
 const HWINFO_RUNNING_DETAIL: &str = "Connected to HWiNFO64 shared memory";
 const ACPI_RUNNING_DETAIL: &str =
-    "Using approximate ACPI thermal zone (start HWiNFO64 for exact per-core & power sensors)";
-const HWINFO_OFFLINE_REASON: &str = "HWiNFO64 shared memory is offline. Start HWiNFO64 with Shared Memory Support enabled for CPU temperatures and power.";
+    "Using approximate ACPI thermal zone (start HWiNFO64 for exact per-core temperatures)";
+const HWINFO_OFFLINE_REASON: &str = "HWiNFO64 shared memory is offline. Start HWiNFO64 with Shared Memory Support enabled for CPU temperatures.";
 
 /// Windows-1252 lookup table for byte values `0x80..=0x9F`.
 /// Undefined CP1252 slots (`0x81`, `0x8D`, `0x8F`, `0x90`, `0x9D`) map to `U+FFFD`.
@@ -1699,7 +1699,7 @@ mod tests {
             status,
             SensorStatus::Running {
                 provider: SensorProviderKind::AcpiThermalZone,
-                detail: "Using approximate ACPI thermal zone (start HWiNFO64 for exact per-core & power sensors)".to_string(),
+                detail: "Using approximate ACPI thermal zone (start HWiNFO64 for exact per-core temperatures)".to_string(),
             }
         );
 
@@ -1709,7 +1709,7 @@ mod tests {
         assert_eq!(
             status,
             SensorStatus::Degraded {
-                reason: "HWiNFO64 shared memory is offline. Start HWiNFO64 with Shared Memory Support enabled for CPU temperatures and power.".to_string(),
+                reason: "HWiNFO64 shared memory is offline. Start HWiNFO64 with Shared Memory Support enabled for CPU temperatures.".to_string(),
             }
         );
 
