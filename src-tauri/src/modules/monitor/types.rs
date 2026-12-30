@@ -59,6 +59,9 @@ pub enum GpuSource {
 pub struct GpuTelemetry {
     pub name: String,
     pub source: GpuSource,
+    /// Windows powered the GPU down: its load is zero and its sensors are not read, because a
+    /// reading would wake it.
+    pub asleep: bool,
     pub usage_percent: Option<f32>,
     pub memory_total_bytes: Option<f64>,
     pub memory_used_bytes: Option<f64>,
@@ -372,6 +375,7 @@ mod tests {
                 gpu: Some(GpuTelemetry {
                     name: "NVIDIA GeForce RTX 4080".to_string(),
                     source: GpuSource::Nvml,
+                    asleep: false,
                     usage_percent: Some(32.0),
                     memory_total_bytes: Some(17_179_869_184.0),
                     memory_used_bytes: Some(4_294_967_296.0),

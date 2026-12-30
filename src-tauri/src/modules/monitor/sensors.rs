@@ -1113,6 +1113,10 @@ pub fn apply_sensor_bundle(
     }
 
     if let Some(existing_gpu) = gpu.as_mut() {
+        // HWiNFO64 keeps the last values of a sleeping GPU, and they are not live.
+        if existing_gpu.asleep {
+            return;
+        }
         if existing_gpu.usage_percent.is_none() {
             existing_gpu.usage_percent = bundle.gpu_usage_percent;
         }
@@ -1142,6 +1146,7 @@ pub fn apply_sensor_bundle(
                 .filter(|name| !name.trim().is_empty())
                 .unwrap_or_else(|| "GPU (HWiNFO64)".to_string()),
             source: GpuSource::HwinfoOnly,
+            asleep: false,
             usage_percent: bundle.gpu_usage_percent,
             memory_total_bytes: None,
             memory_used_bytes: None,
@@ -2060,6 +2065,7 @@ mod tests {
         let mut nvml_gpu = Some(GpuTelemetry {
             name: "NVIDIA GeForce RTX 4080".to_string(),
             source: GpuSource::Nvml,
+            asleep: false,
             usage_percent: Some(33.0),
             memory_total_bytes: Some(17_179_869_184.0),
             memory_used_bytes: Some(4_294_967_296.0),
@@ -2082,6 +2088,18 @@ mod tests {
         assert_eq!(enriched.power_watts, Some(210.0));
         assert_eq!(enriched.core_clock_mhz, Some(2400));
         assert_eq!(enriched.memory_clock_mhz, Some(11200));
+
+        // Case 3: NVML GPU asleep -> leftover HWiNFO64 values are not shown as live
+        let mut asleep_gpu = Some(GpuTelemetry {
+            asleep: true,
+            temperature_c: None,
+            power_watts: None,
+            ..enriched
+        });
+        apply_sensor_bundle(&mut sample_cpu(), &mut asleep_gpu, &bundle);
+        let asleep_gpu = asleep_gpu.unwrap();
+        assert_eq!(asleep_gpu.temperature_c, None);
+        assert_eq!(asleep_gpu.power_watts, None);
     }
 
     #[test]

@@ -145,6 +145,7 @@ function makeTick(overrides?: Partial<MonitorTelemetryTick>): MonitorTelemetryTi
     gpu: {
       name: "NVIDIA GeForce RTX 4080",
       source: "nvml",
+      asleep: false,
       usagePercent: 18.2,
       memoryTotalBytes: 17_179_869_184,
       memoryUsedBytes: 4_294_967_296,
@@ -514,6 +515,36 @@ describe("MiniShell", () => {
     expect(screen.getByTestId("mini-slot-gpu")).toHaveAttribute(
       "title",
       "The driver is not reporting the GPU load. Click to open Monitor",
+    );
+  });
+
+  it("says that the GPU is asleep instead of showing a missing reading", async () => {
+    const tick = makeTick();
+    mockCommands.getMonitorSnapshot.mockResolvedValueOnce({
+      status: "ok",
+      data: makeSnapshot(
+        makeTick({
+          gpu: tick.gpu
+            ? {
+                ...tick.gpu,
+                asleep: true,
+                usagePercent: 0,
+                temperatureC: null,
+                powerWatts: null,
+              }
+            : null,
+        }),
+      ),
+    });
+
+    render(<MiniShell />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("mini-slot-gpu").textContent).toBe("GPUAsleep");
+    });
+    expect(screen.getByTestId("mini-slot-gpu")).toHaveAttribute(
+      "title",
+      expect.stringContaining("Windows powered the GPU down"),
     );
   });
 

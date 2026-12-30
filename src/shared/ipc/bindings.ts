@@ -475,6 +475,11 @@ export type GpuSource = "nvml" | "hwinfo_only";
 export type GpuTelemetry = {
 	name: string,
 	source: GpuSource,
+	/**
+	 *  Windows powered the GPU down: its load is zero and its sensors are not read, because a
+	 *  reading would wake it.
+	 */
+	asleep: boolean,
 	usagePercent: number | null,
 	memoryTotalBytes: number | null,
 	memoryUsedBytes: number | null,

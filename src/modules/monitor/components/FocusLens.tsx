@@ -519,7 +519,13 @@ export function FocusLens({
             ) : null}
           </LensHeader>
 
-          {tick.gpu ? (
+          {tick.gpu?.asleep ? (
+            <p className="max-w-[65ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
+              This GPU is asleep. Windows powers it down while no app uses it,
+              and reading its sensors would wake it up. The readings return as
+              soon as an app uses the GPU.
+            </p>
+          ) : tick.gpu ? (
             <>
               {tick.gpu.usagePercent == null ? (
                 <p className="max-w-[65ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
