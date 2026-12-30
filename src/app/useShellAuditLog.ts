@@ -130,7 +130,7 @@ export function useShellAuditLog({
   onActionError,
 }: UseShellAuditLogOptions): UseShellAuditLogResult {
   const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
-  const [loadingAudit, setLoadingAudit] = useState(false);
+  const [loadingAudit, setLoadingAudit] = useState(true);
   const [auditError, setAuditError] = useState<AppError | null>(null);
   const [undoingEntryId, setUndoingEntryId] = useState<string | null>(null);
   const [auditUndoError, setAuditUndoError] = useState<AppError | null>(null);
@@ -211,6 +211,7 @@ export function useShellAuditLog({
         if (!cancelled && auditSeq === auditLoadSeqRef.current) {
           pendingAuditEventsRef.current = [];
           auditInFlightRef.current = false;
+          setLoadingAudit(false);
         }
       }
     };

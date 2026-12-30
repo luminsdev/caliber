@@ -486,7 +486,10 @@ describe("MonitorView", () => {
     await waitFor(() => {
       expect(screen.getByRole("alert")).toBeInTheDocument();
     });
-    expect(screen.getByText("unavailable")).toBeInTheDocument();
+    expect(screen.getByText("Unavailable")).toHaveAttribute(
+      "title",
+      "unavailable",
+    );
     expect(
       screen.getByText("Hardware telemetry snapshot failed"),
     ).toBeInTheDocument();

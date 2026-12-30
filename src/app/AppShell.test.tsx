@@ -532,6 +532,33 @@ describe("AppShell", () => {
     });
   });
 
+  it("shows neither an empty Audit Log nor a module count before they are known", async () => {
+    const boot = await mockCommands.getAppBootstrap();
+    let answerBoot!: (value: typeof boot) => void;
+    mockCommands.getAppBootstrap.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerBoot = resolve;
+      }),
+    );
+    let answerAudit!: (value: { status: "ok"; data: AuditEntry[] }) => void;
+    mockCommands.listAuditEntries.mockReturnValueOnce(
+      new Promise((resolve) => {
+        answerAudit = resolve;
+      }),
+    );
+    render(<AppShell />);
+    expect(screen.queryByText(/of 4 on/)).not.toBeInTheDocument();
+
+    await act(async () => answerBoot(boot));
+    expect(screen.getByText(/of 4 on/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Audit Log/i }));
+    expect(screen.getByText("Reading local audit log...")).toBeInTheDocument();
+    expect(screen.queryByText("No recorded actions yet")).toBeNull();
+
+    await act(async () => answerAudit({ status: "ok", data: [] }));
+    expect(screen.getByText("No recorded actions yet")).toBeInTheDocument();
+  });
+
   it("renders empty and populated Audit Log states", async () => {
     render(<AppShell />);
     await waitFor(() => {

@@ -6,6 +6,7 @@ import {
   PowerOff,
   RotateCw,
 } from "lucide-react";
+import { formatErrorCodeLabel } from "@/shared/format";
 import type { AppError } from "@/shared/ipc";
 import { cn } from "./cn";
 
@@ -96,8 +97,11 @@ export function ModuleStateView({
                 {error?.message ?? `${title} encountered an error`}
               </h2>
               {error ? (
-                <span className="rounded-md bg-[var(--surface)] px-1.5 py-0.5 font-mono text-xs text-[var(--signal-danger)]">
-                  {error.code}
+                <span
+                  title={error.code}
+                  className="rounded-md bg-[var(--surface)] px-1.5 py-0.5 text-xs font-medium text-[var(--signal-danger)]"
+                >
+                  {formatErrorCodeLabel(error.code)}
                 </span>
               ) : null}
             </div>
