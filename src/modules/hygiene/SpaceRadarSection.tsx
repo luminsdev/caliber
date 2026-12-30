@@ -1,6 +1,14 @@
+import { useState } from "react";
 import { ChevronRight } from "lucide-react";
-import { formatBytes, formatDaysAgo } from "@/shared/format";
+import {
+  formatBytes,
+  formatCount,
+  formatDaysAgo,
+  formatLocalDay,
+  formatLocalTimestamp,
+} from "@/shared/format";
 import type { RadarItemKind, SpaceRadarItem } from "@/shared/ipc";
+import { SegmentedControl } from "@/shared/ui/SegmentedControl";
 import { CopyFeedback, CopyIcon, PathActions } from "./PathActions";
 import { SizeBar } from "./SizeBar";
 import { useCopyText } from "./useCopyText";
@@ -17,6 +25,64 @@ const KIND_LABELS: Record<RadarItemKind, string> = {
 
 /** The scanner lists installers from this size even when the folder threshold is higher. */
 const INSTALLER_THRESHOLD_MAX_MB = 100;
+
+/** Smaller changes are normal use and not worth a label. */
+const MIN_SHOWN_CHANGE_BYTES = 10 * 1024 ** 2;
+
+type RadarOrder = "size" | "growth";
+
+const ORDER_OPTIONS = [
+  { value: "size", label: "Largest" },
+  { value: "growth", label: "Grew most" },
+] as const satisfies readonly { value: RadarOrder; label: string }[];
+
+/** Bytes added since the earlier scan, or `null` if there is nothing to compare with. */
+function growthOf({ bytes, earlier }: SpaceRadarItem): number | null {
+  return earlier === null ? null : (bytes ?? 0) - (earlier.bytes ?? 0);
+}
+
+function byGrowth(a: SpaceRadarItem, b: SpaceRadarItem): number {
+  return (growthOf(b) ?? -Infinity) - (growthOf(a) ?? -Infinity) || 0;
+}
+
+/** Names the scan that the rows are compared with. */
+function describeComparison(items: readonly SpaceRadarItem[]): string | null {
+  const scans = new Set(
+    items.flatMap((item) => (item.earlier ? [item.earlier.scannedAt] : [])),
+  );
+  const [scannedAt] = scans;
+  if (scannedAt === undefined) return null;
+  return scans.size === 1
+    ? `compared with ${formatLocalDay(scannedAt)}`
+    : "compared with earlier scans";
+}
+
+function GrowthLabel({ item }: { item: SpaceRadarItem }) {
+  const growth = growthOf(item);
+  if (item.earlier === null || growth === null) return null;
+  const when = formatLocalTimestamp(item.earlier.scannedAt);
+  if (item.earlier.bytes === null) {
+    return (
+      <p
+        title={`The scan of ${when} did not see it`}
+        className="text-xs font-medium text-[var(--ink-secondary)]"
+      >
+        First seen
+      </p>
+    );
+  }
+  if (Math.abs(growth) < MIN_SHOWN_CHANGE_BYTES) return null;
+  return (
+    <p
+      title={`${formatBytes(item.earlier.bytes)} on ${when}`}
+      className="text-xs font-medium text-[var(--ink-primary)]"
+    >
+      <span className="sr-only">{growth > 0 ? "Grew by " : "Shrank by "}</span>
+      <span aria-hidden="true">{growth > 0 ? "+" : "\u2212"}</span>
+      {formatBytes(Math.abs(growth))}
+    </p>
+  );
+}
 
 export interface SpaceRadarSectionProps {
   /** Largest first. */
@@ -38,6 +104,12 @@ export function SpaceRadarSection({
   onRevealPath,
 }: SpaceRadarSectionProps) {
   const copyText = useCopyText();
+  const [order, setOrder] = useState<RadarOrder>("size");
+  const comparison = describeComparison(items);
+  const rows =
+    order === "growth" && comparison !== null
+      ? [...items].sort(byGrowth)
+      : items;
 
   const totalBytes = items.reduce((sum, item) => sum + (item.bytes ?? 0), 0);
   const largestBytes = Math.max(1, ...items.map((item) => item.bytes ?? 0));
@@ -62,10 +134,21 @@ export function SpaceRadarSection({
           </span>
         </div>
         {items.length > 0 ? (
-          <span className="text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
-            {formatBytes(totalBytes)} in {items.length.toLocaleString()}{" "}
-            {items.length === 1 ? "place" : "places"}
-          </span>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
+              {formatBytes(totalBytes)} in {formatCount(items.length, "place")}
+              {comparison !== null ? `, ${comparison}` : null}
+            </span>
+            {comparison !== null ? (
+              <SegmentedControl
+                size="compact"
+                ariaLabel="Order of the folders"
+                options={ORDER_OPTIONS}
+                value={order}
+                onChange={setOrder}
+              />
+            ) : null}
+          </div>
         ) : null}
       </div>
 
@@ -78,7 +161,7 @@ export function SpaceRadarSection({
         </p>
       ) : (
         <ul className="caliber-ledger">
-          {items.map((item) => (
+          {rows.map((item) => (
             <li
               key={item.id}
               className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-2 py-3 @3xl:grid-cols-[minmax(0,1fr)_minmax(8rem,14rem)_auto]"
@@ -152,6 +235,7 @@ export function SpaceRadarSection({
                   <p className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                     {formatBytes(item.bytes)}
                   </p>
+                  <GrowthLabel item={item} />
                   <p className="text-xs text-[var(--ink-muted)]">
                     {formatDaysAgo(item.daysSinceModified)}
                   </p>

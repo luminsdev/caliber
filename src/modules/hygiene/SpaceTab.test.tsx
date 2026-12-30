@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  CacheScanReport,
   FolderListing,
   HygieneScanProgressEvent,
   SpaceRadarItem,
@@ -21,6 +22,7 @@ const mockEvents = vi.hoisted(() => ({
 vi.mock("@/shared/ipc", () => ({ commands: mockCommands, events: mockEvents }));
 
 import { SpaceTab } from "./SpaceTab";
+import { StorageOverviewStrip } from "./StorageOverviewStrip";
 
 const GB = 1024 ** 3;
 
@@ -36,6 +38,7 @@ const radarFolder: SpaceRadarItem = {
   recommendedCommand: null,
   daysSinceModified: 4,
   truncated: false,
+  earlier: null,
 };
 
 const radarFile: SpaceRadarItem = {
@@ -111,7 +114,10 @@ const ok = <T,>(data: T) => ({ status: "ok" as const, data });
 
 const onRevealPath = vi.fn();
 
-function renderSpaceTab(scanning = false) {
+function renderSpaceTab(
+  scanning = false,
+  overrides: Partial<CacheScanReport> = {},
+) {
   return render(
     <SpaceTab
       config={{
@@ -127,6 +133,7 @@ function renderSpaceTab(scanning = false) {
           targets: [],
           projectArtifacts: [],
           spaceRadar: [radarFolder, radarFile],
+          spaceCoverage: null,
           totalReclaimableBytes: 0,
           totalSafeBytes: 0,
           totalReviewBytes: 0,
@@ -136,6 +143,7 @@ function renderSpaceTab(scanning = false) {
           incomplete: false,
           finishedLocations: 1,
           totalLocations: 1,
+          ...overrides,
         },
         live: scanning,
         scanning,
@@ -174,6 +182,127 @@ const pressBackspace = async () => {
     });
   });
 };
+
+describe("SpaceTab results", () => {
+  const earlier = (bytes: number | null) => ({
+    scannedAt: "2025-12-12T08:00:00Z",
+    bytes,
+  });
+  const rowNames = () =>
+    within(screen.getByRole("region", { name: "Space Radar" }))
+      .getAllByRole("listitem")
+      .map((row) => row.textContent?.match(/^[\w. ]+?(?=App Data)/)?.[0]);
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mockEvents.hygieneScanProgressEvent.listen.mockResolvedValue(() => {});
+  });
+
+  it("shows what grew, shrank, or is new since the earlier scan", () => {
+    const row = (name: string, bytes: number, before: number | null) => ({
+      ...radarFolder,
+      id: name,
+      name,
+      path: `C:\\${name}`,
+      bytes,
+      earlier: earlier(before),
+    });
+    renderSpaceTab(false, {
+      spaceRadar: [
+        row("Big", 9 * GB, 9 * GB - 1024),
+        row("Shrunk", 5 * GB, 6 * GB),
+        row("New", 4 * GB, null),
+        row("Grown", 3 * GB, 0.5 * GB),
+        { ...radarFolder, id: "Capped", name: "Capped", bytes: 2 * GB },
+      ],
+    });
+
+    expect(screen.getByText(/in 5 places/)).toHaveTextContent(
+      "23.0 GB in 5 places, compared with Dec 12, 2025",
+    );
+    expect(screen.getByText("First seen")).toBeInTheDocument();
+    expect(screen.getByText(/Grew by/).parentElement).toHaveTextContent(
+      "Grew by +2.5 GB",
+    );
+    // Changes that small are normal use.
+    expect(screen.getAllByText(/Grew by|Shrank by/)).toHaveLength(2);
+    expect(rowNames()).toEqual(["Big", "Shrunk", "New", "Grown", "Capped"]);
+
+    fireEvent.click(screen.getByRole("button", { name: "Grew most" }));
+    expect(rowNames()).toEqual(["New", "Grown", "Big", "Shrunk", "Capped"]);
+  });
+
+  it("offers no comparison after the first scan", () => {
+    renderSpaceTab();
+    expect(screen.queryByText(/compared with/)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "Grew most" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("names the folders it left out and opens one in the explorer", async () => {
+    mockCommands.analyzeHygieneFolder.mockResolvedValue(ok(rootListing));
+    mockCommands.closeHygieneFolderAnalysis.mockResolvedValue(ok(null));
+    renderSpaceTab(false, {
+      spaceCoverage: {
+        skipped: [{ name: "Documents", path: "C:\\Users\\me\\Documents" }],
+        unreadableFolderCount: 3,
+      },
+    });
+
+    const note = screen.getByRole("region", { name: "Not Measured" });
+    expect(note).toHaveTextContent(
+      "Windows did not let Caliber read 3 folders, so some sizes are too low.",
+    );
+    await press("Look inside Documents");
+    expect(mockCommands.analyzeHygieneFolder).toHaveBeenCalledWith(
+      expect.any(String),
+      "C:\\Users\\me\\Documents",
+    );
+
+    // Closing the explorer returns the focus to the folder that was opened.
+    await pressBackspace();
+    expect(button("Look inside Documents")).toHaveFocus();
+  });
+
+  it("shows the capacity of every fixed drive", () => {
+    render(
+      <StorageOverviewStrip
+        overview={{
+          driveRoot: "C:\\",
+          totalBytes: 100 * GB,
+          freeBytes: 40 * GB,
+          usedBytes: 60 * GB,
+          otherDrives: [
+            {
+              driveRoot: "D:\\",
+              totalBytes: 200 * GB,
+              freeBytes: 10 * GB,
+              usedBytes: 190 * GB,
+            },
+          ],
+          recycleBinBytes: 0,
+          recycleBinItems: 0,
+          capturedAt: "2026-12-31T08:00:00Z",
+        }}
+        loading={false}
+        error={null}
+        onRefresh={vi.fn()}
+        onOpenRecycleBin={vi.fn()}
+      />,
+    );
+    const bars = screen.getAllByRole("progressbar");
+    expect(bars.map((bar) => bar.getAttribute("aria-label"))).toEqual([
+      "Drive C:\\ space used",
+      "Drive D:\\ space used",
+    ]);
+    expect(bars.map((bar) => bar.getAttribute("aria-valuenow"))).toEqual([
+      "60",
+      "95",
+    ]);
+    expect(screen.getAllByText("Low space")).toHaveLength(1);
+  });
+});
 
 describe("SpaceTab folder explorer", () => {
   beforeEach(() => {

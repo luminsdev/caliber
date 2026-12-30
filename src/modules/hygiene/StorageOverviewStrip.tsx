@@ -5,7 +5,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { formatBytes } from "@/shared/format";
-import type { DriveStorageOverview } from "@/shared/ipc";
+import type { DriveCapacity, DriveStorageOverview } from "@/shared/ipc";
 
 export interface StorageOverviewStripProps {
   overview: DriveStorageOverview | null;
@@ -13,6 +13,88 @@ export interface StorageOverviewStripProps {
   error: string | null;
   onRefresh: () => void;
   onOpenRecycleBin: () => void;
+}
+
+function DriveRow({ drive }: { drive: DriveCapacity }) {
+  const totalBytes = drive.totalBytes ?? 0;
+  const freeBytes = drive.freeBytes ?? 0;
+  const usedBytes = drive.usedBytes ?? Math.max(0, totalBytes - freeBytes);
+  const hasValidTotal = totalBytes > 0 && Number.isFinite(totalBytes);
+  const usedRatio = hasValidTotal
+    ? Math.max(0, Math.min(1, usedBytes / totalBytes))
+    : 0;
+  const freeRatio = hasValidTotal
+    ? Math.max(0, Math.min(1, freeBytes / totalBytes))
+    : 1;
+  const usedPercent = Math.round(usedRatio * 100);
+
+  const healthLevel =
+    hasValidTotal && freeRatio < 0.08
+      ? "danger"
+      : hasValidTotal && freeRatio < 0.15
+        ? "warn"
+        : "ok";
+
+  const barFillClass =
+    healthLevel === "danger"
+      ? "bg-[var(--signal-danger)]"
+      : healthLevel === "warn"
+        ? "bg-[var(--signal-warn)]"
+        : "bg-[var(--ink-secondary)]";
+
+  return (
+    <div className="space-y-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 text-[0.8125rem]">
+        <div className="flex flex-wrap items-center gap-2">
+          <HardDrive
+            aria-hidden="true"
+            className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+          />
+          <span className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+            {drive.driveRoot}
+          </span>
+          {healthLevel === "danger" ? (
+            <span className="inline-flex items-center gap-1 rounded-md bg-[var(--signal-danger-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--signal-danger)]">
+              <AlertTriangle aria-hidden="true" className="h-3 w-3" />
+              Low space
+            </span>
+          ) : healthLevel === "warn" ? (
+            <span className="inline-flex items-center gap-1 rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--signal-warn)]">
+              <AlertTriangle aria-hidden="true" className="h-3 w-3" />
+              Getting full
+            </span>
+          ) : null}
+        </div>
+
+        <div className="flex flex-wrap items-baseline gap-2.5 tabular-nums">
+          <span className="text-[var(--ink-secondary)]">
+            <strong className="font-medium text-[var(--ink-primary)]">
+              {formatBytes(usedBytes)}
+            </strong>{" "}
+            / {formatBytes(totalBytes)}
+            {hasValidTotal ? ` (${usedPercent}%)` : ""}
+          </span>
+          <span className="font-medium text-[var(--ink-primary)]">
+            {formatBytes(freeBytes)} free
+          </span>
+        </div>
+      </div>
+
+      <div
+        role="progressbar"
+        aria-label={`Drive ${drive.driveRoot} space used`}
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={hasValidTotal ? usedPercent : 0}
+        className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--fill)]"
+      >
+        <div
+          className={`h-full rounded-full transition-[width] duration-180 ease-[var(--ease-snappy)] ${barFillClass}`}
+          style={{ width: `${usedPercent}%` }}
+        />
+      </div>
+    </div>
+  );
 }
 
 export function StorageOverviewStrip({
@@ -76,32 +158,6 @@ export function StorageOverviewStrip({
     return null;
   }
 
-  const totalBytes = overview.totalBytes ?? 0;
-  const freeBytes = overview.freeBytes ?? 0;
-  const usedBytes = overview.usedBytes ?? Math.max(0, totalBytes - freeBytes);
-  const hasValidTotal = totalBytes > 0 && Number.isFinite(totalBytes);
-  const usedRatio = hasValidTotal
-    ? Math.max(0, Math.min(1, usedBytes / totalBytes))
-    : 0;
-  const freeRatio = hasValidTotal
-    ? Math.max(0, Math.min(1, freeBytes / totalBytes))
-    : 1;
-  const usedPercent = Math.round(usedRatio * 100);
-
-  const healthLevel =
-    hasValidTotal && freeRatio < 0.08
-      ? "danger"
-      : hasValidTotal && freeRatio < 0.15
-        ? "warn"
-        : "ok";
-
-  const barFillClass =
-    healthLevel === "danger"
-      ? "bg-[var(--signal-danger)]"
-      : healthLevel === "warn"
-        ? "bg-[var(--signal-warn)]"
-        : "bg-[var(--ink-secondary)]";
-
   const recycleLabel = overview.recycleBinItems === 1 ? "item" : "items";
 
   return (
@@ -109,56 +165,10 @@ export function StorageOverviewStrip({
       aria-label="Drive storage overview"
       className="flex flex-col gap-3 border-y border-[var(--border-subtle)] py-3 @3xl:flex-row @3xl:items-center @3xl:justify-between @3xl:gap-4"
     >
-      <div className="w-full min-w-0 space-y-2 @3xl:min-w-[240px] @3xl:flex-1">
-        <div className="flex flex-wrap items-baseline justify-between gap-2 text-[0.8125rem]">
-          <div className="flex flex-wrap items-center gap-2">
-            <HardDrive
-              aria-hidden="true"
-              className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
-            />
-            <span className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
-              {overview.driveRoot}
-            </span>
-            {healthLevel === "danger" ? (
-              <span className="inline-flex items-center gap-1 rounded-md bg-[var(--signal-danger-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--signal-danger)]">
-                <AlertTriangle aria-hidden="true" className="h-3 w-3" />
-                Low space
-              </span>
-            ) : healthLevel === "warn" ? (
-              <span className="inline-flex items-center gap-1 rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--signal-warn)]">
-                <AlertTriangle aria-hidden="true" className="h-3 w-3" />
-                Getting full
-              </span>
-            ) : null}
-          </div>
-
-          <div className="flex flex-wrap items-baseline gap-2.5 tabular-nums">
-            <span className="text-[var(--ink-secondary)]">
-              <strong className="font-medium text-[var(--ink-primary)]">
-                {formatBytes(usedBytes)}
-              </strong>{" "}
-              / {formatBytes(totalBytes)}
-              {hasValidTotal ? ` (${usedPercent}%)` : ""}
-            </span>
-            <span className="font-medium text-[var(--ink-primary)]">
-              {formatBytes(freeBytes)} free
-            </span>
-          </div>
-        </div>
-
-        <div
-          role="progressbar"
-          aria-label={`Drive ${overview.driveRoot} space used`}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={hasValidTotal ? usedPercent : 0}
-          className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--fill)]"
-        >
-          <div
-            className={`h-full rounded-full transition-[width] duration-180 ease-[var(--ease-snappy)] ${barFillClass}`}
-            style={{ width: `${usedPercent}%` }}
-          />
-        </div>
+      <div className="w-full min-w-0 space-y-3 @3xl:min-w-[240px] @3xl:flex-1">
+        {[overview, ...overview.otherDrives].map((drive) => (
+          <DriveRow key={drive.driveRoot} drive={drive} />
+        ))}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-2.5 text-[0.8125rem] @3xl:w-auto @3xl:shrink-0 @3xl:justify-start @3xl:border-t-0 @3xl:border-l @3xl:pt-0 @3xl:pl-4">

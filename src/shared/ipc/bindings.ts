@@ -209,6 +209,7 @@ export type CacheScanReport = {
 	targets: CacheTargetSummary[],
 	projectArtifacts: ProjectArtifactSummary[],
 	spaceRadar: SpaceRadarItem[],
+	spaceCoverage: SpaceCoverage | null,
 	totalReclaimableBytes: number | null,
 	totalSafeBytes: number | null,
 	totalReviewBytes: number | null,
@@ -314,14 +315,28 @@ export type DiagnosticProcessEntry = {
 
 export type DiagnosticProcessRole = "caliber_host" | "web_view" | "present_mon";
 
+export type DriveCapacity = {
+	driveRoot: string,
+	totalBytes: number | null,
+	freeBytes: number | null,
+	usedBytes: number | null,
+};
+
 export type DriveStorageOverview = {
 	driveRoot: string,
 	totalBytes: number | null,
 	freeBytes: number | null,
 	usedBytes: number | null,
+	otherDrives: DriveCapacity[],
 	recycleBinBytes: number | null,
 	recycleBinItems: number,
 	capturedAt: string,
+};
+
+/**  Size of a [`SpaceRadarItem`] in an earlier scan. */
+export type EarlierSize = {
+	scannedAt: string,
+	bytes: number | null,
 };
 
 export type ErrorCategory = "user" | "permission" | "unavailable" | "internal";
@@ -794,6 +809,12 @@ export type SessionTransitionResult = {
 
 export type SharedMemoryProbeState = "connected" | "not_running" | "access_denied" | "unavailable";
 
+/**  A folder that Space Radar leaves out, although it exists and can be large. */
+export type SkippedLocation = {
+	name: string,
+	path: string,
+};
+
 export type SleepLockState = "clear" | "external_active" | "masked_by_caliber";
 
 export type SleepLockStatus = {
@@ -838,6 +859,12 @@ export type SmartIdleStatus = {
 	lastNetKbps: number | null,
 };
 
+/**  What a Space Radar scan did not measure. */
+export type SpaceCoverage = {
+	skipped: SkippedLocation[],
+	unreadableFolderCount: number,
+};
+
 export type SpaceRadarItem = {
 	id: string,
 	name: string,
@@ -850,6 +877,7 @@ export type SpaceRadarItem = {
 	recommendedCommand: string | null,
 	daysSinceModified: number,
 	truncated: boolean,
+	earlier: EarlierSize | null,
 };
 
 export type StartupBootTaxSnapshot = {

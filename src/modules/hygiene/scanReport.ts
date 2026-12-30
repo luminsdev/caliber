@@ -21,6 +21,7 @@ const EMPTY_REPORT: CacheScanReport = {
   targets: [],
   projectArtifacts: [],
   spaceRadar: [],
+  spaceCoverage: null,
   totalReclaimableBytes: 0,
   totalSafeBytes: 0,
   totalReviewBytes: 0,
@@ -122,6 +123,9 @@ export function mergeScanReport(
       includeSpaceRadar && !next.incomplete
         ? next.spaceRadar
         : updateRows(previous.spaceRadar, next.spaceRadar, (item) => item.id),
+    spaceCoverage: next.incomplete
+      ? (previous.spaceCoverage ?? next.spaceCoverage)
+      : (next.spaceCoverage ?? previous.spaceCoverage),
     warnings: [...new Set([...previous.warnings, ...next.warnings])],
     // Older sizes still count as measured. Only locations without any size are missing.
     incomplete: next.incomplete

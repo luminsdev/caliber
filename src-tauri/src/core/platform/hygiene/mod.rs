@@ -32,9 +32,20 @@ pub struct DriveStorageOverview {
     pub total_bytes: f64,
     pub free_bytes: f64,
     pub used_bytes: f64,
+    // Fixed drives other than `drive_root`.
+    pub other_drives: Vec<DriveCapacity>,
     pub recycle_bin_bytes: f64,
     pub recycle_bin_items: u32,
     pub captured_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveCapacity {
+    pub drive_root: String,
+    pub total_bytes: f64,
+    pub free_bytes: f64,
+    pub used_bytes: f64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -794,6 +805,12 @@ mod tests {
         assert!(overview.used_bytes >= 0.0);
         assert!(overview.used_bytes <= overview.total_bytes);
         assert!(!overview.captured_at.is_empty());
+        for drive in &overview.other_drives {
+            assert_ne!(drive.drive_root, overview.drive_root);
+            assert!(drive.drive_root.ends_with(":\\"), "{drive:?}");
+            assert!(drive.total_bytes > 0.0, "{drive:?}");
+            assert!(drive.used_bytes <= drive.total_bytes, "{drive:?}");
+        }
 
         // 2. physical_file_size fast-path skips Win32 call for ordinary files, queries .vhdx,
         //    and falls back to logical_len on missing .vhdx without panicking.

@@ -20,6 +20,7 @@ mod explorer;
 pub mod path_guard;
 pub mod radar;
 mod scan;
+mod space_history;
 pub mod startup;
 pub mod types;
 pub mod walker;
@@ -28,6 +29,7 @@ use crate::modules::hygiene::cache::CleanOutcome;
 use crate::modules::hygiene::explorer::FolderIndex;
 pub use crate::modules::hygiene::scan::ScanTicket;
 use crate::modules::hygiene::scan::{ActiveScans, run_scan};
+use crate::modules::hygiene::space_history::{MeasuredSizes, SpaceHistory};
 use crate::modules::hygiene::types::{
     CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview, FolderListing,
     HygieneScanProgress, StartupBootTaxSnapshot, StartupEntry, StartupSnapshot,
@@ -153,14 +155,35 @@ impl HygieneModule {
             .platform
             .resolve_known_cache_targets(cfg.temp_min_age_hours);
 
-        Ok(run_scan(
+        let outcome = run_scan(
             self.platform.as_ref(),
             &cfg,
             &all_specs,
             options,
             ticket,
             on_progress,
-        ))
+        );
+        let mut report = outcome.report;
+        if let Some(sizes) = outcome.space_sizes {
+            self.compare_with_earlier_scan(&mut report, sizes);
+        }
+        Ok(report)
+    }
+
+    /// Adds the sizes of an earlier scan to `report` and keeps those of a complete one.
+    fn compare_with_earlier_scan(&self, report: &mut CacheScanReport, sizes: MeasuredSizes) {
+        let history = SpaceHistory::load(&self.data_dir, Timestamp::now());
+        history.compare(&mut report.space_radar);
+        if report.incomplete {
+            return;
+        }
+        if let Err(err) = history.save(report.scanned_at.clone(), sizes) {
+            tracing::warn!(?err, "Failed to save Space Radar history");
+            report.warnings.push(
+                "These sizes could not be saved, so the next scan cannot be compared with them."
+                    .to_string(),
+            );
+        }
     }
 
     #[cfg(test)]
@@ -574,7 +597,7 @@ mod tests {
         RawStartupProcessBatch, StartupApprovedScope, StartupFolders, StartupProcessReader,
     };
     use crate::modules::hygiene::types::{
-        CacheCategory, CacheSafetyTier, DriveStorageOverview, StartupSource,
+        CacheCategory, CacheSafetyTier, DriveStorageOverview, EarlierSize, StartupSource,
     };
 
     use super::*;
@@ -1272,6 +1295,7 @@ mod tests {
                 total_bytes: 500_000_000_000.0,
                 free_bytes: 125_000_000_000.0,
                 used_bytes: 375_000_000_000.0,
+                other_drives: Vec::new(),
                 recycle_bin_bytes: 1024.0,
                 recycle_bin_items: 2,
                 captured_at: "2026-01-01T00:00:00Z".to_string(),
@@ -1519,6 +1543,7 @@ mod tests {
             total_bytes: 1_000_000_000_000.0,
             free_bytes: 250_000_000_000.0,
             used_bytes: 750_000_000_000.0,
+            other_drives: Vec::new(),
             recycle_bin_bytes: 65_536.0,
             recycle_bin_items: 4,
             captured_at: "2026-01-01T00:00:00Z".to_string(),
@@ -1600,6 +1625,71 @@ mod tests {
         );
         assert!(report_without_radar.space_radar.is_empty());
         assert!(report_without_radar.warnings.is_empty());
+    }
+
+    #[test]
+    fn complete_space_scans_are_kept_and_the_next_one_shows_the_growth() {
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path().join("data");
+        let history_file = data_dir.join("space-history.json");
+        let pnpm_store = dir.path().join("pnpm-store");
+        fs::create_dir_all(&pnpm_store).unwrap();
+        fs::write(pnpm_store.join("old.bin"), vec![1_u8; 1_000]).unwrap();
+        let platform = Arc::new(MockHygienePlatform {
+            radar_env_roots: RadarEnvRoots {
+                pnpm_store: Some(pnpm_store.clone()),
+                ..RadarEnvRoots::default()
+            },
+            ..MockHygienePlatform::empty()
+        });
+        let (module, _audit) = start_hygiene(platform, HygieneConfig::default(), &data_dir);
+        let store_of = |report: &CacheScanReport| {
+            let store = report.space_radar[0].clone();
+            assert_eq!(store.id, "tool:pnpm_store");
+            (store.bytes, store.earlier)
+        };
+
+        // Scans that leave out Space Radar write nothing.
+        let other = module
+            .scan_caches(CacheScanOptions {
+                include_space_radar: false,
+                ..FULL_SCAN
+            })
+            .unwrap();
+        assert_eq!(other.space_coverage, None);
+        assert!(!history_file.exists());
+
+        let first = module.scan_caches(FULL_SCAN).unwrap();
+        assert_eq!(store_of(&first), (1_000.0, None));
+        assert!(first.space_coverage.is_some());
+        let saved = fs::read_to_string(&history_file).unwrap();
+
+        fs::write(pnpm_store.join("new.bin"), vec![1_u8; 500]).unwrap();
+        let earlier = Some(EarlierSize {
+            scanned_at: first.scanned_at,
+            bytes: Some(1_000.0),
+        });
+
+        // A cancelled scan compares the rows that it has, but is not kept.
+        let ticket = module.begin_scan("cancelled");
+        module.cancel_scan("cancelled");
+        let cancelled = module
+            .scan_caches_with_progress(&FULL_SCAN, &ticket, &mut |_| true)
+            .unwrap();
+        assert!(cancelled.incomplete);
+        assert_eq!(fs::read_to_string(&history_file).unwrap(), saved);
+
+        let second = module.scan_caches(FULL_SCAN).unwrap();
+        assert_eq!(store_of(&second), (1_500.0, earlier));
+        assert!(second.warnings.is_empty());
+        assert_ne!(fs::read_to_string(&history_file).unwrap(), saved);
+
+        // Sizes that cannot be saved do not fail the scan.
+        fs::remove_file(&history_file).unwrap();
+        fs::create_dir(&history_file).unwrap();
+        let unsaved = module.scan_caches(FULL_SCAN).unwrap();
+        assert_eq!(store_of(&unsaved), (1_500.0, None));
+        assert!(unsaved.warnings[0].contains("could not be saved"));
     }
 
     struct MockStartupProcessReader {
@@ -2078,6 +2168,7 @@ mod tests {
             total_bytes: 2.0,
             free_bytes: 1.0,
             used_bytes: 1.0,
+            other_drives: Vec::new(),
             recycle_bin_bytes: 0.0,
             recycle_bin_items: 0,
             captured_at: String::new(),

@@ -88,6 +88,33 @@ pub struct SpaceRadarItem {
     pub recommended_command: Option<String>,
     pub days_since_modified: u32,
     pub truncated: bool,
+    // `None` if there is no earlier scan to compare with.
+    pub earlier: Option<EarlierSize>,
+}
+
+/// Size of a [`SpaceRadarItem`] in an earlier scan.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EarlierSize {
+    pub scanned_at: String,
+    // `None` if that scan did not see the item.
+    pub bytes: Option<f64>,
+}
+
+/// A folder that Space Radar leaves out, although it exists and can be large.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedLocation {
+    pub name: String,
+    pub path: String,
+}
+
+/// What a Space Radar scan did not measure.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceCoverage {
+    pub skipped: Vec<SkippedLocation>,
+    pub unreadable_folder_count: u32,
 }
 
 /// One step of the path from the analyzed folder down to the shown one.
@@ -164,6 +191,8 @@ pub struct CacheScanReport {
     pub targets: Vec<CacheTargetSummary>,
     pub project_artifacts: Vec<ProjectArtifactSummary>,
     pub space_radar: Vec<SpaceRadarItem>,
+    // `None` if the scan left out Space Radar.
+    pub space_coverage: Option<SpaceCoverage>,
     pub total_reclaimable_bytes: f64,
     pub total_safe_bytes: f64,
     pub total_review_bytes: f64,
