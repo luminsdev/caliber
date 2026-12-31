@@ -263,7 +263,9 @@ pub fn read_rtss_into(
             let current_tick = sample_tick();
             parse_rtss_memory(scratch, timestamp_ms, current_tick)
         }
-        Err(SharedMemoryError::NotFound) => RtssReadResult::Unavailable,
+        Err(SharedMemoryError::NotFound | SharedMemoryError::Inactive) => {
+            RtssReadResult::Unavailable
+        }
         Err(SharedMemoryError::InvalidLayout(detail)) => {
             tracing::warn!(error = %detail, "RTSS shared memory layout is invalid or unsupported");
             RtssReadResult::Unavailable

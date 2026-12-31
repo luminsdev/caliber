@@ -31,6 +31,8 @@ const MAX_ETW_LOGGER_NAME_UNITS: usize = 128;
 pub enum SharedMemoryError {
     #[error("shared memory mapping not found")]
     NotFound,
+    #[error("shared memory is marked as no longer in use by its owner")]
+    Inactive,
     #[error("access denied opening shared memory mapping")]
     AccessDenied,
     #[error("invalid shared memory layout: {0}")]
