@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -24,6 +25,7 @@ use crate::core::updates::{
     stage_verified_update as core_stage_verified_update,
 };
 use crate::ipc::events::{HygieneScanProgressEvent, UpdateDownloadProgressEvent};
+use crate::modules::hygiene::path_guard::validate_allowlisted_root;
 use crate::modules::hygiene::types::{
     CacheScanOptions, CacheScanReport, CleanCachesResult, DriveStorageOverview, FolderListing,
     HygieneScanProgress, StartupBootTaxSnapshot, StartupEntry, StartupSnapshot,
@@ -914,7 +916,15 @@ async fn pick_hygiene_folder(
 #[tauri::command]
 #[specta::specta]
 pub async fn pick_hygiene_project_root(app: tauri::AppHandle) -> Result<Option<String>, AppError> {
-    pick_hygiene_folder("Select project root folder for Hygiene", app).await
+    let picked = pick_hygiene_folder("Select project root folder for Hygiene", app).await?;
+    let Some(folder) = picked else {
+        return Ok(None);
+    };
+    // Say at once what is wrong with a folder that every scan would skip.
+    run_blocking("Hygiene folder check", move || {
+        validate_allowlisted_root(Path::new(&folder)).map(|_| Some(folder))
+    })
+    .await
 }
 
 #[tauri::command]

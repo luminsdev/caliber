@@ -846,13 +846,6 @@ fn collect_part_b_work_items(
             }
         };
 
-        if is_unc_path(&canon_root) {
-            warnings.push(format!(
-                "Skipped Space Radar root '{trimmed}': resolved path is a network or device path."
-            ));
-            continue;
-        }
-
         if matches_personal_denylist(&canon_root, &subtree_denied, &exact_denied) {
             warnings.push(format!(
                 "Skipped Space Radar root '{trimmed}': personal media, Documents, Desktop, and OneDrive folders are excluded."

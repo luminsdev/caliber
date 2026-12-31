@@ -420,10 +420,7 @@ pub(crate) fn artifact_units<'a>(
         }
         match validate_allowlisted_root(Path::new(trimmed)) {
             Ok(canon) => validated_roots.push(canon),
-            Err(err) => warnings.push(format!(
-                "Skipped project scan root '{raw_root}': {}",
-                err.message
-            )),
+            Err(err) => warnings.push(format!("Skipped project folder: {}", err.message)),
         }
     }
 
