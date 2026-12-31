@@ -26,6 +26,7 @@ import {
   type ModuleId,
   type ModuleStatus,
 } from "@/shared/ipc";
+import { useClosePopoversOnFocusLeave } from "@/shared/hooks/useClosePopoversOnFocusLeave";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { useWindowControls } from "@/shared/hooks/useWindowControls";
@@ -345,6 +346,7 @@ export function AppShell() {
 
   const mainRef = useRef<HTMLElement | null>(null);
   const scrollPositionsRef = useRef<Partial<Record<NavSection, number>>>({});
+  useClosePopoversOnFocusLeave();
   const systemScheme = useThemeSync(bootstrap?.config.theme);
   const windowControls = useWindowControls();
 

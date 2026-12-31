@@ -2674,6 +2674,12 @@ describe("AppShell", () => {
         expect(proto.hidePopover).toHaveBeenCalledTimes(1);
         expect(modeTrigger).toHaveFocus();
       });
+
+      // Moving focus past the open popover closes it, so it cannot cover the focused control.
+      popoverOpen = true;
+      act(() => monitorNav.focus());
+      expect(proto.hidePopover).toHaveBeenCalledTimes(2);
+      expect(monitorNav).toHaveFocus();
     } finally {
       if (originalToggle === undefined) {
         Reflect.deleteProperty(proto, "togglePopover");
