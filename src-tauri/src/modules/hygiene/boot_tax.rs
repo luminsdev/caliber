@@ -14,9 +14,10 @@ use crate::modules::hygiene::types::{
     StartupBootTaxSnapshot, StartupEntryFootprint, StartupRootFootprint,
 };
 
-/// Generic Windows OS, shell, script, and installer hosts excluded from Tier 4
-/// basename-only fallback matching to prevent false-positive Boot-Tax attribution.
-const GENERIC_HOST_DENYLIST: &[&str] = &[
+/// Windows, shell, and script hosts that run whatever their command line says. Neither the name
+/// nor the full path tells which startup entry started one, so they never match an entry.
+/// Otherwise an entry that runs `C:\Windows\System32\cmd.exe` would claim every open terminal.
+const SHARED_HOSTS: &[&str] = &[
     "explorer.exe",
     "svchost.exe",
     "cmd.exe",
@@ -38,8 +39,10 @@ const GENERIC_HOST_DENYLIST: &[&str] = &[
     "wininit.exe",
     "winlogon.exe",
     "userinit.exe",
-    "update.exe",
 ];
+
+/// Many apps ship an updater with this name, so only its full path tells which app it belongs to.
+const SQUIRREL_UPDATER: &str = "update.exe";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartupMatchHint {
@@ -229,7 +232,7 @@ pub fn parse_command_match_hint(
         .map(str::to_string);
     let exe_path = has_path_context.then(|| norm_exe.clone());
 
-    let (install_dir_prefix, target_exe_name) = if exe_name.as_deref() == Some("update.exe") {
+    let (install_dir_prefix, target_exe_name) = if exe_name.as_deref() == Some(SQUIRREL_UPDATER) {
         let parent_prefix = exe_path
             .as_deref()
             .and_then(|p| p.rsplit_once('\\'))
@@ -293,10 +296,6 @@ pub fn build_folder_match_hint(
     parse_command_match_hint(entry_id, &path_str, env_lookup)
 }
 
-fn is_generic_host(exe_name_lower: &str) -> bool {
-    GENERIC_HOST_DENYLIST.contains(&exe_name_lower)
-}
-
 fn match_hint_to_roots(hint: &StartupMatchHint, roots: &[RolledUpRoot]) -> Vec<usize> {
     // Tier 1: MSIX PackageRootFolder prefix match.
     if let Some(ref prefix) = hint.package_root_prefix {
@@ -313,6 +312,12 @@ fn match_hint_to_roots(hint: &StartupMatchHint, roots: &[RolledUpRoot]) -> Vec<u
         if !matched.is_empty() {
             return matched;
         }
+    }
+
+    if let Some(ref exe_name) = hint.exe_name
+        && SHARED_HOSTS.contains(&exe_name.as_str())
+    {
+        return Vec::new();
     }
 
     // Tier 2: Exact executable path match.
@@ -353,9 +358,9 @@ fn match_hint_to_roots(hint: &StartupMatchHint, roots: &[RolledUpRoot]) -> Vec<u
         }
     }
 
-    // Tier 4: Guarded basename fallback (never matches generic OS/script/updater hosts).
+    // Tier 4: Basename fallback.
     if let Some(ref exe_name) = hint.exe_name
-        && !is_generic_host(exe_name)
+        && exe_name != SQUIRREL_UPDATER
     {
         return roots
             .iter()
@@ -666,6 +671,54 @@ mod tests {
         assert_eq!(discord.process_count, 2);
         assert_eq!(discord.memory_bytes, (300_000_u64 * 1024) as f64);
         assert!((discord.cpu_usage_percent - 2.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_shell_host_named_by_its_full_path_does_not_claim_open_terminals() {
+        let cmd = r"C:\Windows\System32\cmd.exe";
+        let powershell = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        let updater = r"C:\Apps\Tool\Update.exe";
+        let hints = vec![
+            parse_command_match_hint(
+                "hkcu:helper",
+                r"C:\Windows\System32\cmd.exe /c C:\Tools\helper.bat",
+                &mock_env,
+            ),
+            build_folder_match_hint(
+                "folder:script.lnk",
+                Path::new(r"C:\Startup\script.lnk"),
+                Some(Path::new(powershell)),
+                &mock_env,
+            ),
+            parse_command_match_hint("hkcu:updater", updater, &mock_env),
+        ];
+        let batch = RawStartupProcessBatch {
+            cpu_ready: true,
+            processes: vec![
+                proc_entry(110, None, "cmd.exe", Some(cmd), 40, 900_000, false),
+                proc_entry(
+                    120,
+                    None,
+                    "powershell.exe",
+                    Some(powershell),
+                    5,
+                    80_000,
+                    false,
+                ),
+                proc_entry(130, None, "Update.exe", Some(updater), 1, 9_000, false),
+            ],
+        };
+
+        let snapshot = compute_startup_boot_tax(&hints, &batch, "2026-12-12T00:00:00Z".into());
+
+        // The full path of an updater names one app, so that entry keeps its reading.
+        let matched: Vec<&str> = snapshot
+            .footprints
+            .iter()
+            .map(|footprint| footprint.entry_id.as_str())
+            .collect();
+        assert_eq!(matched, ["hkcu:updater"]);
+        assert_eq!(snapshot.unique_roots.len(), 1);
     }
 
     #[test]
