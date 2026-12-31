@@ -28,6 +28,12 @@ import {
 } from "@/shared/ipc";
 import { useClosePopoversOnFocusLeave } from "@/shared/hooks/useClosePopoversOnFocusLeave";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
+import {
+  DEFAULT_INTERFACE_SCALE,
+  setInterfaceScale,
+  stepInterfaceScale,
+  useApplyInterfaceScale,
+} from "@/shared/hooks/useInterfaceScale";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { useWindowControls } from "@/shared/hooks/useWindowControls";
 import {
@@ -348,6 +354,7 @@ export function AppShell() {
   const scrollPositionsRef = useRef<Partial<Record<NavSection, number>>>({});
   useClosePopoversOnFocusLeave();
   const systemScheme = useThemeSync(bootstrap?.config.theme);
+  useApplyInterfaceScale();
   const windowControls = useWindowControls();
 
   const navigateTo = useCallback(
@@ -470,7 +477,27 @@ export function AppShell() {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
-      if (!event.ctrlKey || event.altKey || event.shiftKey) return;
+      if (!event.ctrlKey || event.altKey) return;
+
+      // Shift is allowed here, because many keyboards need it to type a plus sign.
+      if (event.key === "+" || event.key === "=") {
+        event.preventDefault();
+        stepInterfaceScale(1);
+        return;
+      }
+      if (event.shiftKey) return;
+
+      if (event.key === "-") {
+        event.preventDefault();
+        stepInterfaceScale(-1);
+        return;
+      }
+
+      if (event.key === "0") {
+        event.preventDefault();
+        setInterfaceScale(DEFAULT_INTERFACE_SCALE);
+        return;
+      }
 
       if (event.key.toLowerCase() === "k") {
         event.preventDefault();

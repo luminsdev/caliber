@@ -35,6 +35,11 @@ import {
   type UpdateProgress,
   type WindowLabel,
 } from "@/shared/ipc";
+import {
+  INTERFACE_SCALES,
+  setInterfaceScale,
+  useInterfaceScale,
+} from "@/shared/hooks/useInterfaceScale";
 import { cn } from "@/shared/ui/cn";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { Kbd } from "@/shared/ui/Kbd";
@@ -50,6 +55,12 @@ import {
   formatShortcutDisplay,
 } from "./shortcutCapture";
 import { useLaunchAtSignIn } from "../useLaunchAtSignIn";
+
+const INTERFACE_SIZE_OPTIONS: readonly SegmentedOption<string>[] =
+  INTERFACE_SCALES.map((scale) => ({
+    value: String(scale),
+    label: `${Math.round(scale * 100)}%`,
+  }));
 
 export interface SettingsViewProps {
   appVersion: string;
@@ -269,6 +280,7 @@ export function SettingsView({
     };
   }, []);
 
+  const interfaceScale = useInterfaceScale();
   const themeOptions: readonly SegmentedOption<ThemeMode>[] = [
     { value: "dark", label: "Dark" },
     { value: "light", label: "Light" },
@@ -646,6 +658,29 @@ export function SettingsView({
               onChange={(theme) =>
                 onUpdateShellSettings(theme, config.startMinimized)
               }
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+            <div className="space-y-0.5">
+              <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
+                Interface Size
+              </p>
+              <p className="text-[0.875rem] text-[var(--ink-muted)]">
+                For this window and the Command Palette. Also Ctrl with +, −, or
+                0.
+              </p>
+            </div>
+            <SegmentedControl
+              options={INTERFACE_SIZE_OPTIONS}
+              value={String(interfaceScale)}
+              ariaLabel="Interface Size"
+              onChange={(value) => {
+                const scale = INTERFACE_SCALES.find(
+                  (option) => String(option) === value,
+                );
+                if (scale !== undefined) setInterfaceScale(scale);
+              }}
             />
           </div>
 

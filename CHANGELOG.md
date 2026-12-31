@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Interface Size:** Settings has a new choice of 90%, 100%, 110%, and 125% for the main window and the Command Palette, on top of the Windows display scale. `Ctrl` with `+`, `−`, or `0` works too. Mini Mode keeps its own size.
 - **See What Grew:** Space Radar compares each folder with an earlier scan and shows the change, such as `+3.2 GB`, and what it sees for the first time. **Grew most** puts the biggest increases first. Caliber keeps the sizes of two scans in one small local file, writes it only when a scan you started completes, and never scans in the background.
 - **All Drives and What Was Not Measured:** Space shows the capacity of every fixed drive. Below the results it names the folders that Space Radar leaves out, such as `Documents` or `AppData\Local\Programs`. Click one to look inside. It also says how many folders Windows did not let Caliber read.
 - **CPU Power Without Extra Software:** Monitor and Mini Mode show how many watts the CPU package draws, read from the energy meter built into Windows. It needs no HWiNFO64, driver, or administrator rights. PCs that do not have this meter still show the value when HWiNFO64 is running. Exact CPU temperatures still need HWiNFO64.

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AppConfig,
@@ -911,5 +911,24 @@ describe("SettingsView About & Updates", () => {
         screen.getByText(/Failed to open the release page/i),
       ).toBeInTheDocument();
     });
+  });
+
+  it("sets the interface size without touching the saved configuration", async () => {
+    const onUpdateShellSettings = vi.fn();
+    renderSettings({ onUpdateShellSettings });
+    await waitFor(() =>
+      expect(
+        screen.getByRole("switch", { name: "Start when you sign in to Windows" }),
+      ).toBeEnabled(),
+    );
+    const sizes = within(screen.getByRole("group", { name: "Interface Size" }));
+
+    fireEvent.click(sizes.getByRole("button", { name: "125%" }));
+
+    expect(sizes.getByRole("button", { pressed: true })).toHaveTextContent(
+      "125%",
+    );
+    expect(onUpdateShellSettings).not.toHaveBeenCalled();
+    fireEvent.click(sizes.getByRole("button", { name: "100%" }));
   });
 });
