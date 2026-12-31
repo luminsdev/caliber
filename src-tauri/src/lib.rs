@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use tauri::plugin::TauriPlugin;
 use tauri::{Manager, RunEvent};
 use tauri_plugin_global_shortcut::ShortcutState;
 use tauri_specta::Event;
@@ -20,6 +21,7 @@ use crate::ipc::events::{
 use crate::runtime::hotkeys::{is_mini_click_through_hotkey, register_initial_hotkey};
 use crate::runtime::logging::init_logging;
 use crate::runtime::sign_in::is_background_launch;
+use crate::runtime::startup_error::{describe_app_error, report_startup_error};
 use crate::runtime::state::AppRuntime;
 use crate::runtime::tray::{setup_tray, sync_tray_state};
 use crate::runtime::windows::{
@@ -84,24 +86,33 @@ fn emit_to_labels<E: Event + serde::Serialize + Clone>(
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let data_dir = caliber_data_dir()?;
+    let data_dir = caliber_data_dir().inspect_err(|err| report_startup_error(err, None))?;
     let _log_guard = init_logging(&data_dir);
 
     let result = run_with_logging(&data_dir);
     if let Err(ref err) = result {
         tracing::error!(error = %err, "Caliber exited with a fatal startup error");
+        report_startup_error(err.as_ref(), Some(&data_dir));
     }
     result
 }
 
-fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let app_runtime = AppRuntime::initialize(data_dir)?;
-    let event_bus = app_runtime.event_bus();
-    let start_in_tray =
-        app_runtime.should_start_minimized() || is_background_launch(std::env::args_os());
-    let initial_theme = app_runtime.current_theme();
-    let initial_shortcut = app_runtime.palette_shortcut();
+/// Starts [`AppRuntime`] as a plugin. Tauri sets plugins up in order and before any window, so
+/// a second launch ends in the single-instance plugin before it reads the settings or starts a
+/// module.
+fn runtime_plugin(data_dir: &Path) -> TauriPlugin<tauri::Wry> {
+    let data_dir = data_dir.to_path_buf();
+    tauri::plugin::Builder::new("caliber-runtime")
+        .setup(move |app, _api| {
+            let runtime =
+                AppRuntime::initialize(&data_dir).map_err(|err| describe_app_error(&err))?;
+            app.manage(runtime);
+            Ok(())
+        })
+        .build()
+}
 
+fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let specta_builder = ipc::build_specta_builder();
 
     #[cfg(debug_assertions)]
@@ -126,6 +137,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 }
             },
         ))
+        .plugin(runtime_plugin(data_dir))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app_handle, shortcut, event| {
@@ -154,7 +166,6 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .build(),
         )
-        .manage(app_runtime)
         .invoke_handler(specta_builder.invoke_handler())
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -162,13 +173,16 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             attach_window_handlers(&handle);
             setup_tray(&handle)?;
 
-            if let Some(runtime) = handle.try_state::<AppRuntime>() {
-                runtime
-                    .monitor()
-                    .set_resource_dir(app.path().resource_dir().ok());
-            }
+            let runtime = app.state::<AppRuntime>();
+            let start_in_tray =
+                runtime.should_start_minimized() || is_background_launch(std::env::args_os());
+            let initial_theme = runtime.current_theme();
+            let initial_shortcut = runtime.palette_shortcut();
+            runtime
+                .monitor()
+                .set_resource_dir(app.path().resource_dir().ok());
 
-            let mut rx = event_bus.subscribe();
+            let mut rx = runtime.event_bus().subscribe();
             let bridge_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 loop {
@@ -385,9 +399,7 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
             });
 
             let hotkey_status = register_initial_hotkey(&handle, &initial_shortcut);
-            if let Some(runtime) = handle.try_state::<AppRuntime>() {
-                runtime.set_hotkey_status(hotkey_status);
-            }
+            runtime.set_hotkey_status(hotkey_status);
 
             apply_main_window_theme(&handle, initial_theme);
             if start_in_tray {
@@ -396,17 +408,15 @@ fn run_with_logging(data_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 show_and_focus_main(&handle);
             }
             sync_monitor_visibility(&handle);
-            if let Some(runtime) = handle.try_state::<AppRuntime>() {
-                let gate = runtime.update_install_gate();
-                tauri::async_runtime::spawn(async move {
-                    if let Ok(_permit) = gate.try_acquire_owned() {
-                        let _ = tauri::async_runtime::spawn_blocking(
-                            crate::core::updates::cleanup_stale_update_cache,
-                        )
-                        .await;
-                    }
-                });
-            }
+            let gate = runtime.update_install_gate();
+            tauri::async_runtime::spawn(async move {
+                if let Ok(_permit) = gate.try_acquire_owned() {
+                    let _ = tauri::async_runtime::spawn_blocking(
+                        crate::core::updates::cleanup_stale_update_cache,
+                    )
+                    .await;
+                }
+            });
 
             Ok(())
         })

@@ -3,6 +3,7 @@ pub mod hotkeys;
 pub mod logging;
 pub mod session;
 pub mod sign_in;
+pub mod startup_error;
 pub mod state;
 pub mod tray;
 pub mod undo;
