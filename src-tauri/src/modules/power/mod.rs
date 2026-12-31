@@ -503,37 +503,17 @@ impl PowerModule {
             let _op = self.read_op_gate();
             let ctx = self.lifecycle.ensure_active("Power")?;
 
-            let cached_plans = self
-                .cached_snapshot
-                .read()
-                .ok()
-                .and_then(|g| g.as_ref().map(|s| s.plans.clone()))
-                .filter(|plans| !plans.is_empty());
-
-            let (prev_active, target_name) = if let Some(plans) = cached_plans {
-                let prev = plans
-                    .iter()
-                    .find(|p| p.is_active)
-                    .map(|p| (p.guid.clone(), p.name.clone()));
-                let target = plans
-                    .iter()
-                    .find(|p| guids_match(&p.guid, effective_guid))
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| effective_guid.to_string());
-                (prev, target)
-            } else {
-                let before_plans = self.platform.list_power_plans().unwrap_or_default();
-                let prev = before_plans
-                    .iter()
-                    .find(|p| p.is_active)
-                    .map(|p| (p.guid.clone(), p.name.clone()));
-                let target = before_plans
-                    .iter()
-                    .find(|p| guids_match(&p.guid, effective_guid))
-                    .map(|p| p.name.clone())
-                    .unwrap_or_else(|| effective_guid.to_string());
-                (prev, target)
-            };
+            // Windows or another program may have changed the plan since the last snapshot, and
+            // Undo must return to the plan that is active now.
+            let plans = self.platform.list_power_plans().unwrap_or_default();
+            let prev_active = plans
+                .iter()
+                .find(|p| p.is_active)
+                .map(|p| (p.guid.clone(), p.name.clone()));
+            let target_name = plans
+                .iter()
+                .find(|p| guids_match(&p.guid, effective_guid))
+                .map_or_else(|| effective_guid.to_string(), |p| p.name.clone());
 
             match self.platform.set_active_power_plan(effective_guid) {
                 Ok(()) => {
@@ -944,8 +924,8 @@ mod tests {
         RawSystemPowerStatus,
     };
     use crate::modules::power::types::{
-        BatteryAvailability, GUID_BALANCED, GUID_HIGH_PERFORMANCE, KeepAwakeMode, PowerPlanKind,
-        SleepLockState,
+        BatteryAvailability, GUID_BALANCED, GUID_HIGH_PERFORMANCE, GUID_POWER_SAVER, KeepAwakeMode,
+        PowerPlanKind, SleepLockState,
     };
 
     use super::*;
@@ -1145,6 +1125,40 @@ mod tests {
         assert_eq!(
             audit[0].undo_hint.as_deref(),
             Some("Switch back to Balanced")
+        );
+    }
+
+    #[test]
+    fn undo_returns_to_a_plan_that_was_activated_outside_caliber() {
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        platform.plans.lock().unwrap().push(RawPowerPlan {
+            guid: GUID_POWER_SAVER.into(),
+            name: "Power saver".into(),
+            is_active: false,
+        });
+        let module =
+            PowerModule::with_platform_and_config(platform.clone(), PowerConfig::default());
+        module.start(&ctx).unwrap();
+
+        // The user, or a tool of the PC maker, changes the plan while Caliber runs.
+        platform
+            .set_active_power_plan(GUID_HIGH_PERFORMANCE)
+            .unwrap();
+
+        let snap = module.switch_power_plan(GUID_POWER_SAVER).unwrap();
+        assert_eq!(
+            snap.previous_plan_guid.as_deref(),
+            Some(GUID_HIGH_PERFORMANCE)
+        );
+        let audit = ctx.audit_log.recent(1).unwrap();
+        assert_eq!(
+            audit[0].undo_action,
+            Some(UndoAction::SwitchPowerPlan {
+                plan_guid: GUID_HIGH_PERFORMANCE.into(),
+                plan_name: "High performance".into(),
+            })
         );
     }
 
@@ -1441,27 +1455,20 @@ mod tests {
     }
 
     #[test]
-    fn switch_power_plan_uses_cached_plans_and_normalizes_braced_guids() {
+    fn switch_power_plan_normalizes_braced_guids() {
         let dir = TempDir::new().unwrap();
         let ctx = make_ctx(&dir);
         let platform = Arc::new(MockPowerPlatform::new_two_plans());
-        let module =
-            PowerModule::with_platform_and_config(platform.clone(), PowerConfig::default());
+        let module = PowerModule::with_platform_and_config(platform, PowerConfig::default());
         module.start(&ctx).unwrap();
-        assert_eq!(platform.list_calls.load(Ordering::SeqCst), 1);
 
         // Switching to the already-active plan using braced uppercase GUID must not set previous_plan
-        // to itself and must only refresh plans once (after switching), not twice.
+        // to itself.
         let braced_balanced = format!("{{{}}}", GUID_BALANCED.to_uppercase());
         let snap = module.switch_power_plan(&braced_balanced).unwrap();
         assert_eq!(snap.previous_plan_guid, None);
-        assert_eq!(
-            platform.list_calls.load(Ordering::SeqCst),
-            2,
-            "switch_power_plan should read prev_active/target_name from cache before calling set_active_power_plan"
-        );
 
-        // Switching to High Performance via braced uppercase GUID resolves friendly name from cache.
+        // Switching to High Performance via braced uppercase GUID resolves its friendly name.
         let braced_hp = format!("{{{}}}", GUID_HIGH_PERFORMANCE.to_uppercase());
         let snap = module.switch_power_plan(&braced_hp).unwrap();
         assert_eq!(
@@ -1469,12 +1476,11 @@ mod tests {
             Some(GUID_HIGH_PERFORMANCE)
         );
         assert_eq!(snap.previous_plan_guid.as_deref(), Some(GUID_BALANCED));
-        assert_eq!(platform.list_calls.load(Ordering::SeqCst), 3);
 
         let audit = ctx.audit_log.recent(5).unwrap();
         assert!(
             audit[0].target.starts_with("High performance "),
-            "Expected friendly plan name resolved from cache, got: {}",
+            "Expected friendly plan name, got: {}",
             audit[0].target
         );
     }
