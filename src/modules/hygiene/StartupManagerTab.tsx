@@ -339,7 +339,7 @@ export function StartupManagerTab({
     <div className="space-y-5">
       <div className="border-y border-[var(--border-subtle)] py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="min-w-0 flex-1 basis-72 space-y-1.5">
             {loadingBootTax ? (
               <div
                 aria-busy="true"

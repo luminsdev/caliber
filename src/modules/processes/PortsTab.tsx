@@ -28,6 +28,8 @@ const collator = new Intl.Collator(undefined, {
 
 // PID drops out as the workspace narrows, unless the table is sorted by it.
 const PID_COLUMN_HIDE_CLASS = "@max-[800px]:hidden";
+// Then Address moves under the port, so that the owner process stays in view.
+const ADDRESS_COLUMN_HIDE_CLASS = "@max-[560px]:hidden";
 
 const SORT_LABELS: Record<PortSortKey, string> = {
   port: "Port",
@@ -281,7 +283,9 @@ export function PortsTab({
                       : "descending"
                     : undefined
                 }
-                className="bg-[var(--surface)] px-3.5 py-2.5 @max-[1000px]:px-2"
+                className={`bg-[var(--surface)] px-3.5 py-2.5 @max-[1000px]:px-2 ${
+                  sortKey === "address" ? "" : ADDRESS_COLUMN_HIDE_CLASS
+                }`}
               >
                 <button
                   type="button"
@@ -302,7 +306,7 @@ export function PortsTab({
                       : "descending"
                     : undefined
                 }
-                className="w-full max-w-0 min-w-[190px] bg-[var(--surface)] px-3.5 py-2.5 @max-[1000px]:px-2 @max-[730px]:min-w-[160px]"
+                className="w-full max-w-0 min-w-[190px] bg-[var(--surface)] px-3.5 py-2.5 @max-[1000px]:px-2 @max-[730px]:min-w-[160px] @max-[460px]:min-w-[132px]"
               >
                 <button
                   type="button"
@@ -370,13 +374,22 @@ export function PortsTab({
                         {binding.protocol}
                       </span>
                     </div>
+                    {sortKey === "address" ? null : (
+                      <p className="mt-0.5 hidden max-w-[104px] text-xs break-all whitespace-normal text-[var(--ink-secondary)] @max-[560px]:block">
+                        {binding.localAddr}
+                      </p>
+                    )}
                   </td>
-                  <td className="px-3.5 py-2.5 text-[0.8125rem] tabular-nums text-[var(--ink-secondary)] @max-[1000px]:px-2">
+                  <td
+                    className={`px-3.5 py-2.5 text-[0.8125rem] tabular-nums text-[var(--ink-secondary)] @max-[1000px]:px-2 ${
+                      sortKey === "address" ? "" : ADDRESS_COLUMN_HIDE_CLASS
+                    }`}
+                  >
                     <div className="w-max max-w-[152px] break-all @max-[900px]:max-w-[116px] @max-[730px]:max-w-[100px]">
                       {binding.localAddr}
                     </div>
                   </td>
-                  <td className="w-full max-w-0 min-w-[190px] px-3.5 py-2.5 @max-[1000px]:px-2 @max-[730px]:min-w-[160px]">
+                  <td className="w-full max-w-0 min-w-[190px] px-3.5 py-2.5 @max-[1000px]:px-2 @max-[730px]:min-w-[160px] @max-[460px]:min-w-[132px]">
                     <div className="flex min-w-0 items-center gap-2">
                       <ProcessIcon
                         name={binding.processName}

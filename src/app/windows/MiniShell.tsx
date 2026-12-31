@@ -536,7 +536,9 @@ export function MiniShell() {
                   </span>
                 ) : null}
                 {cpuPower ? (
-                  <span className={SLOT_DETAIL_CLASS}>{cpuPower}</span>
+                  <span className={cn("mini-power-readout", SLOT_DETAIL_CLASS)}>
+                    {cpuPower}
+                  </span>
                 ) : null}
               </button>
 
@@ -571,7 +573,9 @@ export function MiniShell() {
                   </span>
                 ) : null}
                 {gpuPower ? (
-                  <span className={SLOT_DETAIL_CLASS}>{gpuPower}</span>
+                  <span className={cn("mini-power-readout", SLOT_DETAIL_CLASS)}>
+                    {gpuPower}
+                  </span>
                 ) : null}
               </button>
 
