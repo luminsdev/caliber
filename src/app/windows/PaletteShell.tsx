@@ -38,6 +38,7 @@ import {
 } from "@/shared/ipc";
 import { encodeProcessesLockLink } from "@/shared/navigation";
 import { useTauriEvent } from "@/shared/hooks/useTauriEvent";
+import { useApplyInterfaceScale } from "@/shared/hooks/useInterfaceScale";
 import { useThemeSync } from "@/shared/hooks/useThemeSync";
 import { cn } from "@/shared/ui/cn";
 import { Kbd } from "@/shared/ui/Kbd";
@@ -120,6 +121,7 @@ export function PaletteShell() {
   const openSeqRef = useRef(0);
 
   useThemeSync(config?.theme);
+  useApplyInterfaceScale();
 
   const focusInput = useCallback(() => {
     queueMicrotask(() => {

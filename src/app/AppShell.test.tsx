@@ -492,6 +492,23 @@ describe("AppShell", () => {
     });
   });
 
+  it("changes the interface size with Ctrl and +, −, or 0", async () => {
+    render(<AppShell />);
+    await screen.findByRole("heading", { name: "Monitor" });
+    fireEvent.keyDown(window, { key: "6", ctrlKey: true });
+    const sizes = within(screen.getByRole("group", { name: "Interface Size" }));
+    const press = (key: string, shiftKey = false) => {
+      fireEvent.keyDown(window, { key, ctrlKey: true, shiftKey });
+      return sizes.getByRole("button", { pressed: true }).textContent;
+    };
+
+    expect(press("0")).toBe("100%");
+    expect(press("=")).toBe("110%");
+    expect(press("+", true)).toBe("125%");
+    expect(press("-")).toBe("110%");
+    expect(press("0")).toBe("100%");
+  });
+
   it("renders bootstrap view, config recovery notice, and keyboard navigation to Settings", async () => {
     render(<AppShell />);
 

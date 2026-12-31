@@ -170,7 +170,7 @@ Check a change of these four as a set. Every pair needs an OKLab ΔE of at least
 
 Geist is a variable font, so `font-medium` is 460 and `font-semibold` is 555. The standard 500 and 600 look heavy on a dark, dense screen.
 
-Windows sets its own body text at `14px`, so controls and descriptions here do too.
+Windows sets its own body text at `14px`, so controls and descriptions here do too. Sizes are at 100% interface size.
 
 - **Title** (semibold, `1.5rem`): the page `<h1>`. It matches the navigation item that opened it. The description under it is `0.875rem` in muted ink.
 - **Metric** (semibold, `1.3125rem`): the current value of a channel.
@@ -195,6 +195,12 @@ The primary target is a 15.6-inch laptop: `1920×1080` at `125%–150%` scaling.
 - **Sheet:** inset by `8px` at the right and the bottom. It is a container query context (`workspace`). Use container variants for component layout, not viewport breakpoints. The measure is capped at `1400px`.
 - **`palette`:** `640×420`, centered.
 - **`mini`:** `664×64` by default, `500–820px` wide.
+
+### Interface size
+
+Windows already scales the app for each display. On top of that, Settings offers 90%, 100%, 110%, and 125%, and `Ctrl` with `+`, `−`, or `0` does the same. It zooms the WebView of `main` and `palette` (`useInterfaceScale`), so every length, breakpoint, and plot follows. Mini Mode keeps its own size and width.
+
+At 125% the smallest window has only `576×384` CSS pixels. Check new layouts at that size.
 
 ### Alignment
 

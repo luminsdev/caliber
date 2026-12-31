@@ -165,6 +165,8 @@ Caliber manages three distinct Tauri windows, each with minimal capabilities in 
 | `mini` | Transparent, frameless, always-on-top compact telemetry overlay | Created lazily on demand when toggled from `monitor`, Command Palette, or tray; persists bounds to `mini-window.json` and destroys immediately on dismissal. Click-through is runtime state in `runtime/windows.rs`, never persisted: every open starts clickable, and its global shortcut (`Ctrl+Alt+M`, or `Alt+Shift+M` when another app owns the first) is registered only while the window exists |
 | `palette` | Frameless, compact centered Command Palette triggered by global hotkey | Created lazily on first open (`Alt+Space`/titlebar/tray), hides its WebView2 controller on blur/Escape/execution, and destroys automatically after 5 minutes of inactivity |
 
+The interface size from Settings is a view preference of `main` and `palette`. `useInterfaceScale` stores it in the WebView storage that both share and applies it with `setZoom`, so only these two windows have `core:webview:allow-set-webview-zoom`. It is not part of `config.json`.
+
 ### Process Containment & Shutdown
 - **Single Instance:** `tauri-plugin-single-instance` focuses the existing `main` window if Caliber is launched twice, unless the second launch comes from Windows at sign-in. `AppRuntime` starts as a plugin right after it, so the second launch ends before it reads `config.json` or starts a module.
 - **Failed start (`runtime/startup_error.rs`):** An error before the first window opens a native message box with the reason and the data folder. A start at sign-in only writes it to the log.
