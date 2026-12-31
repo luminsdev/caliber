@@ -4,6 +4,7 @@
 //! to guarantee zero path-traversal or reparse-point escapes.
 
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 
 use crate::core::config::HygieneConfig;
@@ -254,14 +255,22 @@ pub fn validate_allowlisted_root(root: &Path) -> Result<PathBuf, AppError> {
         return Err(refuse("it is not a full path to a local folder."));
     }
 
-    // Check symlink/reparse metadata BEFORE `exists()` so broken symlinks are rejected as reparse points.
-    if is_reparse_or_symlink(root)? {
+    // The metadata of the link itself, so a broken symlink is refused as a link and not as missing.
+    let clean_root = path_for_symlink_metadata(root);
+    let meta = fs::symlink_metadata(&clean_root).map_err(|err| {
+        refuse(if err.kind() == io::ErrorKind::NotFound {
+            "it does not exist."
+        } else {
+            "it cannot be read."
+        })
+        .with_detail(err.to_string())
+    })?;
+    if metadata_is_reparse_or_symlink(&meta) {
         return Err(refuse("it is a symlink or junction."));
     }
 
     // Also inspect every ancestor directory of the configured root so a path nested inside
     // a junction or symlink cannot bypass root validation.
-    let clean_root = path_for_symlink_metadata(root);
     let mut cursor = clean_root.parent();
     while let Some(ancestor) = cursor {
         if ancestor.as_os_str().is_empty() || is_filesystem_or_share_root(ancestor) {
@@ -274,10 +283,6 @@ pub fn validate_allowlisted_root(root: &Path) -> Result<PathBuf, AppError> {
             )));
         }
         cursor = ancestor.parent();
-    }
-
-    if !root.exists() {
-        return Err(refuse("it does not exist."));
     }
 
     let canonical = fs::canonicalize(root)
@@ -1301,6 +1306,26 @@ mod tests {
         // Sibling outside root refused
         let out_err = validate_candidate_under_root(&root, &outside).unwrap_err();
         assert_eq!(out_err.code, ErrorCode::PathNotAllowed);
+    }
+
+    #[test]
+    fn a_missing_root_and_a_file_are_refused_with_their_reason() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("notes.txt");
+        fs::write(&file, "x").unwrap();
+
+        for (root, reason) in [
+            (dir.path().join("deleted"), "it does not exist."),
+            (
+                dir.path().join("deleted").join("nested"),
+                "it does not exist.",
+            ),
+            (file, "it is not a folder."),
+        ] {
+            let err = validate_allowlisted_root(&root).unwrap_err();
+            assert_eq!(err.code, ErrorCode::PathNotAllowed);
+            assert!(err.message.ends_with(reason), "got: {}", err.message);
+        }
     }
 
     #[test]
