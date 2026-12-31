@@ -162,10 +162,9 @@ fn clamp_mini_window_bounds(
     saved: Option<MiniWindowBounds>,
     monitors: &[MonitorRect],
 ) -> Option<(i32, i32, f64)> {
-    let monitor = match saved {
-        Some(bounds) => find_monitor_for_point(f64::from(bounds.x), f64::from(bounds.y), monitors),
-        None => monitors.first(),
-    }?;
+    // The top left corner of the main display is always the origin of the desktop.
+    let (x, y) = saved.map_or((0, 0), |bounds| (bounds.x, bounds.y));
+    let monitor = find_monitor_for_point(f64::from(x), f64::from(y), monitors)?;
     let scale = monitor.scale_factor;
     if !scale.is_finite() || scale <= 0.0 {
         return None;
@@ -1670,11 +1669,15 @@ mod tests {
             },
         ];
 
-        // No saved bounds uses default width & 24px margin on first monitor.
-        assert_eq!(
-            clamp_mini_window_bounds(None, &monitors),
-            Some((24, 24, 664.0))
-        );
+        // No saved bounds uses default width & 24px margin on the main display, which Windows does
+        // not always list first.
+        let reversed: Vec<MonitorRect> = monitors.iter().rev().copied().collect();
+        for listed in [&monitors, &reversed] {
+            assert_eq!(
+                clamp_mini_window_bounds(None, listed),
+                Some((24, 24, 664.0))
+            );
+        }
 
         // Width below minimum clamps to 500; disconnected far-left monitor clamps to x=0.
         assert_eq!(

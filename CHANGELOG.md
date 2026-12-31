@@ -35,6 +35,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Opening Caliber Twice:** Starting Caliber while it is already running now brings up the running window without starting every module a second time first.
 - **Room for Larger Text:** With a larger **Text size** in Windows, Port Finder still shows the process that owns each port, and the Audit Log keeps its Undo button in view. Mini Mode drops the watts before it cuts off RAM or FPS.
 - **Honest While Loading:** The Audit Log no longer says that nothing was recorded while it is still reading, and the sidebar no longer counts modules before it knows them.
+- **Mini Mode Opens on the Main Display:** With several displays, the first opening of Mini Mode could land on a secondary one. After that it still returns to where you left it.
 - **Calmer Command Palette:** The search field no longer has a heavy frame inside its own row. With a contrast theme, the selected command now has a frame.
 - **Buttons Answer to the Words They Show:** Voice Access can now press the search bar, **Specs**, and the copy buttons in Space by their visible text.
 - **GPU Readings Without a Load Value:** The driver of an idle laptop GPU reports temperature and power but no load. Mini Mode now keeps showing what it reports, and Monitor says why the load is missing.
