@@ -6,7 +6,7 @@ export interface EndProcessButtonProps {
   target: TerminateTarget;
   disabled: boolean;
   disabledReason?: string;
-  /** Shows the action name next to the icon. */
+  /** Shows the action name next to the icon while the workspace has room for it. */
   showLabel?: boolean;
   onRequest: (target: TerminateTarget) => void;
 }
@@ -41,7 +41,9 @@ export function EndProcessButton({
         aria-hidden="true"
         className={showLabel ? "h-3 w-3" : "h-3.5 w-3.5"}
       />
-      {showLabel ? action : null}
+      {showLabel ? (
+        <span className="@max-[620px]:hidden">{action}</span>
+      ) : null}
     </button>
   );
 }

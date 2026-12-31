@@ -578,7 +578,7 @@ export function AppShell() {
             <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
             <span className="truncate">Search commands, ports, power</span>
           </span>
-          <Kbd className="shrink-0 bg-transparent px-0 text-[var(--ink-muted)]">
+          <Kbd className="shrink-0 bg-transparent px-0 text-[var(--ink-muted)] max-[560px]:hidden">
             {paletteShortcutBadge}
           </Kbd>
         </button>

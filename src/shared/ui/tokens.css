@@ -262,9 +262,10 @@ a {
 }
 
 /* As the pill narrows it drops the least useful text first: names, then temperatures,
-   then the RAM total, then the RAM amount, then the battery slot. Load, power and FPS
-   always stay. A battery slot or an active session takes room, so with either one text
-   drops sooner. */
+   then the RAM total, then the RAM amount, then the battery slot. Load and FPS always
+   stay. A battery slot or an active session takes room, so with either one text drops
+   sooner. Below the 500px minimum, which only a larger Windows text size reaches, power
+   drops too. */
 @container mini (max-width: 644px) {
   .mini-optional-label {
     display: none;
@@ -368,6 +369,18 @@ a {
 
 @container mini (max-width: 508px) {
   :is([data-mini-extras="session"], [data-mini-extras="both"]) .mini-slot {
+    padding-inline: 0.125rem;
+  }
+}
+
+@container mini (max-width: 464px) {
+  .mini-power-readout {
+    display: none;
+  }
+}
+
+@container mini (max-width: 400px) {
+  .mini-slot {
     padding-inline: 0.125rem;
   }
 }

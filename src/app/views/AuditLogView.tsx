@@ -248,22 +248,22 @@ export function AuditLogView({
                 </caption>
                 <thead className="sticky top-0 z-10 bg-[var(--surface)] text-[0.8125rem] text-[var(--ink-muted)] shadow-[inset_0_-1px_0_var(--border-subtle)]">
                   <tr>
-                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 @max-[520px]:px-2 font-medium">
                       Time
                     </th>
-                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium @max-[760px]:hidden">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 @max-[520px]:px-2 font-medium @max-[760px]:hidden">
                       Module
                     </th>
-                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 @max-[520px]:px-2 font-medium">
                       Action
                     </th>
-                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium @max-[760px]:hidden">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 @max-[520px]:px-2 font-medium @max-[760px]:hidden">
                       Target
                     </th>
-                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 @max-[520px]:px-2 font-medium">
                       Outcome
                     </th>
-                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 font-medium">
+                    <th scope="col" className="bg-[var(--surface)] px-3.5 py-2.5 @max-[520px]:px-2 font-medium">
                       Undo
                     </th>
                   </tr>
@@ -284,7 +284,7 @@ export function AuditLogView({
                         key={entry.id}
                         className="transition-colors duration-100 hover:bg-[var(--surface-hover)]/60"
                       >
-                        <td className="px-3.5 py-2.5 text-[0.8125rem] whitespace-nowrap tabular-nums text-[var(--ink-muted)]">
+                        <td className="px-3.5 py-2.5 @max-[520px]:px-2 text-[0.8125rem] whitespace-nowrap tabular-nums text-[var(--ink-muted)] @max-[460px]:whitespace-normal">
                           <time
                             dateTime={entry.timestamp}
                             title={entry.timestamp}
@@ -292,11 +292,11 @@ export function AuditLogView({
                             {formatLocalTimestamp(entry.timestamp)}
                           </time>
                         </td>
-                        <td className="px-3.5 py-2.5 text-[0.8125rem] font-medium whitespace-nowrap text-[var(--ink-primary)] @max-[760px]:hidden">
+                        <td className="px-3.5 py-2.5 @max-[520px]:px-2 text-[0.8125rem] font-medium whitespace-nowrap text-[var(--ink-primary)] @max-[760px]:hidden">
                           {moduleLabel}
                         </td>
                         <td
-                          className="px-3.5 py-2.5 text-[0.8125rem] whitespace-nowrap text-[var(--ink-primary)] @max-[760px]:w-full @max-[760px]:whitespace-normal"
+                          className="px-3.5 py-2.5 @max-[520px]:px-2 text-[0.8125rem] whitespace-nowrap text-[var(--ink-primary)] @max-[760px]:w-full @max-[760px]:whitespace-normal"
                           title={entry.action}
                         >
                           {actionLabel}
@@ -309,15 +309,15 @@ export function AuditLogView({
                           </span>
                         </td>
                         <td
-                          className="max-w-[200px] truncate px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)] @max-[760px]:hidden"
+                          className="max-w-[200px] truncate px-3.5 py-2.5 @max-[520px]:px-2 text-[0.8125rem] text-[var(--ink-secondary)] @max-[760px]:hidden"
                           title={entry.target}
                         >
                           {entry.target}
                         </td>
-                        <td className="px-3.5 py-2.5 whitespace-nowrap">
+                        <td className="px-3.5 py-2.5 @max-[520px]:px-2 whitespace-nowrap">
                           <OutcomePill outcome={entry.outcome} />
                         </td>
-                        <td className="max-w-[240px] px-3.5 @max-[760px]:max-w-[150px] py-2.5 text-[0.8125rem] whitespace-nowrap text-[var(--ink-muted)]">
+                        <td className="max-w-[240px] px-3.5 py-2.5 @max-[760px]:max-w-[150px] @max-[520px]:px-2 text-[0.8125rem] whitespace-nowrap text-[var(--ink-muted)]">
                           {isReverted ? (
                             <span
                               className="inline-flex items-center gap-1 rounded-full bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]"
