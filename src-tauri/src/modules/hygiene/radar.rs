@@ -30,6 +30,10 @@ pub const MAX_RADAR_ENTRIES_PER_ITEM: u64 = 2_000_000;
 pub const MAX_RADAR_PART_B_ITEMS: usize = 30;
 pub const LARGE_INSTALLER_THRESHOLD_BYTES: u64 = 100 * 1024 * 1024;
 
+/// Smaller files are not remembered for the next scan. A custom root can hold many thousands of
+/// them, which would make the history file too large to read.
+const MIN_REMEMBERED_FILE_BYTES: u64 = 1024 * 1024;
+
 const DOCKER_WSL_MAX_DEPTH: usize = 4;
 const DOWNLOADS_MAX_DEPTH: usize = 2;
 
@@ -98,8 +102,8 @@ pub(crate) struct RadarScan<'a> {
     env: RadarEnvRoots,
     excluded: HashSet<String>,
     limits: RadarLimits,
-    /// Sizes of folders that are too small for a row. They tell a later scan how much one grew.
-    small_folders: Mutex<Vec<(String, FolderTotals)>>,
+    /// Sizes of locations that are too small for a row. They tell a later scan how much one grew.
+    small_locations: Mutex<Vec<(String, FolderTotals)>>,
     unreadable_folders: AtomicU32,
 }
 
@@ -137,7 +141,7 @@ impl<'a> RadarScan<'a> {
             platform,
             env,
             limits,
-            small_folders: Mutex::default(),
+            small_locations: Mutex::default(),
             unreadable_folders: AtomicU32::new(0),
         }
     }
@@ -164,13 +168,13 @@ impl<'a> RadarScan<'a> {
     /// Sizes of everything that was measured, for the next scan to compare with. `rows` are all
     /// rows of the scan, including those that the report leaves out.
     pub fn measured_sizes(&self, rows: &[SpaceRadarItem]) -> MeasuredSizes {
-        let small_folders = self
-            .small_folders
+        let small_locations = self
+            .small_locations
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        small_folders
+        small_locations
             .iter()
-            .map(|(id, folder)| (id.clone(), (!folder.capped).then_some(folder.bytes)))
+            .map(|(id, totals)| (id.clone(), (!totals.capped).then_some(totals.bytes)))
             .chain(rows.iter().map(|row| {
                 // Row sizes are whole numbers of bytes that came from a `u64`.
                 (row.id.clone(), (!row.truncated).then_some(row.bytes as u64))
@@ -209,15 +213,15 @@ impl<'a> RadarScan<'a> {
             .fetch_add(folder.unreadable, Ordering::Relaxed);
     }
 
-    /// Whether a measured folder is large enough for its own row. Keeps the size if it is not.
-    fn gets_row(&self, id: &str, folder: &FolderTotals) -> bool {
-        self.count_unreadable(folder);
-        let listed = folder.bytes >= self.limits.folder_threshold_bytes;
+    /// Whether a measured location is large enough for its own row. Keeps the size if it is not.
+    fn gets_row(&self, id: &str, totals: &FolderTotals) -> bool {
+        self.count_unreadable(totals);
+        let listed = totals.bytes >= self.limits.folder_threshold_bytes;
         if !listed {
-            self.small_folders
+            self.small_locations
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .push((id.to_string(), *folder));
+                .push((id.to_string(), *totals));
         }
         listed
     }
@@ -995,11 +999,19 @@ impl RadarScan<'_> {
                 days_since_modified,
             } => ScanUnit::new(&name.clone(), move |_| {
                 let size = physical_len(self.platform, &path, &meta);
-                if size < self.limits.folder_threshold_bytes {
+                let id = format!("radar:{}", normalize_comparable(&path));
+                let totals = FolderTotals {
+                    bytes: size,
+                    file_count: 1,
+                    ..FolderTotals::default()
+                };
+                if size < MIN_REMEMBERED_FILE_BYTES.min(self.limits.folder_threshold_bytes)
+                    || !self.gets_row(&id, &totals)
+                {
                     return UnitPlan::ready(Vec::new());
                 }
                 UnitPlan::ready(vec![ScanRow::Radar(SpaceRadarItem {
-                    id: format!("radar:{}", normalize_comparable(&path)),
+                    id,
                     name,
                     path: strip_verbatim_prefix(&path),
                     is_folder: false,
@@ -1067,7 +1079,6 @@ impl RadarScan<'_> {
         }
 
         UnitPlan::measure(folders, move |totals| {
-            let threshold = self.limits.folder_threshold_bytes;
             let mut rows = Vec::new();
             for (child, folder) in children.into_iter().zip(totals) {
                 let id = format!("radar:{}", normalize_comparable(&child.path));
@@ -1093,9 +1104,10 @@ impl RadarScan<'_> {
                     earlier: None,
                 }));
             }
-            if residual.bytes >= threshold {
+            let id = format!("radar:other:{}", normalize_comparable(&container_path));
+            if self.gets_row(&id, &residual) {
                 rows.push(ScanRow::Radar(SpaceRadarItem {
-                    id: format!("radar:other:{}", normalize_comparable(&container_path)),
+                    id,
                     name: format!("{container_name} (other)"),
                     path: strip_verbatim_prefix(&container_path),
                     is_folder: true,
@@ -1474,6 +1486,11 @@ mod tests {
             Some(&Some(7))
         );
         assert_eq!(size_of(local_appdata.join("Programs")), None);
+        let cache = fs::canonicalize(user_profile.join(".cache")).unwrap();
+        assert_eq!(
+            sizes.get(&format!("radar:other:{}", normalize_comparable(&cache))),
+            Some(&Some(7))
+        );
 
         // The size of a folder that hit the safety cap is not exact.
         rows[0].truncated = true;
@@ -1484,6 +1501,45 @@ mod tests {
         assert_eq!(names, [r"Local AppData\Programs", "Videos"]);
         assert!(Path::new(&coverage.skipped[0].path).is_dir());
         assert_eq!(coverage.unreadable_folder_count, 0);
+    }
+
+    #[test]
+    fn sizes_of_files_below_the_threshold_are_kept_unless_they_are_tiny() {
+        const MIB: u64 = 1024 * 1024;
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("vm");
+        write_bytes(&root.join("disk.img"), 10);
+        write_bytes(&root.join("notes.txt"), 10);
+        let platform = MockRadarPlatform::new(RadarEnvRoots::default())
+            .with_physical_override("disk.img", 3 * MIB);
+        let scan = RadarScan::with_limits(
+            &platform,
+            &[],
+            RadarLimits {
+                folder_threshold_bytes: 8 * MIB,
+                installer_threshold_bytes: 8 * MIB,
+                max_entries_per_item: MAX_RADAR_ENTRIES_PER_ITEM,
+                now: SystemTime::now(),
+            },
+        );
+        let config = HygieneConfig {
+            radar_extra_roots: vec![root.to_string_lossy().into_owned()],
+            ..HygieneConfig::default()
+        };
+        let (units, warnings) = scan.units(&config);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let outcome = run_units(units, &CancelToken::default(), &mut |_| true);
+        assert!(outcome.rows.is_empty());
+
+        let disk = fs::canonicalize(root.join("disk.img")).unwrap();
+        let sizes = scan.measured_sizes(&[]);
+        assert_eq!(
+            sizes.into_iter().collect::<Vec<_>>(),
+            [(
+                format!("radar:{}", normalize_comparable(&disk)),
+                Some(3 * MIB)
+            )]
+        );
     }
 
     #[test]
