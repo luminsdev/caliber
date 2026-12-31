@@ -20,6 +20,10 @@ use crate::modules::monitor::types::{
 pub const HWINFO_GLOBAL_MAP_NAME: &str = r"Global\HWiNFO_SENS_SM2";
 pub const HWINFO_LOCAL_MAP_NAME: &str = r"Local\HWiNFO_SENS_SM2";
 pub const HWINFO_SIGNATURE_ACTIVE: u32 = u32::from_le_bytes(*b"HWiS");
+/// Replaces the active signature when HWiNFO64 stops sharing while another reader still holds the
+/// memory. Existing readers disagree on the byte order, so both count.
+const HWINFO_SIGNATURES_INACTIVE: [u32; 2] =
+    [u32::from_le_bytes(*b"DEAD"), u32::from_be_bytes(*b"DEAD")];
 pub const HWINFO_HEADER_MIN_SIZE: usize = 44;
 pub const HWINFO_SENSOR_ELEMENT_MIN_SIZE: usize = 264;
 pub const HWINFO_READING_ELEMENT_MIN_SIZE: usize = 316;
@@ -43,6 +47,7 @@ const HWINFO_RUNNING_DETAIL: &str = "Connected to HWiNFO64 shared memory";
 const ACPI_RUNNING_DETAIL: &str =
     "Using approximate ACPI thermal zone (start HWiNFO64 for exact per-core temperatures)";
 const HWINFO_OFFLINE_REASON: &str = "HWiNFO64 shared memory is offline. Start HWiNFO64 with Shared Memory Support enabled for CPU temperatures.";
+const HWINFO_SHARING_OFF_REASON: &str = "HWiNFO64 turned off Shared Memory Support. The free version does this after 12 hours. Turn it on again in the HWiNFO64 settings.";
 
 /// Windows-1252 lookup table for byte values `0x80..=0x9F`.
 /// Undefined CP1252 slots (`0x81`, `0x8D`, `0x8F`, `0x90`, `0x9D`) map to `U+FFFD`.
@@ -92,6 +97,8 @@ impl SensorReadingBundle {
 pub enum HwinfoParseError {
     #[error("HWiNFO shared memory header is truncated ({actual} bytes, need at least {required})")]
     TruncatedHeader { actual: usize, required: usize },
+    #[error("HWiNFO shared memory was turned off")]
+    SharingOff,
     #[error("HWiNFO shared memory signature is invalid (0x{found:08X})")]
     InvalidSignature { found: u32 },
     #[error("HWiNFO {section} element size ({actual}) is smaller than minimum ({min})")]
@@ -222,6 +229,9 @@ fn parse_header(bytes: &[u8]) -> Result<HwinfoHeader, HwinfoParseError> {
         actual: bytes.len(),
         required: HWINFO_HEADER_MIN_SIZE,
     })?;
+    if HWINFO_SIGNATURES_INACTIVE.contains(&signature) {
+        return Err(HwinfoParseError::SharingOff);
+    }
     if signature != HWINFO_SIGNATURE_ACTIVE {
         return Err(HwinfoParseError::InvalidSignature { found: signature });
     }
@@ -349,11 +359,13 @@ fn validate_layout(
 ///
 /// Designed for `SharedMemoryReader::read_bounded`.
 pub fn compute_hwinfo_required_len(header: &[u8]) -> Result<usize, SharedMemoryError> {
-    let parsed =
-        parse_header(header).map_err(|err| SharedMemoryError::InvalidLayout(err.to_string()))?;
-    let (_, _, required_len) = validate_layout(&parsed)
-        .map_err(|err| SharedMemoryError::InvalidLayout(err.to_string()))?;
-    Ok(required_len)
+    parse_header(header)
+        .and_then(|parsed| validate_layout(&parsed))
+        .map(|(_, _, required_len)| required_len)
+        .map_err(|err| match err {
+            HwinfoParseError::SharingOff => SharedMemoryError::Inactive,
+            other => SharedMemoryError::InvalidLayout(other.to_string()),
+        })
 }
 
 /// Parses a copied HWiNFO64 shared-memory buffer into normalized CPU/GPU sensor readings.
@@ -931,6 +943,7 @@ pub struct SensorChain {
     acpi_reader: Option<Box<dyn AcpiThermalReader>>,
     acpi_filter: AcpiThermalFilter,
     shm_scratch: Vec<u8>,
+    last_warning: Option<String>,
 }
 
 impl SensorChain {
@@ -949,6 +962,7 @@ impl SensorChain {
             acpi_reader: acpi,
             acpi_filter: AcpiThermalFilter::new(),
             shm_scratch: Vec::new(),
+            last_warning: None,
         }
     }
 
@@ -968,6 +982,7 @@ impl SensorChain {
         match self.read_hwinfo_into_scratch() {
             Ok(()) => match parse_hwinfo_memory(&self.shm_scratch) {
                 Ok(mut bundle) => {
+                    self.last_warning = None;
                     if bundle.cpu_temperature_c.is_none()
                         && acpi_fallback_enabled
                         && let Some(celsius) = self.poll_acpi(cpu_usage_percent)
@@ -983,8 +998,15 @@ impl SensorChain {
                         },
                     )
                 }
+                Err(HwinfoParseError::SharingOff) => self.poll_without_hwinfo(
+                    HWINFO_SHARING_OFF_REASON,
+                    acpi_fallback_enabled,
+                    cpu_usage_percent,
+                ),
                 Err(err) => {
-                    tracing::warn!(error = %err, "Failed to parse HWiNFO64 sensor data");
+                    if self.is_new_warning(err.to_string()) {
+                        tracing::warn!(error = %err, "Failed to parse HWiNFO64 sensor data");
+                    }
                     (
                         None,
                         SensorStatus::Error {
@@ -993,37 +1015,23 @@ impl SensorChain {
                     )
                 }
             },
-            Err(SharedMemoryError::NotFound) => {
-                if self.shm_scratch.capacity() > 0 {
-                    self.shm_scratch = Vec::new();
-                }
-                if acpi_fallback_enabled && let Some(celsius) = self.poll_acpi(cpu_usage_percent) {
-                    let bundle = SensorReadingBundle {
-                        cpu_temperature_c: Some(celsius),
-                        cpu_temperature_source: TemperatureSource::AcpiThermalZone,
-                        ..SensorReadingBundle::default()
-                    };
-                    return (
-                        Some(bundle),
-                        SensorStatus::Running {
-                            provider: SensorProviderKind::AcpiThermalZone,
-                            detail: ACPI_RUNNING_DETAIL.to_string(),
-                        },
-                    );
-                }
-
-                (
-                    None,
-                    SensorStatus::Degraded {
-                        reason: HWINFO_OFFLINE_REASON.to_string(),
-                    },
-                )
-            }
+            Err(SharedMemoryError::NotFound) => self.poll_without_hwinfo(
+                HWINFO_OFFLINE_REASON,
+                acpi_fallback_enabled,
+                cpu_usage_percent,
+            ),
+            Err(SharedMemoryError::Inactive) => self.poll_without_hwinfo(
+                HWINFO_SHARING_OFF_REASON,
+                acpi_fallback_enabled,
+                cpu_usage_percent,
+            ),
             Err(err) => {
                 if self.shm_scratch.capacity() > 0 {
                     self.shm_scratch = Vec::new();
                 }
-                tracing::warn!(error = %err, "Failed to read HWiNFO64 sensor data");
+                if self.is_new_warning(err.to_string()) {
+                    tracing::warn!(error = %err, "Failed to read HWiNFO64 sensor data");
+                }
                 (
                     None,
                     SensorStatus::Error {
@@ -1032,6 +1040,47 @@ impl SensorChain {
                 )
             }
         }
+    }
+
+    /// Reads the ACPI fallback if it is allowed, or says with `reason` why there are no sensors.
+    fn poll_without_hwinfo(
+        &mut self,
+        reason: &str,
+        acpi_fallback_enabled: bool,
+        cpu_usage_percent: f32,
+    ) -> (Option<SensorReadingBundle>, SensorStatus) {
+        self.shm_scratch = Vec::new();
+        self.last_warning = None;
+        if acpi_fallback_enabled && let Some(celsius) = self.poll_acpi(cpu_usage_percent) {
+            let bundle = SensorReadingBundle {
+                cpu_temperature_c: Some(celsius),
+                cpu_temperature_source: TemperatureSource::AcpiThermalZone,
+                ..SensorReadingBundle::default()
+            };
+            return (
+                Some(bundle),
+                SensorStatus::Running {
+                    provider: SensorProviderKind::AcpiThermalZone,
+                    detail: ACPI_RUNNING_DETAIL.to_string(),
+                },
+            );
+        }
+
+        (
+            None,
+            SensorStatus::Degraded {
+                reason: reason.to_string(),
+            },
+        )
+    }
+
+    /// The chain is polled about once a second, so a lasting problem is logged only once.
+    fn is_new_warning(&mut self, warning: String) -> bool {
+        if self.last_warning.as_ref() == Some(&warning) {
+            return false;
+        }
+        self.last_warning = Some(warning);
+        true
     }
 
     fn read_hwinfo_into_scratch(&mut self) -> Result<(), SharedMemoryError> {
@@ -1065,6 +1114,7 @@ fn map_hwinfo_parse_error_message(err: &HwinfoParseError) -> &'static str {
         }
         HwinfoParseError::TruncatedHeader { .. }
         | HwinfoParseError::InvalidSignature { .. }
+        | HwinfoParseError::SharingOff
         | HwinfoParseError::ElementSizeTooSmall { .. }
         | HwinfoParseError::CountOutOfBounds { .. }
         | HwinfoParseError::SectionOverflow { .. }
@@ -1082,7 +1132,9 @@ fn map_hwinfo_error_message(err: &SharedMemoryError) -> &'static str {
             "HWiNFO64 sensor data is unreadable or uses an unsupported layout."
         }
         SharedMemoryError::OsError(_) => "Unable to read HWiNFO64 sensor data.",
-        SharedMemoryError::NotFound => "HWiNFO64 sensor data is currently unavailable.",
+        SharedMemoryError::NotFound | SharedMemoryError::Inactive => {
+            "HWiNFO64 sensor data is currently unavailable."
+        }
     }
 }
 
@@ -1557,7 +1609,7 @@ mod tests {
 
         // Invalid signature
         let mut bad_sig = vec![0u8; HWINFO_HEADER_MIN_SIZE];
-        bad_sig[0..4].copy_from_slice(b"DEAD");
+        bad_sig[0..4].copy_from_slice(b"NOPE");
         assert!(matches!(
             parse_hwinfo_memory(&bad_sig),
             Err(HwinfoParseError::InvalidSignature { .. })
@@ -1566,6 +1618,20 @@ mod tests {
             compute_hwinfo_required_len(&bad_sig),
             Err(SharedMemoryError::InvalidLayout(_))
         ));
+
+        // Sharing turned off, in either byte order
+        for inactive in [b"DEAD", b"DAED"] {
+            let mut header = vec![0u8; HWINFO_HEADER_MIN_SIZE];
+            header[0..4].copy_from_slice(inactive);
+            assert_eq!(
+                parse_hwinfo_memory(&header),
+                Err(HwinfoParseError::SharingOff)
+            );
+            assert_eq!(
+                compute_hwinfo_required_len(&header),
+                Err(SharedMemoryError::Inactive)
+            );
+        }
 
         // Element size too small
         let mut small_elem = vec![0u8; HWINFO_HEADER_MIN_SIZE];
@@ -1672,6 +1738,61 @@ mod tests {
                 HWINFO_LOCAL_MAP_NAME.to_string()
             ]
         );
+    }
+
+    #[test]
+    fn sensor_chain_uses_acpi_and_names_the_reason_when_hwinfo_turned_sharing_off() {
+        let mut header = vec![0u8; HWINFO_HEADER_MIN_SIZE];
+        header[0..4].copy_from_slice(b"DEAD");
+        // The marker can appear before the header is read, or while the rest is being copied.
+        for response in [Err(SharedMemoryError::Inactive), Ok(header)] {
+            let responses = HashMap::from([(HWINFO_GLOBAL_MAP_NAME.to_string(), response)]);
+            let (reader, _) = MockSharedMemoryReader::new(responses);
+            let acpi = MockAcpiThermalReader {
+                readings: vec![AcpiZoneReading {
+                    instance_name: r"\_TZ.TZ00".to_string(),
+                    celsius: 52.5,
+                }],
+            };
+            let mut chain = SensorChain::with_readers(Box::new(reader), Some(Box::new(acpi)));
+
+            let (bundle, status) = chain.poll(true, true, 20.0);
+            assert_eq!(bundle.and_then(|b| b.cpu_temperature_c), Some(52.5));
+            assert!(matches!(
+                status,
+                SensorStatus::Running {
+                    provider: SensorProviderKind::AcpiThermalZone,
+                    ..
+                }
+            ));
+
+            let (bundle, status) = chain.poll(true, false, 20.0);
+            assert!(bundle.is_none());
+            let SensorStatus::Degraded { reason } = status else {
+                panic!("expected Degraded, got {status:?}");
+            };
+            assert!(reason.contains("12 hours"));
+        }
+    }
+
+    #[test]
+    fn sensor_chain_logs_a_lasting_problem_once_until_it_changes_or_ends() {
+        let denied = HashMap::from([(
+            HWINFO_GLOBAL_MAP_NAME.to_string(),
+            Err(SharedMemoryError::AccessDenied),
+        )]);
+        let (reader, _) = MockSharedMemoryReader::new(denied);
+        let mut chain = SensorChain::with_readers(Box::new(reader), None);
+        let denied = SharedMemoryError::AccessDenied.to_string();
+
+        chain.poll(true, false, 20.0);
+        assert_eq!(chain.last_warning.as_ref(), Some(&denied));
+        assert!(!chain.is_new_warning(denied.clone()));
+        assert!(chain.is_new_warning("another problem".to_string()));
+        assert!(chain.is_new_warning(denied.clone()));
+
+        chain.poll_without_hwinfo(HWINFO_OFFLINE_REASON, false, 20.0);
+        assert!(chain.is_new_warning(denied));
     }
 
     #[test]

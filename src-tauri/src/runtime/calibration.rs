@@ -65,7 +65,11 @@ pub(crate) fn probe_shm_signature(
             Err(SharedMemoryError::AccessDenied) => {
                 saw_access_denied = true;
             }
-            Err(SharedMemoryError::InvalidLayout(_) | SharedMemoryError::OsError(_)) => {
+            Err(
+                SharedMemoryError::Inactive
+                | SharedMemoryError::InvalidLayout(_)
+                | SharedMemoryError::OsError(_),
+            ) => {
                 saw_unavailable = true;
             }
         }
