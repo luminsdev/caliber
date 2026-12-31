@@ -48,7 +48,7 @@ const INTERACTIVE_OVERLAY: MiniOverlayState = {
 const BYTES_PER_GIB = 1024 ** 3;
 
 const METRIC_SLOT_CLASS =
-  "mini-slot caliber-no-drag caliber-pressable flex shrink-0 cursor-pointer items-baseline gap-1.5 whitespace-nowrap rounded-md px-1.5 py-1 text-xs transition-colors duration-150 hover:bg-[var(--fill)]";
+  "mini-slot caliber-no-drag caliber-pressable flex shrink-0 cursor-pointer items-baseline gap-1.5 whitespace-nowrap rounded-md px-1.5 py-1 text-[0.75rem] transition-colors duration-150 hover:bg-[var(--fill)]";
 const WINDOW_BUTTON_CLASS =
   "caliber-no-drag caliber-pressable flex h-6 min-h-6 w-6 min-w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-150 hover:bg-[var(--fill)] hover:text-[var(--ink-primary)]";
 const SLOT_VALUE_CLASS = "text-[0.8125rem] font-semibold tracking-[-0.01em]";
@@ -440,21 +440,21 @@ export function MiniShell() {
                     mode={activeModeMeta.id}
                     className={activeModeMeta.activeToneClass}
                   />
-                  <span className="mini-mode-label text-xs font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                  <span className="mini-mode-label text-[0.75rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
                     {activeModeMeta.shortLabel}
                   </span>
                 </>
               ) : session.status === "recovered" ? (
                 <>
                   <StatusDot tone="degraded" />
-                  <span className="mini-mode-label text-xs font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                  <span className="mini-mode-label text-[0.75rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
                     Recovered
                   </span>
                 </>
               ) : (
                 <>
                   <StatusDot tone={healthDisplay.tone} />
-                  <span className="mini-optional-label text-xs font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                  <span className="mini-optional-label text-[0.75rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
                     Mini
                   </span>
                 </>
@@ -491,7 +491,7 @@ export function MiniShell() {
             <div
               role="alert"
               data-testid="mini-error-banner"
-              className="caliber-no-drag flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md bg-[var(--signal-danger-soft)] forced-colors:border px-2 py-1 text-xs text-[var(--signal-danger)]"
+              className="caliber-no-drag flex min-w-0 flex-1 items-center justify-between gap-2 rounded-md bg-[var(--signal-danger-soft)] forced-colors:border px-2 py-1 text-[0.75rem] text-[var(--signal-danger)]"
             >
               <span className="flex min-w-0 items-center gap-1.5">
                 <AlertCircle
@@ -650,7 +650,7 @@ export function MiniShell() {
           <span
             data-testid="mini-click-through-hint"
             title="Clicks pass through Mini Mode"
-            className="flex shrink-0 items-center gap-1 text-xs whitespace-nowrap text-[var(--ink-secondary)]"
+            className="flex shrink-0 items-center gap-1 text-[0.75rem] whitespace-nowrap text-[var(--ink-secondary)]"
           >
             <MousePointer2Off aria-hidden="true" className="h-3 w-3" />
             <span className="sr-only">

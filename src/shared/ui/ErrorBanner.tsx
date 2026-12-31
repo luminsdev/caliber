@@ -22,7 +22,7 @@ export function ErrorBanner({
     <div
       role="alert"
       className={cn(
-        "flex items-center justify-between gap-3 rounded-xl forced-colors:border bg-[var(--signal-danger-soft)] px-4 py-2.5 text-[0.8125rem] text-[var(--signal-danger)]",
+        "flex items-center justify-between gap-3 rounded-xl forced-colors:border bg-[var(--signal-danger-soft)] px-4 py-2.5 text-[0.875rem] text-[var(--signal-danger)]",
         className,
       )}
     >
@@ -42,7 +42,7 @@ export function ErrorBanner({
         onClick={onDismiss}
         className="caliber-pressable shrink-0 cursor-pointer rounded p-1 text-[var(--signal-danger)] hover:bg-[var(--surface)]/50"
       >
-        <X aria-hidden="true" className="h-3.5 w-3.5" />
+        <X aria-hidden="true" className="h-4 w-4" />
       </button>
     </div>
   );

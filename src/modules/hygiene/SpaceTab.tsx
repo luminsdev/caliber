@@ -95,9 +95,9 @@ export function SpaceTab({
               type="button"
               disabled={scanning}
               onClick={() => void explorer.pickAndOpen()}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3.5 py-1.5 font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:text-[var(--ink-muted)]"
+              className="caliber-pressable caliber-btn"
             >
-              <FolderSearch aria-hidden="true" className="h-3.5 w-3.5" />
+              <FolderSearch aria-hidden="true" className="h-4 w-4" />
               Analyze Folder...
             </button>
             <span className="text-[var(--ink-muted)]">
@@ -151,11 +151,11 @@ export function SpaceTab({
       ) : scanning ? (
         <ScanSkeleton label="Measuring folders" />
       ) : (
-        <div className="border-y border-[var(--border-subtle)] px-6 py-12 text-center">
-          <p className="text-[1.0625rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-6 py-12 text-center">
+          <p className="text-[1.125rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
             See what fills your drive
           </p>
-          <p className="mx-auto mt-1 max-w-[56ch] text-[0.8125rem] text-[var(--ink-muted)]">
+          <p className="mx-auto mt-1 max-w-[56ch] text-[0.875rem] text-[var(--ink-muted)]">
             Caliber measures app data, tool caches, virtual disks, and large
             installers, then lists them from largest to smallest. Open one to see what is
             inside.

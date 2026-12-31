@@ -54,10 +54,10 @@ export function ModuleStateView({
       >
         <div className="flex items-center justify-between gap-3">
           <div className="space-y-1">
-            <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+            <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
               {title}
             </p>
-            <p className="text-[0.8125rem] text-[var(--ink-muted)]">{loadingLabel}</p>
+            <p className="text-[0.875rem] text-[var(--ink-muted)]">{loadingLabel}</p>
           </div>
           <div className="caliber-skeleton h-7 w-24 rounded-md" />
         </div>
@@ -93,7 +93,7 @@ export function ModuleStateView({
           </div>
           <div className="min-w-0 flex-1 space-y-2">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+              <h2 className="text-[1rem] font-semibold text-[var(--ink-primary)]">
                 {error?.message ?? `${title} encountered an error`}
               </h2>
               {error ? (
@@ -106,7 +106,7 @@ export function ModuleStateView({
               ) : null}
             </div>
             {error?.detail ? (
-              <p className="max-w-[65ch] break-words rounded-md bg-[var(--surface)]/80 px-2.5 py-1.5 font-mono text-[0.8125rem] text-[var(--ink-secondary)]">
+              <p className="max-w-[65ch] break-words rounded-md bg-[var(--surface)]/80 px-2.5 py-1.5 font-mono text-[0.875rem] text-[var(--ink-secondary)]">
                 {error.detail}
               </p>
             ) : null}
@@ -115,9 +115,9 @@ export function ModuleStateView({
                 <button
                   type="button"
                   onClick={onAction}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.875rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]"
+                  className="caliber-pressable caliber-btn caliber-btn-primary"
                 >
-                  <RotateCw aria-hidden="true" className="h-3.5 w-3.5" />
+                  <RotateCw aria-hidden="true" className="h-4 w-4" />
                   {actionLabel}
                 </button>
               </div>
@@ -131,20 +131,20 @@ export function ModuleStateView({
   if (state === "degraded") {
     return (
       <section className={cn("space-y-4", className)}>
-        <div className="flex items-start gap-3.5 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-3.5">
+        <div className="flex items-start gap-3.5 caliber-notice px-4 py-3.5">
           <div className="mt-1 shrink-0 text-[var(--signal-warn)]">
-            <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5" />
+            <AlertTriangle aria-hidden="true" className="h-4 w-4" />
           </div>
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+              <h2 className="text-[1rem] font-semibold text-[var(--ink-primary)]">
                 {title}
               </h2>
               <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--surface)] px-2 py-0.5 text-xs font-medium text-[var(--signal-warn)]">
                 Degraded
               </span>
             </div>
-            <p className="max-w-[65ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
+            <p className="max-w-[65ch] text-[0.9375rem] leading-relaxed text-[var(--ink-secondary)]">
               {degradedReason}
             </p>
             {actionLabel && onAction ? (
@@ -152,7 +152,7 @@ export function ModuleStateView({
                 <button
                   type="button"
                   onClick={onAction}
-                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+                  className="caliber-pressable caliber-btn"
                 >
                   {actionLabel}
                 </button>
@@ -168,7 +168,7 @@ export function ModuleStateView({
   return (
     <section
       className={cn(
-        "flex min-h-56 flex-col items-center justify-center border-y border-[var(--border-subtle)] px-6 py-12 text-center",
+        "flex min-h-56 flex-col items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-6 py-12 text-center",
         className,
       )}
     >
@@ -180,15 +180,15 @@ export function ModuleStateView({
         )}
       </div>
 
-      <h2 className="text-[1.0625rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+      <h2 className="text-[1.125rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
         {emptyTitle}
       </h2>
-      <p className="mt-1.5 max-w-[46ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
+      <p className="mt-1.5 max-w-[46ch] text-[0.9375rem] leading-relaxed text-[var(--ink-secondary)]">
         {emptyDescription}
       </p>
 
       {disabled ? (
-        <span className="mt-2 text-[0.8125rem] text-[var(--ink-muted)]">
+        <span className="mt-2 text-[0.875rem] text-[var(--ink-muted)]">
           Zero threads · Zero timers · Zero OS handles
         </span>
       ) : null}
@@ -197,7 +197,7 @@ export function ModuleStateView({
         <button
           type="button"
           onClick={onAction}
-          className="caliber-pressable mt-4 cursor-pointer rounded-lg bg-[var(--accent-solid)] px-4 py-2 text-[0.875rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]"
+          className="caliber-pressable caliber-btn caliber-btn-primary mt-4"
         >
           {actionLabel}
         </button>

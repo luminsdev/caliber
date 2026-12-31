@@ -199,20 +199,20 @@ function SidebarNavItem({
         }
         onClick={() => onSelect(item.id)}
         className={cn(
-          "caliber-pressable group relative flex h-9 w-full cursor-pointer items-center rounded-lg text-left text-[0.875rem]",
-          railCollapsed ? "justify-center px-0" : "justify-between px-3",
+          "caliber-pressable group relative flex h-9 w-full cursor-pointer items-center rounded-lg text-left text-[0.875rem] font-medium",
+          railCollapsed ? "justify-center px-0" : "justify-between px-2.5",
           isCurrent
-            ? "bg-[var(--accent-solid)] font-semibold text-[var(--accent-on-solid)] forced-colors:border forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
-            : "font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill)] hover:text-[var(--ink-primary)] forced-colors:hover:border-[Highlight]",
+            ? "bg-[var(--nav-active)] text-[var(--ink-primary)] forced-colors:border forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+            : "text-[var(--ink-secondary)] hover:bg-[color-mix(in_oklab,var(--nav-active)_55%,transparent)] hover:text-[var(--ink-primary)] forced-colors:hover:border-[Highlight]",
         )}
       >
         <span className="flex min-w-0 items-center gap-2.5">
           <Icon
             aria-hidden="true"
             className={cn(
-              "h-4 w-4 shrink-0 transition-colors duration-150",
+              "h-[1.125rem] w-[1.125rem] shrink-0 transition-colors duration-150",
               isCurrent
-                ? "text-current forced-colors:text-[HighlightText]"
+                ? "text-[var(--accent)] forced-colors:text-[HighlightText]"
                 : "text-[var(--ink-muted)] group-hover:text-[var(--ink-secondary)]",
             )}
           />
@@ -223,7 +223,7 @@ function SidebarNavItem({
           )}
         </span>
 
-        {/* A module that runs normally needs no marker; the plate shows where you are. */}
+        {/* A module that runs normally needs no marker. */}
         {healthTone && healthTone !== "running" ? (
           !railCollapsed ? (
             <StatusDot
@@ -244,9 +244,9 @@ function SidebarNavItem({
         ) : !railCollapsed && badgeCount && badgeCount > 0 ? (
           <span
             className={cn(
-              "rounded-md bg-[var(--fill)] px-1.5 py-0.5 text-xs leading-none tabular-nums text-[var(--ink-muted)]",
+              "text-xs leading-none tabular-nums text-[var(--ink-muted)]",
               isCurrent &&
-                "forced-colors:border forced-colors:border-[HighlightText] forced-colors:bg-transparent forced-colors:text-[HighlightText]",
+                "rounded forced-colors:border forced-colors:border-[HighlightText] forced-colors:bg-transparent forced-colors:px-1 forced-colors:py-0.5 forced-colors:text-[HighlightText]",
             )}
           >
             {badgeCount}
@@ -532,7 +532,7 @@ export function AppShell() {
 
   return (
     <div className="flex h-full w-full flex-col bg-[var(--chassis)] text-[var(--ink-primary)]">
-      {/* Unified Frameless 44px Titlebar */}
+      {/* Unified Frameless 48px Titlebar */}
       <header
         data-tauri-drag-region
         onDoubleClick={(event) => {
@@ -540,15 +540,12 @@ export function AppShell() {
             windowControls.toggleMaximize();
           }
         }}
-        className="caliber-drag-region grid h-11 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] min-[1080px]:grid-cols-[minmax(0,1fr)_minmax(220px,400px)_minmax(0,1fr)] items-center gap-2 px-2.5"
+        className="caliber-drag-region grid h-12 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] min-[1080px]:grid-cols-[minmax(0,1fr)_minmax(220px,440px)_minmax(0,1fr)] items-center gap-2 px-2.5"
       >
         <div className="flex min-w-0 items-center gap-2 pl-1">
           <CaliberMark />
-          <span className="truncate text-[0.875rem] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+          <span className="truncate text-[0.875rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
             Caliber
-          </span>
-          <span className="hidden text-xs leading-none tabular-nums text-[var(--ink-muted)] md:inline-block">
-            v{bootstrap?.appVersion ?? "1.1.2"}
           </span>
           <button
             type="button"
@@ -559,12 +556,12 @@ export function AppShell() {
                 : "Collapse sidebar (Ctrl+B)"
             }
             onClick={() => setUserRailCollapsed(!railCollapsed)}
-            className="caliber-no-drag caliber-pressable ml-1 flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="caliber-no-drag caliber-pressable ml-1 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             {railCollapsed ? (
-              <PanelLeftOpen aria-hidden="true" className="h-3.5 w-3.5" />
+              <PanelLeftOpen aria-hidden="true" className="h-4 w-4" />
             ) : (
-              <PanelLeftClose aria-hidden="true" className="h-3.5 w-3.5" />
+              <PanelLeftClose aria-hidden="true" className="h-4 w-4" />
             )}
           </button>
         </div>
@@ -574,13 +571,13 @@ export function AppShell() {
           type="button"
           onClick={() => void toggleWindow("palette")}
           title="Open Command Palette"
-          className="caliber-no-drag caliber-pressable flex h-8 w-full min-w-0 max-w-[400px] cursor-pointer items-center justify-between gap-2 justify-self-center rounded-lg bg-[var(--surface)] px-3 text-left text-[0.8125rem] text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-secondary)]"
+          className="caliber-no-drag caliber-pressable flex h-[2.125rem] w-full min-w-0 max-w-[400px] cursor-pointer items-center justify-between gap-2 justify-self-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface)] px-2.5 text-left text-[0.875rem] text-[var(--ink-muted)] hover:border-[var(--border-default)] hover:text-[var(--ink-secondary)]"
         >
           <span className="flex min-w-0 items-center gap-2">
-            <Search aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+            <Search aria-hidden="true" className="h-4 w-4 shrink-0" />
             <span className="truncate">Search commands, ports, power</span>
           </span>
-          <Kbd className="shrink-0 bg-transparent px-0 text-[var(--ink-muted)] max-[560px]:hidden">
+          <Kbd className="shrink-0 bg-transparent px-0 text-[var(--ink-muted)] shadow-none max-[560px]:hidden">
             {paletteShortcutBadge}
           </Kbd>
         </button>
@@ -601,9 +598,9 @@ export function AppShell() {
             onClick={() => void toggleWindow("mini")}
             aria-label="Toggle Mini Mode overlay"
             title="Toggle Mini Mode"
-            className="caliber-no-drag caliber-pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[0.8125rem] font-medium text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="caliber-no-drag caliber-pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[0.875rem] font-medium text-[var(--ink-muted)] hover:bg-[var(--nav-active)] hover:text-[var(--ink-primary)]"
           >
-            <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
+            <PictureInPicture2 aria-hidden="true" className="h-4 w-4" />
             <span className="hidden lg:inline">Mini</span>
           </button>
 
@@ -616,9 +613,9 @@ export function AppShell() {
               type="button"
               aria-label="Minimize window"
               onClick={windowControls.minimize}
-              className="flex h-8 w-9 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="flex h-8 w-9 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--nav-active)] hover:text-[var(--ink-primary)]"
             >
-              <Minus aria-hidden="true" className="h-3.5 w-3.5" />
+              <Minus aria-hidden="true" className="h-4 w-4" />
             </button>
             <button
               type="button"
@@ -628,12 +625,12 @@ export function AppShell() {
                   : "Maximize window"
               }
               onClick={windowControls.toggleMaximize}
-              className="flex h-8 w-9 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+              className="flex h-8 w-9 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--nav-active)] hover:text-[var(--ink-primary)]"
             >
               {windowControls.isMaximized ? (
-                <Copy aria-hidden="true" className="h-3 w-3" />
+                <Copy aria-hidden="true" className="h-3.5 w-3.5" />
               ) : (
-                <Square aria-hidden="true" className="h-3 w-3" />
+                <Square aria-hidden="true" className="h-3.5 w-3.5" />
               )}
             </button>
             <button
@@ -643,7 +640,7 @@ export function AppShell() {
               onClick={windowControls.close}
               className="flex h-8 w-9 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] transition-colors duration-100 hover:bg-[var(--signal-danger-solid)] hover:text-[var(--signal-danger-on-solid)] forced-colors:hover:bg-[Highlight] forced-colors:hover:text-[HighlightText]"
             >
-              <X aria-hidden="true" className="h-3.5 w-3.5" />
+              <X aria-hidden="true" className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -653,8 +650,8 @@ export function AppShell() {
         {/* Collapsible Navigation Rail */}
         <aside
           className={cn(
-            "flex shrink-0 flex-col px-2 pt-1 pb-2",
-            railCollapsed ? "w-14" : "w-52",
+            "flex shrink-0 flex-col px-2 pb-2",
+            railCollapsed ? "w-14" : "w-[14.25rem]",
           )}
         >
           <nav
@@ -706,10 +703,10 @@ export function AppShell() {
               title="Open System Calibration · Standard User · Zero Kernel Drivers"
               className={cn(
                 "caliber-pressable flex h-9 w-full cursor-pointer items-center gap-2 rounded-lg text-left text-xs",
-                railCollapsed ? "justify-center px-0" : "justify-between px-3",
+                railCollapsed ? "justify-center px-0" : "justify-between px-2.5",
                 active === "calibration"
-                  ? "bg-[var(--accent-solid)] font-semibold text-[var(--accent-on-solid)] forced-colors:border forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
-                  : "text-[var(--ink-muted)] hover:bg-[var(--fill)] hover:text-[var(--ink-primary)]",
+                  ? "bg-[var(--nav-active)] font-medium text-[var(--ink-primary)] forced-colors:border forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+                  : "text-[var(--ink-muted)] hover:bg-[color-mix(in_oklab,var(--nav-active)_55%,transparent)] hover:text-[var(--ink-primary)]",
               )}
             >
               <span className="flex min-w-0 items-center gap-2.5">
@@ -746,7 +743,7 @@ export function AppShell() {
           </footer>
         </aside>
 
-        {/* Elevated Inset Workspace Sheet */}
+        {/* Workspace sheet, inset in the frame */}
         <main
           ref={mainRef}
           data-session-mode={
@@ -762,7 +759,7 @@ export function AppShell() {
             {bootstrap?.configNotice ? (
               <div
                 role="alert"
-                className="mb-5 flex items-start gap-3 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-primary)]"
+                className="mb-5 flex items-start gap-3 caliber-notice px-4 py-3 text-[0.875rem] text-[var(--ink-primary)]"
               >
                 <AlertTriangle
                   aria-hidden="true"
@@ -780,7 +777,7 @@ export function AppShell() {
             {session.status === "recovered" ? (
               <div
                 role="alert"
-                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-primary)]"
+                className="mb-5 flex flex-wrap items-center justify-between gap-3 caliber-notice px-4 py-3 text-[0.875rem] text-[var(--ink-primary)]"
               >
                 <div className="flex min-w-0 items-start gap-3">
                   <AlertTriangle
@@ -837,7 +834,7 @@ export function AppShell() {
                     type="button"
                     disabled={busySession}
                     onClick={() => void dismissRecoveredSession()}
-                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                    className="caliber-pressable caliber-btn caliber-btn-sm"
                   >
                     Keep Current State
                   </button>
@@ -845,7 +842,7 @@ export function AppShell() {
                     type="button"
                     disabled={busySession}
                     onClick={() => void endSessionMode()}
-                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
+                    className="caliber-pressable caliber-btn caliber-btn-primary caliber-btn-sm"
                   >
                     Restore Baseline
                   </button>
@@ -855,7 +852,7 @@ export function AppShell() {
               session.notice !== dismissedSessionResetNotice ? (
               <div
                 role="alert"
-                className="mb-5 flex items-start justify-between gap-3 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-primary)]"
+                className="mb-5 flex items-start justify-between gap-3 caliber-notice px-4 py-3 text-[0.875rem] text-[var(--ink-primary)]"
               >
                 <div className="flex min-w-0 items-start gap-3">
                   <AlertTriangle
@@ -875,7 +872,7 @@ export function AppShell() {
                   onClick={() => setDismissedSessionResetNotice(session.notice)}
                   className="caliber-pressable flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
-                  <X aria-hidden="true" className="h-3.5 w-3.5" />
+                  <X aria-hidden="true" className="h-4 w-4" />
                 </button>
               </div>
             ) : null}
@@ -886,7 +883,7 @@ export function AppShell() {
               <div
                 role="region"
                 aria-label="First-run system calibration"
-                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[var(--fill)] px-4 py-2.5 text-[0.8125rem] text-[var(--ink-primary)]"
+                className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] py-2 pr-2 pl-4 text-[0.875rem] text-[var(--ink-primary)]"
               >
                 <div className="flex min-w-0 items-center gap-2.5">
                   <ShieldCheck
@@ -906,14 +903,14 @@ export function AppShell() {
                   <button
                     type="button"
                     onClick={() => navigateTo("calibration")}
-                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]"
+                    className="caliber-pressable caliber-btn caliber-btn-primary caliber-btn-sm"
                   >
                     Open Checklist
                   </button>
                   <button
                     type="button"
                     onClick={() => void setCalibrationDismissed(true)}
-                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
+                    className="caliber-pressable caliber-btn caliber-btn-sm"
                   >
                     Dismiss
                   </button>

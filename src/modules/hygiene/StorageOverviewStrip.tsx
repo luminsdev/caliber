@@ -35,32 +35,32 @@ function DriveRow({ drive }: { drive: DriveCapacity }) {
         ? "warn"
         : "ok";
 
-  const barFillClass =
+  const [barFillClass, toneClass] =
     healthLevel === "danger"
-      ? "bg-[var(--signal-danger)]"
+      ? ["bg-[var(--signal-danger)]", "text-[var(--signal-danger)]"]
       : healthLevel === "warn"
-        ? "bg-[var(--signal-warn)]"
-        : "bg-[var(--ink-secondary)]";
+        ? ["bg-[var(--signal-warn)]", "text-[var(--signal-warn)]"]
+        : ["bg-[var(--accent-solid)]", "text-[var(--accent)]"];
 
   return (
     <div className="space-y-2">
-      <div className="flex flex-wrap items-baseline justify-between gap-2 text-[0.8125rem]">
+      <div className="flex flex-wrap items-baseline justify-between gap-2 text-[0.875rem]">
         <div className="flex flex-wrap items-center gap-2">
           <HardDrive
             aria-hidden="true"
-            className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+            className={`h-4 w-4 shrink-0 ${toneClass}`}
           />
-          <span className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+          <span className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
             {drive.driveRoot}
           </span>
           {healthLevel === "danger" ? (
             <span className="inline-flex items-center gap-1 rounded-md bg-[var(--signal-danger-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--signal-danger)]">
-              <AlertTriangle aria-hidden="true" className="h-3 w-3" />
+              <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5" />
               Low space
             </span>
           ) : healthLevel === "warn" ? (
             <span className="inline-flex items-center gap-1 rounded-md bg-[var(--signal-warn-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--signal-warn)]">
-              <AlertTriangle aria-hidden="true" className="h-3 w-3" />
+              <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5" />
               Getting full
             </span>
           ) : null}
@@ -74,7 +74,7 @@ function DriveRow({ drive }: { drive: DriveCapacity }) {
             / {formatBytes(totalBytes)}
             {hasValidTotal ? ` (${usedPercent}%)` : ""}
           </span>
-          <span className="font-medium text-[var(--ink-primary)]">
+          <span className={`font-semibold ${toneClass}`}>
             {formatBytes(freeBytes)} free
           </span>
         </div>
@@ -86,7 +86,7 @@ function DriveRow({ drive }: { drive: DriveCapacity }) {
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={hasValidTotal ? usedPercent : 0}
-        className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--fill)]"
+        className="h-2 w-full overflow-hidden rounded-full bg-[var(--fill)] forced-colors:border"
       >
         <div
           className={`h-full rounded-full transition-[width] duration-180 ease-[var(--ease-snappy)] ${barFillClass}`}
@@ -109,18 +109,18 @@ export function StorageOverviewStrip({
       <div
         aria-busy="true"
         aria-label="Loading drive storage overview"
-        className="flex flex-col gap-3 border-y border-[var(--border-subtle)] py-3 @3xl:flex-row @3xl:items-center @3xl:justify-between @3xl:gap-4"
+        className="flex flex-col gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-4 py-3 @3xl:flex-row @3xl:items-center @3xl:justify-between @3xl:gap-4"
       >
         <div className="w-full min-w-0 space-y-2 @3xl:min-w-[220px] @3xl:flex-1">
           <div className="flex items-center justify-between gap-3">
             <span className="caliber-skeleton h-4 w-36 rounded-md" />
             <span className="caliber-skeleton h-4 w-44 rounded-md" />
           </div>
-          <div className="caliber-skeleton h-1.5 w-full rounded-full" />
+          <div className="caliber-skeleton h-2 w-full rounded-full" />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-2.5 @3xl:w-auto @3xl:shrink-0 @3xl:justify-start @3xl:border-t-0 @3xl:border-l @3xl:pt-0 @3xl:pl-4">
           <span className="caliber-skeleton h-4 w-40 rounded-md" />
-          <span className="caliber-skeleton h-7 w-28 rounded-lg" />
+          <span className="caliber-skeleton h-[2.125rem] w-32 rounded-lg" />
         </div>
       </div>
     );
@@ -130,7 +130,7 @@ export function StorageOverviewStrip({
     return (
       <div
         role="status"
-        className="flex flex-wrap items-center justify-between gap-3 border-y border-[var(--border-subtle)] py-3 text-[0.8125rem]"
+        className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-4 py-3 text-[0.875rem]"
       >
         <div className="flex min-w-0 items-center gap-2 text-[var(--ink-secondary)]">
           <HardDrive
@@ -145,9 +145,9 @@ export function StorageOverviewStrip({
         <button
           type="button"
           onClick={onRefresh}
-          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+          className="caliber-pressable caliber-btn"
         >
-          <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
+          <RefreshCw aria-hidden="true" className="h-4 w-4" />
           Retry
         </button>
       </div>
@@ -163,7 +163,7 @@ export function StorageOverviewStrip({
   return (
     <section
       aria-label="Drive storage overview"
-      className="flex flex-col gap-3 border-y border-[var(--border-subtle)] py-3 @3xl:flex-row @3xl:items-center @3xl:justify-between @3xl:gap-4"
+      className="flex flex-col gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-4 py-3 @3xl:flex-row @3xl:items-center @3xl:justify-between @3xl:gap-4"
     >
       <div className="w-full min-w-0 space-y-3 @3xl:min-w-[240px] @3xl:flex-1">
         {[overview, ...overview.otherDrives].map((drive) => (
@@ -171,7 +171,7 @@ export function StorageOverviewStrip({
         ))}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-2.5 text-[0.8125rem] @3xl:w-auto @3xl:shrink-0 @3xl:justify-start @3xl:border-t-0 @3xl:border-l @3xl:pt-0 @3xl:pl-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-2.5 text-[0.875rem] @3xl:w-auto @3xl:shrink-0 @3xl:justify-start @3xl:border-t-0 @3xl:border-l @3xl:pt-0 @3xl:pl-4">
         <span className="tabular-nums text-[var(--ink-secondary)]">
           Recycle Bin:{" "}
           <strong className="font-medium text-[var(--ink-primary)]">
@@ -182,9 +182,9 @@ export function StorageOverviewStrip({
         <button
           type="button"
           onClick={onOpenRecycleBin}
-          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+          className="caliber-pressable caliber-btn"
         >
-          <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
+          <ExternalLink aria-hidden="true" className="h-4 w-4" />
           Open Recycle Bin
         </button>
       </div>

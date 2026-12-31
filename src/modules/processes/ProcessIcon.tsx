@@ -80,7 +80,7 @@ export const ProcessIcon = memo(function ProcessIcon({
   const frameClass = size === "md" ? "h-7 w-7 rounded-lg" : "h-6 w-6 rounded-md";
   const imgSize = size === "md" ? 18 : 16;
   const imgClass = size === "md" ? "h-[18px] w-[18px]" : "h-4 w-4";
-  const glyphClass = size === "md" ? "h-4 w-4" : "h-3.5 w-3.5";
+  const glyphClass = size === "md" ? "h-4 w-4" : "h-4 w-4";
 
   return (
     <span

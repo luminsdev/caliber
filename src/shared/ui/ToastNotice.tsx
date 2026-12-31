@@ -294,7 +294,7 @@ export function ToastNotice({
           onMouseLeave={handleMouseLeave}
           onFocus={handleFocus}
           onBlur={handleBlur}
-          className={`caliber-toast pointer-events-auto m-0 max-w-[min(480px,calc(100vw-2.5rem))] rounded-xl bg-[var(--surface-raised)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-primary)] shadow-[var(--shadow-overlay)] ${
+          className={`caliber-toast pointer-events-auto m-0 max-w-[min(480px,calc(100vw-2.5rem))] rounded-xl bg-[var(--surface-raised)] px-3.5 py-2.5 text-[0.875rem] text-[var(--ink-primary)] shadow-[var(--shadow-overlay)] ${
             !supportsPopover
               ? activeToast
                 ? "fixed right-5 bottom-5 z-50"
@@ -331,15 +331,15 @@ export function ToastNotice({
                     type="button"
                     disabled={actionBusy || isExiting}
                     onClick={onAction}
-                    className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-60"
+                    className="caliber-pressable caliber-btn caliber-btn-sm"
                   >
                     {actionBusy ? (
                       <Loader2
                         aria-hidden="true"
-                        className="h-3 w-3 animate-spin"
+                        className="h-3.5 w-3.5 animate-spin"
                       />
                     ) : (
-                      <RotateCcw aria-hidden="true" className="h-3 w-3" />
+                      <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
                     )}
                     <span>
                       {actionBusy ? "Undoing..." : activeToast.actionLabel}
@@ -353,7 +353,7 @@ export function ToastNotice({
                   onClick={handleManualDismiss}
                   className="caliber-pressable inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
-                  <X aria-hidden="true" className="h-3.5 w-3.5" />
+                  <X aria-hidden="true" className="h-4 w-4" />
                 </button>
               </div>
             </div>

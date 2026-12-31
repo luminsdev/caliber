@@ -130,13 +130,13 @@ export function CoreMatrix({
 
   return (
     <div className={cn("space-y-2", className)}>
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[0.8125rem]">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[0.875rem]">
         <span className="font-medium text-[var(--ink-secondary)]">
           Load per thread
         </span>
         <span
           aria-live="off"
-          className="text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]"
+          className="text-[0.875rem] tabular-nums text-[var(--ink-secondary)]"
         >
           {hoveredCore !== null ? "Inspecting" : "Busiest"}{" "}
           <span className="font-medium text-[var(--ink-primary)]">
@@ -204,15 +204,15 @@ export function CoreMatrix({
                 aria-live="off"
                 className={cn(
                   isFocused || isPeak
-                    ? "font-semibold text-[var(--ink-primary)]"
-                    : "text-[var(--ink-secondary)]",
+                    ? "font-medium text-[var(--ink-primary)]"
+                    : "text-[var(--ink-muted)]",
                 )}
               >
                 {formatPercent(usage)}
               </span>
               <span
                 aria-hidden="true"
-                className="flex h-10 items-end overflow-hidden rounded-[2px] bg-[var(--fill)] transition-colors duration-100 group-hover:bg-[var(--fill-hover)]"
+                className="flex h-10 items-end overflow-hidden rounded-[0.25rem] bg-[var(--fill)] transition-colors duration-100 group-hover:bg-[var(--fill-hover)]"
               >
                 <span
                   className={cn(

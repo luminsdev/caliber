@@ -2,16 +2,16 @@ import { Check, Copy, FolderOpen } from "lucide-react";
 import type { CopyText } from "./useCopyText";
 
 const ICON_BUTTON_CLASS =
-  "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]";
+  "caliber-pressable caliber-btn caliber-btn-icon caliber-btn-quiet caliber-btn-sm";
 
 export function CopyIcon({ copied }: { copied: boolean }) {
   return copied ? (
     <Check
       aria-hidden="true"
-      className="h-3.5 w-3.5 text-[var(--signal-ok)]"
+      className="h-4 w-4 text-[var(--signal-ok)]"
     />
   ) : (
-    <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+    <Copy aria-hidden="true" className="h-4 w-4" />
   );
 }
 
@@ -23,7 +23,7 @@ export function CopyFeedback({ copiedText, copyError }: CopyText) {
         {copiedText ? "Copied to the clipboard." : ""}
       </p>
       {copyError ? (
-        <p role="alert" className="text-[0.8125rem] text-[var(--signal-warn)]">
+        <p role="alert" className="text-[0.875rem] text-[var(--signal-warn)]">
           {copyError}
         </p>
       ) : null}
@@ -67,7 +67,7 @@ export function PathActions({
         onClick={() => onRevealPath(path)}
         className={ICON_BUTTON_CLASS}
       >
-        <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
+        <FolderOpen aria-hidden="true" className="h-4 w-4" />
       </button>
     </div>
   );

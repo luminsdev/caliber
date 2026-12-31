@@ -146,7 +146,7 @@ export function FileLocksTab({
                   {showBatchPaths ? "Hide paths" : "Show paths"}
                   <ChevronDown
                     aria-hidden="true"
-                    className={`h-3 w-3 transition-transform duration-150 ${showBatchPaths ? "rotate-180" : ""}`}
+                    className={`h-3.5 w-3.5 transition-transform duration-150 ${showBatchPaths ? "rotate-180" : ""}`}
                   />
                 </button>
                 <button
@@ -157,7 +157,7 @@ export function FileLocksTab({
                   }}
                   className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
                 >
-                  <X aria-hidden="true" className="h-3 w-3" />
+                  <X aria-hidden="true" className="h-3.5 w-3.5" />
                   Clear batch
                 </button>
               </div>
@@ -178,7 +178,7 @@ export function FileLocksTab({
           <div className="relative min-w-[220px] flex-1">
             <Search
               aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]"
+              className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]"
             />
             <input
               type="text"
@@ -187,7 +187,7 @@ export function FileLocksTab({
               disabled={checking || picking}
               onChange={(event) => onInputTextChange(event.target.value)}
               placeholder="Paste a file or folder path (e.g. C:\Dev\project\target)..."
-              className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] py-1.5 pr-3 pl-8 font-mono text-[0.8125rem] text-[var(--ink-primary)] placeholder:font-sans placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] disabled:opacity-60"
+              className="caliber-input w-full pr-3 pl-8 font-mono placeholder:font-sans"
             />
           </div>
 
@@ -195,9 +195,9 @@ export function FileLocksTab({
             type="button"
             disabled={checking || picking}
             onClick={() => onPickPath(false)}
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable caliber-btn"
           >
-            <FileSearch aria-hidden="true" className="h-3.5 w-3.5" />
+            <FileSearch aria-hidden="true" className="h-4 w-4" />
             Browse File
           </button>
 
@@ -205,18 +205,18 @@ export function FileLocksTab({
             type="button"
             disabled={checking || picking}
             onClick={() => onPickPath(true)}
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable caliber-btn"
           >
-            <FolderSearch aria-hidden="true" className="h-3.5 w-3.5" />
+            <FolderSearch aria-hidden="true" className="h-4 w-4" />
             Browse Folder
           </button>
 
           <button
             type="submit"
             disabled={!canSubmit}
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
+            className="caliber-pressable caliber-btn caliber-btn-primary"
           >
-            <Lock aria-hidden="true" className="h-3.5 w-3.5" />
+            <Lock aria-hidden="true" className="h-4 w-4" />
             Check Locks
           </button>
         </div>
@@ -235,9 +235,9 @@ export function FileLocksTab({
               type="button"
               disabled={checking}
               onClick={onRecheck}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50"
+              className="caliber-pressable caliber-btn"
             >
-              <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
+              <RefreshCw aria-hidden="true" className="h-4 w-4" />
               Retry
             </button>
           </div>
@@ -269,11 +269,11 @@ export function FileLocksTab({
         </div>
       ) : !report ? (
         /* Initial Empty State */
-        <div className="border-y border-[var(--border-subtle)] px-6 py-10 text-center">
-          <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-6 py-10 text-center">
+          <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
             Inspect file or folder locks without kernel drivers
           </p>
-          <p className="mx-auto mt-1 max-w-[58ch] text-[0.8125rem] text-[var(--ink-muted)]">
+          <p className="mx-auto mt-1 max-w-[58ch] text-[0.875rem] text-[var(--ink-muted)]">
             Paste any file or build folder path above, pick one with{" "}
             <strong className="text-[var(--ink-primary)]">Browse File</strong> /{" "}
             <strong className="text-[var(--ink-primary)]">Browse Folder</strong>,
@@ -287,7 +287,7 @@ export function FileLocksTab({
       ) : (
         <div className="space-y-3">
           {/* Summary Strip */}
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[0.8125rem] text-[var(--ink-muted)] tabular-nums">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[0.875rem] text-[var(--ink-muted)] tabular-nums">
             <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
               <span>
                 Checked{" "}
@@ -321,9 +321,9 @@ export function FileLocksTab({
               type="button"
               disabled={checking}
               onClick={onRecheck}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50"
+              className="caliber-pressable caliber-btn caliber-btn-sm"
             >
-              <RefreshCw aria-hidden="true" className="h-3 w-3" />
+              <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
               Re-check
             </button>
           </div>
@@ -332,7 +332,7 @@ export function FileLocksTab({
           {degradedNotes.length > 0 ? (
             <div
               role="status"
-              className="flex items-start gap-2.5 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-3.5 py-3 text-[0.8125rem] text-[var(--ink-secondary)]"
+              className="flex items-start gap-2.5 caliber-notice px-3.5 py-3 text-[0.875rem] text-[var(--ink-secondary)]"
             >
               <Info
                 aria-hidden="true"
@@ -350,7 +350,7 @@ export function FileLocksTab({
           {emptyLockNote ? (
             <div
               role="status"
-              className="flex items-start gap-2.5 rounded-xl bg-[var(--fill)] px-4 py-4 text-[0.8125rem]"
+              className="flex items-start gap-2.5 rounded-xl bg-[var(--fill)] px-4 py-4 text-[0.875rem]"
             >
               <CheckCircle2
                 aria-hidden="true"
@@ -369,13 +369,13 @@ export function FileLocksTab({
 
           {/* Ready Holders Table */}
           {report.holders.length > 0 ? (
-            <div className="caliber-scroll [scrollbar-gutter:auto]! overflow-x-auto border-y border-[var(--border-subtle)]">
-              <table className="w-full border-collapse text-left text-[0.8125rem]">
+            <div className="caliber-scroll [scrollbar-gutter:auto]! overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--group)]">
+              <table className="w-full border-collapse text-left text-[0.875rem]">
                 <caption className="sr-only">
                   Processes currently holding open locks on the inspected paths
                 </caption>
-                <thead className="bg-[var(--surface)] shadow-[inset_0_-1px_0_var(--border-subtle)]">
-                  <tr className="text-[0.8125rem] font-medium text-[var(--ink-muted)] [&>th]:font-medium">
+                <thead className="bg-[var(--group)] shadow-[inset_0_-1px_0_var(--border-subtle)]">
+                  <tr className="text-[0.875rem] font-medium text-[var(--ink-muted)] [&>th]:font-medium">
                     <th scope="col" className="px-3.5 py-2.5">
                       Process
                     </th>
@@ -436,7 +436,7 @@ export function FileLocksTab({
                                   <span className="inline-flex shrink-0 items-center gap-1 rounded-full forced-colors:border bg-[var(--signal-ok-soft)] px-1.5 py-0.5 text-xs leading-none font-medium text-[var(--signal-ok)]">
                                     <Leaf
                                       aria-hidden="true"
-                                      className="h-2.5 w-2.5"
+                                      className="h-3 w-3"
                                     />
                                     Efficiency
                                   </span>
@@ -448,7 +448,7 @@ export function FileLocksTab({
                                   >
                                     <Shield
                                       aria-hidden="true"
-                                      className="h-2.5 w-2.5"
+                                      className="h-3 w-3"
                                     />
                                     Protected
                                   </span>
@@ -459,7 +459,7 @@ export function FileLocksTab({
                                   >
                                     <Lock
                                       aria-hidden="true"
-                                      className="h-2.5 w-2.5"
+                                      className="h-3 w-3"
                                     />
                                     Read-only
                                   </span>
@@ -493,11 +493,11 @@ export function FileLocksTab({
                               title={`Focus ${holder.processName} (PID ${holder.pid}) in Processes`}
                               aria-label={`Focus ${holder.processName} PID ${holder.pid} in Processes`}
                               onClick={() => onFocusProcess(holder)}
-                              className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
+                              className="caliber-pressable caliber-btn caliber-btn-icon caliber-btn-quiet caliber-btn-sm"
                             >
                               <Crosshair
                                 aria-hidden="true"
-                                className="h-3.5 w-3.5"
+                                className="h-4 w-4"
                               />
                             </button>
                             <button
@@ -518,13 +518,13 @@ export function FileLocksTab({
                               onClick={() => onToggleTame(holder)}
                               className={
                                 holder.tamed
-                                  ? "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md forced-colors:border bg-[var(--signal-ok-soft)] text-[var(--signal-ok)] hover:bg-[color-mix(in_oklab,var(--signal-ok)_20%,transparent)] disabled:cursor-not-allowed disabled:opacity-45"
-                                  : "caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                                  ? "caliber-pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md forced-colors:border bg-[var(--signal-ok-soft)] text-[var(--signal-ok)] hover:bg-[color-mix(in_oklab,var(--signal-ok)_20%,transparent)] disabled:cursor-not-allowed disabled:opacity-45"
+                                  : "caliber-pressable caliber-btn caliber-btn-icon caliber-btn-quiet caliber-btn-sm"
                               }
                             >
                               <Leaf
                                 aria-hidden="true"
-                                className="h-3.5 w-3.5"
+                                className="h-4 w-4"
                               />
                             </button>
                             <button
@@ -537,11 +537,11 @@ export function FileLocksTab({
                               }
                               aria-label={`Open folder for ${holder.processName} PID ${holder.pid}`}
                               onClick={() => onRevealFolder(holder.pid)}
-                              className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+                              className="caliber-pressable caliber-btn caliber-btn-icon caliber-btn-quiet caliber-btn-sm"
                             >
                               <FolderOpen
                                 aria-hidden="true"
-                                className="h-3.5 w-3.5"
+                                className="h-4 w-4"
                               />
                             </button>
                             <EndProcessButton

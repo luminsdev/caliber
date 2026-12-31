@@ -51,12 +51,17 @@ interface ChannelRow {
 
 const COLUMN_LABELS = ["Average", "Peak", "Temperature", "Power"] as const;
 
-function resolveUsageColor(value: number | null | undefined): string {
-  if (value != null && Number.isFinite(value)) {
-    if (value >= 92) return "text-[var(--signal-danger)]";
-    if (value >= 80) return "text-[var(--signal-warn)]";
+/** The color of the channel, until the load itself is the news. */
+function resolveUsageColor(
+  value: number | null | undefined,
+  channelClass: string,
+): string {
+  if (value == null || !Number.isFinite(value)) {
+    return "text-[var(--ink-primary)]";
   }
-  return "text-[var(--ink-primary)]";
+  if (value >= 92) return "text-[var(--signal-danger)]";
+  if (value >= 80) return "text-[var(--signal-warn)]";
+  return channelClass;
 }
 
 function describeFps(fps: FpsSnapshot): { now: string; detail: string } {
@@ -72,9 +77,9 @@ function describeFps(fps: FpsSnapshot): { now: string; detail: string } {
           }
         : { now: "—", detail: "Reading the first frames" };
     case "waiting_for_game":
-      return { now: "Waiting", detail: "Starts with the next game" };
+      return { now: "Waiting", detail: "No game is running" };
     case "idle_paused":
-      return { now: "Paused", detail: "Paused while no game was running" };
+      return { now: "Paused", detail: "No game was running" };
     case "permission_required":
       return { now: "Setup", detail: "Permission needed" };
     default:
@@ -86,7 +91,7 @@ function SeriesMark({ color }: { color: string }) {
   return (
     <span
       aria-hidden="true"
-      className="h-[3px] w-3.5 shrink-0 rounded-full"
+      className="mx-[0.1875rem] h-2 w-2 shrink-0 rounded-full"
       style={{ backgroundColor: color }}
     />
   );
@@ -107,7 +112,10 @@ function ThreadBars({ usage }: { usage: readonly (number | null)[] }) {
           <span
             key={index}
             className="max-w-1.5 min-w-px flex-1 rounded-[1px] bg-[var(--series-cpu)]"
-            style={{ height: `${Math.max(8, load)}%` }}
+            style={{
+              height: `${Math.max(8, load)}%`,
+              opacity: 0.5 + load / 200,
+            }}
           />
         );
       })}
@@ -164,6 +172,7 @@ export function ChannelTable({
       ? { now: formatFps(past.fps), detail: formatFrameTimeMs(past.frameTimeMs) }
       : { now: "—", detail: "No game was running" }
     : describeFps(fps);
+  const fpsTone = resolveFpsTone(fps);
   const fpsHasValue = past
     ? past.fps !== null
     : fps.status.state === "running" && fps.sample !== null;
@@ -174,7 +183,7 @@ export function ChannelTable({
       label: "CPU",
       marker: <SeriesMark color="var(--series-cpu)" />,
       now: formatPercent(cpuPercent),
-      nowClass: resolveUsageColor(cpuPercent),
+      nowClass: resolveUsageColor(cpuPercent, "text-[var(--value-cpu)]"),
       average: formatPercent(stats.cpu.avg),
       peak: formatPercent(stats.cpu.peak),
       temperature: formatTemperature(
@@ -191,8 +200,11 @@ export function ChannelTable({
       now: gpuAsleep ? "Asleep" : formatPercent(gpuPercent),
       nowClass:
         gpuPercent != null && !gpuAsleep
-          ? resolveUsageColor(gpuPercent)
-          : "text-[var(--ink-muted)]",
+          ? resolveUsageColor(gpuPercent, "text-[var(--value-gpu)]")
+          : cn(
+              gpuAsleep && "text-[0.9375rem] tracking-normal",
+              "text-[var(--ink-muted)]",
+            ),
       average: tick.gpu ? formatPercent(stats.gpu.avg) : null,
       peak: tick.gpu ? formatPercent(stats.gpu.peak) : null,
       temperature: tick.gpu
@@ -214,7 +226,7 @@ export function ChannelTable({
       label: "Memory",
       marker: <SeriesMark color="var(--series-memory)" />,
       now: formatPercent(ramPercent),
-      nowClass: resolveUsageColor(ramPercent),
+      nowClass: resolveUsageColor(ramPercent, "text-[var(--value-memory)]"),
       average: formatPercent(stats.memory.avg),
       peak: formatPercent(stats.memory.peak),
       temperature: null,
@@ -227,14 +239,20 @@ export function ChannelTable({
     {
       id: "fps",
       label: "FPS",
-      marker: (
-        <span className="flex w-3.5 shrink-0 justify-center">
-          <StatusDot tone={resolveFpsTone(fps)} />
-        </span>
-      ),
+      // Capture is working: show the series color. Anything else is a state worth a status dot.
+      marker:
+        fpsTone === "running" ? (
+          <SeriesMark color="var(--series-fps)" />
+        ) : (
+          <span className="flex w-3.5 shrink-0 justify-center">
+            <StatusDot tone={fpsTone} />
+          </span>
+        ),
       now: fpsText.now,
       nowClass: cn(
-        !fpsHasValue && "text-[0.875rem] font-medium tracking-normal",
+        fpsHasValue
+          ? "text-[var(--value-fps)]"
+          : "text-[0.9375rem] tracking-normal",
         !fps.enabled && "text-[var(--ink-muted)]",
       ),
       average: fpsHasValue ? formatFps(stats.fps.avg) : null,
@@ -243,7 +261,7 @@ export function ChannelTable({
       power: null,
       // The switch sits over the end of this cell.
       detail: fpsText.detail,
-      detailClass: "pr-14",
+      detailClass: "pr-12",
     },
   ];
 
@@ -272,12 +290,12 @@ export function ChannelTable({
     <div className="relative -mx-3">
       <div
         aria-hidden="true"
-        className="caliber-timetable-row h-8 px-3 text-xs text-[var(--ink-muted)]"
+        className="caliber-channel-row mx-3 mb-1 h-8 border-b border-[var(--border-subtle)] text-xs text-[var(--ink-muted)]"
       >
         <span>Channel</span>
         <span className="truncate text-right">
           {inspected ? (
-            <span className="inline-block rounded-[0.3125rem] bg-[var(--accent-solid)] px-1.5 py-1 leading-none font-semibold tabular-nums text-[var(--accent-on-solid)]">
+            <span className="inline-block rounded-[0.3125rem] bg-[var(--ink-primary)] px-1.5 py-1 leading-none font-medium tabular-nums text-[var(--surface)]">
               {readingLabel}
             </span>
           ) : (
@@ -289,7 +307,7 @@ export function ChannelTable({
             {label}
           </span>
         ))}
-        <span className="caliber-timetable-detail justify-end">Detail</span>
+        <span className="caliber-channel-detail justify-end">Detail</span>
       </div>
 
       <div
@@ -326,20 +344,20 @@ export function ChannelTable({
               onClick={() => onSelect(row.id)}
               onKeyDown={(event) => handleTabKeyDown(event, index)}
               className={cn(
-                "caliber-timetable-row h-12 w-full cursor-pointer border-t border-[var(--border-subtle)] px-3 text-left text-[0.875rem] tabular-nums text-[var(--ink-secondary)] transition-colors duration-150 focus-visible:-outline-offset-2",
+                "caliber-channel-row h-12 w-full cursor-pointer rounded-[0.625rem] px-3 text-left text-[0.875rem] tabular-nums text-[var(--ink-secondary)] transition-colors duration-150 focus-visible:-outline-offset-2",
                 isSelected
                   ? "bg-[var(--surface-hover)] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
                   : "hover:bg-[var(--surface-hover)]/50",
               )}
             >
-              <span className="flex min-w-0 items-center gap-2.5 font-semibold text-[var(--ink-primary)] forced-colors:text-inherit">
+              <span className="flex min-w-0 items-center gap-2.5 text-[0.9375rem] font-medium text-[var(--ink-primary)] forced-colors:text-inherit">
                 {row.marker}
                 {row.label}
               </span>
 
               <span
                 className={cn(
-                  "text-right text-[1.375rem] leading-none font-semibold tracking-[-0.02em] text-[var(--ink-primary)] forced-colors:text-inherit",
+                  "text-right text-[1.3125rem] leading-none font-semibold tracking-[-0.02em] text-[var(--ink-primary)] forced-colors:text-inherit",
                   row.nowClass,
                 )}
               >
@@ -355,7 +373,7 @@ export function ChannelTable({
                 </span>
               ))}
 
-              <span className="caliber-timetable-detail min-w-0 items-center justify-end gap-3 text-[0.8125rem]">
+              <span className="caliber-channel-detail min-w-0 items-center justify-end gap-3 text-[0.875rem]">
                 {row.id === "cpu" && !past ? (
                   <ThreadBars usage={tick.cpu.perCoreUsage} />
                 ) : null}

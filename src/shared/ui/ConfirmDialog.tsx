@@ -11,12 +11,9 @@ import {
 export type ConfirmTone = "danger" | "primary" | "neutral";
 
 const CONFIRM_TONE_CLASS: Record<ConfirmTone, string> = {
-  danger:
-    "bg-[var(--signal-danger-solid)] text-[var(--signal-danger-on-solid)] hover:bg-[var(--signal-danger-solid-hover)]",
-  primary:
-    "bg-[var(--accent-solid)] text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]",
-  neutral:
-    "bg-[var(--fill)] text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]",
+  danger: "caliber-btn-danger",
+  primary: "caliber-btn-primary",
+  neutral: "",
 };
 
 export interface ConfirmDialogProps {
@@ -152,7 +149,7 @@ export function ConfirmDialog({
           "mt-0.5 h-5 w-5 shrink-0",
           confirmTone === "danger"
             ? "text-[var(--signal-danger)]"
-            : "text-[var(--accent)]",
+            : "text-[var(--ink-secondary)]",
         )}
       />
     ) : (
@@ -176,7 +173,7 @@ export function ConfirmDialog({
         }
       }}
       className={cn(
-        "caliber-dialog m-auto w-[min(28rem,calc(100vw-2rem))] max-w-md rounded-xl border-0 bg-[var(--surface-raised)] p-0 text-[var(--ink-primary)] shadow-[var(--shadow-overlay)]",
+        "caliber-dialog m-auto w-[min(28rem,calc(100vw-2rem))] max-w-md rounded-[0.875rem] border-0 bg-[var(--surface-raised)] p-0 text-[var(--ink-primary)] shadow-[var(--shadow-overlay)]",
         className,
       )}
     >
@@ -190,14 +187,14 @@ export function ConfirmDialog({
             <div className="min-w-0 flex-1 space-y-1.5">
               <h2
                 id={titleId}
-                className="text-[1rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]"
+                className="text-[1.0625rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]"
               >
                 {title}
               </h2>
               {description ? (
                 <div
                   id={descriptionId}
-                  className="text-[0.8125rem] leading-relaxed text-[var(--ink-secondary)]"
+                  className="text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]"
                 >
                   {description}
                 </div>
@@ -217,7 +214,7 @@ export function ConfirmDialog({
             ) : (
               <div
                 role="alert"
-                className="rounded-xl forced-colors:border bg-[var(--signal-danger-soft)] px-4 py-2.5 text-[0.8125rem] text-[var(--signal-danger)]"
+                className="rounded-xl forced-colors:border bg-[var(--signal-danger-soft)] px-4 py-2.5 text-[0.875rem] text-[var(--signal-danger)]"
               >
                 <span className="min-w-0 break-words">
                   {error.message} <code className="font-mono">({error.code})</code>
@@ -233,7 +230,7 @@ export function ConfirmDialog({
                 type="button"
                 disabled={busy}
                 onClick={onCancel}
-                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable caliber-btn"
               >
                 {cancelLabel}
               </button>
@@ -243,7 +240,7 @@ export function ConfirmDialog({
                 type="button"
                 disabled={busy}
                 onClick={secondaryAction.onClick}
-                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--signal-danger)] hover:bg-[var(--signal-danger-soft)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable caliber-btn text-[var(--signal-danger)] hover:bg-[var(--signal-danger-soft)]"
               >
                 {secondaryAction.label}
               </button>
@@ -254,7 +251,7 @@ export function ConfirmDialog({
               disabled={busy || confirmDisabled}
               onClick={onConfirm}
               className={cn(
-                "caliber-pressable cursor-pointer rounded-lg px-3.5 py-1.5 text-[0.8125rem] font-medium disabled:cursor-not-allowed disabled:opacity-50",
+                "caliber-pressable caliber-btn",
                 CONFIRM_TONE_CLASS[confirmTone],
               )}
             >

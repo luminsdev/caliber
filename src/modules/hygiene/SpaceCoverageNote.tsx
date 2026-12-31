@@ -19,11 +19,11 @@ export function SpaceCoverageNote({
   return (
     <section
       aria-labelledby="space-coverage-heading"
-      className="space-y-2 text-[0.8125rem] text-[var(--ink-secondary)]"
+      className="space-y-2 text-[0.875rem] text-[var(--ink-secondary)]"
     >
       <h2
         id="space-coverage-heading"
-        className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]"
+        className="text-[1rem] font-semibold text-[var(--ink-primary)]"
       >
         Not Measured
       </h2>
@@ -43,12 +43,12 @@ export function SpaceCoverageNote({
                   aria-label={`Look inside ${location.name}`}
                   title={location.path}
                   onClick={() => onExplore(location)}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] py-1 pr-1.5 pl-2 font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-default disabled:text-[var(--ink-muted)] disabled:hover:bg-[var(--fill)]"
+                  className="caliber-pressable caliber-btn caliber-btn-sm pr-1.5 pl-2"
                 >
                   {location.name}
                   <ChevronRight
                     aria-hidden="true"
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+                    className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
                   />
                 </button>
               </li>

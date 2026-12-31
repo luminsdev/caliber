@@ -8,8 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
-- **New Look for the Whole App:** Caliber now follows one design in every screen: ruled rows instead of boxes, larger values, and a single yellow plate for what is selected, on, or primary. The light theme is a neutral white and no longer looks yellow. Navigation, item names, and features stay where they were.
-- **Monitor Redrawn as a Timetable:** Smooth lines over a one-minute grid end in their current value and name. A table below shows now, average, peak, temperature, and power for CPU, GPU, Memory, and FPS. Pointing at the plot, or pressing the arrow keys on it, shows the values of that second in the table.
+- **New Look for the Whole App:** Caliber now has one calm design in every screen. The window and the lists are neutral, and color marks what matters: readings, drive space, what is running, and the next action. Your work sits on one sheet, related rows share a group, and values are larger than their labels. The light theme is a neutral white and no longer looks yellow. Navigation, item names, and features stay where they were.
+- **Larger Text and Controls:** Text, icons, buttons, and switches are one step larger in the main window and the Command Palette. Body text now has the same size as in Windows.
+- **Heavy Processes Stand Out:** In Processes, CPU and memory have a tint that gets stronger with the load.
+- **Monitor Redrawn:** Smooth lines over the last minute end in their current value and name. A table below shows now, average, peak, temperature, and power for CPU, GPU, Memory, and FPS. Pointing at the plot, or pressing the arrow keys on it, shows the values of that second in the table.
 - **Mini Mode Shows Power and Memory Amounts:** CPU and GPU show their power draw next to load and temperature, and RAM shows used/total next to its share. The pill is wider by default and drops the least important text first when you make it narrower.
 - **Hygiene Has Three Tabs:** **Clean Up** finds caches and build folders and is the only place that deletes. **Space** ranks what fills the drive and never deletes anything. **Startup** is the former Startup Manager. Each tab scans on its own and keeps its own results, and what you select for cleanup stays in a bar at the bottom of the window.
 

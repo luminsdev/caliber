@@ -78,7 +78,7 @@ export function SegmentedControl<T extends string>({
       {activeIndex >= 0 ? (
         <span
           aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-[0.375rem] bg-[var(--segment)] transition-transform duration-180 ease-[var(--ease-snappy)] forced-colors:hidden"
+          className="pointer-events-none absolute inset-y-0.5 left-0.5 rounded-[0.375rem] bg-[var(--segment)] shadow-[inset_0_2px_0_0_var(--control-light),0_0_0_1px_var(--segment-edge),0_1px_2px_var(--control-shadow)] transition-transform duration-200 ease-[var(--ease-snappy)] forced-colors:hidden"
           style={{
             width: `calc((100% - 4px) / ${count})`,
             transform: `translateX(${activeIndex * 100}%)`,
@@ -103,18 +103,18 @@ export function SegmentedControl<T extends string>({
             className={cn(
               "relative z-10 cursor-pointer rounded-[0.375rem] border border-transparent font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50",
               isCompact
-                ? "px-2.5 py-1 text-[0.8125rem] whitespace-nowrap"
-                : "flex flex-wrap items-center justify-center gap-x-1 px-2 py-1.5 text-[0.8125rem] leading-tight @2xl:flex-nowrap @2xl:px-3 @2xl:text-[0.875rem] @2xl:whitespace-nowrap",
+                ? "px-3 py-1 text-[0.875rem] leading-5 whitespace-nowrap"
+                : "flex flex-wrap items-center justify-center gap-x-1 px-2.5 py-1 text-[0.875rem] leading-5 @2xl:flex-nowrap @2xl:px-3.5 @2xl:whitespace-nowrap",
               selected
                 ? "text-[var(--segment-ink)] forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
-                : "text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]",
+                : "text-[var(--ink-muted)] hover:text-[var(--ink-primary)]",
             )}
           >
             <span>{option.label}</span>
             {option.hint ? (
               <span
                 className={cn(
-                  "text-xs font-normal opacity-80",
+                  "text-xs font-normal text-[var(--ink-muted)]",
                   selected && "forced-colors:text-[HighlightText]",
                   isCompact && "ml-1",
                 )}

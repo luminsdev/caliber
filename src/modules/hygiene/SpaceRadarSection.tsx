@@ -75,7 +75,9 @@ function GrowthLabel({ item }: { item: SpaceRadarItem }) {
   return (
     <p
       title={`${formatBytes(item.earlier.bytes)} on ${when}`}
-      className="text-xs font-medium text-[var(--ink-primary)]"
+      className={`text-xs font-medium ${
+        growth > 0 ? "text-[var(--signal-warn)]" : "text-[var(--signal-ok)]"
+      }`}
     >
       <span className="sr-only">{growth > 0 ? "Grew by " : "Shrank by "}</span>
       <span aria-hidden="true">{growth > 0 ? "+" : "\u2212"}</span>
@@ -120,22 +122,22 @@ export function SpaceRadarSection({
 
   return (
     <section aria-labelledby="space-radar-heading" className="space-y-2">
-      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <div className="flex flex-wrap items-baseline gap-x-2">
+      <div className="flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+        <div className="space-y-0.5">
           <h2
             id="space-radar-heading"
-            className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]"
+            className="text-[1rem] font-semibold text-[var(--ink-primary)]"
           >
             Space Radar
           </h2>
-          <span className="text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
+          <p className="text-[0.875rem] tabular-nums text-[var(--ink-muted)]">
             Folders from {thresholdMb.toLocaleString()} MB, installers from{" "}
             {installerThresholdMb.toLocaleString()} MB
-          </span>
+          </p>
         </div>
         {items.length > 0 ? (
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
+            <span className="text-[0.875rem] tabular-nums text-[var(--ink-muted)]">
               {formatBytes(totalBytes)} in {formatCount(items.length, "place")}
               {comparison !== null ? `, ${comparison}` : null}
             </span>
@@ -155,7 +157,7 @@ export function SpaceRadarSection({
       <CopyFeedback {...copyText} />
 
       {items.length === 0 ? (
-        <p className="border-y border-[var(--border-subtle)] px-5 py-6 text-center text-[0.8125rem] text-[var(--ink-muted)]">
+        <p className="rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-5 py-6 text-center text-[0.875rem] text-[var(--ink-muted)]">
           {emptyLabel ??
             "Nothing above these sizes was found in the measured locations."}
         </p>
@@ -176,16 +178,16 @@ export function SpaceRadarSection({
                       aria-label={`Look inside ${item.name}`}
                       title="Look inside"
                       onClick={() => onExplore(item)}
-                      className="-ml-1.5 inline-flex cursor-pointer items-center gap-1 rounded-md py-0.5 pr-1 pl-1.5 text-left text-[0.875rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill)] disabled:cursor-default disabled:hover:bg-transparent"
+                      className="-ml-1.5 inline-flex cursor-pointer items-center gap-1 rounded-md py-0.5 pr-1 pl-1.5 text-left text-[0.9375rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill)] disabled:cursor-default disabled:hover:bg-transparent"
                     >
                       {item.name}
                       <ChevronRight
                         aria-hidden="true"
-                        className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+                        className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
                       />
                     </button>
                   ) : (
-                    <span className="py-0.5 text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                    <span className="py-0.5 text-[0.9375rem] font-medium text-[var(--ink-primary)]">
                       {item.name}
                     </span>
                   )}
@@ -198,18 +200,18 @@ export function SpaceRadarSection({
                     </span>
                   ) : null}
                 </div>
-                <p className="text-[0.8125rem] text-[var(--ink-secondary)]">
+                <p className="text-[0.875rem] text-[var(--ink-secondary)]">
                   {item.reason}
                 </p>
                 {item.recommendedCommand ? (
-                  <p className="flex flex-wrap items-center gap-1.5 text-[0.8125rem] text-[var(--ink-secondary)]">
+                  <p className="flex flex-wrap items-center gap-1.5 text-[0.875rem] text-[var(--ink-secondary)]">
                     To clean it, run
                     <button
                       type="button"
                       aria-label={`Copy ${item.recommendedCommand} for ${item.name}`}
                       title="Copy command"
                       onClick={() => void copyText.copy(item.recommendedCommand!)}
-                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-0.5 font-mono text-xs text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+                      className="caliber-pressable caliber-btn caliber-btn-sm font-mono"
                     >
                       {item.recommendedCommand}
                       <CopyIcon
@@ -231,8 +233,8 @@ export function SpaceRadarSection({
               </div>
 
               <div className="flex items-start gap-3">
-                <div className="w-20 text-right tabular-nums">
-                  <p className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+                <div className="w-24 text-right tabular-nums">
+                  <p className="text-[1rem] font-semibold text-[var(--ink-primary)]">
                     {formatBytes(item.bytes)}
                   </p>
                   <GrowthLabel item={item} />

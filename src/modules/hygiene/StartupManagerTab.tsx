@@ -17,6 +17,8 @@ import type {
   StartupEntryFootprint,
   StartupSnapshot,
 } from "@/shared/ipc";
+import { StatusDot } from "@/shared/ui/StatusDot";
+import { StatusPill } from "@/shared/ui/StatusPill";
 import { Switch } from "@/shared/ui/Switch";
 import {
   computeEnabledBootTaxSummary,
@@ -87,10 +89,10 @@ function renderStatusChips(
         onClick={() =>
           onInspectProcess(footprint.primaryPid, footprint.primaryProcessName)
         }
-        className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
+        className="caliber-pressable caliber-btn caliber-btn-sm caliber-btn-quiet"
       >
         Inspect
-        <ArrowUpRight aria-hidden="true" className="h-3 w-3" />
+        <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
       </button>
     ) : null;
 
@@ -98,20 +100,17 @@ function renderStatusChips(
     const metrics = formatFootprintMetrics(footprint, cpuReady);
     return (
       <>
-        <span
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full forced-colors:border bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)] tabular-nums"
+        <StatusPill
+          tone="running"
+          className="shrink-0"
           title={
             footprint.accessLimited
               ? "Elevated or protected processes cannot report full metrics in Standard User mode"
               : `${footprint.processCount} running ${footprint.processCount === 1 ? "process" : "processes"}`
           }
         >
-          <span
-            aria-hidden="true"
-            className="h-1.5 w-1.5 rounded-full bg-[var(--signal-ok)]"
-          />
           Running · {metrics}
-        </span>
+        </StatusPill>
         {inspectButton}
       </>
     );
@@ -124,8 +123,9 @@ function renderStatusChips(
         <span className="inline-flex shrink-0 items-center rounded-full bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)]">
           Disabled for next sign-in
         </span>
-        <span
-          className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--fill)] px-2 py-0.5 text-xs text-[var(--ink-muted)] tabular-nums"
+        <StatusPill
+          tone="info"
+          className="shrink-0"
           title={
             footprint.accessLimited
               ? "Currently running with restricted metrics under Standard User mode"
@@ -133,7 +133,7 @@ function renderStatusChips(
           }
         >
           Running now · {metrics}
-        </span>
+        </StatusPill>
         {inspectButton}
       </>
     );
@@ -162,7 +162,7 @@ function renderReadOnlyControl(
         }
         className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--fill)] px-2.5 py-1 text-xs text-[var(--ink-muted)]"
       >
-        <Shield aria-hidden="true" className="h-3 w-3" />
+        <Shield aria-hidden="true" className="h-3.5 w-3.5" />
         Managed by policy
       </span>
     );
@@ -176,10 +176,10 @@ function renderReadOnlyControl(
         title={
           entry.readOnlyReason ?? "Manage this app in Windows Startup Settings"
         }
-        className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--fill-hover)]"
+        className="caliber-pressable caliber-btn caliber-btn-sm"
       >
         Windows Settings
-        <ExternalLink aria-hidden="true" className="h-3 w-3" />
+        <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
       </button>
     );
   }
@@ -192,7 +192,7 @@ function renderReadOnlyControl(
       }
       className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--fill)] px-2.5 py-1 text-xs text-[var(--ink-muted)]"
     >
-      <Lock aria-hidden="true" className="h-3 w-3" />
+      <Lock aria-hidden="true" className="h-3.5 w-3.5" />
       Admin required
     </span>
   );
@@ -337,9 +337,9 @@ export function StartupManagerTab({
 
   return (
     <div className="space-y-5">
-      <div className="border-y border-[var(--border-subtle)] py-3">
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0 flex-1 basis-72 space-y-1.5">
+          <div className="min-w-0 flex-1 basis-80 space-y-1.5">
             {loadingBootTax ? (
               <div
                 aria-busy="true"
@@ -350,16 +350,17 @@ export function StartupManagerTab({
                 <div className="caliber-skeleton h-4 w-24 rounded" />
               </div>
             ) : bootTaxError ? (
-              <p className="text-[0.875rem] font-medium text-[var(--ink-muted)]">
+              <p className="text-[0.9375rem] font-medium text-[var(--ink-muted)]">
                 Live resource footprint unavailable
               </p>
             ) : summary.activeEnabledCount === 0 ? (
-              <p className="text-[0.875rem] font-medium text-[var(--ink-secondary)] tabular-nums">
+              <p className="text-[0.9375rem] font-medium text-[var(--ink-secondary)] tabular-nums">
                 0 enabled startup apps currently running
               </p>
             ) : (
-              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.875rem] font-medium text-[var(--ink-primary)] tabular-nums">
+              <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[0.9375rem] font-medium text-[var(--ink-primary)] tabular-nums">
                 <span>
+                  <StatusDot tone="running" className="mr-2 align-[0.0625em]" />
                   {summary.activeEnabledCount} enabled startup{" "}
                   {summary.activeEnabledCount === 1 ? "app" : "apps"} running
                 </span>
@@ -369,7 +370,7 @@ export function StartupManagerTab({
                       ·
                     </span>
                     <span
-                      className="text-[0.8125rem] font-normal text-[var(--ink-muted)]"
+                      className="text-[0.875rem] font-normal text-[var(--ink-muted)]"
                       title="Elevated or protected apps cannot report RAM and CPU in Standard User mode"
                     >
                       Metrics restricted
@@ -380,13 +381,17 @@ export function StartupManagerTab({
                     <span aria-hidden="true" className="text-[var(--ink-muted)]">
                       ·
                     </span>
-                    <span>{formatBytes(summary.totalMemoryBytes)} RAM</span>
+                    <span className="font-semibold text-[var(--value-memory)]">
+                      {formatBytes(summary.totalMemoryBytes)} RAM
+                    </span>
                     <span aria-hidden="true" className="text-[var(--ink-muted)]">
                       ·
                     </span>
                     <span
                       className={
-                        summary.cpuReady ? undefined : "text-[var(--ink-muted)]"
+                        summary.cpuReady
+                          ? "font-semibold text-[var(--value-cpu)]"
+                          : "text-[var(--ink-muted)]"
                       }
                     >
                       {summary.cpuReady
@@ -402,7 +407,7 @@ export function StartupManagerTab({
                           ·
                         </span>
                         <span
-                          className="text-[0.8125rem] font-normal text-[var(--ink-muted)]"
+                          className="text-[0.875rem] font-normal text-[var(--ink-muted)]"
                           title="Elevated or protected apps cannot report RAM and CPU in Standard User mode"
                         >
                           {summary.restrictedEnabledCount} restricted
@@ -437,12 +442,12 @@ export function StartupManagerTab({
                       aria-expanded={breakdownOpen}
                       aria-controls="boot-tax-breakdown"
                       onClick={() => setShowBreakdown((prev) => !prev)}
-                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
+                      className="caliber-pressable caliber-btn caliber-btn-sm"
                     >
                       Breakdown
                       <ChevronDown
                         aria-hidden="true"
-                        className={`h-3 w-3 transition-transform duration-150 ${breakdownOpen ? "rotate-180" : ""}`}
+                        className={`h-3.5 w-3.5 transition-transform duration-150 ${breakdownOpen ? "rotate-180" : ""}`}
                       />
                     </button>
                   ) : null}
@@ -453,7 +458,7 @@ export function StartupManagerTab({
                     className={
                       runningOnly
                         ? "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md forced-colors:border bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)] transition-colors"
-                        : "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-0.5 text-xs font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
+                        : "caliber-pressable caliber-btn caliber-btn-sm"
                     }
                   >
                     <span
@@ -475,21 +480,21 @@ export function StartupManagerTab({
             <button
               type="button"
               onClick={onOpenWindowsSettings}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+              className="caliber-pressable caliber-btn"
             >
               Windows Settings
-              <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
+              <ExternalLink aria-hidden="true" className="h-4 w-4" />
             </button>
             <button
               type="button"
               disabled={refreshing}
               onClick={onRefresh}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50"
+              className="caliber-pressable caliber-btn"
             >
               <RefreshCw
                 aria-hidden="true"
                 className={
-                  refreshing ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"
+                  refreshing ? "h-4 w-4 animate-spin" : "h-4 w-4"
                 }
               />
               Refresh
@@ -519,7 +524,7 @@ export function StartupManagerTab({
                       }
                       aria-label={`Inspect ${entry.name} in Processes (${metricLabel})`}
                       title={`${entry.name} · ${fullMetrics} — open in Processes`}
-                      className="caliber-pressable inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs text-[var(--ink-primary)] transition-colors hover:bg-[var(--fill-hover)] tabular-nums"
+                      className="caliber-pressable caliber-btn caliber-btn-sm max-w-full tabular-nums"
                     >
                       <span className="max-w-[14rem] truncate font-medium">
                         {entry.name}
@@ -530,12 +535,12 @@ export function StartupManagerTab({
                       >
                         ·
                       </span>
-                      <span className="shrink-0 text-[var(--ink-secondary)]">
+                      <span className="shrink-0 text-[var(--value-memory)]">
                         {metricLabel}
                       </span>
                       <ArrowUpRight
                         aria-hidden="true"
-                        className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
                       />
                     </button>
                   );
@@ -555,7 +560,7 @@ export function StartupManagerTab({
                     >
                       ·
                     </span>
-                    <span className="shrink-0 text-[var(--ink-secondary)]">
+                    <span className="shrink-0 text-[var(--value-memory)]">
                       {metricLabel}
                     </span>
                   </span>
@@ -574,7 +579,7 @@ export function StartupManagerTab({
       {warnings.length > 0 ? (
         <div
           role="status"
-          className="flex items-start gap-3 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem] text-[var(--ink-secondary)]"
+          className="flex items-start gap-3 caliber-notice px-4 py-3 text-[0.875rem] text-[var(--ink-secondary)]"
         >
           <AlertTriangle
             aria-hidden="true"
@@ -593,7 +598,7 @@ export function StartupManagerTab({
           <div className="relative min-w-[200px] flex-1 @lg:max-w-sm">
             <Search
               aria-hidden="true"
-              className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]"
+              className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]"
             />
             <input
               type="search"
@@ -601,7 +606,7 @@ export function StartupManagerTab({
               value={searchQuery}
               onChange={(event) => setSearchQuery(event.target.value)}
               placeholder="Filter by app name, command, or source..."
-              className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] py-1.5 pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
+              className="caliber-input w-full pr-3 pl-8"
             />
           </div>
 
@@ -617,7 +622,7 @@ export function StartupManagerTab({
               onChange={(event) =>
                 setSortBy(event.target.value as StartupSortOption)
               }
-              className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] focus:border-[var(--accent)]"
+              className="caliber-input caliber-select"
             >
               <option value="name">Name (A–Z)</option>
               <option value="memory">RAM usage</option>
@@ -629,21 +634,21 @@ export function StartupManagerTab({
       ) : null}
 
       {entries.length === 0 ? (
-        <div className="border-y border-[var(--border-subtle)] px-6 py-10 text-center">
-          <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-6 py-10 text-center">
+          <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
             No startup apps found
           </p>
-          <p className="mt-1 text-[0.8125rem] text-[var(--ink-muted)]">
+          <p className="mt-1 text-[0.875rem] text-[var(--ink-muted)]">
             No applications are currently registered to launch at Windows
             sign-in.
           </p>
         </div>
       ) : normalizedSearch.length > 0 && totalVisibleCount === 0 ? (
-        <div className="border-y border-[var(--border-subtle)] px-6 py-8 text-center">
-          <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-6 py-8 text-center">
+          <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
             No matching startup apps
           </p>
-          <p className="mt-1 text-[0.8125rem] text-[var(--ink-muted)]">
+          <p className="mt-1 text-[0.875rem] text-[var(--ink-muted)]">
             No startup entries match your current filter.
           </p>
           <button
@@ -652,23 +657,23 @@ export function StartupManagerTab({
               setSearchQuery("");
               setRunningOnly(false);
             }}
-            className="caliber-pressable mt-3 inline-flex cursor-pointer items-center rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+            className="caliber-pressable caliber-btn mt-3"
           >
             Clear filters
           </button>
         </div>
       ) : runningOnly && totalVisibleCount === 0 ? (
-        <div className="border-y border-[var(--border-subtle)] px-6 py-8 text-center">
-          <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-6 py-8 text-center">
+          <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
             No enabled startup apps are currently running
           </p>
-          <p className="mt-1 text-[0.8125rem] text-[var(--ink-muted)]">
+          <p className="mt-1 text-[0.875rem] text-[var(--ink-muted)]">
             All running startup apps have been disabled or stopped.
           </p>
           <button
             type="button"
             onClick={() => setRunningOnly(false)}
-            className="caliber-pressable mt-3 inline-flex cursor-pointer items-center rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+            className="caliber-pressable caliber-btn mt-3"
           >
             Show all startup apps
           </button>
@@ -677,7 +682,7 @@ export function StartupManagerTab({
         <div className="space-y-5">
           {visibleEditable.length > 0 ? (
             <section className="space-y-2">
-              <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+              <h2 className="text-[1rem] font-semibold text-[var(--ink-primary)]">
                 Current User Startup Apps
               </h2>
               <div className="caliber-ledger">
@@ -690,7 +695,7 @@ export function StartupManagerTab({
                     >
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
-                          <span className="truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                          <span className="truncate text-[0.9375rem] font-medium text-[var(--ink-primary)]">
                             {entry.name}
                           </span>
                           <span className="shrink-0 rounded-md bg-[var(--fill)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">
@@ -732,10 +737,10 @@ export function StartupManagerTab({
           {visibleSystemOnly.length > 0 ? (
             <section className="space-y-2">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+                <h2 className="text-[1rem] font-semibold text-[var(--ink-primary)]">
                   System &amp; Managed Startup Apps
                 </h2>
-                <span className="text-[0.8125rem] text-[var(--ink-muted)]">
+                <span className="text-[0.875rem] text-[var(--ink-muted)]">
                   Read-only in Standard User mode
                 </span>
               </div>
@@ -749,7 +754,7 @@ export function StartupManagerTab({
                     >
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
-                          <span className="truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                          <span className="truncate text-[0.9375rem] font-medium text-[var(--ink-primary)]">
                             {entry.name}
                           </span>
                           <span className="rounded-md bg-[var(--fill)] px-1.5 py-0.5 text-xs text-[var(--ink-secondary)]">

@@ -24,12 +24,12 @@ export function ModuleHeader({
   const badge = resolveModuleHealthBadge(status);
 
   return (
-    <header className={cn("space-y-1", className)}>
+    <header className={cn("space-y-0.5", className)}>
       <div className="flex min-h-9 flex-wrap items-center justify-between gap-x-4 gap-y-2">
         <div className="flex flex-wrap items-center gap-3">
           <h1
             tabIndex={-1}
-            className="text-[1.625rem] leading-tight font-semibold tracking-[-0.025em] text-[var(--ink-primary)] outline-none"
+            className="text-[1.5rem] leading-tight font-semibold tracking-[-0.022em] text-[var(--ink-primary)] outline-none"
           >
             {title}
           </h1>
@@ -47,7 +47,7 @@ export function ModuleHeader({
         </div>
       </div>
       {description ? (
-        <p className="max-w-[80ch] text-[0.875rem] text-[var(--ink-secondary)]">
+        <p className="max-w-[80ch] text-[0.875rem] text-[var(--ink-muted)]">
           {description}
         </p>
       ) : null}

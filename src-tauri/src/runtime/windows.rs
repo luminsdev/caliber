@@ -49,8 +49,8 @@ const MINI_DEFAULT_OFFSET: f64 = 24.0;
 const MINI_BOUNDS_SAVE_DEBOUNCE_MS: u64 = 400;
 const WORK_AREA_MARGIN: f64 = 24.0;
 
-const DARK_CHASSIS_COLOR: Color = Color(13, 15, 17, 255);
-const LIGHT_CHASSIS_COLOR: Color = Color(240, 241, 242, 255);
+const DARK_CHASSIS_COLOR: Color = Color(10, 10, 12, 255);
+const LIGHT_CHASSIS_COLOR: Color = Color(242, 242, 244, 255);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct MonitorRect {

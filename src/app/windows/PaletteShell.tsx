@@ -602,14 +602,14 @@ export function PaletteShell() {
     <div className="h-full w-full p-1.5" onKeyDown={handleKeyDown}>
       <main
         aria-busy={executing || undefined}
-        className="caliber-squircle flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[color-mix(in_oklab,var(--surface)_96%,transparent)] shadow-[var(--shadow-overlay)]"
+        className="caliber-squircle flex h-full w-full flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--surface-raised)] shadow-[0_1px_4px_var(--overlay-far)]"
       >
         {/* Search Input Row */}
-        <div className="flex h-13 shrink-0 items-center gap-3 border-b border-[var(--border-subtle)] px-4 focus-within:border-[var(--accent)] forced-colors:focus-within:outline forced-colors:focus-within:outline-2 forced-colors:focus-within:-outline-offset-2 forced-colors:focus-within:outline-[Highlight]">
+        <div className="flex h-14 shrink-0 items-center gap-3 border-b border-[var(--border-subtle)] px-[1.125rem] forced-colors:focus-within:outline forced-colors:focus-within:outline-2 forced-colors:focus-within:-outline-offset-2 forced-colors:focus-within:outline-[Highlight]">
           {executing ? (
             <Loader2
               aria-hidden="true"
-              className="h-4 w-4 shrink-0 animate-spin text-[var(--accent)]"
+              className="h-4 w-4 shrink-0 animate-spin text-[var(--ink-secondary)]"
             />
           ) : (
             <Search
@@ -641,7 +641,7 @@ export function PaletteShell() {
               setFeedback(null);
             }}
             placeholder="Type a command (e.g. mode focus, port 3000, awake 2h, clean cargo)..."
-            className="w-full bg-transparent text-[0.9375rem] text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-muted)]"
+            className="w-full bg-transparent text-[1.0625rem] tracking-[-0.01em] text-[var(--ink-primary)] outline-none! placeholder:text-[var(--ink-muted)]"
           />
           <button
             type="button"
@@ -664,7 +664,7 @@ export function PaletteShell() {
             }}
             className="caliber-pressable flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
-            <X aria-hidden="true" className="h-3.5 w-3.5" />
+            <X aria-hidden="true" className="h-4 w-4" />
           </button>
         </div>
 
@@ -672,12 +672,12 @@ export function PaletteShell() {
         {error ? (
           <div
             role="alert"
-            className="flex items-start justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-danger)_30%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2 text-[0.8125rem] text-[var(--signal-danger)]"
+            className="flex items-start justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-danger)_30%,transparent)] bg-[var(--signal-danger-soft)] px-4 py-2 text-[0.875rem] text-[var(--signal-danger)]"
           >
             <span className="flex min-w-0 items-start gap-2">
               <AlertCircle
                 aria-hidden="true"
-                className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                className="mt-0.5 h-4 w-4 shrink-0"
               />
               <span className="min-w-0 break-words leading-snug">
                 {error.message}{" "}
@@ -690,13 +690,13 @@ export function PaletteShell() {
               onClick={() => setError(null)}
               className="mt-0.5 shrink-0 cursor-pointer rounded p-0.5 hover:bg-[var(--surface)]/50"
             >
-              <X aria-hidden="true" className="h-3 w-3" />
+              <X aria-hidden="true" className="h-3.5 w-3.5" />
             </button>
           </div>
         ) : feedback ? (
           <div
             role="status"
-            className="flex items-start justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-info)_30%,transparent)] bg-[var(--signal-info-soft)] px-4 py-2 text-[0.8125rem] text-[var(--ink-primary)]"
+            className="flex items-start justify-between gap-2 border-b border-[color-mix(in_oklab,var(--signal-info)_30%,transparent)] bg-[var(--signal-info-soft)] px-4 py-2 text-[0.875rem] text-[var(--ink-primary)]"
           >
             <span className="min-w-0 break-words leading-snug">{feedback}</span>
             <button
@@ -705,7 +705,7 @@ export function PaletteShell() {
               onClick={() => setFeedback(null)}
               className="mt-0.5 shrink-0 cursor-pointer rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)]"
             >
-              <X aria-hidden="true" className="h-3 w-3" />
+              <X aria-hidden="true" className="h-3.5 w-3.5" />
             </button>
           </div>
         ) : null}
@@ -714,10 +714,10 @@ export function PaletteShell() {
         <div className="caliber-scroll flex-1 p-2">
           {filtered.length === 0 ? (
             <div className="flex h-full flex-col items-center justify-center gap-1 text-center">
-              <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+              <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
                 No matching commands
               </p>
-              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+              <p className="text-[0.875rem] text-[var(--ink-muted)]">
                 Try <code className="font-mono">mode focus</code>,{" "}
                 <code className="font-mono">port 3000</code>,{" "}
                 <code className="font-mono">awake 45m</code>, or{" "}
@@ -745,7 +745,7 @@ export function PaletteShell() {
                         role="presentation"
                         aria-hidden="true"
                         className={cn(
-                          "px-3 pb-1 text-[0.8125rem] font-medium text-[var(--ink-muted)]",
+                          "px-2.5 pb-1 text-xs font-medium text-[var(--ink-muted)]",
                           index === 0 ? "pt-1" : "pt-2.5",
                         )}
                       >
@@ -778,24 +778,31 @@ export function PaletteShell() {
                         }
                       }}
                       className={cn(
-                        "flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left transition-colors duration-100 select-none",
+                        "flex h-10 w-full items-center justify-between gap-3 rounded-[0.625rem] px-2.5 text-left select-none",
                         isItemDisabled
                           ? "cursor-default opacity-60"
                           : "cursor-pointer",
                         isSelected
-                          ? "bg-[var(--surface-hover)] text-[var(--ink-primary)] forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]"
+                          ? "bg-[var(--surface-active)] text-[var(--ink-primary)] forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]"
                           : "text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)]/60",
                       )}
                     >
                       <span className="flex min-w-0 items-center gap-3">
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
-                          <Icon aria-hidden="true" className="h-3.5 w-3.5" />
+                        <span
+                          className={cn(
+                            "flex h-7 w-7 shrink-0 items-center justify-center rounded-md",
+                            isSelected && !isItemDisabled
+                              ? "bg-[var(--accent-solid)] text-[var(--accent-on-solid)]"
+                              : "bg-[var(--fill)] text-[var(--ink-secondary)]",
+                          )}
+                        >
+                          <Icon aria-hidden="true" className="h-4 w-4" />
                         </span>
-                        <span className="min-w-0">
-                          <span className="block truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                        <span className="flex min-w-0 items-baseline gap-2.5">
+                          <span className="max-w-[60%] shrink-0 truncate text-[0.9375rem] font-medium text-[var(--ink-primary)]">
                             {item.label}
                           </span>
-                          <span className="block truncate text-[0.8125rem] text-[var(--ink-muted)]">
+                          <span className="min-w-0 truncate text-[0.875rem] text-[var(--ink-muted)]">
                             {item.description}
                           </span>
                         </span>
@@ -811,7 +818,7 @@ export function PaletteShell() {
                           <span className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-xs font-medium text-[var(--accent)]">
                             <Loader2
                               aria-hidden="true"
-                              className="h-3 w-3 animate-spin"
+                              className="h-3.5 w-3.5 animate-spin"
                             />
                             Running...
                           </span>
@@ -822,7 +829,7 @@ export function PaletteShell() {
                         ) : isSelected && !item.disabled ? (
                           <CornerDownLeft
                             aria-hidden="true"
-                            className="h-3.5 w-3.5 text-[var(--ink-muted)]"
+                            className="h-4 w-4 text-[var(--ink-muted)]"
                           />
                         ) : null}
                       </span>
@@ -835,9 +842,9 @@ export function PaletteShell() {
         </div>
 
         {/* Shortcut Legend Footer */}
-        <footer className="flex h-8 shrink-0 items-center justify-between border-t border-[var(--border-subtle)] px-4 text-xs text-[var(--ink-muted)]">
-          <div className="flex items-center gap-3">
-            <span className="inline-flex items-center gap-1">
+        <footer className="flex h-10 shrink-0 items-center justify-between border-t border-[var(--border-subtle)] bg-[var(--fill)]/40 px-[1.125rem] text-xs text-[var(--ink-muted)]">
+          <div className="flex items-center gap-4">
+            <span className="inline-flex items-center gap-1.5">
               <Kbd>↑↓</Kbd> Navigate
             </span>
             <span className="inline-flex items-center gap-1">

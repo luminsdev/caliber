@@ -2408,7 +2408,7 @@ describe("ProcessesView", () => {
     ).toBeInTheDocument();
   });
 
-  it("check_locks_cta_uses_canonical_accent_on_solid_token_for_contrast", () => {
+  it("check_locks_cta_uses_the_primary_button_whose_contrast_tokens_test_covers", () => {
     render(
       <ProcessesView
         status={runningStatus}
@@ -2419,9 +2419,8 @@ describe("ProcessesView", () => {
     );
 
     const checkBtn = screen.getByRole("button", { name: /Check Locks/i });
-    expect(checkBtn.className).toContain("text-[var(--accent-on-solid)]");
-    expect(checkBtn.className).toContain("hover:bg-[var(--accent-solid-hover)]");
-    expect(checkBtn.className).not.toContain("--accent-ink");
+    expect(checkBtn).toHaveClass("caliber-btn", "caliber-btn-primary");
+    expect(checkBtn.className).not.toMatch(/(?:^|\s)(?:hover:)?(?:bg|text)-\[/);
   });
 
   it("focus_in_processes_from_file_locks_refreshes_stale_snapshot_before_spotlighting_new_pid", async () => {

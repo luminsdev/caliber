@@ -2198,18 +2198,23 @@ describe("MonitorView", () => {
     const posture = screen.getByTestId("monitor-posture-pill");
     expect(heading.parentElement).toContainElement(posture);
 
-    expect(screen.getByRole("button", { name: "Pause" }).className).toContain(
-      "h-8",
-    );
-    expect(
-      screen.getByRole("button", { name: "Reset session peaks" }).className,
-    ).toContain("h-8 w-8");
-    expect(
-      screen.getByRole("button", { name: "Copy snapshot" }).className,
-    ).toContain("h-8 w-8");
-    expect(
-      screen.getByRole("button", { name: "Mini Mode" }).className,
-    ).toContain("h-8");
+    // One button class sets one height. No header action may override it.
+    for (const name of [
+      "Pause",
+      "Reset session peaks",
+      "Copy snapshot",
+      "Mini Mode",
+    ]) {
+      const action = screen.getByRole("button", { name });
+      expect(action).toHaveClass("caliber-btn");
+      expect(action).not.toHaveClass("caliber-btn-sm");
+      expect(action.className).not.toMatch(/(?:^|\s)(?:min-)?h-/);
+    }
+    for (const name of ["Reset session peaks", "Copy snapshot"]) {
+      expect(screen.getByRole("button", { name })).toHaveClass(
+        "caliber-btn-icon",
+      );
+    }
 
     const scopeCanvas = screen.getByRole("application", {
       name: /telemetry scope/i,
