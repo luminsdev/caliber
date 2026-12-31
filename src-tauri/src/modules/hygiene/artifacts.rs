@@ -43,23 +43,6 @@ const COMMON_PROJECT_FOLDERS: &[&str] = &["Dev", "Projects", "Code", "Repos", "s
 /// Project folders at other common places under the profile.
 const COMMON_PROFILE_PROJECT_PATHS: &[&str] = &["source\\repos", "Documents\\GitHub"];
 
-const PROJECT_ACTIVITY_MARKERS: &[&str] = &[
-    "package.json",
-    "Cargo.toml",
-    "pyproject.toml",
-    "requirements.txt",
-    "Pipfile",
-    "pnpm-lock.yaml",
-    "package-lock.json",
-    "yarn.lock",
-    "bun.lock",
-    "bun.lockb",
-    "Cargo.lock",
-    "uv.lock",
-    "poetry.lock",
-    "src",
-];
-
 /// Returns `true` if `dir_name_lower` matches one of the recognized project artifact directory
 /// names (case-insensitively).
 pub fn is_recognized_artifact_dirname(dir_name_lower: &str) -> bool {
@@ -220,45 +203,18 @@ fn is_pnpm_workspace_member(node_modules: &Path) -> bool {
         .is_some_and(|root| has_any_entry(&root.join("node_modules"), &[".modules.yaml"]))
 }
 
-fn days_since_modified_meta(meta: &fs::Metadata, now: SystemTime) -> u32 {
-    let modified = meta.modified().unwrap_or(now);
-    let elapsed = now.duration_since(modified).unwrap_or(Duration::ZERO);
+fn days_since(change: SystemTime, now: SystemTime) -> u32 {
+    let elapsed = now.duration_since(change).unwrap_or(Duration::ZERO);
     u32::try_from(elapsed.as_secs() / 86_400).unwrap_or(u32::MAX)
 }
 
 fn days_since_modified(path: &Path, now: SystemTime) -> u32 {
     match fs::symlink_metadata(path) {
-        Ok(meta) if !metadata_is_cloud_or_reparse(&meta) => days_since_modified_meta(&meta, now),
+        Ok(meta) if !metadata_is_cloud_or_reparse(&meta) => {
+            days_since(meta.modified().unwrap_or(now), now)
+        }
         _ => 0,
     }
-}
-
-fn project_activity_days(parent_dir: &Path, artifact_dir: &Path, now: SystemTime) -> u32 {
-    let mut freshest = days_since_modified(artifact_dir, now);
-
-    for marker in PROJECT_ACTIVITY_MARKERS {
-        let candidate = parent_dir.join(marker);
-        if let Ok(meta) = fs::symlink_metadata(&candidate)
-            && !metadata_is_cloud_or_reparse(&meta)
-        {
-            freshest = freshest.min(days_since_modified_meta(&meta, now));
-        }
-    }
-
-    if let Ok(entries) = fs::read_dir(parent_dir) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if is_dotnet_project_extension(&path)
-                && let Ok(meta) = fs::symlink_metadata(&path)
-                && !metadata_is_cloud_or_reparse(&meta)
-                && meta.is_file()
-            {
-                freshest = freshest.min(days_since_modified_meta(&meta, now));
-            }
-        }
-    }
-
-    freshest
 }
 
 /// A manifest-verified artifact folder that has not been measured yet.
@@ -266,6 +222,8 @@ struct FoundArtifact {
     project_dir: PathBuf,
     path: PathBuf,
     kind: ProjectArtifactKind,
+    /// Newest change to the files of the project, without build output and dependencies.
+    last_change: Option<SystemTime>,
 }
 
 impl FoundArtifact {
@@ -274,6 +232,13 @@ impl FoundArtifact {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("project")
+    }
+
+    fn days_untouched(&self, now: SystemTime) -> u32 {
+        let artifact_age = days_since_modified(&self.path, now);
+        self.last_change.map_or(artifact_age, |change| {
+            artifact_age.min(days_since(change, now))
+        })
     }
 
     fn into_unit<'a>(self, stale_days: u32, now: SystemTime) -> ScanUnit<'a, ScanRow> {
@@ -289,8 +254,7 @@ impl FoundArtifact {
                     .iter()
                     .filter(|folder| folder.bytes > 0)
                     .map(|folder| {
-                        let days_since_modified =
-                            project_activity_days(&self.project_dir, &self.path, now);
+                        let days_since_modified = self.days_untouched(now);
                         let canonical =
                             fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
                         ScanRow::Artifact(ProjectArtifactSummary {
@@ -310,29 +274,34 @@ impl FoundArtifact {
     }
 }
 
+/// Adds the artifacts at or below `dir` to `out` and returns the newest change to a project file
+/// there. The dates come with the folder listing, so they cost no extra disk access.
 fn find_project_artifacts(
     dir: &Path,
     depth: usize,
     expanded_pnpm_stores: &[PathBuf],
     cancel: &CancelToken,
     out: &mut Vec<FoundArtifact>,
-) {
+) -> Option<SystemTime> {
     if depth > MAX_PROJECT_SCAN_DEPTH {
-        return;
+        return None;
     }
+    let entries = fs::read_dir(dir).ok()?;
 
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-
+    let mut last_change = None;
+    let mut artifacts_here = Vec::new();
     for entry in entries.flatten() {
         if cancel.is_cancelled() {
-            return;
+            return None;
         }
         let Ok(meta) = entry.metadata() else {
             continue;
         };
-        if metadata_is_cloud_or_reparse(&meta) || !meta.is_dir() {
+        if metadata_is_cloud_or_reparse(&meta) {
+            continue;
+        }
+        if !meta.is_dir() {
+            last_change = last_change.max(meta.modified().ok());
             continue;
         }
 
@@ -348,11 +317,7 @@ fn find_project_artifacts(
                 let excluded = kind == ProjectArtifactKind::LocalPnpmStore
                     && is_excluded_pnpm_store(&path, expanded_pnpm_stores);
                 if !excluded {
-                    out.push(FoundArtifact {
-                        project_dir: dir.to_path_buf(),
-                        path,
-                        kind,
-                    });
+                    artifacts_here.push((path, kind));
                 }
             }
             // NEVER recurse into recognized artifact directories (whether matched or unmarked).
@@ -363,8 +328,26 @@ fn find_project_artifacts(
             continue;
         }
 
-        find_project_artifacts(&entry.path(), depth + 1, expanded_pnpm_stores, cancel, out);
+        // Removing or renaming a file changes only the date of its folder.
+        if lower == "src" {
+            last_change = last_change.max(meta.modified().ok());
+        }
+        let change_below =
+            find_project_artifacts(&entry.path(), depth + 1, expanded_pnpm_stores, cancel, out);
+        last_change = last_change.max(change_below);
     }
+
+    out.extend(
+        artifacts_here
+            .into_iter()
+            .map(|(path, kind)| FoundArtifact {
+                project_dir: dir.to_path_buf(),
+                path,
+                kind,
+                last_change,
+            }),
+    );
+    last_change
 }
 
 fn deduplicate_nested_roots(mut roots: Vec<PathBuf>) -> Vec<PathBuf> {
@@ -950,6 +933,57 @@ mod tests {
                 revalidate_artifact_for_clean(&matched_root, &canon, kind, &[]).unwrap();
             assert_eq!(revalidated, canon);
         }
+    }
+
+    #[test]
+    fn a_project_with_a_recently_edited_file_is_not_stale() {
+        let dir = TempDir::new().unwrap();
+        let workspace = dir.path().join("workspace");
+        let now = SystemTime::now() + Duration::from_secs(45 * 86_400 + 3_600);
+        let write = |relative: &str, days_ago: u64| {
+            let path = workspace.join(relative);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, b"content").unwrap();
+            set_file_mtime(&path, now - Duration::from_secs(days_ago * 86_400));
+        };
+
+        // Editing a file changes neither the manifest nor the date of any folder above it.
+        write("edited/package.json", 60);
+        write("edited/node_modules/dep.js", 60);
+        write("edited/app/pages/index.tsx", 3);
+        // A change inside a package also counts for the workspace, but not for other packages.
+        write("mono/package.json", 60);
+        write("mono/node_modules/dep.js", 60);
+        write("mono/packages/active/package.json", 60);
+        write("mono/packages/active/node_modules/dep.js", 60);
+        write("mono/packages/active/lib/index.ts", 5);
+        write("mono/packages/idle/package.json", 60);
+        write("mono/packages/idle/node_modules/dep.js", 60);
+        // New build output or dependencies do not mean that somebody works on the project.
+        write("built/package.json", 60);
+        write("built/node_modules/dep.js", 1);
+        write("built/dist/bundle.js", 1);
+
+        let (artifacts, warnings) =
+            discover_project_artifacts(&[workspace.to_string_lossy().into_owned()], 14, &[], now);
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+
+        let mut activity: Vec<(&str, u32, bool)> = artifacts
+            .iter()
+            .map(|a| (a.project_name.as_str(), a.days_since_modified, a.is_stale))
+            .collect();
+        activity.sort_unstable();
+        // The folders themselves are 45 days old here.
+        assert_eq!(
+            activity,
+            [
+                ("active", 5, false),
+                ("built", 45, true),
+                ("edited", 3, false),
+                ("idle", 45, true),
+                ("mono", 5, false),
+            ]
+        );
     }
 
     #[test]
