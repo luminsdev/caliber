@@ -4,6 +4,10 @@ use std::time::{Duration, Instant};
 
 use crate::core::error::{AppError, ErrorCode};
 
+/// Longest single wait inside [`StopSignal::wait_timeout`]. Windows does not count the time the PC
+/// sleeps toward a wait, but `Instant` does, so a long wait has to look at the clock in between.
+const MAX_WAIT_SLICE: Duration = Duration::from_secs(30);
+
 /// Cooperative stop signal shared between a [`StoppableThread`] owner and its worker.
 #[derive(Clone, Debug)]
 pub struct StopSignal {
@@ -43,15 +47,26 @@ impl StopSignal {
     /// Blocks until [`Self::signal`] is called or `dur` elapses.
     ///
     /// Returns `true` if stop was signaled, or `false` if the timeout elapsed first.
-    /// Loops against a monotonic deadline so spurious wakeups cannot end the wait early.
+    /// Loops against a monotonic deadline so spurious wakeups cannot end the wait early. Time the PC
+    /// spends asleep counts: a deadline that passed meanwhile ends the wait within
+    /// [`MAX_WAIT_SLICE`] after it wakes up.
     pub fn wait_timeout(&self, dur: Duration) -> bool {
+        self.wait_timeout_with_clock(dur, MAX_WAIT_SLICE, Instant::now)
+    }
+
+    fn wait_timeout_with_clock(
+        &self,
+        dur: Duration,
+        max_slice: Duration,
+        clock: impl Fn() -> Instant,
+    ) -> bool {
         let (lock, cvar) = &*self.inner;
         let mut stopped = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if *stopped {
             return true;
         }
 
-        let Some(deadline) = Instant::now().checked_add(dur) else {
+        let Some(deadline) = clock().checked_add(dur) else {
             while !*stopped {
                 stopped = cvar
                     .wait_while(stopped, |flag| !*flag)
@@ -64,21 +79,14 @@ impl StopSignal {
             if *stopped {
                 return true;
             }
-            let now = Instant::now();
-            if now >= deadline {
+            let remaining = deadline.saturating_duration_since(clock());
+            if remaining.is_zero() {
                 return false;
             }
-            let remaining = deadline.saturating_duration_since(now);
             let (guard, _) = cvar
-                .wait_timeout_while(stopped, remaining, |flag| !*flag)
+                .wait_timeout_while(stopped, remaining.min(max_slice), |flag| !*flag)
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             stopped = guard;
-            if *stopped {
-                return true;
-            }
-            if Instant::now() >= deadline {
-                return false;
-            }
         }
     }
 }
@@ -257,6 +265,37 @@ mod tests {
         assert!(signal.wait_timeout(Duration::ZERO));
         assert!(signal.wait_timeout(Duration::from_secs(10)));
         signal.wait();
+    }
+
+    #[test]
+    fn wait_timeout_ends_soon_after_the_clock_jumps_past_the_deadline() {
+        let signal = StopSignal::new();
+        let start = Instant::now();
+        // The clock moves on by eight hours while the thread waits, as it does when the PC sleeps.
+        let clock = || {
+            let real = Instant::now();
+            if real.duration_since(start) < Duration::from_millis(30) {
+                real
+            } else {
+                real + Duration::from_secs(8 * 60 * 60)
+            }
+        };
+
+        assert!(!signal.wait_timeout_with_clock(
+            Duration::from_secs(2 * 60 * 60),
+            Duration::from_millis(10),
+            clock,
+        ));
+        assert!(start.elapsed() >= Duration::from_millis(30));
+
+        // Several slices in a row still last for the whole time.
+        let start = Instant::now();
+        assert!(!signal.wait_timeout_with_clock(
+            Duration::from_millis(40),
+            Duration::from_millis(5),
+            Instant::now,
+        ));
+        assert!(start.elapsed() >= Duration::from_millis(40));
     }
 
     #[test]

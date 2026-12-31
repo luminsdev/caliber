@@ -10,6 +10,9 @@ use crate::modules::power::types::{SmartIdleDryRunResult, SmartIdlePhase, SmartI
 pub const SMART_IDLE_POLL_SECONDS: u64 = 5;
 pub const SMART_IDLE_GRACE_SECONDS: u32 = 30;
 pub const REQUIRED_CONSECUTIVE_IDLE_SAMPLES: u8 = 2;
+/// A gap this long between two polls means that the PC was asleep. It has to stay below the grace
+/// countdown, so that a sleep can never use up the countdown in one tick.
+const RESUME_GAP: Duration = Duration::from_secs(SMART_IDLE_POLL_SECONDS * 3);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SmartIdleDecision {
@@ -121,7 +124,7 @@ pub struct SmartIdleEngine {
     phase: SmartIdlePhase,
     consecutive_idle_samples: u8,
     triggered_until_input: bool,
-    canceled_at_idle_secs: Option<u64>,
+    hold_from_idle_secs: Option<u64>,
     last_idle_seconds_u64: Option<u64>,
     last_idle_seconds: Option<u32>,
     last_cpu_percent: Option<u8>,
@@ -141,7 +144,7 @@ impl SmartIdleEngine {
             phase,
             consecutive_idle_samples: 0,
             triggered_until_input: false,
-            canceled_at_idle_secs: None,
+            hold_from_idle_secs: None,
             last_idle_seconds_u64: None,
             last_idle_seconds: None,
             last_cpu_percent: None,
@@ -153,7 +156,7 @@ impl SmartIdleEngine {
         self.config = config.sanitized();
         self.consecutive_idle_samples = 0;
         self.triggered_until_input = false;
-        self.canceled_at_idle_secs = None;
+        self.hold_from_idle_secs = None;
         self.phase = if self.config.enabled {
             SmartIdlePhase::Monitoring
         } else {
@@ -164,7 +167,7 @@ impl SmartIdleEngine {
     pub fn cancel_countdown(&mut self) -> bool {
         if matches!(self.phase, SmartIdlePhase::CountingDown { .. }) {
             self.consecutive_idle_samples = 0;
-            self.canceled_at_idle_secs = self.last_idle_seconds_u64;
+            self.hold_from_idle_secs = self.last_idle_seconds_u64;
             self.phase = if self.config.enabled {
                 SmartIdlePhase::Monitoring
             } else {
@@ -173,6 +176,14 @@ impl SmartIdleEngine {
             return true;
         }
         false
+    }
+
+    /// Call before [`Self::evaluate`] for the first sample after the PC was asleep.
+    ///
+    /// Windows counts the sleep as idle time. Without this, a PC that was just woken up without a
+    /// key press would qualify at once, and a countdown that was running would end in one tick.
+    pub fn hold_after_resume(&mut self, user_idle_seconds: u64) {
+        self.hold_from_idle_secs = Some(user_idle_seconds);
     }
 
     pub fn status(&self) -> SmartIdleStatus {
@@ -203,7 +214,7 @@ impl SmartIdleEngine {
             self.phase = SmartIdlePhase::Disabled;
             self.consecutive_idle_samples = 0;
             self.triggered_until_input = false;
-            self.canceled_at_idle_secs = None;
+            self.hold_from_idle_secs = None;
             return if changed {
                 SmartIdleDecision::StateChanged
             } else {
@@ -219,13 +230,13 @@ impl SmartIdleEngine {
             self.triggered_until_input = false;
         }
 
-        // After manual countdown cancellation, require either user input or a full additional
+        // After a canceled countdown or a resume, require either user input or a full additional
         // required_idle_seconds interval before arming again.
-        if let Some(canceled_at) = self.canceled_at_idle_secs
-            && (idle_secs < canceled_at
-                || idle_secs >= canceled_at.saturating_add(eval.required_idle_seconds))
+        if let Some(hold_from) = self.hold_from_idle_secs
+            && (idle_secs < hold_from
+                || idle_secs >= hold_from.saturating_add(eval.required_idle_seconds))
         {
-            self.canceled_at_idle_secs = None;
+            self.hold_from_idle_secs = None;
         }
 
         if let Some(inhibitor) =
@@ -253,7 +264,7 @@ impl SmartIdleEngine {
             };
         }
 
-        if self.canceled_at_idle_secs.is_some() || !eval.meets_all() {
+        if self.hold_from_idle_secs.is_some() || !eval.meets_all() {
             let changed = self.phase != SmartIdlePhase::Monitoring;
             self.consecutive_idle_samples = 0;
             self.phase = SmartIdlePhase::Monitoring;
@@ -495,6 +506,9 @@ impl SmartIdleController {
                     let mut eng = engine_clone
                         .write()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if elapsed >= RESUME_GAP {
+                        eng.hold_after_resume(sample.user_idle_seconds);
+                    }
                     eng.evaluate(sample, keep_awake, sleep_locks, tick_secs)
                 };
 
@@ -857,7 +871,7 @@ mod tests {
         assert!(engine.cancel_countdown());
         assert_eq!(engine.status().phase, SmartIdlePhase::Monitoring);
 
-        // Subsequent idle samples before canceled_at + required_idle (65 + 60 = 125) must not re-arm.
+        // Subsequent idle samples before hold_from + required_idle (65 + 60 = 125) must not re-arm.
         for idle_secs in [70, 75, 80, 100, 120] {
             assert_eq!(
                 engine.evaluate(idle_sample(idle_secs, Some(2), Some(0)), false, NO_LOCKS, 5),
@@ -930,6 +944,73 @@ mod tests {
     }
 
     #[test]
+    fn time_asleep_neither_ends_a_countdown_nor_counts_as_idle() {
+        const NIGHT: u32 = 8 * 60 * 60;
+        assert!(RESUME_GAP < Duration::from_secs(u64::from(SMART_IDLE_GRACE_SECONDS)));
+
+        for action in [SmartIdleAction::Sleep, SmartIdleAction::DisplayOff] {
+            let cfg = SmartIdleConfig {
+                enabled: true,
+                idle_minutes: 1,
+                max_cpu_percent: 10,
+                max_net_kbps: 50,
+                action,
+            };
+            let idle = |secs: u64| idle_sample(secs, Some(2), Some(0));
+
+            // The PC goes to sleep in the middle of a countdown.
+            let mut engine = SmartIdleEngine::new(cfg.clone());
+            engine.evaluate(idle(60), false, NO_LOCKS, 5);
+            engine.evaluate(idle(65), false, NO_LOCKS, 5);
+            assert!(matches!(
+                engine.status().phase,
+                SmartIdlePhase::CountingDown { .. }
+            ));
+
+            let woke_at = 65 + u64::from(NIGHT);
+            engine.hold_after_resume(woke_at);
+            assert_eq!(
+                engine.evaluate(idle(woke_at), false, NO_LOCKS, NIGHT),
+                SmartIdleDecision::StateChanged
+            );
+            assert_eq!(engine.status().phase, SmartIdlePhase::Monitoring);
+
+            // Nothing happens until the PC has been idle for the full time since it woke up.
+            for since_wake in (5..60).step_by(5) {
+                assert_eq!(
+                    engine.evaluate(idle(woke_at + since_wake), false, NO_LOCKS, 5),
+                    SmartIdleDecision::None
+                );
+            }
+            engine.evaluate(idle(woke_at + 60), false, NO_LOCKS, 5);
+            engine.evaluate(idle(woke_at + 65), false, NO_LOCKS, 5);
+            assert_eq!(
+                engine.status().phase,
+                SmartIdlePhase::CountingDown {
+                    seconds_remaining: SMART_IDLE_GRACE_SECONDS
+                }
+            );
+
+            // An action that already ran stays latched until there is input.
+            let mut engine = SmartIdleEngine::new(cfg);
+            engine.evaluate(idle(60), false, NO_LOCKS, 5);
+            engine.evaluate(idle(65), false, NO_LOCKS, 5);
+            assert_eq!(
+                engine.evaluate(idle(95), false, NO_LOCKS, 30),
+                SmartIdleDecision::Trigger(action)
+            );
+            engine.hold_after_resume(woke_at);
+            assert_eq!(
+                engine.evaluate(idle(woke_at), false, NO_LOCKS, NIGHT),
+                SmartIdleDecision::None
+            );
+            assert_eq!(engine.status().phase, SmartIdlePhase::Triggered);
+            engine.evaluate(idle(0), false, NO_LOCKS, 5);
+            assert_eq!(engine.status().phase, SmartIdlePhase::Monitoring);
+        }
+    }
+
+    #[test]
     fn zero_tick_seconds_does_not_decrement_countdown() {
         let cfg = SmartIdleConfig {
             enabled: true,
@@ -973,6 +1054,7 @@ mod tests {
             sleep_locks: Option<RawExecutionState>,
             tick_secs: u32,
             cancel_before_eval: bool,
+            resumed_before_eval: bool,
         }
 
         fn config_strategy() -> impl Strategy<Value = SmartIdleConfig> {
@@ -1067,6 +1149,7 @@ mod tests {
                 locks_strat,
                 tick_strat,
                 prop::bool::weighted(0.10),
+                prop::bool::weighted(0.05),
             )
                 .prop_map(
                     |(
@@ -1077,6 +1160,7 @@ mod tests {
                         sleep_locks,
                         tick_secs,
                         cancel_before_eval,
+                        resumed_before_eval,
                     )| EvalStep {
                         sample: IdleMetricsSample {
                             user_idle_seconds,
@@ -1087,6 +1171,7 @@ mod tests {
                         sleep_locks,
                         tick_secs,
                         cancel_before_eval,
+                        resumed_before_eval,
                     },
                 )
         }
@@ -1123,7 +1208,7 @@ mod tests {
                 let mut oracle_latched = false;
                 let mut oracle_consec: u8 = 0;
                 let mut oracle_countdown: Option<u32> = None;
-                let mut oracle_canceled_at: Option<u64> = None;
+                let mut oracle_hold_from: Option<u64> = None;
                 let mut oracle_last_idle: Option<u64> = None;
 
                 for step in steps {
@@ -1135,8 +1220,13 @@ mod tests {
                         if canceled {
                             oracle_consec = 0;
                             oracle_countdown = None;
-                            oracle_canceled_at = oracle_last_idle;
+                            oracle_hold_from = oracle_last_idle;
                         }
+                    }
+
+                    if step.resumed_before_eval {
+                        engine.hold_after_resume(step.sample.user_idle_seconds);
+                        oracle_hold_from = Some(step.sample.user_idle_seconds);
                     }
 
                     let decision =
@@ -1150,7 +1240,7 @@ mod tests {
                         oracle_latched = false;
                         oracle_consec = 0;
                         oracle_countdown = None;
-                        oracle_canceled_at = None;
+                        oracle_hold_from = None;
                         continue;
                     }
 
@@ -1169,12 +1259,12 @@ mod tests {
                         oracle_latched = false;
                     }
 
-                    if let Some(canceled_at) = oracle_canceled_at
-                        && (step.sample.user_idle_seconds < canceled_at
+                    if let Some(hold_from) = oracle_hold_from
+                        && (step.sample.user_idle_seconds < hold_from
                             || step.sample.user_idle_seconds
-                                >= canceled_at.saturating_add(required_idle_secs))
+                                >= hold_from.saturating_add(required_idle_secs))
                     {
-                        oracle_canceled_at = None;
+                        oracle_hold_from = None;
                     }
 
                     if step.keep_awake_active {
@@ -1218,7 +1308,7 @@ mod tests {
                         continue;
                     }
 
-                    if oracle_canceled_at.is_some() || !qualifies {
+                    if oracle_hold_from.is_some() || !qualifies {
                         prop_assert!(!matches!(decision, SmartIdleDecision::Trigger(_)));
                         prop_assert_eq!(phase, SmartIdlePhase::Monitoring);
                         oracle_consec = 0;
