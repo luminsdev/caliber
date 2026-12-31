@@ -543,6 +543,44 @@ describe("MonitorView", () => {
     );
   });
 
+  it("places samples from the tray by their real age and leaves out those older than the chart", async () => {
+    const base = makeSnapshot();
+    const sample = base.history[0]!;
+    mockCommands.getMonitorSnapshot.mockResolvedValue({
+      status: "ok",
+      data: makeSnapshot({
+        history: [
+          { ...sample, timestampMs: 1_765_199_700_000, cpuUsagePercent: 97 },
+          { ...sample, timestampMs: 1_765_199_955_000, cpuUsagePercent: 74 },
+          { ...sample, timestampMs: 1_765_199_970_000, cpuUsagePercent: 20 },
+          { ...base.history[2]!, cpuUsagePercent: 38.4 },
+        ],
+      }),
+    });
+    render(
+      <MonitorView
+        status={runningStatus}
+        config={baseMonitorConfig}
+        onEnable={vi.fn()}
+        onOpenMini={vi.fn()}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    const cpuRow = await screen.findByRole("tab", { name: /CPU/i });
+    expect(cpuRow).toHaveAccessibleName(/^CPU, Now 38%, Average 44%, Peak 74%/);
+
+    const scopeCanvas = screen.getByRole("application", {
+      name: /telemetry scope/i,
+    });
+    fireEvent.keyDown(scopeCanvas, { key: "Home" });
+    expect(cpuRow).toHaveAccessibleName(/^CPU, -45s 74%/);
+    expect(screen.getByTestId("scope-scrub-dot").style.left).toBe("25%");
+    fireEvent.keyDown(scopeCanvas, { key: "ArrowRight" });
+    expect(cpuRow).toHaveAccessibleName(/^CPU, -30s 20%/);
+    expect(screen.getByTestId("scope-scrub-dot").style.left).toBe("50%");
+  });
+
   it("does_not_duplicate_degraded_banner_when_module_health_is_degraded", async () => {
     const degradedStatus: ModuleStatus = {
       id: "monitor",
