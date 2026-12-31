@@ -417,10 +417,9 @@ impl ConfigStore {
             return Err(AppError::user(
                 ErrorCode::ConfigUnsupportedVersion,
                 format!(
-                    "config.json uses newer schema version {version} (this build supports up to {CONFIG_SCHEMA_VERSION})"
+                    "config.json was saved by a newer version of Caliber (schema {version}, this version supports up to {CONFIG_SCHEMA_VERSION}). Install the newest version, or move config.json to another folder to start with the default settings."
                 ),
-            )
-            .with_detail(format!("path={}", self.path.display())));
+            ));
         }
 
         let migrated_value = migrate_value(value, version)?;
