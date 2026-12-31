@@ -624,11 +624,16 @@ pub fn request_app_quit(app_handle: &AppHandle) {
     // Offload blocking module teardown off the Windows main UI thread so
     // quit never freezes the message pump behind in-flight I/O or joins.
     let handle = app_handle.clone();
+    let requested = std::time::Instant::now();
     tauri::async_runtime::spawn_blocking(move || {
         crate::runtime::windows::flush_pending_mini_bounds_sync(&handle);
         if let Some(runtime) = handle.try_state::<AppRuntime>() {
             runtime.shutdown();
         }
+        tracing::info!(
+            elapsed_ms = requested.elapsed().as_millis(),
+            "Modules stopped, closing the app"
+        );
         handle.exit(0);
     });
 }

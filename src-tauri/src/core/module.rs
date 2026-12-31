@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -9,6 +10,9 @@ use crate::core::audit::{AuditEntry, AuditLog};
 use crate::core::config::ModulesConfig;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::event_bus::{CoreEvent, EventBus};
+
+/// Workers stop within milliseconds, so a longer stop at quit is worth a line in the log.
+const SLOW_STOP: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -338,11 +342,20 @@ impl ModuleRegistry {
             }
 
             if let Some(module) = self.modules.get(&id) {
+                let started = Instant::now();
                 if let Err(err) = module.stop() {
                     tracing::error!(
                         module = id.as_str(),
                         error = %err,
                         "Failed to stop module during shutdown"
+                    );
+                }
+                let elapsed = started.elapsed();
+                if elapsed >= SLOW_STOP {
+                    tracing::warn!(
+                        module = id.as_str(),
+                        elapsed_ms = elapsed.as_millis(),
+                        "Module was slow to stop during shutdown"
                     );
                 }
                 self.update_state(id, false, false, None);
