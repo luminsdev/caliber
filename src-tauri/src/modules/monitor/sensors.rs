@@ -5,7 +5,7 @@
 //! `crate::core::platform::monitor`.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use thiserror::Error;
 
@@ -494,8 +494,8 @@ fn select_sensor_bundle(
     readings: &[HwinfoReadingRecord],
 ) -> Result<SensorReadingBundle, HwinfoParseError> {
     let mut bundle = SensorReadingBundle::default();
-    let mut matched_gpu_name: Option<String> = None;
     let mut has_primary_gpu_usage = false;
+    let gpu = select_gpu(sensors, readings);
 
     for reading in readings {
         let Ok(sensor_idx) = usize::try_from(reading.sensor_index) else {
@@ -533,65 +533,36 @@ fn select_sensor_bundle(
                 }
                 _ => {}
             }
-        } else if is_gpu_sensor(&sensor.name) {
-            let mut matched_reading = false;
-
-            match reading.reading_type {
-                HwinfoReadingType::Temperature if is_celsius_unit(&reading.unit) => {
-                    if is_gpu_hotspot_label(&label) {
-                        bundle.gpu_hotspot_c = Some(value_f32);
-                        matched_reading = true;
-                    } else if is_gpu_temperature_label(&label) {
-                        bundle.gpu_temperature_c = Some(value_f32);
-                        matched_reading = true;
+        } else if gpu.is_some_and(|gpu| gpu.device == GpuSensorName::parse(&sensor.name).device)
+            && let Some(kind) = gpu_reading_kind(reading)
+        {
+            match kind {
+                GpuReadingKind::Temperature => bundle.gpu_temperature_c = Some(value_f32),
+                GpuReadingKind::Hotspot => bundle.gpu_hotspot_c = Some(value_f32),
+                GpuReadingKind::Power => {
+                    if value_f32 >= 0.0 {
+                        bundle.gpu_power_watts = Some(value_f32);
                     }
                 }
-                HwinfoReadingType::Power
-                    if is_watt_unit(&reading.unit)
-                        && value_f32 >= 0.0
-                        && is_gpu_power_label(&label) =>
-                {
-                    bundle.gpu_power_watts = Some(value_f32);
-                    matched_reading = true;
-                }
-                HwinfoReadingType::Clock if is_megahertz_unit(&reading.unit) => {
-                    if is_gpu_memory_clock_label(&label) {
-                        if let Some(mhz) = rounded_positive_u32(reading.value) {
-                            bundle.gpu_memory_clock_mhz = Some(mhz);
-                            matched_reading = true;
-                        }
-                    } else if is_gpu_core_clock_label(&label)
-                        && let Some(mhz) = rounded_positive_u32(reading.value)
-                    {
+                GpuReadingKind::CoreClock => {
+                    if let Some(mhz) = rounded_positive_u32(reading.value) {
                         bundle.gpu_core_clock_mhz = Some(mhz);
-                        matched_reading = true;
                     }
                 }
-                HwinfoReadingType::Fan
-                    if is_percent_unit(&reading.unit) && label.contains("fan") =>
-                {
-                    bundle.gpu_fan_percent = Some(value_f32.clamp(0.0, 100.0));
-                    matched_reading = true;
+                GpuReadingKind::MemoryClock => {
+                    if let Some(mhz) = rounded_positive_u32(reading.value) {
+                        bundle.gpu_memory_clock_mhz = Some(mhz);
+                    }
                 }
-                HwinfoReadingType::Usage
-                    if is_percent_unit(&reading.unit) && is_gpu_usage_label(&label) =>
-                {
+                GpuReadingKind::Fan => {
+                    bundle.gpu_fan_percent = Some(value_f32.clamp(0.0, 100.0));
+                }
+                GpuReadingKind::Usage => {
                     let is_primary = !label.contains("d3d");
                     if is_primary || !has_primary_gpu_usage {
                         bundle.gpu_usage_percent = Some(value_f32.clamp(0.0, 100.0));
-                        if is_primary {
-                            has_primary_gpu_usage = true;
-                        }
-                        matched_reading = true;
+                        has_primary_gpu_usage |= is_primary;
                     }
-                }
-                _ => {}
-            }
-
-            if matched_reading && matched_gpu_name.is_none() {
-                let cleaned = clean_gpu_sensor_name(&sensor.name);
-                if !cleaned.is_empty() {
-                    matched_gpu_name = Some(cleaned);
                 }
             }
         }
@@ -608,7 +579,7 @@ fn select_sensor_bundle(
         bundle.cpu_temperature_source = TemperatureSource::Hwinfo;
     }
     if bundle.has_gpu_reading() {
-        bundle.gpu_name = matched_gpu_name;
+        bundle.gpu_name = gpu.map(|gpu| gpu.name.to_string());
     }
 
     if bundle.has_supported_reading() {
@@ -618,20 +589,117 @@ fn select_sensor_bundle(
     }
 }
 
-fn clean_gpu_sensor_name(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed
-        .get(..6)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("gpu [#"))
-        && let Some(delim_idx) = trimmed.find("]: ")
-        && let Some(after) = trimmed.get(delim_idx + 3..)
-    {
-        let after = after.trim();
-        if !after.is_empty() {
-            return after.to_string();
+/// Chooses the GPU to show. HWiNFO64 lists every GPU of the PC, also the one in the processor, and
+/// readings from several of them would describe none.
+///
+/// NVIDIA comes first, because its readings complete the ones from the NVIDIA library. Then comes
+/// the GPU with the most kinds of readings: a graphics card also has a hot spot or a fan.
+fn select_gpu<'a>(
+    sensors: &'a [HwinfoSensorRecord],
+    readings: &[HwinfoReadingRecord],
+) -> Option<GpuSensorName<'a>> {
+    let mut gpus: Vec<(GpuSensorName<'a>, HashSet<GpuReadingKind>)> = Vec::new();
+    for reading in readings {
+        let Some(sensor) = usize::try_from(reading.sensor_index)
+            .ok()
+            .and_then(|index| sensors.get(index))
+            .filter(|sensor| is_gpu_sensor(&sensor.name))
+        else {
+            continue;
+        };
+        let Some(kind) = gpu_reading_kind(reading) else {
+            continue;
+        };
+        let name = GpuSensorName::parse(&sensor.name);
+        match gpus.iter_mut().find(|(gpu, _)| gpu.device == name.device) {
+            Some((_, kinds)) => {
+                kinds.insert(kind);
+            }
+            None => gpus.push((name, HashSet::from([kind]))),
         }
     }
-    trimmed.to_string()
+    // `max_by_key` returns the last of equal GPUs, and the first one is wanted.
+    gpus.iter()
+        .rev()
+        .max_by_key(|(gpu, kinds)| (is_nvidia_gpu(gpu.name), kinds.len()))
+        .map(|(gpu, _)| *gpu)
+}
+
+/// `GPU [#1]: NVIDIA GeForce RTX 4070`, where one device can have several sensors.
+#[derive(Debug, Clone, Copy)]
+struct GpuSensorName<'a> {
+    device: &'a str,
+    name: &'a str,
+}
+
+impl<'a> GpuSensorName<'a> {
+    fn parse(raw: &'a str) -> Self {
+        let trimmed = raw.trim();
+        if trimmed
+            .get(..6)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("gpu [#"))
+            && let Some((device, name)) = trimmed.split_once("]: ")
+            && !name.trim().is_empty()
+        {
+            return Self {
+                device,
+                name: name.trim(),
+            };
+        }
+        Self {
+            device: trimmed,
+            name: trimmed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum GpuReadingKind {
+    Temperature,
+    Hotspot,
+    Power,
+    CoreClock,
+    MemoryClock,
+    Fan,
+    Usage,
+}
+
+/// Looks at the type, unit, and label only. The choice of a GPU must not change with its values.
+fn gpu_reading_kind(reading: &HwinfoReadingRecord) -> Option<GpuReadingKind> {
+    let label = reading.label.to_ascii_lowercase();
+    match reading.reading_type {
+        HwinfoReadingType::Temperature if is_celsius_unit(&reading.unit) => {
+            if is_gpu_hotspot_label(&label) {
+                Some(GpuReadingKind::Hotspot)
+            } else {
+                is_gpu_temperature_label(&label).then_some(GpuReadingKind::Temperature)
+            }
+        }
+        HwinfoReadingType::Power if is_watt_unit(&reading.unit) => {
+            is_gpu_power_label(&label).then_some(GpuReadingKind::Power)
+        }
+        HwinfoReadingType::Clock if is_megahertz_unit(&reading.unit) => {
+            if is_gpu_memory_clock_label(&label) {
+                Some(GpuReadingKind::MemoryClock)
+            } else {
+                is_gpu_core_clock_label(&label).then_some(GpuReadingKind::CoreClock)
+            }
+        }
+        HwinfoReadingType::Fan if is_percent_unit(&reading.unit) => {
+            label.contains("fan").then_some(GpuReadingKind::Fan)
+        }
+        HwinfoReadingType::Usage if is_percent_unit(&reading.unit) => {
+            is_gpu_usage_label(&label).then_some(GpuReadingKind::Usage)
+        }
+        _ => None,
+    }
+}
+
+fn is_nvidia_gpu(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ["nvidia", "geforce", "rtx", "gtx"]
+        .iter()
+        .any(|term| name.contains(term))
 }
 
 fn is_cpu_sensor(name: &str) -> bool {
@@ -711,8 +779,12 @@ fn is_gpu_power_label(label: &str) -> bool {
 }
 
 fn is_gpu_core_clock_label(label: &str) -> bool {
+    const OTHER_GPU_CLOCK_TERMS: [&str; 5] = ["memory", "soc", "video", "crossbar", "effective"];
+
     (label.contains("gpu") || label.contains("core") || label == "clock")
-        && !label.contains("memory")
+        && !OTHER_GPU_CLOCK_TERMS
+            .iter()
+            .any(|term| label.contains(term))
 }
 
 fn is_gpu_memory_clock_label(label: &str) -> bool {
@@ -1142,6 +1214,7 @@ fn map_hwinfo_error_message(err: &SharedMemoryError) -> &'static str {
 ///
 /// - When `gpu` is `Some` (e.g., `GpuSource::Nvml`), preserves the existing source and any
 ///   populated NVML readings while filling missing fields such as hotspot temperature or power.
+///   Readings of another GPU are left out.
 /// - When `gpu` is `None` and the sensor bundle contains GPU readings, constructs a
 ///   `GpuTelemetry` tagged with `GpuSource::HwinfoOnly`.
 pub fn apply_sensor_bundle(
@@ -1167,6 +1240,11 @@ pub fn apply_sensor_bundle(
     if let Some(existing_gpu) = gpu.as_mut() {
         // HWiNFO64 keeps the last values of a sleeping GPU, and they are not live.
         if existing_gpu.asleep {
+            return;
+        }
+        if existing_gpu.source == GpuSource::Nvml
+            && !bundle.gpu_name.as_deref().is_some_and(is_nvidia_gpu)
+        {
             return;
         }
         if existing_gpu.usage_percent.is_none() {
@@ -1501,6 +1579,134 @@ mod tests {
         assert_eq!(bundle.gpu_memory_clock_mhz, Some(2500));
         assert_eq!(bundle.gpu_fan_percent, Some(42.0));
         assert_eq!(bundle.gpu_usage_percent, Some(77.0));
+    }
+
+    fn gpu_reading(
+        sensor_index: u32,
+        reading_type: u32,
+        label_orig: &'static [u8],
+        unit: &'static [u8],
+        value: f64,
+    ) -> TestReadingSpec<'static> {
+        TestReadingSpec {
+            reading_type,
+            sensor_index,
+            label_orig,
+            unit,
+            value,
+        }
+    }
+
+    #[test]
+    fn parse_hwinfo_memory_reads_the_graphics_card_and_not_the_gpu_in_the_processor() {
+        for (card, in_processor) in [(0_u32, 1_u32), (1, 0)] {
+            let mut sensors = [
+                (
+                    card,
+                    format!("GPU [#{card}]: AMD Radeon RX 7800 XT").into_bytes(),
+                ),
+                (
+                    in_processor,
+                    format!("GPU [#{in_processor}]: AMD Radeon Graphics").into_bytes(),
+                ),
+            ];
+            sensors.sort();
+            let mut readings = vec![
+                gpu_reading(card, 1, b"GPU Temperature", b"C", 66.0),
+                gpu_reading(card, 1, b"GPU Hot Spot Temperature", b"C", 81.0),
+                // A sleeping card reports no clock, and it is still the card to show.
+                gpu_reading(card, 6, b"GPU Clock", b"MHz", 0.0),
+                gpu_reading(card, 7, b"GPU Utilization", b"%", 98.0),
+                gpu_reading(in_processor, 1, b"GPU Temperature", b"C", 41.0),
+                gpu_reading(in_processor, 6, b"GPU Clock", b"MHz", 600.0),
+                gpu_reading(in_processor, 7, b"GPU Utilization", b"%", 1.0),
+            ];
+            readings.sort_by_key(|reading| reading.sensor_index);
+            let buffer = build_hwinfo_buffer(
+                &sensors
+                    .each_ref()
+                    .map(|(_, name_orig)| TestSensorSpec { name_orig }),
+                &readings,
+                0,
+                0,
+            );
+
+            let bundle = parse_hwinfo_memory(&buffer).unwrap();
+            assert_eq!(bundle.gpu_name.as_deref(), Some("AMD Radeon RX 7800 XT"));
+            assert_eq!(bundle.gpu_temperature_c, Some(66.0));
+            assert_eq!(bundle.gpu_hotspot_c, Some(81.0));
+            assert_eq!(bundle.gpu_usage_percent, Some(98.0));
+            assert_eq!(bundle.gpu_core_clock_mhz, None);
+        }
+    }
+
+    #[test]
+    fn other_clocks_of_the_gpu_do_not_replace_its_core_clock() {
+        let sensors = [TestSensorSpec {
+            name_orig: b"GPU [#0]: AMD Radeon RX 7800 XT",
+        }];
+        let readings = [
+            gpu_reading(0, 6, b"GPU Clock", b"MHz", 2430.0),
+            gpu_reading(0, 6, b"GPU Memory Clock", b"MHz", 2425.0),
+            gpu_reading(0, 6, b"GPU SOC Clock", b"MHz", 1200.0),
+            gpu_reading(0, 6, b"GPU Video Clock", b"MHz", 1500.0),
+            gpu_reading(0, 6, b"GPU Crossbar Clock", b"MHz", 1800.0),
+            gpu_reading(0, 6, b"GPU Clock (Effective)", b"MHz", 310.0),
+        ];
+        let buffer = build_hwinfo_buffer(&sensors, &readings, 0, 0);
+        let bundle = parse_hwinfo_memory(&buffer).unwrap();
+        assert_eq!(bundle.gpu_core_clock_mhz, Some(2430));
+        assert_eq!(bundle.gpu_memory_clock_mhz, Some(2425));
+    }
+
+    #[test]
+    fn another_gpu_never_fills_the_gaps_of_the_nvidia_gpu() {
+        let nvidia: &[u8] = b"GPU [#1]: NVIDIA GeForce RTX 4050 Laptop";
+        let names: [&[u8]; 2] = [b"GPU [#0]: Intel UHD Graphics", nvidia];
+        let readings = [
+            gpu_reading(0, 5, b"GPU Power", b"W", 3.5),
+            gpu_reading(0, 6, b"GPU Clock", b"MHz", 600.0),
+            gpu_reading(0, 7, b"GPU D3D Usage", b"%", 24.0),
+            gpu_reading(1, 1, b"GPU Hot Spot Temperature", b"C", 57.0),
+        ];
+        let mut without_load = GpuTelemetry {
+            name: "NVIDIA GeForce RTX 4050 Laptop GPU".to_string(),
+            source: GpuSource::Nvml,
+            asleep: false,
+            usage_percent: None,
+            memory_total_bytes: None,
+            memory_used_bytes: None,
+            temperature_c: Some(48.0),
+            hotspot_temperature_c: None,
+            fan_speed_percent: None,
+            power_watts: None,
+            core_clock_mhz: None,
+            memory_clock_mhz: None,
+        };
+
+        let sensors = names.map(|name_orig| TestSensorSpec { name_orig });
+        let both = build_hwinfo_buffer(&sensors, &readings, 0, 0);
+        let mut gpu = Some(without_load.clone());
+        apply_sensor_bundle(
+            &mut sample_cpu(),
+            &mut gpu,
+            &parse_hwinfo_memory(&both).unwrap(),
+        );
+        let enriched = gpu.unwrap();
+        assert_eq!(enriched.hotspot_temperature_c, Some(57.0));
+        without_load.hotspot_temperature_c = Some(57.0);
+        assert_eq!(enriched, without_load);
+
+        // The NVIDIA sensors can also be turned off in HWiNFO64.
+        let intel_only = build_hwinfo_buffer(&sensors[..1], &readings[..3], 0, 0);
+        without_load.hotspot_temperature_c = None;
+        let mut gpu = Some(without_load.clone());
+        apply_sensor_bundle(
+            &mut sample_cpu(),
+            &mut gpu,
+            &parse_hwinfo_memory(&intel_only).unwrap(),
+        );
+        assert_eq!(gpu.unwrap(), without_load);
     }
 
     #[test]
@@ -2197,6 +2403,10 @@ mod tests {
             core_clock_mhz: None,
             memory_clock_mhz: Some(11200),
         });
+        let bundle = SensorReadingBundle {
+            gpu_name: Some("NVIDIA GeForce RTX 4080".to_string()),
+            ..bundle
+        };
         apply_sensor_bundle(&mut cpu2, &mut nvml_gpu, &bundle);
 
         let enriched = nvml_gpu.unwrap();
