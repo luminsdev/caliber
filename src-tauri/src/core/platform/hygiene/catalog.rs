@@ -3,7 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use super::{
-    CacheCategory, CacheSafetyTier, KnownCacheEnv, KnownCacheSpec, is_reparse_or_symlink_meta,
+    CacheCategory, CacheSafetyTier, KnownCacheEnv, KnownCacheSpec, PLAYWRIGHT_BROWSERS_ID,
+    is_reparse_or_symlink_meta,
 };
 
 fn is_existing_non_reparse_dir(path: &Path) -> bool {
@@ -584,7 +585,7 @@ pub fn build_known_cache_targets_from_env(
         && let Some(pw_root) = allow_cache_subpath(local, &["ms-playwright"])
     {
         specs.push(KnownCacheSpec {
-            id: "playwright_browsers".to_string(),
+            id: PLAYWRIGHT_BROWSERS_ID.to_string(),
             name: "Playwright Browsers".to_string(),
             description: "Downloaded browser binaries used by Playwright test suites.".to_string(),
             impact: "Requires running playwright install again before end-to-end tests."
@@ -618,7 +619,9 @@ pub fn build_known_cache_targets_from_env(
                 id: "maven_repository".to_string(),
                 name: "Maven Local Repository".to_string(),
                 description: "Downloaded JAR artifacts cached locally by Apache Maven.".to_string(),
-                impact: "Maven re-downloads project dependencies on the next build.".to_string(),
+                impact:
+                    "Dependencies re-download, but your own installed builds must be built again."
+                        .to_string(),
                 tier: CacheSafetyTier::Review,
                 category: CacheCategory::Developer,
                 display_path: maven_root.clone(),
@@ -627,8 +630,11 @@ pub fn build_known_cache_targets_from_env(
             });
         }
 
+        // The `huggingface` folder also holds the sign-in token, Accelerate settings, and the data
+        // of LeRobot, such as calibrations. None of it can be downloaded again.
         let ai_roots: Vec<PathBuf> = [
-            resolve_non_reparse_dir_chain(profile, &[".cache", "huggingface"]),
+            resolve_non_reparse_dir_chain(profile, &[".cache", "huggingface", "hub"]),
+            resolve_non_reparse_dir_chain(profile, &[".cache", "huggingface", "xet"]),
             resolve_non_reparse_dir_chain(profile, &[".cache", "torch"]),
         ]
         .into_iter()
@@ -912,7 +918,12 @@ mod tests {
         fs::create_dir_all(local.join("NVIDIA Corporation").join("NV_Cache")).unwrap();
         fs::create_dir_all(local.join("AMD").join("GLCache")).unwrap();
         fs::create_dir_all(local.join("Intel").join("ShaderCache")).unwrap();
-        fs::create_dir_all(profile.join(".cache").join("huggingface")).unwrap();
+        let hugging_face = profile.join(".cache").join("huggingface");
+        // Only the first two hold downloads.
+        for folder in ["hub", "xet", "accelerate", "lerobot"] {
+            fs::create_dir_all(hugging_face.join(folder)).unwrap();
+        }
+        fs::write(hugging_face.join("token"), b"hf_example").unwrap();
         fs::create_dir_all(cargo.join("git").join("checkouts")).unwrap();
 
         let env = KnownCacheEnv {
@@ -967,8 +978,11 @@ mod tests {
         assert_eq!(cargo_src.display_path, cargo.join("git").join("checkouts"));
 
         let ai = specs.iter().find(|s| s.id == "ai_model_caches").unwrap();
-        assert_eq!(ai.roots, vec![profile.join(".cache").join("huggingface")]);
-        assert_eq!(ai.display_path, profile.join(".cache").join("huggingface"));
+        assert_eq!(
+            ai.roots,
+            vec![hugging_face.join("hub"), hugging_face.join("xet")]
+        );
+        assert_eq!(ai.display_path, hugging_face.join("hub"));
     }
 
     #[cfg(windows)]

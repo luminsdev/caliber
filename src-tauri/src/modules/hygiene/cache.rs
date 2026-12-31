@@ -230,6 +230,10 @@ fn plan_known_target<'a>(
             if cancel.is_cancelled() {
                 return UnitPlan::ready(Vec::new());
             }
+            let child_name = entry.file_name().to_string_lossy().into_owned();
+            if spec.keeps_entry(&child_name) {
+                continue;
+            }
             let child_path = entry.path();
             let meta = match fs::symlink_metadata(&child_path) {
                 Ok(m) => m,
@@ -259,7 +263,6 @@ fn plan_known_target<'a>(
             if !is_dir && !meta.is_file() {
                 continue;
             }
-            let child_name = entry.file_name().to_string_lossy().into_owned();
             let preview = CacheEntryPreview {
                 name: format_preview_entry_name(spec, root, &canon_root, &child_path, &child_name),
                 path: strip_verbatim_prefix(&child_path),
@@ -482,6 +485,9 @@ pub(crate) fn clean_caches(
             let mut candidates: Vec<PathBuf> = Vec::new();
             let mut validated_paths: Vec<PathBuf> = Vec::new();
             for entry in children.flatten() {
+                if spec.keeps_entry(&entry.file_name().to_string_lossy()) {
+                    continue;
+                }
                 let child_path = entry.path();
                 if let Some(validated) =
                     check_clean_candidate(&canon_root, &child_path, spec.min_age_hours, now, cancel)
@@ -688,7 +694,9 @@ mod tests {
         );
     }
 
-    use crate::core::platform::hygiene::{RawRegistryStartupEntry, StartupFolders};
+    use crate::core::platform::hygiene::{
+        KnownCacheEnv, RawRegistryStartupEntry, StartupFolders, build_known_cache_targets_from_env,
+    };
     use crate::modules::hygiene::artifacts::discover_project_artifacts;
     use crate::modules::hygiene::scan::{ActiveScans, run_scan};
     use crate::modules::hygiene::types::{
@@ -870,6 +878,55 @@ mod tests {
         assert!(platform.batch_calls.lock().unwrap().is_empty());
         assert!(root.join("folder").join("a.bin").exists());
         assert!(nm.join("dep.js").exists());
+    }
+
+    #[test]
+    fn playwright_cleanup_keeps_the_signed_in_browser_profile() {
+        let dir = TempDir::new().unwrap();
+        let browsers = dir.path().join("ms-playwright");
+        for folder in ["chromium-1187", "mcp-chrome-profile"] {
+            fs::create_dir_all(browsers.join(folder)).unwrap();
+            fs::write(browsers.join(folder).join("data.bin"), [0_u8; 100]).unwrap();
+        }
+        let env = KnownCacheEnv {
+            local_appdata: Some(dir.path().to_path_buf()),
+            ..KnownCacheEnv::default()
+        };
+        let mut caches = build_known_cache_targets_from_env(&env, 0);
+        caches.retain(|spec| spec.id == "playwright_browsers");
+
+        let platform = MockCachePlatform {
+            caches,
+            locked_name: None,
+            batch_calls: Mutex::new(Vec::new()),
+            single_calls: Mutex::new(Vec::new()),
+        };
+        let cfg = HygieneConfig::default();
+        let options = CacheScanOptions {
+            target_ids: None,
+            include_project_artifacts: false,
+            include_space_radar: false,
+        };
+
+        let report = scan_caches(&platform, &cfg, &platform.caches, &options);
+        let names: Vec<&str> = report.targets[0]
+            .top_entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, ["chromium-1187"]);
+        assert_eq!(report.targets[0].total_bytes, 100.0);
+
+        let target = ["playwright_browsers".to_string()];
+        let result = clean_caches(&platform, &cfg, &target, &[], false).unwrap();
+        assert_eq!(result.deleted_count, 1);
+        assert!(!browsers.join("chromium-1187").exists());
+        assert!(
+            browsers
+                .join("mcp-chrome-profile")
+                .join("data.bin")
+                .exists()
+        );
     }
 
     #[test]

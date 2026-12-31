@@ -186,6 +186,16 @@ pub struct KnownCacheSpec {
     pub min_age_hours: Option<u32>,
 }
 
+const PLAYWRIGHT_BROWSERS_ID: &str = "playwright_browsers";
+
+impl KnownCacheSpec {
+    /// Whether an entry of a root is not a cache, so that a cleanup must leave it alone.
+    pub fn keeps_entry(&self, name: &str) -> bool {
+        // Older versions of Playwright MCP store a signed-in browser profile next to the browsers.
+        self.id == PLAYWRIGHT_BROWSERS_ID && name.starts_with("mcp-")
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RadarEnvRoots {
     pub local_appdata: Option<PathBuf>,
