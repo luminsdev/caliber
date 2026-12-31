@@ -8,6 +8,8 @@ export interface PlotPoint {
   y: number;
   index: number;
   value: number;
+  /** Nothing was measured for a while before this sample, so no line leads to it. */
+  afterGap: boolean;
 }
 
 export interface TimeRule {
@@ -22,49 +24,142 @@ export interface EndLabelInput {
   y: number;
 }
 
+export interface SampleTimeline {
+  /** Seconds from each sample to the newest one. */
+  ages: readonly number[];
+  spanSeconds: number;
+  /** The oldest sample that is still inside the window. */
+  firstVisible: number;
+}
+
 /** 61 samples span 60 intervals, so the oldest edge lands on a labeled rule. */
 export const MONITOR_WINDOW_SAMPLES = 61;
+
+/** Longer than the 5 s between two samples in the tray, shorter than any real sleep. */
+const MAX_JOINED_GAP_SECONDS = 15;
 
 const MAJOR_STEPS_SECONDS = [5, 10, 15, 30, 60, 120, 300] as const;
 const MAX_MAJOR_INTERVALS = 8;
 const MIN_MINOR_SPACING_PX = 7;
 
-/** Plots samples on a fixed number of slots, newest sample at the right edge. */
+/**
+ * Places samples by the time they were taken. Their spacing changes with the sample
+ * interval, while the window is in the tray, and when the PC sleeps.
+ */
+export function buildSampleTimeline(
+  timestampsMs: readonly (number | null | undefined)[],
+  sampleIntervalMs: number,
+): SampleTimeline {
+  const intervalMs = Math.max(250, sampleIntervalMs);
+  const count = timestampsMs.length;
+  const spanMs = (Math.max(MONITOR_WINDOW_SAMPLES, count) - 1) * intervalMs;
+
+  const agesMs = new Array<number>(count).fill(0);
+  for (let i = count - 2; i >= 0; i -= 1) {
+    const step =
+      (timestampsMs[i + 1] ?? Number.NaN) - (timestampsMs[i] ?? Number.NaN);
+    // No usable time, for example after the clock was set back: assume one interval.
+    agesMs[i] = agesMs[i + 1]! + (step > 0 ? step : intervalMs);
+  }
+
+  let firstVisible = Math.max(
+    0,
+    agesMs.findIndex((age) => age <= spanMs),
+  );
+  // A sample just past the edge keeps the line attached to it when timers run late.
+  if (firstVisible > 0 && agesMs[firstVisible - 1]! <= spanMs + intervalMs) {
+    firstVisible -= 1;
+  }
+
+  return {
+    ages: agesMs.map((age) => age / 1000),
+    spanSeconds: spanMs / 1000,
+    firstVisible,
+  };
+}
+
+/** Horizontal position from the oldest edge (0) to now (1). */
+export function sampleFraction(timeline: SampleTimeline, index: number): number {
+  const { ages, spanSeconds } = timeline;
+  return Math.max(0, (spanSeconds - (ages[index] ?? 0)) / spanSeconds);
+}
+
+/** The visible sample closest to a horizontal position. */
+export function nearestSample(
+  timeline: SampleTimeline,
+  fraction: number,
+): number {
+  const age = (1 - fraction) * timeline.spanSeconds;
+  let nearest = timeline.firstVisible;
+  for (let i = nearest + 1; i < timeline.ages.length; i += 1) {
+    if (
+      Math.abs(timeline.ages[i]! - age) <=
+      Math.abs(timeline.ages[nearest]! - age)
+    ) {
+      nearest = i;
+    }
+  }
+  return nearest;
+}
+
+/** The value where the line from a sample past the edge crosses into the window. */
+function valueAtEdge(
+  value: number,
+  next: number | null | undefined,
+  timeline: SampleTimeline,
+  index: number,
+): number {
+  const { ages, spanSeconds } = timeline;
+  const age = ages[index] ?? 0;
+  if (age <= spanSeconds || next == null || !Number.isFinite(next)) return value;
+  const step = age - (ages[index + 1] ?? 0);
+  return value + ((next - value) * (age - spanSeconds)) / step;
+}
+
 export function buildPlotPoints(
   values: readonly (number | null | undefined)[],
-  totalSlots: number,
+  timeline: SampleTimeline,
   maxValue: number,
   size: PlotSize,
 ): PlotPoint[] {
   const safeMax = maxValue > 0 ? maxValue : 100;
-  const denominator = Math.max(1, totalSlots - 1);
-  const startSlot = totalSlots - values.length;
   const points: PlotPoint[] = [];
 
-  for (let index = 0; index < values.length; index += 1) {
+  for (
+    let index = timeline.firstVisible;
+    index < values.length;
+    index += 1
+  ) {
     const value = values[index];
     if (value == null || !Number.isFinite(value)) continue;
-    const clamped = Math.min(safeMax, Math.max(0, value));
+    const drawn = valueAtEdge(value, values[index + 1], timeline, index);
+    const clamped = Math.min(safeMax, Math.max(0, drawn));
+    const previousAge = timeline.ages[index - 1];
     points.push({
-      x:
-        values.length === 1
-          ? size.width
-          : ((startSlot + index) / denominator) * size.width,
+      x: sampleFraction(timeline, index) * size.width,
       y: (1 - clamped / safeMax) * size.height,
       index,
       value,
+      afterGap:
+        previousAge !== undefined &&
+        previousAge - timeline.ages[index]! > MAX_JOINED_GAP_SECONDS,
     });
   }
   return points;
 }
 
-/** Splits points into runs of consecutive samples, so a missing sample stays a gap. */
+/** Splits points into runs, so a missing sample or a long pause stays a gap. */
 function splitRuns(points: readonly PlotPoint[]): PlotPoint[][] {
   const runs: PlotPoint[][] = [];
   for (const point of points) {
     const run = runs.at(-1);
     const previous = run?.at(-1);
-    if (run && previous && point.index === previous.index + 1) {
+    if (
+      run &&
+      previous &&
+      !point.afterGap &&
+      point.index === previous.index + 1
+    ) {
       run.push(point);
     } else {
       runs.push([point]);

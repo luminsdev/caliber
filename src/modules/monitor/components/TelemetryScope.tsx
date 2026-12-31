@@ -15,13 +15,15 @@ import {
 } from "@/shared/ui/SegmentedControl";
 import { StatusDot } from "@/shared/ui/StatusDot";
 import {
-  MONITOR_WINDOW_SAMPLES,
   buildPlotPoints,
   buildTimeRules,
+  nearestSample,
+  sampleFraction,
   spreadLabels,
   toAreaPath,
   toLinePath,
   type PlotPoint,
+  type SampleTimeline,
 } from "../chartGeometry";
 import {
   computeSeriesStats,
@@ -38,6 +40,8 @@ export type ScopeLens = "all" | "cpu" | "memory" | "gpu" | "fps";
 
 export interface TelemetryScopeProps {
   history: readonly TelemetryHistoryPoint[];
+  /** When each sample of `history` was taken. */
+  timeline: SampleTimeline;
   lens: ScopeLens;
   hasGpu: boolean;
   sampleIntervalMs: number;
@@ -194,6 +198,7 @@ function TraceDot({ color, x, y, hollow = false, testId }: TraceDotProps) {
 
 export function TelemetryScope({
   history,
+  timeline,
   lens,
   hasGpu,
   sampleIntervalMs,
@@ -214,16 +219,16 @@ export function TelemetryScope({
   const size = usePlotSize(canvasRef);
 
   const count = history.length;
-  const totalSlots = Math.max(MONITOR_WINDOW_SAMPLES, count);
+  const { firstVisible, spanSeconds } = timeline;
   const effectiveScrubIndex =
     scrubIndex !== null && count > 0
-      ? Math.min(count - 1, Math.max(0, scrubIndex))
+      ? Math.min(count - 1, Math.max(firstVisible, scrubIndex))
       : null;
 
   const isFpsLens = lens === "fps";
   const scaleMax = useMemo(
-    () => (isFpsLens ? resolveFpsScaleMax(history) : 100),
-    [history, isFpsLens],
+    () => (isFpsLens ? resolveFpsScaleMax(history.slice(firstVisible)) : 100),
+    [firstVisible, history, isFpsLens],
   );
 
   const traces = useMemo<Trace[]>(
@@ -239,21 +244,23 @@ export function TelemetryScope({
               : trace.color,
           points: buildPlotPoints(
             history.map(trace.read),
-            totalSlots,
+            timeline,
             scaleMax,
             size,
           ),
         })),
-    [hasGpu, history, lens, scaleMax, size, totalSlots],
+    [hasGpu, history, lens, scaleMax, size, timeline],
   );
   const primary = traces.at(-1) ?? null;
   const primaryPoints = primary?.points ?? NO_POINTS;
   const primaryStats = useMemo(
     () =>
       computeSeriesStats(
-        history.map((point) => LENS_TRACES[lens].at(-1)?.read(point)),
+        history.map((point, index) =>
+          index < firstVisible ? null : LENS_TRACES[lens].at(-1)?.read(point),
+        ),
       ),
-    [history, lens],
+    [firstVisible, history, lens],
   );
 
   const handlePointerScrub = useCallback(
@@ -265,12 +272,9 @@ export function TelemetryScope({
         1,
         Math.max(0, (event.clientX - rect.left) / rect.width),
       );
-      const slot = Math.round(ratio * Math.max(1, totalSlots - 1));
-      onScrubIndexChange(
-        Math.min(count - 1, Math.max(0, slot - (totalSlots - count))),
-      );
+      onScrubIndexChange(nearestSample(timeline, ratio));
     },
-    [count, onScrubIndexChange, totalSlots],
+    [count, onScrubIndexChange, timeline],
   );
 
   const announceScrubPoint = useCallback(
@@ -315,8 +319,8 @@ export function TelemetryScope({
         event.preventDefault();
         const nextIndex =
           effectiveScrubIndex === null
-            ? Math.max(0, count - 2)
-            : Math.max(0, effectiveScrubIndex - 1);
+            ? Math.max(firstVisible, count - 2)
+            : Math.max(firstVisible, effectiveScrubIndex - 1);
         onScrubIndexChange(nextIndex);
         announceScrubPoint(nextIndex);
       } else if (event.key === "ArrowRight") {
@@ -335,8 +339,8 @@ export function TelemetryScope({
         }
       } else if (event.key === "Home") {
         event.preventDefault();
-        onScrubIndexChange(0);
-        announceScrubPoint(0);
+        onScrubIndexChange(firstVisible);
+        announceScrubPoint(firstVisible);
       } else if (event.key === "End" || event.key === "Escape") {
         event.preventDefault();
         onScrubIndexChange(null);
@@ -349,6 +353,7 @@ export function TelemetryScope({
       announceScrubPoint,
       count,
       effectiveScrubIndex,
+      firstVisible,
       onScrubIndexChange,
       onTogglePaused,
       paused,
@@ -362,11 +367,7 @@ export function TelemetryScope({
   const scrubX =
     effectiveScrubIndex === null
       ? null
-      : count === 1
-        ? size.width
-        : ((totalSlots - count + effectiveScrubIndex) /
-            Math.max(1, totalSlots - 1)) *
-          size.width;
+      : sampleFraction(timeline, effectiveScrubIndex) * size.width;
 
   const highestIncidentTone = useMemo(() => {
     if (incidents.some((inc) => inc.severity === "critical")) return "error";
@@ -378,7 +379,7 @@ export function TelemetryScope({
     if (count < 2 || incidents.length === 0) {
       return [];
     }
-    const firstTs = history[0]?.timestampMs;
+    const firstTs = history[firstVisible]?.timestampMs;
     const lastTs = history[count - 1]?.timestampMs;
     if (
       firstTs == null ||
@@ -390,8 +391,6 @@ export function TelemetryScope({
       return [];
     }
 
-    const denom = Math.max(1, totalSlots - 1);
-    const startSlot = totalSlots - count;
     const markers: Array<{ incident: FlightIncident; xPct: number }> = [];
 
     for (const incident of incidents) {
@@ -400,9 +399,9 @@ export function TelemetryScope({
         continue;
       }
 
-      let nearestIdx = 0;
+      let nearestIdx = firstVisible;
       let nearestDiff = Number.POSITIVE_INFINITY;
-      for (let i = 0; i < count; i += 1) {
+      for (let i = firstVisible; i < count; i += 1) {
         const ptTs = history[i]?.timestampMs;
         if (ptTs == null || !Number.isFinite(ptTs)) continue;
         const diff = Math.abs(ptTs - ts);
@@ -412,20 +411,18 @@ export function TelemetryScope({
         }
       }
 
-      const xPct = Math.min(100, Math.max(0, ((startSlot + nearestIdx) / denom) * 100));
-      if (Number.isFinite(xPct)) {
-        markers.push({ incident, xPct });
-      }
+      markers.push({
+        incident,
+        xPct: sampleFraction(timeline, nearestIdx) * 100,
+      });
     }
 
     return markers;
-  }, [count, history, incidents, totalSlots]);
+  }, [count, firstVisible, history, incidents, timeline]);
 
-  const windowSpanSeconds =
-    ((totalSlots - 1) * Math.max(250, sampleIntervalMs)) / 1000;
   const timeRules = useMemo(
-    () => buildTimeRules(windowSpanSeconds, size.width),
-    [size.width, windowSpanSeconds],
+    () => buildTimeRules(spanSeconds, size.width),
+    [size.width, spanSeconds],
   );
 
   const noFpsSamples = isFpsLens && primaryPoints.length === 0;

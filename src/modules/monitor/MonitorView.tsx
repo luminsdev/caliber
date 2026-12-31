@@ -32,6 +32,7 @@ import { FlightRecorderPanel } from "./components/FlightRecorderPanel";
 import { FocusLens } from "./components/FocusLens";
 import { HardwareStatusBar } from "./components/HardwareStatusBar";
 import { TelemetryScope, type ScopeLens } from "./components/TelemetryScope";
+import { buildSampleTimeline } from "./chartGeometry";
 import {
   buildTelemetrySnapshotText,
   computeOperatingPosture,
@@ -114,6 +115,18 @@ export function MonitorView({
   );
   const [scopeLens, setScopeLens] = useState<ScopeLens>("all");
   const [scrubIndex, setScrubIndex] = useState<number | null>(null);
+  const timeline = useMemo(
+    () =>
+      buildSampleTimeline(
+        monitor.history.map((point) => point.timestampMs),
+        monitor.activeConfig.sampleIntervalMs,
+      ),
+    [monitor.activeConfig.sampleIntervalMs, monitor.history],
+  );
+  const windowHistory = useMemo(
+    () => monitor.history.slice(timeline.firstVisible),
+    [monitor.history, timeline.firstVisible],
+  );
   const [incidentsOpen, setIncidentsOpen] = useState(false);
   const [selectedIncidentId, setSelectedIncidentId] = useState<number | null>(
     null,
@@ -200,10 +213,7 @@ export function MonitorView({
       return;
     }
 
-    const summary = buildTelemetrySnapshotText(
-      monitor.snapshot,
-      monitor.history,
-    );
+    const summary = buildTelemetrySnapshotText(monitor.snapshot, windowHistory);
     void navigator.clipboard
       .writeText(summary)
       .then(() => {
@@ -224,7 +234,7 @@ export function MonitorView({
         if (!mountedRef.current) return;
         announceStatus("Unable to copy hardware snapshot");
       });
-  }, [announceStatus, monitor.history, monitor.snapshot]);
+  }, [announceStatus, monitor.snapshot, windowHistory]);
 
   const handleChannelSelect = useCallback((channel: MonitorChannel) => {
     setSelectedChannel(channel);
@@ -323,7 +333,10 @@ export function MonitorView({
   const inspectedIndex =
     scrubIndex === null
       ? null
-      : Math.min(monitor.history.length - 1, scrubIndex);
+      : Math.min(
+          monitor.history.length - 1,
+          Math.max(timeline.firstVisible, scrubIndex),
+        );
   const inspectedPoint =
     inspectedIndex === null ? undefined : monitor.history[inspectedIndex];
   const inspected =
@@ -493,6 +506,7 @@ export function MonitorView({
 
               <TelemetryScope
                 history={monitor.history}
+                timeline={timeline}
                 lens={scopeLens}
                 hasGpu={tick.gpu !== null}
                 sampleIntervalMs={monitor.activeConfig.sampleIntervalMs}
@@ -511,7 +525,7 @@ export function MonitorView({
               <ChannelTable
                 tick={tick}
                 fps={fps}
-                history={monitor.history}
+                history={windowHistory}
                 inspected={inspected}
                 selected={selectedChannel}
                 fpsBusy={monitor.busyAction === "fps"}
@@ -541,7 +555,7 @@ export function MonitorView({
                 channel={selectedChannel}
                 tick={tick}
                 fps={fps}
-                history={monitor.history}
+                history={windowHistory}
                 fpsBusy={monitor.busyAction === "fps"}
                 topConsumers={topConsumers}
                 onResumeFps={() => void monitor.resumeFpsTracking()}
