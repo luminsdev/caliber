@@ -57,14 +57,14 @@ export function FolderExplorer({
         <button
           type="button"
           onClick={explorer.close}
-          className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+          className="caliber-pressable caliber-btn"
         >
-          <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
+          <ArrowLeft aria-hidden="true" className="h-4 w-4" />
           Space Radar
         </button>
         {crumbs.length > 1 ? (
           <nav aria-label="Folder path" className="min-w-0 flex-1">
-            <ol className="flex flex-wrap items-center gap-x-1 gap-y-1 text-[0.8125rem]">
+            <ol className="flex flex-wrap items-center gap-x-1 gap-y-1 text-[0.875rem]">
               {crumbs.slice(0, -1).map((crumb) => (
                 <li
                   key={crumb.folder}
@@ -79,7 +79,7 @@ export function FolderExplorer({
                   </button>
                   <ChevronRight
                     aria-hidden="true"
-                    className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+                    className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
                   />
                 </li>
               ))}
@@ -107,7 +107,7 @@ export function FolderExplorer({
             ref={headingRef}
             id="folder-explorer-heading"
             tabIndex={-1}
-            className="truncate text-[1.0625rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)] outline-none"
+            className="truncate text-[1.125rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)] outline-none"
           >
             {crumbs.at(-1)?.name ?? target.name}
           </h2>
@@ -120,8 +120,8 @@ export function FolderExplorer({
         </div>
         {listing ? (
           <div className="flex items-center gap-3">
-            <p className="text-right text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
-              <span className="text-[1.0625rem] font-semibold text-[var(--ink-primary)]">
+            <p className="text-right text-[0.875rem] tabular-nums text-[var(--ink-muted)]">
+              <span className="text-[1.125rem] font-semibold text-[var(--ink-primary)]">
                 {formatBytes(listing.bytes)}
               </span>
               <br />

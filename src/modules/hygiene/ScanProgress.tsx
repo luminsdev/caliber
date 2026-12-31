@@ -27,7 +27,7 @@ export function ScanProgress({
   return (
     <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2.5">
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
-        <p className="min-w-0 flex-1 basis-[200px] truncate text-[0.8125rem] text-[var(--ink-secondary)]">
+        <p className="min-w-0 flex-1 basis-[200px] truncate text-[0.875rem] text-[var(--ink-secondary)]">
           {cancelling
             ? "Cancelling scan..."
             : progress?.currentLocation
@@ -61,11 +61,11 @@ export function ScanProgress({
         aria-valuemax={100}
         aria-valuenow={percent ?? undefined}
         aria-valuetext={locations}
-        className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--fill)]"
+        className="h-2 w-full overflow-hidden rounded-full bg-[var(--fill)] forced-colors:border"
       >
         <div
           className={cn(
-            "h-full rounded-full bg-[var(--ink-primary)]",
+            "h-full rounded-full bg-[var(--accent-solid)]",
             percent === null
               ? "w-1/3 animate-pulse"
               : "transition-[width] duration-180 ease-[var(--ease-snappy)]",

@@ -189,15 +189,15 @@ export function CleanConfirmDialog({
       <div
         className={
           permanent
-            ? "rounded-lg forced-colors:border bg-[var(--signal-danger-soft)] px-3 py-2.5 text-[0.8125rem] text-[var(--signal-danger)]"
-            : "rounded-lg bg-[var(--fill)] px-3 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
+            ? "rounded-lg forced-colors:border bg-[var(--signal-danger-soft)] px-3 py-2.5 text-[0.875rem] text-[var(--signal-danger)]"
+            : "rounded-lg bg-[var(--fill)] px-3 py-2.5 text-[0.875rem] text-[var(--ink-secondary)]"
         }
       >
         {permanent ? (
           <span className="flex items-start gap-2">
             <AlertTriangle
               aria-hidden="true"
-              className="mt-0.5 h-3.5 w-3.5 shrink-0"
+              className="mt-0.5 h-4 w-4 shrink-0"
             />
             <span>
               Permanent deletion is enabled. Files will bypass the Recycle Bin
@@ -216,10 +216,10 @@ export function CleanConfirmDialog({
       </div>
 
       {showRecycleBinSpaceNote ? (
-        <div className="flex items-start gap-2 rounded-lg bg-[var(--signal-info-soft)] px-3 py-2 text-[0.8125rem] text-[var(--ink-secondary)]">
+        <div className="flex items-start gap-2 rounded-lg bg-[var(--signal-info-soft)] px-3 py-2 text-[0.875rem] text-[var(--ink-secondary)]">
           <Info
             aria-hidden="true"
-            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--signal-info)]"
+            className="mt-0.5 h-4 w-4 shrink-0 text-[var(--signal-info)]"
           />
           <span>
             Items moved to the Recycle Bin still occupy drive space until the
@@ -228,13 +228,13 @@ export function CleanConfirmDialog({
         </div>
       ) : null}
 
-      <label className="flex cursor-pointer items-center gap-2 text-[0.8125rem] text-[var(--ink-secondary)]">
+      <label className="flex cursor-pointer items-center gap-2 text-[0.875rem] text-[var(--ink-secondary)]">
         <input
           type="checkbox"
           checked={permanent}
           disabled={busy}
           onChange={(event) => setPermanent(event.target.checked)}
-          className="h-3.5 w-3.5 rounded border-[var(--border-default)] accent-[var(--signal-danger)]"
+          className="caliber-check"
         />
         <span>Bypass Recycle Bin and delete permanently</span>
       </label>

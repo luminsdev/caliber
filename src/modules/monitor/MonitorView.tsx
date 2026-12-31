@@ -13,7 +13,6 @@ import type {
   ModuleStatus,
   MonitorConfig,
 } from "@/shared/ipc";
-import { cn } from "@/shared/ui/cn";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { ModuleHeader } from "@/shared/ui/ModuleHeader";
 import { ModuleStateView } from "@/shared/ui/ModuleStateView";
@@ -26,6 +25,7 @@ import {
   SegmentedControl,
   type SegmentedOption,
 } from "@/shared/ui/SegmentedControl";
+import { StatusPill, type StatusPillProps } from "@/shared/ui/StatusPill";
 import { ToastNotice } from "@/shared/ui/ToastNotice";
 import { ChannelTable, type MonitorChannel } from "./components/ChannelTable";
 import { FlightRecorderPanel } from "./components/FlightRecorderPanel";
@@ -38,6 +38,7 @@ import {
   computeOperatingPosture,
   formatUptime,
   resolveRelativeAge,
+  type SignalTone,
 } from "./monitorFormatting";
 import { useMonitorState } from "./useMonitorState";
 import { useTopConsumers } from "./useTopConsumers";
@@ -51,6 +52,13 @@ export interface MonitorViewProps {
   onInspectProcesses?: (deepLinkQuery: string) => void;
   onOpenPower?: () => void;
 }
+
+const POSTURE_TONES: Record<SignalTone, StatusPillProps["tone"]> = {
+  ok: "running",
+  info: "info",
+  warn: "degraded",
+  danger: "error",
+};
 
 type SampleIntervalOption = "500" | "1000" | "2000";
 
@@ -78,7 +86,7 @@ function MonitorSkeleton() {
         <div className="caliber-skeleton h-8 w-72 rounded-lg" />
         <div className="caliber-skeleton h-8 w-36 rounded-lg" />
       </div>
-      <div className="caliber-skeleton h-[clamp(12rem,38vh,30rem)] w-full rounded-lg" />
+      <div className="caliber-skeleton h-[clamp(12rem,34vh,30rem)] w-full rounded-lg" />
       <div>
         {[0, 1, 2, 3].map((index) => (
           <div
@@ -364,21 +372,10 @@ export function MonitorView({
 
   const statusExtra =
     isModuleActive && posture ? (
-      <span
-        title={posture.detail}
-        data-testid="monitor-posture-pill"
-        className={cn(
-          "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium tabular-nums",
-          posture.tone === "ok"
-            ? "bg-[var(--signal-ok-soft)] text-[var(--signal-ok)]"
-            : posture.tone === "info"
-              ? "bg-[var(--signal-info-soft)] text-[var(--signal-info)]"
-              : posture.tone === "warn"
-                ? "bg-[var(--signal-warn-soft)] text-[var(--signal-warn)]"
-                : "bg-[var(--signal-danger-soft)] text-[var(--signal-danger)]",
-        )}
-      >
-        {posture.label}
+      <span data-testid="monitor-posture-pill">
+        <StatusPill title={posture.detail} tone={POSTURE_TONES[posture.tone]}>
+          {posture.label}
+        </StatusPill>
       </span>
     ) : null;
 
@@ -387,15 +384,15 @@ export function MonitorView({
       <button
         type="button"
         onClick={monitor.togglePaused}
-        className="caliber-pressable inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+        className="caliber-pressable caliber-btn"
       >
         {monitor.paused ? (
           <Play
             aria-hidden="true"
-            className="h-3.5 w-3.5 text-[var(--signal-warn)]"
+            className="h-4 w-4 text-[var(--signal-warn)]"
           />
         ) : (
-          <Pause aria-hidden="true" className="h-3.5 w-3.5" />
+          <Pause aria-hidden="true" className="h-4 w-4" />
         )}
         {monitor.paused ? "Resume" : "Pause"}
       </button>
@@ -416,9 +413,9 @@ export function MonitorView({
             onClick={monitor.resetSessionPeaks}
             title="Reset session history and peak markers"
             aria-label="Reset session peaks"
-            className="caliber-pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
+            className="caliber-pressable caliber-btn caliber-btn-icon"
           >
-            <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
+            <RotateCcw aria-hidden="true" className="h-4 w-4" />
           </button>
 
           <button
@@ -426,15 +423,15 @@ export function MonitorView({
             onClick={handleCopySnapshot}
             title="Copy live hardware and peak summary"
             aria-label={copiedSnapshot ? "Snapshot copied" : "Copy snapshot"}
-            className="caliber-pressable inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
+            className="caliber-pressable caliber-btn caliber-btn-icon"
           >
             {copiedSnapshot ? (
               <Check
                 aria-hidden="true"
-                className="h-3.5 w-3.5 text-[var(--signal-ok)]"
+                className="h-4 w-4 text-[var(--signal-ok)]"
               />
             ) : (
-              <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+              <Copy aria-hidden="true" className="h-4 w-4" />
             )}
           </button>
         </>
@@ -443,9 +440,9 @@ export function MonitorView({
       <button
         type="button"
         onClick={onOpenMini}
-        className="caliber-pressable inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+        className="caliber-pressable caliber-btn"
       >
-        <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
+        <PictureInPicture2 aria-hidden="true" className="h-4 w-4" />
         Mini Mode
       </button>
     </>
@@ -485,7 +482,7 @@ export function MonitorView({
               {showInlineSensorNotice ? (
                 <div
                   data-testid="sensor-degraded-banner"
-                  className="flex items-center gap-2.5 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-3.5 py-2 text-[0.8125rem] text-[var(--ink-primary)]"
+                  className="flex items-center gap-2.5 caliber-notice px-3.5 py-2 text-[0.875rem] text-[var(--ink-primary)]"
                 >
                   <AlertTriangle
                     aria-hidden="true"

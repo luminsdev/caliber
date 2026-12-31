@@ -107,9 +107,9 @@ const SECTION_SETTINGS: Record<ScanSection, SectionSettings> = {
 };
 
 const FIELD_CLASS =
-  "border border-[var(--border-default)] bg-[var(--surface)] text-[var(--ink-primary)] focus:border-[var(--accent)] disabled:opacity-50";
+  "caliber-input";
 const BUTTON_CLASS =
-  "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-45";
+  "caliber-pressable caliber-btn";
 
 function normalizeScanRootKey(raw: string): string {
   const unified = raw.trim().replace(/\\/g, "/");
@@ -276,7 +276,7 @@ export function ScannerSettingsPanel({
           aria-expanded={expanded}
           aria-controls="scanner-settings-body"
           onClick={() => setExpanded((prev) => !prev)}
-          className="inline-flex cursor-pointer items-center gap-1.5 text-[0.9375rem] font-semibold text-[var(--ink-primary)] hover:text-[var(--ink-secondary)]"
+          className="inline-flex cursor-pointer items-center gap-1.5 text-[1rem] font-semibold text-[var(--ink-primary)] hover:text-[var(--ink-secondary)]"
         >
           {expanded ? (
             <ChevronDown
@@ -291,7 +291,7 @@ export function ScannerSettingsPanel({
           )}
           <span id="scanner-settings-heading">Scanner Settings</span>
         </button>
-        <p className="text-[0.8125rem] tabular-nums text-[var(--ink-muted)]">
+        <p className="text-[0.875rem] tabular-nums text-[var(--ink-muted)]">
           {expanded ? settings.description : settings.summarize(config)}
         </p>
       </div>
@@ -299,7 +299,7 @@ export function ScannerSettingsPanel({
       {expanded ? (
         <div
           id="scanner-settings-body"
-          className="caliber-ledger text-[0.8125rem]"
+          className="caliber-ledger text-[0.875rem]"
         >
           <div className="flex flex-wrap gap-x-10 gap-y-4 py-4">
             {numbers.map(({ key, label, hint, min, max }) => (
@@ -351,7 +351,7 @@ export function ScannerSettingsPanel({
                     setRootNotice(null);
                   }}
                   placeholder={roots.placeholder}
-                  className={`min-w-[220px] flex-1 rounded-lg px-3 py-1.5 font-mono text-[0.8125rem] placeholder:text-[var(--ink-muted)] ${FIELD_CLASS}`}
+                  className={`min-w-[220px] flex-1 rounded-lg px-3 py-1.5 font-mono text-[0.875rem] placeholder:text-[var(--ink-muted)] ${FIELD_CLASS}`}
                 />
                 <button
                   type="button"
@@ -360,7 +360,7 @@ export function ScannerSettingsPanel({
                   onClick={() => void handleBrowse()}
                   className={BUTTON_CLASS}
                 >
-                  <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
+                  <FolderOpen aria-hidden="true" className="h-4 w-4" />
                   Browse
                 </button>
                 <button
@@ -368,7 +368,7 @@ export function ScannerSettingsPanel({
                   disabled={savingConfig || !newRoot.trim() || rootsFull}
                   className={BUTTON_CLASS}
                 >
-                  <FolderPlus aria-hidden="true" className="h-3.5 w-3.5" />
+                  <FolderPlus aria-hidden="true" className="h-4 w-4" />
                   Add Folder
                 </button>
               </div>
@@ -394,7 +394,7 @@ export function ScannerSettingsPanel({
                       onClick={() => handleRemoveRoot(root)}
                       className="cursor-pointer rounded p-0.5 text-[var(--ink-muted)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                     >
-                      <X aria-hidden="true" className="h-3 w-3" />
+                      <X aria-hidden="true" className="h-3.5 w-3.5" />
                     </button>
                   </li>
                 ))}

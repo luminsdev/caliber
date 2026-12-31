@@ -105,7 +105,7 @@ function CulpritChipGroup({
                     encodeProcessesFocusLink(metric, entry.pid, entry.name),
                   )
                 }
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-1 text-xs hover:bg-[var(--fill-hover)] disabled:cursor-default disabled:opacity-75"
+                className="caliber-pressable caliber-btn caliber-btn-sm"
               >
                 <span className="max-w-[18ch] truncate font-medium text-[var(--ink-primary)]">
                   {entry.name}
@@ -120,7 +120,7 @@ function CulpritChipGroup({
                 </span>
                 <ArrowUpRight
                   aria-hidden="true"
-                  className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
                 />
               </button>
             );
@@ -176,7 +176,7 @@ export function FlightRecorderPanel({
       {/* Header Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h2 className="text-[0.9375rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+          <h2 className="text-[1rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
             Flight Recorder
           </h2>
           <span className="rounded-md bg-[var(--fill)] px-2 py-0.5 text-xs text-[var(--ink-muted)]">
@@ -201,11 +201,11 @@ export function FlightRecorderPanel({
                     anchorName: exportAnchorName,
                   } as CSSProperties
                 }
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable caliber-btn caliber-btn-sm"
               >
-                <Download aria-hidden="true" className="h-3.5 w-3.5" />
+                <Download aria-hidden="true" className="h-4 w-4" />
                 Export Session
-                <ChevronDown aria-hidden="true" className="h-3 w-3 text-[var(--ink-muted)]" />
+                <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
               </button>
 
               <div
@@ -227,9 +227,9 @@ export function FlightRecorderPanel({
                       hideExportPopover();
                       onCopyReport(null, "markdown");
                     }}
-                    className="caliber-pressable flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[0.8125rem] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                    className="caliber-pressable flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[0.875rem] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
                   >
-                    <Copy aria-hidden="true" className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                    <Copy aria-hidden="true" className="h-4 w-4 text-[var(--ink-muted)]" />
                     Copy All Markdown
                   </button>
                   <button
@@ -239,9 +239,9 @@ export function FlightRecorderPanel({
                       hideExportPopover();
                       onSaveReport(null, "markdown");
                     }}
-                    className="caliber-pressable flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[0.8125rem] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                    className="caliber-pressable flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[0.875rem] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
                   >
-                    <Download aria-hidden="true" className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                    <Download aria-hidden="true" className="h-4 w-4 text-[var(--ink-muted)]" />
                     Save Session .md
                   </button>
                   <button
@@ -251,9 +251,9 @@ export function FlightRecorderPanel({
                       hideExportPopover();
                       onSaveReport(null, "json");
                     }}
-                    className="caliber-pressable flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[0.8125rem] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
+                    className="caliber-pressable flex w-full cursor-pointer items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[0.875rem] text-[var(--ink-primary)] hover:bg-[var(--surface-hover)] disabled:opacity-50"
                   >
-                    <Download aria-hidden="true" className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                    <Download aria-hidden="true" className="h-4 w-4 text-[var(--ink-muted)]" />
                     Save Session .json
                   </button>
                 </div>
@@ -263,9 +263,9 @@ export function FlightRecorderPanel({
                 type="button"
                 disabled={busy}
                 onClick={() => setConfirmClearOpen(true)}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable caliber-btn caliber-btn-sm"
               >
-                <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+                <Trash2 aria-hidden="true" className="h-4 w-4" />
                 Clear
               </button>
             </>
@@ -277,7 +277,7 @@ export function FlightRecorderPanel({
             onClick={onClose}
             className="caliber-pressable inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-md p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
-            <X aria-hidden="true" className="h-3.5 w-3.5" />
+            <X aria-hidden="true" className="h-4 w-4" />
           </button>
         </div>
       </div>
@@ -285,17 +285,17 @@ export function FlightRecorderPanel({
       {/* Empty State vs. Populated Inspector */}
       {incidents.length === 0 || !selected ? (
         <div className="bg-[var(--fill)] px-4 py-6 text-center">
-          <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+          <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
             No anomalies recorded in this session
           </p>
-          <p className="mx-auto mt-1 max-w-[60ch] text-[0.8125rem] leading-relaxed text-[var(--ink-secondary)]">
+          <p className="mx-auto mt-1 max-w-[60ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
             Sustained spikes (Commit ≥ 90%, CPU ≥ 92%, high temperatures, or 1%
             low frame drops) are captured automatically in RAM with top process
             culprits and zero background disk writes.
           </p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] lg:grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)] lg:divide-x lg:divide-y-0">
+        <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] lg:grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)] lg:divide-y-0">
           {/* Incident Selector List (Newest First) */}
           <div
             aria-label="Captured incidents"
@@ -322,7 +322,7 @@ export function FlightRecorderPanel({
                   <div className="flex items-center justify-between gap-2">
                     <span className="inline-flex min-w-0 items-center gap-1.5">
                       <StatusDot tone={isCritical ? "error" : "degraded"} />
-                      <span className="truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                      <span className="truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
                         {incident.title}
                       </span>
                     </span>
@@ -352,7 +352,7 @@ export function FlightRecorderPanel({
           </div>
 
           {/* Selected Incident Detail Pane */}
-          <div className="space-y-3.5 px-4 py-3.5">
+          <div className="space-y-3.5 border-[var(--border-subtle)] px-4 py-3.5 lg:border-l">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -369,14 +369,14 @@ export function FlightRecorderPanel({
                     />
                     {selected.severity === "critical" ? "Critical" : "Warning"}
                   </span>
-                  <h3 className="text-[0.9375rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+                  <h3 className="text-[1rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
                     {selected.title}
                   </h3>
                   <span className="text-xs tabular-nums text-[var(--ink-muted)]">
                     #{selected.id} · {formatIncidentTime(selected.timestampMs)}
                   </span>
                 </div>
-                <p className="max-w-[65ch] text-[0.8125rem] leading-relaxed text-[var(--ink-secondary)]">
+                <p className="max-w-[65ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
                   {selected.summary}
                 </p>
               </div>
@@ -387,34 +387,34 @@ export function FlightRecorderPanel({
                   type="button"
                   disabled={busy}
                   onClick={() => onCopyReport(selected.id, "markdown")}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="caliber-pressable caliber-btn caliber-btn-sm"
                 >
-                  <Copy aria-hidden="true" className="h-3 w-3" />
+                  <Copy aria-hidden="true" className="h-3.5 w-3.5" />
                   Copy Markdown
                 </button>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => onSaveReport(selected.id, "markdown")}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="caliber-pressable caliber-btn caliber-btn-sm"
                 >
-                  <Download aria-hidden="true" className="h-3 w-3" />
+                  <Download aria-hidden="true" className="h-3.5 w-3.5" />
                   Save .md
                 </button>
                 <button
                   type="button"
                   disabled={busy}
                   onClick={() => onSaveReport(selected.id, "json")}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="caliber-pressable caliber-btn caliber-btn-sm"
                 >
-                  <Download aria-hidden="true" className="h-3 w-3" />
+                  <Download aria-hidden="true" className="h-3.5 w-3.5" />
                   Save .json
                 </button>
               </div>
             </div>
 
             {/* Key Captured Telemetry Strip */}
-            <dl className="grid grid-cols-2 gap-x-5 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[0.8125rem] sm:grid-cols-4">
+            <dl className="grid grid-cols-2 gap-x-5 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[0.875rem] sm:grid-cols-4">
               <div className="space-y-0.5">
                 <dt className="text-[var(--ink-muted)]">CPU</dt>
                 <dd className="font-medium tabular-nums text-[var(--ink-primary)]">

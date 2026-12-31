@@ -1,3 +1,4 @@
+import { AlertTriangle } from "lucide-react";
 import type { SectionScan } from "./useHygieneState";
 
 const INCOMPLETE_SCAN_NOTICE =
@@ -14,9 +15,13 @@ export function ScanNotices({ report, live }: SectionScan) {
   return (
     <div
       role="status"
-      className="rounded-xl bg-[var(--signal-warn-soft)] px-4 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)] forced-colors:border"
+      className="caliber-notice flex items-start gap-2.5 px-4 py-2.5 text-[0.875rem] text-[var(--ink-secondary)]"
     >
-      {notices.join(" · ")}
+      <AlertTriangle
+        aria-hidden="true"
+        className="mt-px h-4 w-4 shrink-0 text-[var(--signal-warn)]"
+      />
+      <p className="min-w-0">{notices.join(" · ")}</p>
     </div>
   );
 }

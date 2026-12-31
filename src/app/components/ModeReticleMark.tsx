@@ -17,7 +17,7 @@ export function ModeReticleMark({
       aria-hidden="true"
       viewBox="0 0 10 10"
       className={cn(
-        "h-2.5 w-2.5 shrink-0 transition-colors duration-150",
+        "h-3 w-3 shrink-0 transition-colors duration-150",
         className,
       )}
     >

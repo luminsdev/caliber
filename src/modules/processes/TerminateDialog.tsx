@@ -157,7 +157,7 @@ export function TerminateDialog({
           <div className="flex items-center gap-2.5 rounded-lg bg-[var(--fill)] px-2.5 py-2">
             <ProcessIcon name={shown.name} iconSrc={iconSrc} size="md" />
             <div className="min-w-0 flex-1">
-              <p className="truncate text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+              <p className="truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
                 {shown.name}{" "}
                 <span className="tabular-nums text-[var(--ink-muted)]">
                   · PID {shown.pid}
@@ -175,7 +175,7 @@ export function TerminateDialog({
           </div>
 
           {shown.ports.length > 0 ? (
-            <p className="text-[0.8125rem] text-[var(--ink-secondary)]">
+            <p className="text-[0.875rem] text-[var(--ink-secondary)]">
               Listening ports:{" "}
               <span className="tabular-nums text-[var(--ink-primary)]">
                 {shown.ports.join(", ")}
@@ -184,7 +184,7 @@ export function TerminateDialog({
           ) : null}
 
           {shownChildCount ? (
-            <p className="text-[0.8125rem] text-[var(--ink-secondary)]">
+            <p className="text-[0.875rem] text-[var(--ink-secondary)]">
               Child processes:{" "}
               <span className="tabular-nums text-[var(--ink-primary)]">
                 {shownChildCount}

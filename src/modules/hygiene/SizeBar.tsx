@@ -6,10 +6,10 @@ export function SizeBar({ share }: { share: number }) {
   return (
     <div
       aria-hidden="true"
-      className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--fill)]"
+      className="h-2 w-full overflow-hidden rounded-full bg-[var(--fill)] forced-colors:border"
     >
       <div
-        className="h-full rounded-full bg-[var(--ink-secondary)]"
+        className="h-full rounded-full bg-[var(--accent-solid)]"
         style={{ width: `${percent}%` }}
       />
     </div>

@@ -6,6 +6,7 @@ import type {
   ProcessPriority,
 } from "@/shared/ipc";
 import { parseProcessesDeepLink } from "@/shared/navigation";
+import { cn } from "@/shared/ui/cn";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { ModuleHeader } from "@/shared/ui/ModuleHeader";
 import { ModuleStateView, type UiState } from "@/shared/ui/ModuleStateView";
@@ -611,7 +612,7 @@ export function ProcessesView({
                 <div className="relative min-w-[180px] flex-1 @3xl:max-w-xs">
                   <Search
                     aria-hidden="true"
-                    className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]"
+                    className="pointer-events-none absolute top-1/2 left-2.5 h-4 w-4 -translate-y-1/2 text-[var(--ink-muted)]"
                   />
                   <input
                     type="search"
@@ -623,7 +624,7 @@ export function ProcessesView({
                         ? "Filter by port, process, or command..."
                         : "Filter by name, PID, or command..."
                     }
-                    className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] py-1.5 pr-3 pl-8 text-[0.8125rem] text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)]"
+                    className="caliber-input w-full pr-3 pl-8"
                   />
                 </div>
 
@@ -636,7 +637,7 @@ export function ProcessesView({
                       Number(event.target.value) as RefreshSpeedMs,
                     )
                   }
-                  className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-raised)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] focus:border-[var(--accent)]"
+                  className="caliber-input caliber-select"
                 >
                   {REFRESH_SPEED_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -649,12 +650,12 @@ export function ProcessesView({
                   type="button"
                   disabled={refreshing}
                   onClick={() => void refresh()}
-                  className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50"
+                  className="caliber-pressable caliber-btn"
                 >
                   <RefreshCw
                     aria-hidden="true"
                     className={
-                      refreshing ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"
+                      refreshing ? "h-4 w-4 animate-spin" : "h-4 w-4"
                     }
                   />
                   Refresh
@@ -665,7 +666,7 @@ export function ProcessesView({
 
           {effectiveTab !== "locks" && snapshot ? (
             /* Summary Strip (fixed min-h-6 status slot prevents layout shift on state changes) */
-            <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 text-[0.8125rem] text-[var(--ink-muted)] tabular-nums">
+            <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 text-[0.875rem] text-[var(--ink-muted)] tabular-nums">
               <div className="flex flex-wrap items-center gap-4">
                 <span>
                   <strong className="font-semibold tabular-nums text-[var(--ink-primary)]">
@@ -680,7 +681,7 @@ export function ProcessesView({
                   processes
                 </span>
                 <span>
-                  <strong className="font-semibold tabular-nums text-[var(--ink-primary)]">
+                  <strong className="font-semibold tabular-nums text-[var(--value-cpu)]">
                     {formatCpuTenths(totalCpuTenths)}
                   </strong>{" "}
                   CPU
@@ -695,7 +696,7 @@ export function ProcessesView({
                 ) : null}
                 {tamedCount > 0 ? (
                   <span className="inline-flex items-center gap-1 rounded-full forced-colors:border bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium text-[var(--signal-ok)]">
-                    <Leaf aria-hidden="true" className="h-2.5 w-2.5" />
+                    <Leaf aria-hidden="true" className="h-3 w-3" />
                     {tamedCount} tamed
                   </span>
                 ) : null}
@@ -704,11 +705,11 @@ export function ProcessesView({
               {pauseMode === "ctrl" || pauseMode === "editing" ? (
                 <span
                   aria-live="polite"
-                  className="inline-flex h-6 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--fill)] px-2.5 text-xs font-medium text-[var(--ink-primary)]"
+                  className="inline-flex min-h-[1.625rem] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--fill)] px-2.5 text-xs font-medium text-[var(--ink-primary)]"
                 >
                   <Pause
                     aria-hidden="true"
-                    className="h-2.5 w-2.5 text-[var(--signal-warn)]"
+                    className="h-3 w-3 text-[var(--signal-warn)]"
                   />
                   {pauseReason}
                 </span>
@@ -726,17 +727,16 @@ export function ProcessesView({
                       ? "Resume live updates"
                       : "Pause live updates (hold Ctrl to freeze temporarily)"
                   }
-                  className={
-                    pauseMode === "manual"
-                      ? "caliber-pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--fill)] px-2.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
-                      : "caliber-pressable inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-[var(--fill)] px-2.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
-                  }
+                  className={cn(
+                    "caliber-pressable caliber-btn caliber-btn-sm rounded-full",
+                    pauseMode !== "manual" && "text-[var(--signal-ok)]",
+                  )}
                 >
                   {pauseMode === "manual" ? (
                     <>
                       <Play
                         aria-hidden="true"
-                        className="h-2.5 w-2.5 fill-current"
+                        className="h-3 w-3 fill-current"
                       />
                       Paused
                     </>

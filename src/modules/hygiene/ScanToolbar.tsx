@@ -45,20 +45,18 @@ export function ScanToolbar({
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 text-[0.8125rem]">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 text-[0.875rem]">
         <button
           ref={scanButtonRef}
           type="button"
           disabled={scanning || disabled}
           onClick={onScan}
           className={cn(
-            "caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3.5 py-1.5 font-medium disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]",
-            isPrimary
-              ? "bg-[var(--accent-solid)] text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]"
-              : "bg-[var(--fill)] text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]",
+            "caliber-pressable caliber-btn",
+            isPrimary && "caliber-btn-primary",
           )}
         >
-          <ScanSearch aria-hidden="true" className="h-3.5 w-3.5" />
+          <ScanSearch aria-hidden="true" className="h-4 w-4" />
           {scanning ? busyLabel : label}
         </button>
         {options}

@@ -2,6 +2,7 @@ import { useRef, useState, type KeyboardEvent } from "react";
 import { Check, Info, RefreshCw, RotateCcw, Zap } from "lucide-react";
 import type { PowerPlan } from "@/shared/ipc";
 import { cn } from "@/shared/ui/cn";
+import { StatusPill } from "@/shared/ui/StatusPill";
 
 export interface PowerPlansSectionProps {
   plans: PowerPlan[];
@@ -67,10 +68,10 @@ export function PowerPlansSection({
     <section className="space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
-          <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+          <h2 className="text-[1rem] font-semibold text-[var(--ink-primary)]">
             Windows Power Plans
           </h2>
-          <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+          <p className="text-[0.875rem] text-[var(--ink-muted)]">
             Switch your active Windows power profile with one-click undo.
           </p>
         </div>
@@ -81,9 +82,9 @@ export function PowerPlansSection({
               type="button"
               disabled={isBusy}
               onClick={() => onSwitchPlan(previousPlanGuid)}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+              className="caliber-pressable caliber-btn"
             >
-              <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
+              <RotateCcw aria-hidden="true" className="h-4 w-4" />
               Undo ({previousPlanName})
             </button>
           ) : null}
@@ -93,11 +94,11 @@ export function PowerPlansSection({
             disabled={isBusy}
             onClick={onRefresh}
             aria-label="Refresh Power Plans"
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable caliber-btn"
           >
             <RefreshCw
               aria-hidden="true"
-              className={isRefreshing ? "h-3.5 w-3.5 animate-spin" : "h-3.5 w-3.5"}
+              className={isRefreshing ? "h-4 w-4 animate-spin" : "h-4 w-4"}
             />
             {isRefreshing ? "Refreshing..." : "Refresh"}
           </button>
@@ -107,7 +108,8 @@ export function PowerPlansSection({
       {modernStandbyLimited ? (
         <div
           role="status"
-          className="flex items-start gap-2.5 rounded-xl forced-colors:border bg-[var(--signal-info-soft)] px-3.5 py-2.5 text-[0.8125rem] text-[var(--ink-secondary)]"
+          data-tone="info"
+          className="flex items-start gap-2.5 caliber-notice px-3.5 py-2.5 text-[0.875rem] text-[var(--ink-secondary)]"
         >
           <Info
             aria-hidden="true"
@@ -122,7 +124,7 @@ export function PowerPlansSection({
       ) : null}
 
       {plans.length === 0 ? (
-        <div className="border-y border-[var(--border-subtle)] px-4 py-6 text-center text-[0.8125rem] text-[var(--ink-muted)]">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-4 py-6 text-center text-[0.875rem] text-[var(--ink-muted)]">
           No Windows Power Plans were returned by the system.
         </div>
       ) : (
@@ -151,7 +153,7 @@ export function PowerPlansSection({
                 className={cn(
                   "flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors duration-100 aria-disabled:cursor-not-allowed aria-disabled:opacity-60",
                   plan.isActive
-                    ? "cursor-default bg-[var(--surface-hover)]/45"
+                    ? "cursor-default bg-[color-mix(in_oklab,var(--accent-solid)_7%,transparent)]"
                     : "cursor-pointer hover:bg-[var(--surface-hover)]/65",
                 )}
               >
@@ -159,17 +161,17 @@ export function PowerPlansSection({
                   <span
                     aria-hidden="true"
                     className={cn(
-                      "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border",
+                      "flex h-[1.125rem] w-[1.125rem] shrink-0 items-center justify-center rounded-full border",
                       plan.isActive
                         ? "border-[var(--accent-solid)] bg-[var(--accent-solid)] text-[var(--accent-on-solid)]"
-                        : "border-[var(--border-strong)] bg-[var(--surface)] text-transparent",
+                        : "border-[var(--border-strong)] bg-[var(--group)] text-transparent",
                     )}
                   >
-                    <Check className="h-3 w-3" strokeWidth={2.5} />
+                    <Check className="h-3 w-3" strokeWidth={3} />
                   </span>
 
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="truncate text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                    <span className="truncate text-[0.9375rem] font-medium text-[var(--ink-primary)]">
                       {plan.name}
                     </span>
                     {plan.kind === "custom" ? (
@@ -180,18 +182,20 @@ export function PowerPlansSection({
                   </div>
                 </div>
 
-                <span className="shrink-0 text-[0.8125rem] font-medium">
+                <span className="shrink-0 text-[0.875rem] font-medium">
                   {plan.isActive ? (
-                    <span className="inline-flex items-center gap-1 rounded-full forced-colors:border bg-[var(--signal-ok-soft)] px-2.5 py-0.5 text-xs text-[var(--signal-ok)]">
-                      <Zap aria-hidden="true" className="h-3 w-3" />
+                    <StatusPill
+                      tone="running"
+                      icon={<Zap aria-hidden="true" className="h-3.5 w-3.5" />}
+                    >
                       Active
-                    </span>
+                    </StatusPill>
                   ) : switchingThis ? (
                     <span className="text-[var(--ink-muted)]">
                       Switching...
                     </span>
                   ) : (
-                    <span className="text-[var(--accent)]">Switch</span>
+                    <span className="text-[var(--ink-secondary)]">Switch</span>
                   )}
                 </span>
               </button>

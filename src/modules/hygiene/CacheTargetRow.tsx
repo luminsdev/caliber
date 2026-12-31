@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { formatBytes, formatDaysAgo } from "@/shared/format";
 import type { CacheTargetSummary } from "@/shared/ipc";
+import { cn } from "@/shared/ui/cn";
 
 export interface CacheTargetRowProps {
   target: CacheTargetSummary;
@@ -43,11 +44,11 @@ export function CacheTargetRow({
             disabled={!selectable || disabled}
             aria-label={`Select ${target.name}`}
             onChange={() => onToggle(target.id)}
-            className="mt-0.5 h-4 w-4 shrink-0 rounded border-[var(--border-default)] accent-[var(--accent-solid)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="caliber-check mt-0.5"
           />
           <div className="min-w-0 space-y-0.5">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+              <span className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
                 {target.name}
               </span>
               {!target.exists ? (
@@ -71,7 +72,7 @@ export function CacheTargetRow({
                 </span>
               ) : null}
             </div>
-            <p className="text-[0.8125rem] text-[var(--ink-secondary)]">
+            <p className="text-[0.875rem] text-[var(--ink-secondary)]">
               {target.impact || target.description}
             </p>
             <p
@@ -85,7 +86,12 @@ export function CacheTargetRow({
 
         <div className="flex shrink-0 items-center gap-2.5">
           <div className="text-right tabular-nums">
-            <p className="text-[0.9375rem] font-semibold tabular-nums text-[var(--ink-primary)]">
+            <p
+              className={cn(
+                "text-[1rem] font-semibold tabular-nums",
+                checked ? "text-[var(--accent)]" : "text-[var(--ink-primary)]",
+              )}
+            >
               {formatBytes(target.totalBytes)}
             </p>
             <p className="text-xs text-[var(--ink-muted)]">
@@ -99,12 +105,12 @@ export function CacheTargetRow({
                 type="button"
                 aria-expanded={expanded}
                 onClick={() => setExpanded((prev) => !prev)}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--fill)] px-2 py-1 text-xs font-medium tabular-nums text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
+                className="caliber-pressable caliber-btn caliber-btn-sm tabular-nums"
               >
                 {expanded ? (
-                  <ChevronDown aria-hidden="true" className="h-3 w-3" />
+                  <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
                 ) : (
-                  <ChevronRight aria-hidden="true" className="h-3 w-3" />
+                  <ChevronRight aria-hidden="true" className="h-3.5 w-3.5" />
                 )}
                 {topEntryCountLabel}
               </button>
@@ -120,9 +126,9 @@ export function CacheTargetRow({
                   : "Folder is not present on disk"
               }
               onClick={() => onRevealPath(target.rootPath)}
-              className="caliber-pressable inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+              className="caliber-pressable caliber-btn caliber-btn-icon caliber-btn-quiet caliber-btn-sm"
             >
-              <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
+              <FolderOpen aria-hidden="true" className="h-4 w-4" />
             </button>
           </div>
         </div>
@@ -130,7 +136,7 @@ export function CacheTargetRow({
 
       {expanded && hasTopEntries ? (
         <div className="border-t border-[var(--border-subtle)] bg-[var(--fill)] px-4 py-2.5 pl-11">
-          <ul className="space-y-1.5 text-[0.8125rem]">
+          <ul className="space-y-1.5 text-[0.875rem]">
             {target.topEntries.map((entry) => (
               <li
                 key={entry.path}
@@ -140,16 +146,16 @@ export function CacheTargetRow({
                   {entry.isDir ? (
                     <Folder
                       aria-hidden="true"
-                      className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+                      className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
                     />
                   ) : (
                     <File
                       aria-hidden="true"
-                      className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+                      className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
                     />
                   )}
                   <span
-                    className="truncate font-mono text-[0.8125rem] text-[var(--ink-primary)]"
+                    className="truncate font-mono text-[0.875rem] text-[var(--ink-primary)]"
                     title={entry.path}
                   >
                     {entry.name}
@@ -160,7 +166,7 @@ export function CacheTargetRow({
                   <span className="text-xs text-[var(--ink-muted)]">
                     {formatDaysAgo(entry.daysSinceModified)}
                   </span>
-                  <span className="min-w-[4.5rem] text-right text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
+                  <span className="min-w-[4.5rem] text-right text-[0.875rem] tabular-nums text-[var(--ink-secondary)]">
                     {formatBytes(entry.bytes)}
                   </span>
                 </div>

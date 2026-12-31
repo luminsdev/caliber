@@ -70,7 +70,7 @@ The next release scope, unscheduled candidates, and evaluated anti-features are 
 
 ## Design & Accessibility Principles
 
-- **Live status without noise:** One printed-timetable look with ruled rows and a single yellow plate ([DESIGN.md](DESIGN.md)); avoid decorative card grids, SaaS marketing chrome, or animations that obscure live values.
+- **Live status without noise:** One quiet instrument look where color belongs to readings, states, and the next action ([DESIGN.md](DESIGN.md)); avoid decorative card grids, SaaS marketing chrome, or animations that obscure live values.
 - **First-class degraded states:** Every module must explicitly model `loading`, `ready`, `empty`, `degraded` (missing GPU, HWiNFO offline, permission-limited), and `error` states with actionable guidance.
 - **Keyboard-first & accessible:** Full keyboard navigation, readable contrast, non-color-only critical indicators, tabular numerals (`tabular-nums`) for live numbers, and reduced-motion-safe transitions.
 - **Self-accountability:** Caliber measures the footprint of its own process tree on request and shows it in Settings.

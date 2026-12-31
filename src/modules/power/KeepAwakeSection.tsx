@@ -1,10 +1,20 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Coffee, Copy, Monitor, Moon, ShieldAlert } from "lucide-react";
+import {
+  Check,
+  Coffee,
+  Copy,
+  Monitor,
+  Moon,
+  ShieldAlert,
+  Timer,
+} from "lucide-react";
 import type { KeepAwakeState, SleepLockStatus } from "@/shared/ipc";
 import {
   SegmentedControl,
   type SegmentedOption,
 } from "@/shared/ui/SegmentedControl";
+import { cn } from "@/shared/ui/cn";
+import { StatusPill } from "@/shared/ui/StatusPill";
 import { Switch } from "@/shared/ui/Switch";
 
 type DurationPreset = "30" | "60" | "120" | "240" | "indefinite";
@@ -190,10 +200,10 @@ export function KeepAwakeSection({
   return (
     <section className="space-y-2.5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+        <h2 className="text-[1rem] font-semibold text-[var(--ink-primary)]">
           Keep Awake
         </h2>
-        <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+        <p className="text-[0.875rem] text-[var(--ink-muted)]">
           Prevents sleep while active; uses zero background threads when off.
         </p>
       </div>
@@ -202,27 +212,34 @@ export function KeepAwakeSection({
         {/* Primary Toggle + Live Remaining Readout */}
         <div className="flex items-center justify-between gap-3 px-4 py-3.5">
           <div className="flex min-w-0 flex-1 items-center gap-3">
-            <div className="flex h-8 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
+            <div
+              className={cn(
+                "flex h-8 w-5 shrink-0 items-center justify-center",
+                keepAwake.active
+                  ? "text-[var(--signal-ok)]"
+                  : "text-[var(--ink-secondary)]",
+              )}
+            >
               <Coffee aria-hidden="true" className="h-4 w-4" />
             </div>
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
-                <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
                   Prevent Windows Sleep
                 </p>
                 {keepAwake.active ? (
-                  <span className="inline-flex items-center gap-1.5 rounded-full forced-colors:border bg-[var(--signal-ok-soft)] px-2 py-0.5 text-xs font-medium tabular-nums text-[var(--signal-ok)]">
+                  <StatusPill tone="running">
                     {remainingClock
                       ? `${remainingClock} remaining`
                       : "Indefinite"}
-                  </span>
+                  </StatusPill>
                 ) : (
                   <span className="text-xs text-[var(--ink-muted)]">
                     Inactive
                   </span>
                 )}
               </div>
-              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+              <p className="text-[0.875rem] text-[var(--ink-muted)]">
                 Automatically released when timer expires, module disables, or
                 Caliber exits.
               </p>
@@ -241,21 +258,26 @@ export function KeepAwakeSection({
 
         {/* Duration Presets */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
-                Duration Preset
-              </p>
-              {isCustomDuration ? (
-                <span className="inline-flex items-center rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-medium tabular-nums text-[var(--accent)]">
-                  Custom ({keepAwake.durationMinutes}m)
-                </span>
-              ) : null}
+          <div className="flex min-w-0 flex-1 items-center gap-3">
+            <div className="flex w-5 shrink-0 justify-center text-[var(--ink-secondary)]">
+              <Timer aria-hidden="true" className="h-4 w-4" />
             </div>
-            <p className="text-[0.8125rem] text-[var(--ink-muted)]">
-              Applies immediately when active, or sets the next session
-              duration.
-            </p>
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
+                  Duration Preset
+                </p>
+                {isCustomDuration ? (
+                  <span className="inline-flex items-center rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-xs font-medium tabular-nums text-[var(--accent)]">
+                    Custom ({keepAwake.durationMinutes}m)
+                  </span>
+                ) : null}
+              </div>
+              <p className="text-[0.875rem] text-[var(--ink-muted)]">
+                Applies immediately when active, or sets the next session
+                duration.
+              </p>
+            </div>
           </div>
           <SegmentedControl
             options={DURATION_OPTIONS}
@@ -270,18 +292,17 @@ export function KeepAwakeSection({
         {/* Keep Display Awake Toggle */}
         <div className="flex items-center justify-between gap-4 px-4 py-3">
           <div className="flex min-w-0 flex-1 items-center gap-3">
-            <Monitor
-              aria-hidden="true"
-              className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
-            />
+            <div className="flex w-5 shrink-0 justify-center text-[var(--ink-secondary)]">
+              <Monitor aria-hidden="true" className="h-4 w-4" />
+            </div>
             <div className="space-y-0.5">
               <label
                 htmlFor="keep-display-awake-toggle"
-                className="block cursor-pointer text-[0.875rem] font-medium text-[var(--ink-primary)]"
+                className="block cursor-pointer text-[0.9375rem] font-medium text-[var(--ink-primary)]"
               >
                 Keep display turned on
               </label>
-              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+              <p className="text-[0.875rem] text-[var(--ink-muted)]">
                 Keep monitors awake during presentations, videos, or long
                 builds.
               </p>
@@ -301,20 +322,19 @@ export function KeepAwakeSection({
         {/* External Sleep Locks */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="flex min-w-0 flex-1 items-start gap-3">
-            {sleepLock.hasExternalLock ? (
-              <ShieldAlert
-                aria-hidden="true"
-                className="mt-0.5 h-4 w-4 shrink-0 text-[var(--signal-warn)]"
-              />
-            ) : (
-              <Moon
-                aria-hidden="true"
-                className="mt-0.5 h-4 w-4 shrink-0 text-[var(--ink-muted)]"
-              />
-            )}
+            <div className="flex w-5 shrink-0 justify-center text-[var(--ink-secondary)]">
+              {sleepLock.hasExternalLock ? (
+                <ShieldAlert
+                  aria-hidden="true"
+                  className="mt-0.5 h-4 w-4 text-[var(--signal-warn)]"
+                />
+              ) : (
+                <Moon aria-hidden="true" className="mt-0.5 h-4 w-4" />
+              )}
+            </div>
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
-                <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
                   External Sleep Locks
                 </p>
                 {lockInfo.tone === "warn" ? (
@@ -331,7 +351,7 @@ export function KeepAwakeSection({
                   </span>
                 )}
               </div>
-              <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-muted)]">
+              <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-muted)]">
                 {lockInfo.subtitle}
               </p>
               {copyError ? (
@@ -349,13 +369,13 @@ export function KeepAwakeSection({
             <button
               type="button"
               onClick={() => void handleCopyPowercfg()}
-              className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--fill-hover)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--accent)]"
+              className="caliber-pressable caliber-btn caliber-btn-sm"
             >
               {copiedCommand ? (
                 <>
                   <Check
                     aria-hidden="true"
-                    className="h-3.5 w-3.5 text-[var(--signal-ok)]"
+                    className="h-4 w-4 text-[var(--signal-ok)]"
                   />
                   Copied
                 </>
@@ -363,7 +383,7 @@ export function KeepAwakeSection({
                 <>
                   <Copy
                     aria-hidden="true"
-                    className="h-3.5 w-3.5 text-[var(--ink-secondary)]"
+                    className="h-4 w-4 text-[var(--ink-secondary)]"
                   />
                   <span className="font-mono">Copy powercfg /requests</span>
                 </>

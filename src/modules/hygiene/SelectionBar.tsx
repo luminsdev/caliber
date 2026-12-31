@@ -26,11 +26,12 @@ export function SelectionBar({
       <div
         role="region"
         aria-label="Selected for cleanup"
-        className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-raised)] py-2.5 pr-2.5 pl-4 shadow-[var(--shadow-overlay)]"
+        className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl bg-[var(--surface-raised)] py-2.5 pr-2.5 pl-4 shadow-[var(--shadow-overlay)]"
       >
-        <p role="status" className="min-w-0 text-[0.8125rem] tabular-nums">
+        <p role="status" className="min-w-0 text-[0.9375rem] tabular-nums">
           <span className="font-semibold text-[var(--ink-primary)]">
-            {count.toLocaleString()} selected · {formatBytes(bytes)}
+            {count.toLocaleString()} selected ·{" "}
+            <span className="text-[var(--accent)]">{formatBytes(bytes)}</span>
           </span>
           {hiddenCount > 0 ? (
             <span className="ml-2 text-[var(--ink-muted)]">
@@ -45,7 +46,7 @@ export function SelectionBar({
             disabled={disabled}
             onClick={onClear}
             aria-label="Clear selected caches"
-            className="caliber-pressable cursor-pointer rounded-lg px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-45"
+            className="caliber-pressable caliber-btn caliber-btn-quiet"
           >
             Clear
           </button>
@@ -53,9 +54,9 @@ export function SelectionBar({
             type="button"
             disabled={disabled}
             onClick={onClean}
-            className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
+            className="caliber-pressable caliber-btn caliber-btn-primary"
           >
-            <Trash2 aria-hidden="true" className="h-3.5 w-3.5" />
+            <Trash2 aria-hidden="true" className="h-4 w-4" />
             Clean Selected
           </button>
         </div>

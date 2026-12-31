@@ -151,7 +151,7 @@ const LENS_TRACES: Record<ScopeLens, readonly TraceDefinition[]> = {
 };
 
 const NO_POINTS: PlotPoint[] = [];
-const TENTHS = Array.from({ length: 11 }, (_, i) => i / 10);
+const LEVELS = [0, 0.25, 0.5, 0.75, 1] as const;
 const END_LABEL_GAP_PX = 22;
 
 function resolveFpsScaleMax(history: readonly TelemetryHistoryPoint[]): number {
@@ -184,7 +184,7 @@ function TraceDot({ color, x, y, hollow = false, testId }: TraceDotProps) {
       data-testid={testId}
       aria-hidden="true"
       className={cn(
-        "pointer-events-none absolute h-2 w-2 -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-[var(--surface)]",
+        "pointer-events-none absolute h-[0.4375rem] w-[0.4375rem] -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-[var(--surface)]",
         hollow && "border-2 bg-[var(--surface)]",
       )}
       style={{
@@ -213,7 +213,7 @@ export function TelemetryScope({
   onToggleIncidents,
   onSelectIncident,
 }: TelemetryScopeProps) {
-  const areaGradId = useId();
+  const gradientId = useId();
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const [keyboardAnnouncement, setKeyboardAnnouncement] = useState("");
   const size = usePlotSize(canvasRef);
@@ -471,7 +471,7 @@ export function TelemetryScope({
           onChange={onLensChange}
         />
 
-        <div className="flex min-w-0 items-center justify-end gap-4 text-[0.8125rem]">
+        <div className="flex min-w-0 items-center justify-end gap-4 text-[0.875rem]">
           {/* Fixed one-line hint: the scrubbed values appear in the table below. */}
           {effectiveScrubIndex !== null ? (
             <span className="hidden text-[var(--ink-secondary)] @2xl:inline">
@@ -493,16 +493,14 @@ export function TelemetryScope({
               aria-expanded={incidentsOpen}
               onClick={onToggleIncidents}
               className={cn(
-                "caliber-pressable inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg px-3 text-[0.8125rem] font-medium",
-                incidentsOpen
-                  ? "bg-[var(--fill-hover)] text-[var(--ink-primary)]"
-                  : "bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]",
+                "caliber-pressable caliber-btn",
+                incidentsOpen && "bg-[var(--control-hover)]",
               )}
             >
               <StatusDot tone={highestIncidentTone} />
               <span>Flight Recorder</span>
               {incidents.length > 0 ? (
-                <span className="tabular-nums text-[var(--ink-primary)]">
+                <span className="tabular-nums text-[var(--ink-muted)]">
                   {incidents.length}
                 </span>
               ) : null}
@@ -512,7 +510,7 @@ export function TelemetryScope({
       </div>
 
       {/* The scale hangs in the page margin, so the plot aligns with the heading and table. */}
-      <div className="mt-2 pt-6 pr-[6.75rem] pb-2">
+      <div className="pt-5 pr-[6.25rem] pb-7">
         <div
           ref={canvasRef}
           role="application"
@@ -523,7 +521,7 @@ export function TelemetryScope({
           onPointerDown={handlePointerScrub}
           onPointerLeave={() => onScrubIndexChange(null)}
           onKeyDown={handleKeyDown}
-          className="relative h-[clamp(12rem,38vh,30rem)] cursor-crosshair select-none"
+          className="relative h-[clamp(12rem,34vh,30rem)] cursor-crosshair select-none"
         >
           <svg
             aria-hidden="true"
@@ -532,47 +530,59 @@ export function TelemetryScope({
             className="block h-full w-full overflow-visible"
           >
             <defs>
-              <linearGradient id={areaGradId} x1="0" y1="0" x2="0" y2="1">
-                <stop
-                  offset="0%"
-                  stopColor={primary?.color}
-                  stopOpacity="0.2"
-                />
-                <stop offset="100%" stopColor={primary?.color} stopOpacity="0" />
-              </linearGradient>
+              {primary ? (
+                <linearGradient
+                  id={gradientId}
+                  gradientUnits="userSpaceOnUse"
+                  x1="0"
+                  y1="0"
+                  x2="0"
+                  y2={size.height}
+                >
+                  <stop
+                    offset="0%"
+                    stopColor={primary.color}
+                    stopOpacity={singleLens ? 0.32 : 0.22}
+                  />
+                  <stop
+                    offset="100%"
+                    stopColor={primary.color}
+                    stopOpacity="0"
+                  />
+                </linearGradient>
+              ) : null}
             </defs>
 
             <g shapeRendering="crispEdges" strokeWidth="1">
-              {/* Minor rules first, so a major rule is never crossed by a lighter one. */}
-              {[false, true].map((major) => (
-                <g
-                  key={major ? "major" : "minor"}
-                  stroke={major ? "var(--grid-major)" : "var(--grid-minor)"}
-                >
-                  {timeRules
-                    .filter((rule) => rule.major === major)
-                    .map((rule) => {
-                      const x = Math.round(rule.fraction * size.width);
-                      return (
-                        <line
-                          key={rule.ageSeconds}
-                          x1={x}
-                          x2={x}
-                          y1={0}
-                          y2={size.height}
-                        />
-                      );
-                    })}
-                  {TENTHS.filter((t) => (t * 10) % 5 === 0 === major).map(
-                    (t) => {
-                      const y = Math.round(t * size.height);
-                      return (
-                        <line key={t} x1={0} x2={size.width} y1={y} y2={y} />
-                      );
-                    },
-                  )}
-                </g>
-              ))}
+              {LEVELS.map((level) => {
+                const y = Math.round(level * size.height);
+                return (
+                  <line
+                    key={level}
+                    x1={0}
+                    x2={size.width}
+                    y1={y}
+                    y2={y}
+                    stroke={
+                      level === 1 ? "var(--grid-major)" : "var(--grid-minor)"
+                    }
+                  />
+                );
+              })}
+              {/* Time is a calibrated scale on the baseline, not a grid across the plot. */}
+              {timeRules.map((rule) => {
+                const x = Math.round(rule.fraction * size.width);
+                return (
+                  <line
+                    key={rule.ageSeconds}
+                    x1={x}
+                    x2={x}
+                    y1={size.height}
+                    y2={size.height + (rule.major ? 6 : 3)}
+                    stroke="var(--grid-major)"
+                  />
+                );
+              })}
               {visibleMarkers.map(({ incident, xPct }) => (
                 <line
                   key={incident.id}
@@ -585,6 +595,8 @@ export function TelemetryScope({
                       ? "var(--signal-danger)"
                       : "var(--signal-warn)"
                   }
+                  strokeOpacity="0.55"
+                  strokeDasharray="3 3"
                 />
               ))}
               {/* First sample in the window: shows how far memory has drifted. */}
@@ -600,10 +612,11 @@ export function TelemetryScope({
               ) : null}
             </g>
 
-            {singleLens && primaryPoints.length > 0 ? (
+            {/* One area only: stacked washes turn to mud where the lines cross. */}
+            {primary && primary.points.length > 0 ? (
               <path
-                d={toAreaPath(primaryPoints, size.height)}
-                fill={`url(#${areaGradId})`}
+                d={toAreaPath(primary.points, size.height)}
+                fill={`url(#${gradientId})`}
               />
             ) : null}
 
@@ -616,9 +629,9 @@ export function TelemetryScope({
                   fill="none"
                   stroke={trace.color}
                   strokeWidth={
-                    trace.secondary ? 1.5 : trace === primary ? 2.5 : 2
+                    trace.secondary ? 1.5 : trace === primary ? 2.25 : 2
                   }
-                  strokeDasharray={trace.secondary ? "5 4" : undefined}
+                  strokeDasharray={trace.secondary ? "4 4" : undefined}
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
@@ -631,7 +644,7 @@ export function TelemetryScope({
                 x2={scrubX}
                 y1={0}
                 y2={size.height}
-                stroke="var(--ink-primary)"
+                stroke="var(--ink-muted)"
                 strokeWidth="1"
                 shapeRendering="crispEdges"
               />
@@ -664,9 +677,9 @@ export function TelemetryScope({
                 key={rule.ageSeconds}
                 aria-hidden="true"
                 className={cn(
-                  "pointer-events-none absolute bottom-full mb-2 -translate-x-1/2 text-xs leading-none whitespace-nowrap tabular-nums",
+                  "pointer-events-none absolute top-full mt-3 -translate-x-1/2 text-xs leading-none whitespace-nowrap tabular-nums",
                   rule.ageSeconds === 0
-                    ? "font-semibold text-[var(--ink-primary)]"
+                    ? "font-medium text-[var(--ink-secondary)]"
                     : "text-[var(--ink-muted)]",
                 )}
                 style={{ left: `${rule.fraction * 100}%` }}
@@ -677,7 +690,7 @@ export function TelemetryScope({
           {scrubX !== null ? (
             <span
               aria-hidden="true"
-              className="pointer-events-none absolute bottom-full z-10 mb-1 -translate-x-1/2 rounded-[0.3125rem] bg-[var(--accent-solid)] px-1.5 py-1 text-xs leading-none font-semibold whitespace-nowrap tabular-nums text-[var(--accent-on-solid)]"
+              className="pointer-events-none absolute top-full z-10 mt-2 -translate-x-1/2 rounded-[0.3125rem] bg-[var(--ink-primary)] px-1.5 py-1 text-xs leading-none font-medium whitespace-nowrap tabular-nums text-[var(--surface)]"
               style={{ left: `${(scrubX / size.width) * 100}%` }}
             >
               {formatRelativeAgeSeconds(scrubbedAgeSec)}
@@ -690,15 +703,16 @@ export function TelemetryScope({
               <span key={trace.id} className="pointer-events-none">
                 <TraceDot color={trace.color} x={1} y={last.y / size.height} />
                 <span
-                  className="absolute left-full ml-3 flex -translate-y-1/2 items-baseline gap-1.5 text-xs leading-none font-medium whitespace-nowrap tabular-nums text-[var(--ink-secondary)]"
+                  className="absolute left-full ml-3 flex -translate-y-1/2 items-baseline gap-1.5 text-xs leading-none whitespace-nowrap tabular-nums text-[var(--ink-muted)]"
                   style={{ top: `${(top / size.height) * 100}%` }}
                 >
                   <span
                     className={cn(
-                      "font-semibold tracking-[-0.015em]",
-                      trace.secondary ? "text-[0.875rem]" : "text-[1.1875rem]",
+                      "font-medium tracking-[-0.01em]",
+                      trace.secondary
+                        ? "text-[0.875rem] text-[var(--ink-secondary)]"
+                        : "text-[1rem] text-[var(--ink-primary)]",
                     )}
-                    style={{ color: trace.color }}
                   >
                     {trace.format(last.value)}
                   </span>
@@ -736,10 +750,10 @@ export function TelemetryScope({
 
           {noFpsSamples ? (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 text-center">
-              <p className="bg-[var(--surface)] px-2 text-[0.875rem] font-medium text-[var(--ink-primary)]">
+              <p className="bg-[var(--surface)] px-2 text-[0.9375rem] font-medium text-[var(--ink-primary)]">
                 No active frame-pacing samples in this window
               </p>
-              <p className="max-w-[46ch] bg-[var(--surface)] px-2 text-[0.8125rem] text-[var(--ink-secondary)]">
+              <p className="max-w-[46ch] bg-[var(--surface)] px-2 text-[0.875rem] text-[var(--ink-secondary)]">
                 Enable FPS tracking below and launch a game to plot live FPS and
                 1% low curves.
               </p>
@@ -769,9 +783,9 @@ export function TelemetryScope({
                   isSelected && "ring-2 ring-[var(--ink-primary)]",
                 )}
               >
-                <svg viewBox="0 0 12 12" aria-hidden="true" className="h-3 w-3">
+                <svg viewBox="0 0 12 12" aria-hidden="true" className="h-3.5 w-3.5">
                   <path
-                    d="M6 0.5L11.5 6L6 11.5L0.5 6Z"
+                    d="M6 1.5L10.5 6L6 10.5L1.5 6Z"
                     fill={
                       incident.severity === "critical"
                         ? "var(--signal-danger)"

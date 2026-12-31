@@ -30,16 +30,15 @@ export function EndProcessButton({
       aria-label={`${action} ${target.name} PID ${target.pid}`}
       onClick={() => onRequest(target)}
       className={cn(
-        "caliber-pressable inline-flex h-7 cursor-pointer items-center justify-center gap-1 rounded-md bg-[var(--fill)] text-xs font-medium text-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)] disabled:opacity-55 forced-colors:border",
-        showLabel ? "px-2" : "w-7",
-        target.hasWindow
-          ? "hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
-          : "hover:bg-[var(--signal-danger-soft)] hover:text-[var(--signal-danger)]",
+        "caliber-pressable caliber-btn caliber-btn-sm forced-colors:border",
+        !showLabel && "caliber-btn-icon caliber-btn-quiet",
+        !target.hasWindow &&
+          "hover:bg-[var(--signal-danger-soft)] hover:text-[var(--signal-danger)]",
       )}
     >
       <Icon
         aria-hidden="true"
-        className={showLabel ? "h-3 w-3" : "h-3.5 w-3.5"}
+        className={showLabel ? "h-3.5 w-3.5" : "h-4 w-4"}
       />
       {showLabel ? (
         <span className="@max-[620px]:hidden">{action}</span>

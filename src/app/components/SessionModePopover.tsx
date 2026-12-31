@@ -213,7 +213,7 @@ export function SessionModePopover({
                 mode={activeMeta.id}
                 className={activeMeta.activeToneClass}
               />
-              <p className="truncate text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+              <p className="truncate text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                 {activeMeta.label} Mode
               </p>
             </div>
@@ -233,7 +233,7 @@ export function SessionModePopover({
                 }
               });
             }}
-            className="caliber-pressable shrink-0 cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
+            className="caliber-pressable caliber-btn caliber-btn-primary caliber-btn-sm"
           >
             End Session
           </button>
@@ -241,7 +241,7 @@ export function SessionModePopover({
 
         <KnobList knobs={session.knobs} />
 
-        <div className="space-y-1.5 bg-[var(--fill)] px-3.5 py-2.5">
+        <div className="space-y-1.5 border-t border-[var(--border-subtle)] px-3.5 py-3">
           <p className="text-xs font-medium text-[var(--ink-muted)]">
             Switch mode
           </p>
@@ -254,7 +254,7 @@ export function SessionModePopover({
                 onClick={() => {
                   void onStartMode(mode.id);
                 }}
-                className="group caliber-pressable flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[var(--fill)] px-2 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable caliber-btn caliber-btn-sm group"
               >
                 <ModeReticleMark
                   mode={mode.id}
@@ -274,7 +274,7 @@ export function SessionModePopover({
         <div className="space-y-1 px-3.5 py-3">
           <div className="flex items-center gap-2">
             <StatusDot tone="degraded" />
-            <p className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+            <p className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
               Interrupted {activeMeta?.label ?? "Session"}
             </p>
           </div>
@@ -287,7 +287,7 @@ export function SessionModePopover({
 
         <KnobList knobs={session.knobs} />
 
-        <div className="flex items-center justify-end gap-2 bg-[var(--fill)] px-3.5 py-2.5">
+        <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-3.5 py-2.5">
           <button
             type="button"
             disabled={busy}
@@ -298,7 +298,7 @@ export function SessionModePopover({
                 }
               });
             }}
-            className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable caliber-btn caliber-btn-sm"
           >
             Keep Current State
           </button>
@@ -312,7 +312,7 @@ export function SessionModePopover({
                 }
               });
             }}
-            className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
+            className="caliber-pressable caliber-btn caliber-btn-primary caliber-btn-sm"
           >
             Restore Baseline
           </button>
@@ -320,15 +320,15 @@ export function SessionModePopover({
       </div>
     ) : (
       <div>
-        <div className="border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-          <p className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+        <div className="px-3.5 pt-3 pb-2">
+          <p className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
             Session Modes
           </p>
           <p className="text-xs text-[var(--ink-muted)]">
             Reversible system profiles. Manual changes always win.
           </p>
         </div>
-        <div className="grid grid-cols-2 gap-px bg-[var(--border-subtle)]">
+        <div className="grid grid-cols-2 gap-1 p-1.5 pt-0">
           {SESSION_MODES.map((mode) => {
             const appCount = profiles?.[mode.id]?.tameApps.length ?? 0;
             return (
@@ -339,7 +339,7 @@ export function SessionModePopover({
                 onClick={() => {
                   void onStartMode(mode.id);
                 }}
-                className="group flex cursor-pointer flex-col justify-start gap-1.5 bg-[var(--surface-raised)] px-3.5 py-3 text-left transition-colors duration-150 hover:bg-[var(--surface-hover)] focus-visible:relative focus-visible:z-10 disabled:cursor-not-allowed disabled:opacity-50"
+                className="group flex cursor-pointer flex-col justify-start gap-1 rounded-lg px-2 py-2 text-left transition-colors duration-150 hover:bg-[var(--surface-active)] focus-visible:relative focus-visible:z-10 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <span className="flex w-full items-center justify-between gap-1.5">
                   <span className="flex items-center gap-2">
@@ -350,7 +350,7 @@ export function SessionModePopover({
                         mode.hoverToneClass,
                       )}
                     />
-                    <span className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                    <span className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                       {mode.label}
                     </span>
                   </span>
@@ -391,14 +391,14 @@ export function SessionModePopover({
           supportsPopover ? undefined : () => setOpen((prev) => !prev)
         }
         className={cn(
-          "caliber-pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[0.8125rem] font-medium",
+          "caliber-pressable flex h-8 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-[0.875rem] font-medium",
           session.status === "idle"
-            ? "text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
-            : "border border-[var(--border-default)] bg-[var(--surface-raised)] text-[var(--ink-primary)] shadow-[var(--shadow-control)] hover:bg-[var(--surface-hover)]",
+            ? "text-[var(--ink-muted)] hover:bg-[var(--nav-active)] hover:text-[var(--ink-primary)]"
+            : "bg-[var(--control)] text-[var(--ink-primary)] shadow-[var(--control-edge)] hover:bg-[var(--control-hover)]",
         )}
       >
         {busy ? (
-          <Loader2 aria-hidden="true" className="h-3.5 w-3.5 animate-spin" />
+          <Loader2 aria-hidden="true" className="h-4 w-4 animate-spin" />
         ) : session.status === "active" && activeMeta ? (
           <ModeReticleMark
             mode={activeMeta.id}
@@ -407,13 +407,13 @@ export function SessionModePopover({
         ) : session.status === "recovered" ? (
           <StatusDot tone="degraded" />
         ) : (
-          <Layers aria-hidden="true" className="h-3.5 w-3.5" />
+          <Layers aria-hidden="true" className="h-4 w-4" />
         )}
         <span className="truncate">{triggerText}</span>
         <ChevronDown
           aria-hidden="true"
           className={cn(
-            "h-3 w-3 text-[var(--ink-muted)] transition-transform duration-150",
+            "h-3.5 w-3.5 text-[var(--ink-muted)] transition-transform duration-150",
             open && "rotate-180",
           )}
         />

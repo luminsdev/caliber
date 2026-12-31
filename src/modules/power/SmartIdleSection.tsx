@@ -224,10 +224,10 @@ export function SmartIdleSection({
   return (
     <section className="space-y-2.5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+        <h2 className="text-[1rem] font-semibold text-[var(--ink-primary)]">
           Smart Idle
         </h2>
-        <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+        <p className="text-[0.875rem] text-[var(--ink-muted)]">
           Triggers only after sustained low user input, CPU, and network
           activity.
         </p>
@@ -236,7 +236,7 @@ export function SmartIdleSection({
       {smartIdle.phase.state === "counting_down" ? (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl forced-colors:border bg-[var(--signal-warn-soft)] px-4 py-3 text-[0.8125rem]"
+          className="flex flex-wrap items-center justify-between gap-3 caliber-notice px-4 py-3 text-[0.875rem]"
         >
           <div className="flex items-center gap-2.5">
             <AlertTriangle
@@ -255,7 +255,7 @@ export function SmartIdleSection({
             type="button"
             disabled={busyAction === "smart_idle_cancel"}
             onClick={onCancelCountdown}
-            className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="caliber-pressable caliber-btn"
           >
             {busyAction === "smart_idle_cancel" ? "Canceling..." : "Cancel"}
           </button>
@@ -271,20 +271,20 @@ export function SmartIdleSection({
             </div>
             <div className="min-w-0 space-y-0.5">
               <div className="flex flex-wrap items-center gap-2">
-                <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+                <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
                   Automatic Smart Idle
                 </p>
                 <span className="inline-flex items-center gap-1 rounded-full bg-[var(--fill)] px-2 py-0.5 text-xs tabular-nums text-[var(--ink-secondary)]">
                   {isPaused ? (
                     <PauseCircle
                       aria-hidden="true"
-                      className="h-3 w-3 text-[var(--signal-warn)]"
+                      className="h-3.5 w-3.5 text-[var(--signal-warn)]"
                     />
                   ) : null}
                   {phaseLabel}
                 </span>
               </div>
-              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+              <p className="text-[0.875rem] text-[var(--ink-muted)]">
                 Disabled by default. Includes a 30-second cancelable grace
                 period before acting.
               </p>
@@ -302,10 +302,10 @@ export function SmartIdleSection({
         {/* Action Picker */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
           <div className="space-y-0.5">
-            <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
+            <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
               Idle Action
             </p>
-            <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+            <p className="text-[0.875rem] text-[var(--ink-muted)]">
               Choose whether to blank monitors or suspend the system once
               thresholds hold.
             </p>
@@ -326,7 +326,7 @@ export function SmartIdleSection({
           className="space-y-3 px-4 py-3.5"
         >
           <div className="grid grid-cols-1 gap-3 @xl:grid-cols-3">
-            <label className="space-y-1 text-[0.8125rem]">
+            <label className="space-y-1 text-[0.875rem]">
               <span className="block font-medium text-[var(--ink-secondary)]">
                 Idle minutes (1–240)
               </span>
@@ -342,11 +342,11 @@ export function SmartIdleSection({
                   }))
                 }
                 onBlur={() => normalizeNumericFieldOnBlur("idleMinutes")}
-                className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8125rem] tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)]"
+                className="caliber-input w-full tabular-nums"
               />
             </label>
 
-            <label className="space-y-1 text-[0.8125rem]">
+            <label className="space-y-1 text-[0.875rem]">
               <span className="block font-medium text-[var(--ink-secondary)]">
                 Max CPU % (1–90)
               </span>
@@ -362,11 +362,11 @@ export function SmartIdleSection({
                   }))
                 }
                 onBlur={() => normalizeNumericFieldOnBlur("maxCpuPercent")}
-                className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8125rem] tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)]"
+                className="caliber-input w-full tabular-nums"
               />
             </label>
 
-            <label className="space-y-1 text-[0.8125rem]">
+            <label className="space-y-1 text-[0.875rem]">
               <span className="block font-medium text-[var(--ink-secondary)]">
                 Max Network KB/s
               </span>
@@ -382,7 +382,7 @@ export function SmartIdleSection({
                   }))
                 }
                 onBlur={() => normalizeNumericFieldOnBlur("maxNetKbps")}
-                className="w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 text-[0.8125rem] tabular-nums text-[var(--ink-primary)] focus:border-[var(--accent)]"
+                className="caliber-input w-full tabular-nums"
               />
             </label>
           </div>
@@ -393,9 +393,9 @@ export function SmartIdleSection({
                 type="button"
                 disabled={busy || isDirty}
                 onClick={onDryRun}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable caliber-btn"
               >
-                <FlaskConical aria-hidden="true" className="h-3.5 w-3.5" />
+                <FlaskConical aria-hidden="true" className="h-4 w-4" />
                 {busyAction === "smart_idle_dry_run"
                   ? "Evaluating..."
                   : "Test (Dry Run)"}
@@ -410,7 +410,7 @@ export function SmartIdleSection({
             <button
               type="submit"
               disabled={busy || !isDirty}
-              className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
+              className="caliber-pressable caliber-btn caliber-btn-primary"
             >
               Save Thresholds
             </button>
@@ -422,7 +422,7 @@ export function SmartIdleSection({
           <div
             role="status"
             aria-live="polite"
-            className="bg-[var(--fill)] px-4 py-3 text-[0.8125rem]"
+            className="bg-[var(--fill)] px-4 py-3 text-[0.875rem]"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-medium text-[var(--ink-primary)]">

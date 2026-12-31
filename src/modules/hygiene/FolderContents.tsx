@@ -45,7 +45,7 @@ export function FolderContents({
   return (
     <div className="space-y-3">
       {rows.length === 0 ? (
-        <p className="border-y border-[var(--border-subtle)] px-5 py-6 text-center text-[0.8125rem] text-[var(--ink-muted)]">
+        <p className="rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-5 py-6 text-center text-[0.875rem] text-[var(--ink-muted)]">
           {listing.files === null
             ? "This folder can no longer be read."
             : "This folder is empty."}
@@ -66,7 +66,7 @@ export function FolderContents({
                       ref={row.folder === leftFolder ? leftRowRef : undefined}
                       type="button"
                       onClick={() => onOpenFolder(row.folder)}
-                      className="-ml-1.5 flex max-w-full cursor-pointer items-center gap-2 rounded-md py-0.5 pr-2 pl-1.5 text-left text-[0.875rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill)]"
+                      className="-ml-1.5 flex max-w-full cursor-pointer items-center gap-2 rounded-md py-0.5 pr-2 pl-1.5 text-left text-[0.9375rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill)]"
                     >
                       <Folder
                         aria-hidden="true"
@@ -77,11 +77,11 @@ export function FolderContents({
                       </span>
                       <ChevronRight
                         aria-hidden="true"
-                        className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+                        className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
                       />
                     </button>
                   ) : (
-                    <p className="flex items-center gap-2 py-0.5 text-[0.875rem] text-[var(--ink-primary)]">
+                    <p className="flex items-center gap-2 py-0.5 text-[0.9375rem] text-[var(--ink-primary)]">
                       <FileIcon
                         aria-hidden="true"
                         className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
@@ -111,7 +111,7 @@ export function FolderContents({
 
                 <div className="flex items-center gap-3">
                   <div className="w-20 text-right tabular-nums">
-                    <p className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
+                    <p className="text-[1rem] font-semibold text-[var(--ink-primary)]">
                       {formatBytes(row.bytes)}
                     </p>
                     <p className="text-xs text-[var(--ink-muted)]">
@@ -133,7 +133,7 @@ export function FolderContents({
       )}
 
       {notes.length > 0 ? (
-        <ul className="space-y-1 text-[0.8125rem] text-[var(--ink-muted)]">
+        <ul className="space-y-1 text-[0.875rem] text-[var(--ink-muted)]">
           {notes.map((note) => (
             <li key={note}>{note}</li>
           ))}

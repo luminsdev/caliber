@@ -101,7 +101,7 @@ function HardwareStatusBarImpl({
   return (
     <footer
       aria-label="System hardware and metrics exporter status"
-      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[0.8125rem]"
+      className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-[var(--border-subtle)] pt-3 text-[0.875rem]"
     >
       {/* Left: Compact Hardware Identity + Anchored Specs Popover */}
       <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-[var(--ink-secondary)]">
@@ -124,17 +124,17 @@ function HardwareStatusBarImpl({
           popoverTarget={specsPopoverId}
           title="System hardware specifications"
           style={{ anchorName: specsAnchorName } as CSSProperties}
-          className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md bg-[var(--fill)] px-2 py-1 text-xs font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]"
+          className="caliber-pressable caliber-btn caliber-btn-sm"
         >
           Specs
-          <ChevronDown aria-hidden="true" className="h-3 w-3" />
+          <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
         </button>
 
         <div
           id={specsPopoverId}
           popover="auto"
           style={{ positionAnchor: specsAnchorName } as CSSProperties}
-          className="caliber-popover caliber-anchored-popover w-80 text-[0.8125rem]"
+          className="caliber-popover caliber-anchored-popover w-80 text-[0.875rem]"
         >
           <p className="font-semibold text-[var(--ink-primary)]">
             System Specifications
@@ -193,7 +193,7 @@ function HardwareStatusBarImpl({
       <div className="flex flex-wrap items-center gap-2">
         {prometheus.state === "listening" ? (
           <>
-            <span className="inline-flex items-center gap-1.5 text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
+            <span className="inline-flex items-center gap-1.5 text-[0.875rem] tabular-nums text-[var(--ink-secondary)]">
               <StatusDot tone="running" />
               127.0.0.1:{prometheus.port}/metrics
             </span>
@@ -205,10 +205,10 @@ function HardwareStatusBarImpl({
               {copiedUrl ? (
                 <Check
                   aria-hidden="true"
-                  className="h-3.5 w-3.5 text-[var(--signal-ok)]"
+                  className="h-4 w-4 text-[var(--signal-ok)]"
                 />
               ) : (
-                <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+                <Copy aria-hidden="true" className="h-4 w-4" />
               )}
               {copiedUrl ? "Copied" : "Copy URL"}
             </button>
@@ -230,7 +230,7 @@ function HardwareStatusBarImpl({
           onClick={onOpenSettings}
           className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 font-medium text-[var(--ink-secondary)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
         >
-          <Settings aria-hidden="true" className="h-3.5 w-3.5" />
+          <Settings aria-hidden="true" className="h-4 w-4" />
           Configure
         </button>
       </div>

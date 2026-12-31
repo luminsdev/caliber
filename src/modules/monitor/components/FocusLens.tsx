@@ -87,7 +87,7 @@ function TopActiveStrip({
       : [];
 
   return (
-    <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-2 text-[0.8125rem]">
+    <div className="flex min-h-7 flex-wrap items-center gap-x-3 gap-y-2 text-[0.875rem]">
       <span className="shrink-0 text-[var(--ink-muted)]">Top active</span>
 
       {isUnavailable ? (
@@ -127,7 +127,7 @@ function TopActiveStrip({
                     encodeProcessesFocusLink(metric, entry.pid, entry.name),
                   )
                 }
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-1 text-xs hover:border-[var(--border-default)] hover:bg-[var(--surface-hover)] disabled:cursor-default disabled:opacity-75"
+                className="caliber-pressable caliber-btn caliber-btn-sm"
               >
                 <span className="max-w-[18ch] truncate font-medium text-[var(--ink-primary)]">
                   {entry.name}
@@ -142,7 +142,7 @@ function TopActiveStrip({
                 </span>
                 <ArrowUpRight
                   aria-hidden="true"
-                  className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
+                  className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
                 />
               </button>
             );
@@ -164,7 +164,7 @@ function LensAction({
     <button
       type="button"
       onClick={onClick}
-      className="caliber-pressable inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-[0.8125rem] font-medium text-[var(--ink-secondary)] hover:bg-[var(--fill)] hover:text-[var(--ink-primary)]"
+      className="caliber-pressable caliber-btn caliber-btn-quiet"
     >
       {children}
     </button>
@@ -183,7 +183,7 @@ function LensHeader({
   return (
     <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
       <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className="truncate text-[1.0625rem] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
+        <h2 className="truncate text-[1rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
           {title}
         </h2>
         {children}
@@ -197,7 +197,7 @@ function LensHeader({
 
 function FactList({ children }: { children: ReactNode }) {
   return (
-    <dl className="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-x-6 gap-y-3 text-[0.8125rem]">
+    <dl className="grid grid-cols-[repeat(auto-fit,minmax(8rem,1fr))] gap-x-6 gap-y-3 text-[0.875rem]">
       {children}
     </dl>
   );
@@ -237,13 +237,13 @@ function Explanation({
         style={{ anchorName } as CSSProperties}
         className="caliber-pressable inline-flex min-h-6 min-w-6 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--fill)] hover:text-[var(--ink-primary)]"
       >
-        <Info aria-hidden="true" className="h-3.5 w-3.5" />
+        <Info aria-hidden="true" className="h-4 w-4" />
       </button>
       <div
         id={popoverId}
         popover="auto"
         style={{ positionAnchor: anchorName } as CSSProperties}
-        className="caliber-popover caliber-anchored-popover text-[0.8125rem] leading-relaxed font-normal"
+        className="caliber-popover caliber-anchored-popover text-[0.875rem] leading-relaxed font-normal"
       >
         <p className="font-semibold text-[var(--ink-primary)]">{title}</p>
         <p className="mt-1 text-[var(--ink-secondary)]">{children}</p>
@@ -271,7 +271,7 @@ function UsageMeter({
 }) {
   return (
     <div className="space-y-1.5">
-      <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 text-[0.8125rem] tabular-nums">
+      <div className="flex min-h-6 flex-wrap items-center justify-between gap-2 text-[0.875rem] tabular-nums">
         <span className="inline-flex items-center gap-1 font-medium text-[var(--ink-primary)]">
           {summary}
           {help}
@@ -368,12 +368,12 @@ export function FocusLens({
                   }
                 >
                   Inspect CPU
-                  <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
+                  <ArrowUpRight aria-hidden="true" className="h-4 w-4" />
                 </LensAction>
               ) : null
             }
           >
-            <span className="text-[0.8125rem] tabular-nums text-[var(--ink-secondary)]">
+            <span className="text-[0.875rem] tabular-nums text-[var(--ink-secondary)]">
               {tick.cpu.physicalCores} cores, {tick.cpu.logicalCores} threads
             </span>
           </LensHeader>
@@ -429,7 +429,7 @@ export function FocusLens({
                   }
                 >
                   Inspect Memory
-                  <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
+                  <ArrowUpRight aria-hidden="true" className="h-4 w-4" />
                 </LensAction>
               ) : null
             }
@@ -464,7 +464,7 @@ export function FocusLens({
                 }
               />
             ) : (
-              <p className="text-[0.8125rem] text-[var(--ink-muted)]">
+              <p className="text-[0.875rem] text-[var(--ink-muted)]">
                 Commit details unavailable
               </p>
             )}
@@ -501,18 +501,18 @@ export function FocusLens({
                 {onOpenPower ? (
                   <LensAction onClick={onOpenPower}>
                     Power Plans
-                    <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
+                    <ArrowUpRight aria-hidden="true" className="h-4 w-4" />
                   </LensAction>
                 ) : null}
                 <LensAction onClick={onOpenMini}>
-                  <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
+                  <PictureInPicture2 aria-hidden="true" className="h-4 w-4" />
                   Mini HUD
                 </LensAction>
               </>
             }
           >
             {tick.gpu ? (
-              <span className="text-[0.8125rem] text-[var(--ink-secondary)]">
+              <span className="text-[0.875rem] text-[var(--ink-secondary)]">
                 Read through{" "}
                 {tick.gpu.source === "nvml" ? "NVIDIA NVML" : "HWiNFO"}
               </span>
@@ -520,7 +520,7 @@ export function FocusLens({
           </LensHeader>
 
           {tick.gpu?.asleep ? (
-            <p className="max-w-[65ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
+            <p className="max-w-[65ch] text-[0.9375rem] leading-relaxed text-[var(--ink-secondary)]">
               This GPU is asleep. Windows powers it down while no app uses it,
               and reading its sensors would wake it up. The readings return as
               soon as an app uses the GPU.
@@ -528,7 +528,7 @@ export function FocusLens({
           ) : tick.gpu ? (
             <>
               {tick.gpu.usagePercent == null ? (
-                <p className="max-w-[65ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
+                <p className="max-w-[65ch] text-[0.9375rem] leading-relaxed text-[var(--ink-secondary)]">
                   {tick.gpu.source === "nvml"
                     ? "The NVIDIA driver is not reporting the load right now. Laptop GPUs do this while they are idle, and some older models never report it."
                     : "HWiNFO64 does not list a load sensor for this GPU."}
@@ -563,7 +563,7 @@ export function FocusLens({
               </FactList>
             </>
           ) : (
-            <p className="max-w-[65ch] text-[0.875rem] leading-relaxed text-[var(--ink-secondary)]">
+            <p className="max-w-[65ch] text-[0.9375rem] leading-relaxed text-[var(--ink-secondary)]">
               No supported GPU telemetry detected. NVIDIA graphics cards report
               automatically; AMD and Intel GPUs report when HWiNFO64 is running
               with sensor sharing enabled.
@@ -579,11 +579,11 @@ export function FocusLens({
                 {onOpenPower ? (
                   <LensAction onClick={onOpenPower}>
                     Power Plans
-                    <ArrowUpRight aria-hidden="true" className="h-3.5 w-3.5" />
+                    <ArrowUpRight aria-hidden="true" className="h-4 w-4" />
                   </LensAction>
                 ) : null}
                 <LensAction onClick={onOpenMini}>
-                  <PictureInPicture2 aria-hidden="true" className="h-3.5 w-3.5" />
+                  <PictureInPicture2 aria-hidden="true" className="h-4 w-4" />
                   Mini HUD
                 </LensAction>
               </>
@@ -618,11 +618,11 @@ export function FocusLens({
                           ),
                         );
                       }}
-                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+                      className="caliber-pressable caliber-btn caliber-btn-sm font-mono"
                     >
                       <Gamepad2
                         aria-hidden="true"
-                        className="h-3.5 w-3.5 text-[var(--signal-ok)]"
+                        className="h-4 w-4 text-[var(--signal-ok)]"
                       />
                       <span className="max-w-[26ch] truncate">
                         {fps.sample.processName}
@@ -632,14 +632,14 @@ export function FocusLens({
                       </span>
                       <ArrowUpRight
                         aria-hidden="true"
-                        className="h-3 w-3 shrink-0 text-[var(--ink-muted)]"
+                        className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
                       />
                     </button>
                   ) : (
-                    <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-0.5 font-mono text-[0.8125rem] text-[var(--ink-primary)]">
+                    <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-0.5 font-mono text-[0.875rem] text-[var(--ink-primary)]">
                       <Gamepad2
                         aria-hidden="true"
-                        className="h-3.5 w-3.5 text-[var(--signal-ok)]"
+                        className="h-4 w-4 text-[var(--signal-ok)]"
                       />
                       <span className="max-w-[26ch] truncate">
                         {fps.sample.processName}
@@ -670,7 +670,7 @@ export function FocusLens({
           </LensHeader>
 
           {fpsDisabled ? (
-            <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
+            <p className="max-w-[65ch] text-[0.9375rem] text-[var(--ink-secondary)]">
               Frame-rate capture starts on demand only. No background capture
               process runs while switched off.
             </p>
@@ -685,13 +685,13 @@ export function FocusLens({
               </Fact>
             </FactList>
           ) : fps.status.state === "waiting_for_game" ? (
-            <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
+            <p className="max-w-[65ch] text-[0.9375rem] text-[var(--ink-secondary)]">
               Waiting for a fullscreen or borderless game window to begin
               reporting live frame pacing.
             </p>
           ) : fps.status.state === "idle_paused" ? (
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="max-w-[60ch] text-[0.875rem] text-[var(--ink-secondary)]">
+              <p className="max-w-[60ch] text-[0.9375rem] text-[var(--ink-secondary)]">
                 Paused automatically after{" "}
                 <span className="font-medium tabular-nums text-[var(--ink-primary)]">
                   {formatUptime(fps.status.idleSeconds)}
@@ -702,9 +702,9 @@ export function FocusLens({
                 type="button"
                 disabled={fpsBusy}
                 onClick={onResumeFps}
-                className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
+                className="caliber-pressable caliber-btn caliber-btn-primary"
               >
-                <Play aria-hidden="true" className="h-3.5 w-3.5" />
+                <Play aria-hidden="true" className="h-4 w-4" />
                 Resume Tracking
               </button>
             </div>
@@ -715,11 +715,11 @@ export function FocusLens({
                   aria-hidden="true"
                   className="mt-0.5 h-4 w-4 shrink-0 text-[var(--signal-warn)]"
                 />
-                <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
+                <p className="max-w-[65ch] text-[0.9375rem] text-[var(--ink-secondary)]">
                   Frame-rate capture requires either RivaTuner Statistics Server
                   (RTSS) running in the background or adding your Windows
                   account to the{" "}
-                  <span className="font-mono text-[0.8125rem] text-[var(--ink-primary)]">
+                  <span className="font-mono text-[0.875rem] text-[var(--ink-primary)]">
                     Performance Log Users
                   </span>{" "}
                   group, then signing out and back in.
@@ -729,15 +729,15 @@ export function FocusLens({
                 type="button"
                 disabled={fpsBusy}
                 onClick={onResumeFps}
-                className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable caliber-btn"
               >
-                <RotateCw aria-hidden="true" className="h-3.5 w-3.5" />
+                <RotateCw aria-hidden="true" className="h-4 w-4" />
                 Retry
               </button>
             </div>
           ) : (
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
+              <p className="max-w-[65ch] text-[0.9375rem] text-[var(--ink-secondary)]">
                 {fps.status.state === "unavailable"
                   ? "No supported frame-rate capture provider is currently available on this system. Start RTSS or verify PresentMon is installed."
                   : "Frame-rate capture stopped unexpectedly. Retry to restart tracking."}
@@ -746,9 +746,9 @@ export function FocusLens({
                 type="button"
                 disabled={fpsBusy}
                 onClick={onResumeFps}
-                className="caliber-pressable inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.875rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="caliber-pressable caliber-btn"
               >
-                <RotateCw aria-hidden="true" className="h-3.5 w-3.5" />
+                <RotateCw aria-hidden="true" className="h-4 w-4" />
                 Retry
               </button>
             </div>

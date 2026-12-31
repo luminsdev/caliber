@@ -58,11 +58,8 @@ describe("ConfirmDialog", () => {
     const confirmBtn = screen.getByRole("button", {
       name: "Terminate Process",
     });
-    expect(confirmBtn).toHaveClass(
-      "bg-[var(--signal-danger-solid)]",
-      "hover:bg-[var(--signal-danger-solid-hover)]",
-      "text-[var(--signal-danger-on-solid)]",
-    );
+    expect(confirmBtn).toHaveClass("caliber-btn", "caliber-btn-danger");
+    expect(confirmBtn).not.toHaveClass("caliber-btn-primary");
     fireEvent.click(confirmBtn);
     expect(onConfirm).toHaveBeenCalledTimes(1);
   });

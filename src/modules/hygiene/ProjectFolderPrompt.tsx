@@ -42,7 +42,7 @@ export function ProjectFolderPrompt({
   return (
     <section
       aria-labelledby="project-folder-prompt-heading"
-      className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5 border-y border-[var(--border-subtle)] py-3 text-[0.8125rem]"
+      className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-4 py-3 text-[0.875rem]"
     >
       <div className="min-w-0 flex-1 basis-72">
         <h2
@@ -51,7 +51,7 @@ export function ProjectFolderPrompt({
         >
           Do you keep projects on this PC?
         </h2>
-        <p className="text-[var(--ink-muted)]">
+        <p className="text-pretty text-[var(--ink-muted)]">
           Add their folder to also find old node_modules, target, and .venv
           folders.
         </p>
@@ -69,11 +69,11 @@ export function ProjectFolderPrompt({
             disabled={disabled}
             aria-label={`Add project folder ${path}`}
             onClick={() => onAdd(path)}
-            className="caliber-pressable inline-flex h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+            className="caliber-pressable caliber-btn max-w-full"
           >
             <FolderPlus
               aria-hidden="true"
-              className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]"
+              className="h-4 w-4 shrink-0 text-[var(--ink-muted)]"
             />
             <span className="truncate font-mono text-xs">{path}</span>
           </button>
@@ -82,7 +82,7 @@ export function ProjectFolderPrompt({
           type="button"
           disabled={disabled || picking}
           onClick={() => void handleChoose()}
-          className="caliber-pressable h-8 cursor-pointer rounded-lg bg-[var(--fill)] px-2.5 font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+          className="caliber-pressable caliber-btn"
         >
           Choose Folder...
         </button>

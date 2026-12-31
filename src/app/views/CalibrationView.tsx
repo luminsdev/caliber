@@ -33,6 +33,7 @@ import { cn } from "@/shared/ui/cn";
 import { ErrorBanner } from "@/shared/ui/ErrorBanner";
 import { Kbd } from "@/shared/ui/Kbd";
 import { StatusDot, type HealthTone } from "@/shared/ui/StatusDot";
+import { StatusPill } from "@/shared/ui/StatusPill";
 import { formatShortcutDisplay } from "./shortcutCapture";
 
 export interface CalibrationViewProps {
@@ -485,20 +486,19 @@ export function CalibrationView({
 
   return (
     <div className="space-y-6">
-      <header className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <header className="space-y-0.5">
+        <div className="flex min-h-9 flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <h1
               tabIndex={-1}
-              className="text-[1.625rem] leading-tight font-semibold tracking-[-0.025em] text-[var(--ink-primary)] outline-none"
+              className="text-[1.5rem] leading-tight font-semibold tracking-[-0.022em] text-[var(--ink-primary)] outline-none"
             >
               System Calibration
             </h1>
             {snapshot ? (
-              <span className="inline-flex items-center gap-1.5 rounded-md bg-[var(--fill)] px-2 py-0.5 text-xs tabular-nums text-[var(--ink-secondary)]">
-                <StatusDot tone={readyCount === 5 ? "running" : "degraded"} />
+              <StatusPill tone={readyCount === 5 ? "running" : "degraded"}>
                 {readyCount}/5 ready
-              </span>
+              </StatusPill>
             ) : null}
           </div>
 
@@ -507,20 +507,20 @@ export function CalibrationView({
               type="button"
               aria-busy={loading}
               onClick={() => void runProbe(config.modules.power)}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+              className="caliber-pressable caliber-btn"
             >
               <RefreshCw
                 aria-hidden="true"
-                className={cn("h-3.5 w-3.5", loading && "animate-spin")}
+                className={cn("h-4 w-4", loading && "animate-spin")}
               />
               Re-check
             </button>
             <button
               type="button"
               onClick={() => onNavigate("monitor")}
-              className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+              className="caliber-pressable caliber-btn"
             >
-              <ArrowLeft aria-hidden="true" className="h-3.5 w-3.5" />
+              <ArrowLeft aria-hidden="true" className="h-4 w-4" />
               Back to Workbench
             </button>
             {!config.calibration.dismissed ? (
@@ -528,7 +528,7 @@ export function CalibrationView({
                 type="button"
                 disabled={markingDone}
                 onClick={() => void handleMarkDone()}
-                className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
+                className="caliber-pressable caliber-btn caliber-btn-primary"
               >
                 Mark Done
               </button>
@@ -536,7 +536,7 @@ export function CalibrationView({
           </div>
         </div>
 
-        <p className="max-w-[68ch] text-[0.875rem] text-[var(--ink-secondary)]">
+        <p className="max-w-[80ch] text-[0.875rem] text-[var(--ink-muted)]">
           Verify your standard-user security posture, optional read-only sensors
           and FPS integrations, and reversible action controls. Checks run only
           when this page is open.
@@ -556,7 +556,7 @@ export function CalibrationView({
           <button
             type="button"
             onClick={() => void runProbe(config.modules.power)}
-            className="caliber-pressable cursor-pointer rounded-lg bg-[var(--accent-solid)] px-3.5 py-1.5 text-[0.8125rem] font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)]"
+            className="caliber-pressable caliber-btn caliber-btn-primary"
           >
             Retry
           </button>
@@ -577,21 +577,18 @@ export function CalibrationView({
                 </div>
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+                    <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                       Security Posture
                     </h2>
-                    <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-                      <StatusDot
-                        tone={postureReady ? "running" : "degraded"}
-                      />
+                    <StatusPill tone={postureReady ? "running" : "degraded"}>
                       {snapshot.isElevated === false
                         ? "Standard User · Zero Drivers"
                         : snapshot.isElevated === true
                           ? "Elevated Session"
                           : "Unverified"}
-                    </span>
+                    </StatusPill>
                   </div>
-                  <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                  <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                     {snapshot.isElevated === false
                       ? "Running as a standard user with zero kernel drivers. Safe alongside anti-cheat and Windows Defender."
                       : snapshot.isElevated === true
@@ -611,18 +608,17 @@ export function CalibrationView({
                   </div>
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+                      <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                         Command Palette Shortcut
                       </h2>
                       {config.paletteShortcut ? (
                         <Kbd>{formatShortcutDisplay(config.paletteShortcut)}</Kbd>
                       ) : null}
-                      <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-                        <StatusDot tone={hotkeyBadge.tone} />
+                      <StatusPill tone={hotkeyBadge.tone}>
                         {hotkeyBadge.label}
-                      </span>
+                      </StatusPill>
                     </div>
-                    <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                    <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                       {hotkeyStatus.state === "conflict"
                         ? `${hotkeyStatus.reason} Pick an alternative global shortcut below; in-app Ctrl+K remains available.`
                         : hotkeyStatus.state === "disabled"
@@ -640,7 +636,7 @@ export function CalibrationView({
                       aria-expanded={showShortcutPresets}
                       aria-controls="calibration-hotkey-presets"
                       onClick={() => setShowShortcutPresets((prev) => !prev)}
-                      className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+                      className="caliber-pressable caliber-btn"
                     >
                       {showShortcutPresets ? "Hide presets" : "Change shortcut"}
                     </button>
@@ -652,7 +648,7 @@ export function CalibrationView({
                       onClick={() =>
                         void onUpdatePaletteShortcut(hotkeyStatus.shortcut)
                       }
-                      className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="caliber-pressable caliber-btn"
                     >
                       Retry Registration
                     </button>
@@ -660,7 +656,7 @@ export function CalibrationView({
                   <button
                     type="button"
                     onClick={() => onToggleWindow("palette")}
-                    className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+                    className="caliber-pressable caliber-btn"
                   >
                     Test Palette
                   </button>
@@ -695,7 +691,7 @@ export function CalibrationView({
                         className={cn(
                           "cursor-pointer rounded-md px-2 py-1 text-xs transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50",
                           isCurrent
-                            ? "bg-[var(--accent-solid)] font-medium text-[var(--accent-on-solid)] forced-colors:border forced-colors:border-[Highlight]"
+                            ? "bg-[var(--surface-active)] font-medium text-[var(--ink-primary)] shadow-[inset_0_0_0_1px_var(--accent-solid)] forced-colors:border forced-colors:border-[Highlight]"
                             : "bg-[var(--fill)] text-[var(--ink-secondary)] hover:bg-[var(--fill-hover)] hover:text-[var(--ink-primary)]",
                         )}
                       >
@@ -716,17 +712,14 @@ export function CalibrationView({
                   </div>
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+                      <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                         Hygiene Project Folders &amp; Reversible Control Check
                       </h2>
-                      <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-                        <StatusDot
-                          tone={workflowReady ? "running" : "disabled"}
-                        />
+                      <StatusPill tone={workflowReady ? "running" : "disabled"}>
                         {workflowReady ? "Configured" : "Optional"}
-                      </span>
+                      </StatusPill>
                     </div>
-                    <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                    <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                       Add developer workspace folders for dry-run stale artifact
                       scans, and test Caliber&apos;s live Observe → Act → Undo
                       safety loop.
@@ -738,7 +731,7 @@ export function CalibrationView({
               {/* 3A. Hygiene Project Folders */}
               <div className="space-y-2.5 pl-0 @xl:pl-11">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                  <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                     Project Scan Roots{" "}
                     <span className="text-xs font-normal tabular-nums text-[var(--ink-muted)]">
                       ({projectRoots.length}/{MAX_PROJECT_SCAN_ROOTS})
@@ -749,9 +742,9 @@ export function CalibrationView({
                       type="button"
                       disabled={pickingFolder || savingRoots}
                       onClick={() => void handleBrowseFolder()}
-                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="caliber-pressable caliber-btn caliber-btn-sm"
                     >
-                      <FolderOpen aria-hidden="true" className="h-3.5 w-3.5" />
+                      <FolderOpen aria-hidden="true" className="h-4 w-4" />
                       Browse Folder
                     </button>
                   ) : (
@@ -759,7 +752,7 @@ export function CalibrationView({
                       type="button"
                       disabled={busyModules.has("hygiene")}
                       onClick={() => void onToggleModule("hygiene", true)}
-                      className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="caliber-pressable caliber-btn caliber-btn-sm"
                     >
                       Enable Hygiene
                     </button>
@@ -790,14 +783,14 @@ export function CalibrationView({
                           if (rootError) setRootError(null);
                         }}
                         placeholder="e.g. D:\Dev or C:\Repos"
-                        className="min-w-[220px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-2.5 py-1.5 font-mono text-xs text-[var(--ink-primary)] focus:border-[var(--accent)]"
+                        className="caliber-input min-w-[220px] flex-1 font-mono"
                       />
                       <button
                         type="submit"
                         disabled={savingRoots}
-                        className="caliber-pressable inline-flex cursor-pointer items-center gap-1 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                        className="caliber-pressable caliber-btn caliber-btn-sm"
                       >
-                        <Plus aria-hidden="true" className="h-3.5 w-3.5" />
+                        <Plus aria-hidden="true" className="h-4 w-4" />
                         Add
                       </button>
                     </form>
@@ -832,7 +825,7 @@ export function CalibrationView({
                               onClick={() => void handleRemoveRoot(root)}
                               className="cursor-pointer rounded p-0.5 text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                             >
-                              <X aria-hidden="true" className="h-3 w-3" />
+                              <X aria-hidden="true" className="h-3.5 w-3.5" />
                             </button>
                           </li>
                         ))}
@@ -844,7 +837,7 @@ export function CalibrationView({
 
               {/* 3B. Live Observe -> Act -> Undo Tryout */}
               <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3 pl-0 @xl:pl-11">
-                <p className="text-[0.8125rem] font-medium text-[var(--ink-primary)]">
+                <p className="text-[0.875rem] font-medium text-[var(--ink-primary)]">
                   Live Observe → Act → Undo Tryout
                 </p>
 
@@ -858,7 +851,7 @@ export function CalibrationView({
                       type="button"
                       disabled={busyModules.has("power")}
                       onClick={() => void onToggleModule("power", true)}
-                      className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:opacity-50"
+                      className="caliber-pressable caliber-btn caliber-btn-sm"
                     >
                       Enable Power
                     </button>
@@ -867,7 +860,7 @@ export function CalibrationView({
                   <div className="flex items-start gap-2 rounded-lg bg-[var(--fill)] px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
                     <AlertTriangle
                       aria-hidden="true"
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--signal-warn)]"
+                      className="mt-0.5 h-4 w-4 shrink-0 text-[var(--signal-warn)]"
                     />
                     <span>
                       A Session Mode is currently active. End or resolve your
@@ -880,7 +873,7 @@ export function CalibrationView({
                   <div className="flex items-start gap-2 rounded-lg bg-[var(--fill)] px-3 py-2.5 text-xs text-[var(--ink-secondary)]">
                     <AlertTriangle
                       aria-hidden="true"
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--signal-warn)]"
+                      className="mt-0.5 h-4 w-4 shrink-0 text-[var(--signal-warn)]"
                     />
                     <span>
                       Keep Awake is already running. Calibration will not
@@ -900,7 +893,7 @@ export function CalibrationView({
                     <button
                       type="button"
                       onClick={() => onNavigate("audit")}
-                      className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-2.5 py-1 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+                      className="caliber-pressable caliber-btn caliber-btn-sm"
                     >
                       View Audit Log
                     </button>
@@ -919,9 +912,9 @@ export function CalibrationView({
                       type="button"
                       disabled={tryoutBusy || !effectiveTryoutEntry}
                       onClick={() => void handleUndoTryout()}
-                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--accent-solid)] px-3 py-1.5 text-xs font-medium text-[var(--accent-on-solid)] hover:bg-[var(--accent-solid-hover)] disabled:cursor-not-allowed disabled:bg-[var(--fill)] disabled:text-[var(--ink-muted)]"
+                      className="caliber-pressable caliber-btn caliber-btn-primary caliber-btn-sm"
                     >
-                      <RotateCcw aria-hidden="true" className="h-3.5 w-3.5" />
+                      <RotateCcw aria-hidden="true" className="h-4 w-4" />
                       Undo Action
                     </button>
                   </div>
@@ -935,7 +928,7 @@ export function CalibrationView({
                       type="button"
                       disabled={tryoutBusy}
                       onClick={() => void handleStartTryout()}
-                      className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                      className="caliber-pressable caliber-btn caliber-btn-sm"
                     >
                       Try Keep Awake (15m)
                     </button>
@@ -952,12 +945,11 @@ export function CalibrationView({
                 </div>
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+                    <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                       Optional Hardware Sensors (HWiNFO64)
                     </h2>
-                    <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-                      <StatusDot
-                        tone={
+                    <StatusPill
+                      tone={
                           !config.modules.monitor
                             ? "disabled"
                             : snapshot.hwinfoShm === "connected"
@@ -967,7 +959,7 @@ export function CalibrationView({
                                 ? "degraded"
                                 : "disabled"
                         }
-                      />
+                    >
                       {!config.modules.monitor
                         ? "Monitor Disabled · Zero Cost"
                         : snapshot.hwinfoShm === "connected"
@@ -975,22 +967,22 @@ export function CalibrationView({
                           : snapshot.hwinfoShm === "access_denied"
                             ? "Restricted"
                             : "Optional"}
-                    </span>
+                    </StatusPill>
                   </div>
 
                   {!config.modules.monitor ? (
-                    <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                    <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                       Monitor module is disabled and holds zero background
                       workers. Enable Monitor to view live CPU, memory, GPU, and
                       sensor readings.
                     </p>
                   ) : snapshot.hwinfoShm === "connected" ? (
-                    <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                    <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                       Connected to HWiNFO64 read-only shared memory for detailed
                       CPU temperatures and extended GPU sensors.
                     </p>
                   ) : snapshot.hwinfoShm === "access_denied" ? (
-                    <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                    <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                       HWiNFO64 shared memory was detected but cannot be read by
                       this user session. Run HWiNFO64 under the same Windows
                       account with Shared Memory Support enabled, then click
@@ -998,7 +990,7 @@ export function CalibrationView({
                     </p>
                   ) : snapshot.nvmlDetected ? (
                     <div className="space-y-1">
-                      <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                      <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                         NVIDIA GPU metrics already work out of the box. Running
                         HWiNFO64 (read-only) optionally adds per-core CPU
                         temperatures and GPU hotspot.
@@ -1010,7 +1002,7 @@ export function CalibrationView({
                     </div>
                   ) : (
                     <div className="space-y-1">
-                      <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                      <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                         Basic CPU and memory metrics work out of the box. Enable
                         read-only HWiNFO64 Shared Memory to unlock detailed CPU
                         temperatures and AMD Radeon / Intel GPU metrics without
@@ -1030,7 +1022,7 @@ export function CalibrationView({
                   type="button"
                   disabled={busyModules.has("monitor")}
                   onClick={() => void onToggleModule("monitor", true)}
-                  className="caliber-pressable cursor-pointer rounded-lg bg-[var(--fill)] px-3 py-1.5 text-[0.8125rem] font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="caliber-pressable caliber-btn"
                 >
                   Enable Monitor
                 </button>
@@ -1046,42 +1038,41 @@ export function CalibrationView({
                   </div>
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h2 className="text-[0.875rem] font-semibold text-[var(--ink-primary)]">
+                      <h2 className="text-[0.9375rem] font-semibold text-[var(--ink-primary)]">
                         Optional Game FPS Tracking
                       </h2>
-                      <span className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-                        <StatusDot
-                          tone={
+                      <StatusPill
+                        tone={
                             fpsReady
                               ? "running"
                               : snapshot.rtssShm === "access_denied"
                                 ? "degraded"
                                 : "disabled"
                           }
-                        />
+                      >
                         {snapshot.rtssShm === "connected"
                           ? "Ready · RTSS"
                           : fpsReady
                             ? "Ready · PresentMon"
                             : "Optional"}
-                      </span>
+                      </StatusPill>
                     </div>
 
                     {snapshot.rtssShm === "connected" ? (
-                      <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                      <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                         Connected to RivaTuner Statistics Server (RTSS)
                         read-only shared memory for zero-overhead FPS and frame
                         pacing.
                       </p>
                     ) : fpsReady ? (
-                      <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                      <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                         Bundled PresentMon can track game FPS as a standard user
                         with zero kernel drivers. Toggle FPS tracking in Monitor
                         or start Game Session Mode whenever you play.
                       </p>
                     ) : (
                       <div className="space-y-1.5">
-                        <p className="max-w-[65ch] text-[0.8125rem] text-[var(--ink-secondary)]">
+                        <p className="max-w-[65ch] text-[0.875rem] text-[var(--ink-secondary)]">
                           Choose either standard-user path for game FPS: run
                           RivaTuner Statistics Server (RTSS) alongside games
                           (detected automatically), or add your Windows account
@@ -1113,19 +1104,19 @@ export function CalibrationView({
                     <button
                       type="button"
                       onClick={() => void handleCopyCommand()}
-                      className="caliber-pressable inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-[var(--fill)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink-primary)] hover:bg-[var(--fill-hover)]"
+                      className="caliber-pressable caliber-btn caliber-btn-sm"
                     >
                       {copiedCommand ? (
                         <>
                           <Check
                             aria-hidden="true"
-                            className="h-3.5 w-3.5 text-[var(--signal-ok)]"
+                            className="h-4 w-4 text-[var(--signal-ok)]"
                           />
                           Copied
                         </>
                       ) : (
                         <>
-                          <Copy aria-hidden="true" className="h-3.5 w-3.5" />
+                          <Copy aria-hidden="true" className="h-4 w-4" />
                           Copy Command
                         </>
                       )}
