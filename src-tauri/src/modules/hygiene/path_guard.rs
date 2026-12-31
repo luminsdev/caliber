@@ -110,6 +110,13 @@ pub(crate) fn is_drive_relative(path: &Path) -> bool {
     }
 }
 
+/// Returns `true` for `D:\` and for `D:`, the form in which the settings keep a drive root.
+fn is_whole_drive(path: &Path) -> bool {
+    let mut components = path.components();
+    matches!(components.next(), Some(Component::Prefix(_)))
+        && components.all(|component| matches!(component, Component::RootDir))
+}
+
 fn is_filesystem_or_share_root(path: &Path) -> bool {
     if path.as_os_str().is_empty() || path.parent().is_none() {
         return true;
@@ -228,35 +235,28 @@ pub fn is_forbidden_root(canonical: &Path) -> bool {
 
 /// Validates and canonicalizes an allowlisted root directory before scanning or cleaning inside it.
 pub fn validate_allowlisted_root(root: &Path) -> Result<PathBuf, AppError> {
-    if is_unc_path(root) {
-        return Err(AppError::user(
+    let refuse = |reason: &str| {
+        AppError::user(
             ErrorCode::PathNotAllowed,
-            format!(
-                "Refused allowlisted root '{}': UNC and Windows device paths are not allowed.",
-                root.display()
-            ),
+            format!("Caliber cannot use '{}': {reason}", root.display()),
+        )
+    };
+
+    if is_unc_path(root) {
+        return Err(refuse("network and device paths are not supported."));
+    }
+    if is_whole_drive(root) {
+        return Err(refuse(
+            "it is a whole drive. Choose a folder on it instead.",
         ));
     }
-
     if is_drive_relative(root) {
-        return Err(AppError::user(
-            ErrorCode::PathNotAllowed,
-            format!(
-                "Refused allowlisted root '{}': drive-relative paths are not allowed.",
-                root.display()
-            ),
-        ));
+        return Err(refuse("it is not a full path to a local folder."));
     }
 
     // Check symlink/reparse metadata BEFORE `exists()` so broken symlinks are rejected as reparse points.
     if is_reparse_or_symlink(root)? {
-        return Err(AppError::user(
-            ErrorCode::PathNotAllowed,
-            format!(
-                "Refused allowlisted root '{}': symlinks and NTFS junctions are not allowed.",
-                root.display()
-            ),
-        ));
+        return Err(refuse("it is a symlink or junction."));
     }
 
     // Also inspect every ancestor directory of the configured root so a path nested inside
@@ -268,47 +268,30 @@ pub fn validate_allowlisted_root(root: &Path) -> Result<PathBuf, AppError> {
             break;
         }
         if is_reparse_or_symlink(ancestor)? {
-            return Err(AppError::user(
-                ErrorCode::PathNotAllowed,
-                format!(
-                    "Refused allowlisted root '{}': ancestor directory '{}' is a symlink or junction.",
-                    root.display(),
-                    ancestor.display()
-                ),
-            ));
+            return Err(refuse(&format!(
+                "it is inside '{}', which is a symlink or junction.",
+                ancestor.display()
+            )));
         }
         cursor = ancestor.parent();
     }
 
     if !root.exists() {
-        return Err(AppError::user(
-            ErrorCode::PathNotAllowed,
-            format!("Allowlisted root '{}' does not exist.", root.display()),
-        ));
+        return Err(refuse("it does not exist."));
     }
 
-    let canonical = fs::canonicalize(root).map_err(|err| {
-        AppError::user(
-            ErrorCode::PathNotAllowed,
-            format!("Failed to canonicalize root '{}'", root.display()),
-        )
-        .with_detail(err.to_string())
-    })?;
-
+    let canonical = fs::canonicalize(root)
+        .map_err(|err| refuse("it cannot be read.").with_detail(err.to_string()))?;
+    // A mapped network drive looks local until it is resolved.
+    if is_unc_path(&canonical) {
+        return Err(refuse("network and device paths are not supported."));
+    }
     if !canonical.is_dir() {
-        return Err(AppError::user(
-            ErrorCode::PathNotAllowed,
-            format!("Allowlisted root '{}' must be a directory.", root.display()),
-        ));
+        return Err(refuse("it is not a folder."));
     }
-
     if is_forbidden_root(&canonical) {
-        return Err(AppError::user(
-            ErrorCode::PathNotAllowed,
-            format!(
-                "Refused root '{}': system, drive, or profile roots cannot be cleaned.",
-                root.display()
-            ),
+        return Err(refuse(
+            "it belongs to Windows or installed programs, or holds a whole user profile.",
         ));
     }
 
@@ -1324,8 +1307,20 @@ mod tests {
     fn rejects_drive_root_as_allowlisted_root() {
         #[cfg(windows)]
         {
-            let err = validate_allowlisted_root(Path::new(r"C:\")).unwrap_err();
+            // Settings drop the trailing separator, so a chosen `C:\` is read back as `C:`.
+            for drive in [r"C:\", "C:/", "C:"] {
+                let err = validate_allowlisted_root(Path::new(drive)).unwrap_err();
+                assert_eq!(err.code, ErrorCode::PathNotAllowed);
+                assert!(
+                    err.message.contains("whole drive"),
+                    "drive={drive} message={}",
+                    err.message
+                );
+            }
+
+            let err = validate_allowlisted_root(Path::new("C:projects")).unwrap_err();
             assert_eq!(err.code, ErrorCode::PathNotAllowed);
+            assert!(!err.message.contains("whole drive"));
         }
     }
 
