@@ -693,9 +693,10 @@ dialog.caliber-dialog[open]::backdrop {
   }
 }
 
-/* Notices stay clear of the buttons in the sticky selection bar */
+/* Notices stay clear of the buttons in the sticky selection bar, which sits higher once the
+   page is scrolled to its end */
 body:has(.caliber-selection-bar) [popover].caliber-toast {
-  bottom: 5.5rem;
+  bottom: 8rem;
 }
 
 [popover].caliber-toast:popover-open {
