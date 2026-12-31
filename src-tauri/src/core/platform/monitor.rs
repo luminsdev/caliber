@@ -19,10 +19,6 @@ use crate::core::error::{AppError, ErrorCode};
 /// untrusted headers from triggering unbounded allocations or mappings.
 pub const MAX_SHARED_MEMORY_BYTES: usize = 16 * 1024 * 1024;
 
-/// Maximum number of ACPI thermal zone instances expanded from PDH wildcards.
-#[cfg(any(windows, test))]
-const MAX_ACPI_THERMAL_ZONES: usize = 16;
-
 /// Maximum UTF-16 code units (including NUL terminator) in an ETW session logger name buffer.
 #[cfg(any(windows, test))]
 const MAX_ETW_LOGGER_NAME_UNITS: usize = 128;
@@ -72,35 +68,6 @@ pub fn validate_shared_memory_bounds(
         )));
     }
     Ok(required_len)
-}
-
-/// Decodes a Windows `REG_MULTI_SZ` / PDH multi-string UTF-16 buffer (double-NUL terminated)
-/// into individual strings, stopping at the first empty entry and capping at `max_items`.
-#[cfg(any(windows, test))]
-fn decode_multi_sz(buf: &[u16], max_items: usize) -> Vec<String> {
-    let mut items = Vec::new();
-    for segment in buf.split(|&unit| unit == 0) {
-        if segment.is_empty() {
-            break;
-        }
-        items.push(String::from_utf16_lossy(segment));
-        if items.len() >= max_items {
-            break;
-        }
-    }
-    items
-}
-
-/// Extracts the parenthesized instance name from an expanded PDH counter path
-/// (e.g., `\Thermal Zone Information(\_TZ.THRM)\Temperature` -> `\_TZ.THRM`).
-#[cfg(any(windows, test))]
-fn extract_pdh_instance_name(counter_path: &str) -> String {
-    if let (Some(open), Some(close)) = (counter_path.find('('), counter_path.rfind(')'))
-        && open + 1 < close
-    {
-        return counter_path[open + 1..close].to_string();
-    }
-    counter_path.to_string()
 }
 
 /// Validates and encodes an ETW session name into a NUL-terminated UTF-16 buffer
@@ -267,10 +234,10 @@ mod win32_impl {
         FILE_MAP_READ, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile, OpenFileMappingW, UnmapViewOfFile,
     };
     use windows::Win32::System::Performance::{
-        PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE, PDH_FMT_DOUBLE,
-        PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA, PdhAddCounterW, PdhAddEnglishCounterW,
-        PdhCloseQuery, PdhCollectQueryData, PdhExpandWildCardPathW, PdhGetFormattedCounterValue,
-        PdhOpenQueryW,
+        PDH_CSTATUS_NEW_DATA, PDH_CSTATUS_VALID_DATA, PDH_FMT_COUNTERVALUE,
+        PDH_FMT_COUNTERVALUE_ITEM_W, PDH_FMT_DOUBLE, PDH_HCOUNTER, PDH_HQUERY, PDH_MORE_DATA,
+        PdhAddEnglishCounterW, PdhCloseQuery, PdhCollectQueryData, PdhGetFormattedCounterArrayW,
+        PdhGetFormattedCounterValue, PdhOpenQueryW,
     };
     use windows::Win32::System::Power::{
         CM_POWER_DATA, DEVICE_POWER_STATE, PowerDeviceD3, PowerDeviceUnspecified,
@@ -294,10 +261,10 @@ mod win32_impl {
 
     const CPU_PERFORMANCE_COUNTER_PATH: &str =
         r"\Processor Information(_Total)\% Processor Performance";
-    const ACPI_THERMAL_WILDCARD_PATH: &str = r"\Thermal Zone Information(*)\Temperature";
+    const ACPI_THERMAL_COUNTER_PATH: &str = r"\Thermal Zone Information(*)\Temperature";
     /// Dual-socket workstations have two processor packages.
     const MAX_CPU_PACKAGES: u32 = 2;
-    const MAX_EXPANDED_PATH_UTF16_LEN: u32 = 65_536;
+    const MAX_COUNTER_ARRAY_BYTES: u32 = 65_536;
     const MAX_IMAGE_PATH_UTF16_LEN: usize = 32_768;
 
     struct MappingHandleGuard(HANDLE);
@@ -444,7 +411,7 @@ mod win32_impl {
     }
 
     /// An open PDH query with its counters. Closing the query also frees the counters.
-    struct PdhQuery {
+    pub(super) struct PdhQuery {
         query: PDH_HQUERY,
         counters: Vec<PDH_HCOUNTER>,
     }
@@ -454,7 +421,7 @@ mod win32_impl {
     unsafe impl Send for PdhQuery {}
 
     impl PdhQuery {
-        fn open() -> Option<Self> {
+        pub(super) fn open() -> Option<Self> {
             let mut query = PDH_HQUERY::default();
             // SAFETY: `PdhOpenQueryW` initializes `query` on `ERROR_SUCCESS`; on success
             // it is immediately placed in `Self` so `Drop` always closes it.
@@ -466,7 +433,7 @@ mod win32_impl {
         }
 
         /// Adds a counter by its English path, which works in every Windows language.
-        fn add_english(&mut self, path: &str) -> bool {
+        pub(super) fn add_english(&mut self, path: &str) -> bool {
             let wide_path = to_wide_null(path);
             let mut counter = PDH_HCOUNTER::default();
             // SAFETY: `self.query` is an open PDH query handle and `wide_path` is a valid
@@ -474,21 +441,6 @@ mod win32_impl {
             let status = unsafe {
                 PdhAddEnglishCounterW(self.query, PCWSTR(wide_path.as_ptr()), 0, &mut counter)
             };
-            self.keep(status, counter)
-        }
-
-        /// Adds a counter by a path that `PdhExpandWildCardPathW` returned.
-        fn add_expanded(&mut self, path: &str) -> bool {
-            let wide_path = to_wide_null(path);
-            let mut counter = PDH_HCOUNTER::default();
-            // SAFETY: `self.query` is an open PDH query and `wide_path` is a valid
-            // NUL-terminated UTF-16 counter path returned by `PdhExpandWildCardPathW`.
-            let status =
-                unsafe { PdhAddCounterW(self.query, PCWSTR(wide_path.as_ptr()), 0, &mut counter) };
-            self.keep(status, counter)
-        }
-
-        fn keep(&mut self, status: u32, counter: PDH_HCOUNTER) -> bool {
             let added = status == ERROR_SUCCESS.0 && !counter.is_invalid();
             if added {
                 self.counters.push(counter);
@@ -496,7 +448,7 @@ mod win32_impl {
             added
         }
 
-        fn collect(&mut self) -> bool {
+        pub(super) fn collect(&mut self) -> bool {
             // SAFETY: `self.query` is a valid open PDH query owned exclusively by `&mut self`.
             unsafe { PdhCollectQueryData(self.query) == ERROR_SUCCESS.0 }
         }
@@ -509,16 +461,63 @@ mod win32_impl {
             // stack-allocated output struct for `PDH_FMT_DOUBLE`.
             let status =
                 unsafe { PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, None, &mut value) };
-            if status != ERROR_SUCCESS.0
-                || (value.CStatus != PDH_CSTATUS_VALID_DATA
-                    && value.CStatus != PDH_CSTATUS_NEW_DATA)
-            {
+            if status != ERROR_SUCCESS.0 {
                 return None;
             }
-            // SAFETY: `PdhGetFormattedCounterValue` succeeded with `PDH_FMT_DOUBLE`,
-            // initializing the `doubleValue` union variant.
-            let number = unsafe { value.Anonymous.doubleValue };
-            number.is_finite().then_some(number)
+            // SAFETY: the call above succeeded with `PDH_FMT_DOUBLE`.
+            unsafe { valid_double(&value) }
+        }
+
+        /// The last collected value of every instance of the counter at `index`, whose path has
+        /// `(*)` in place of the instance.
+        pub(super) fn instances(&self, index: usize) -> Vec<(String, f64)> {
+            let Some(&counter) = self.counters.get(index) else {
+                return Vec::new();
+            };
+            let (mut bytes, mut count) = (0u32, 0u32);
+            // SAFETY: without a buffer, PDH only writes the required size to `bytes`.
+            let probe = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    counter,
+                    PDH_FMT_DOUBLE,
+                    &raw mut bytes,
+                    &raw mut count,
+                    None,
+                )
+            };
+            if probe != PDH_MORE_DATA || bytes > MAX_COUNTER_ARRAY_BYTES {
+                return Vec::new();
+            }
+            // PDH puts the names behind the items, in the same buffer.
+            let item_size = size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>();
+            let mut items = vec![
+                PDH_FMT_COUNTERVALUE_ITEM_W::default();
+                usize::try_from(bytes).unwrap_or(0).div_ceil(item_size)
+            ];
+            // SAFETY: `items` is aligned for its type and holds at least `bytes` bytes.
+            let status = unsafe {
+                PdhGetFormattedCounterArrayW(
+                    counter,
+                    PDH_FMT_DOUBLE,
+                    &raw mut bytes,
+                    &raw mut count,
+                    Some(items.as_mut_ptr()),
+                )
+            };
+            if status != ERROR_SUCCESS.0 {
+                return Vec::new();
+            }
+            items
+                .iter()
+                .take(usize::try_from(count).unwrap_or(0))
+                .filter_map(|item| {
+                    // SAFETY: the call above succeeded with `PDH_FMT_DOUBLE` and filled the first
+                    // `count` items. Their names are NUL-terminated and point into `items`.
+                    let (name, value) =
+                        unsafe { (item.szName.to_string(), valid_double(&item.FmtValue)) };
+                    Some((name.ok()?, value?))
+                })
+                .collect()
         }
     }
 
@@ -529,6 +528,20 @@ mod win32_impl {
                 let _ = PdhCloseQuery(self.query);
             }
         }
+    }
+
+    /// The number in a counter value, when PDH marks it as valid.
+    ///
+    /// # Safety
+    ///
+    /// `value` must have been filled by PDH with the format `PDH_FMT_DOUBLE`.
+    unsafe fn valid_double(value: &PDH_FMT_COUNTERVALUE) -> Option<f64> {
+        if value.CStatus != PDH_CSTATUS_VALID_DATA && value.CStatus != PDH_CSTATUS_NEW_DATA {
+            return None;
+        }
+        // SAFETY: the caller guarantees that `doubleValue` is the initialized variant.
+        let number = unsafe { value.Anonymous.doubleValue };
+        number.is_finite().then_some(number)
     }
 
     pub struct PdhCpuFrequencyReader(PdhQuery);
@@ -735,93 +748,34 @@ mod win32_impl {
         (!text.is_empty()).then_some(text)
     }
 
-    pub struct PdhAcpiThermalReader {
-        query: PdhQuery,
-        zones: Vec<String>,
-    }
+    pub struct PdhAcpiThermalReader(PdhQuery);
 
     impl PdhAcpiThermalReader {
+        /// `None` when Windows reports no thermal zone.
         pub fn new() -> Option<Self> {
-            let paths = expand_acpi_thermal_paths()?;
             let mut query = PdhQuery::open()?;
-            let zones: Vec<String> = paths
-                .iter()
-                .filter(|path| query.add_expanded(path))
-                .map(|path| extract_pdh_instance_name(path))
-                .collect();
-            (!zones.is_empty()).then_some(Self { query, zones })
+            (query.add_english(ACPI_THERMAL_COUNTER_PATH)
+                && query.collect()
+                && !query.instances(0).is_empty())
+            .then_some(Self(query))
         }
     }
 
     impl AcpiThermalReader for PdhAcpiThermalReader {
         fn read_zones(&mut self) -> Vec<AcpiZoneReading> {
-            if !self.query.collect() {
+            if !self.0.collect() {
                 return Vec::new();
             }
-            self.zones
-                .iter()
-                .enumerate()
-                .filter_map(|(index, instance_name)| {
-                    let kelvin = self.query.value(index).filter(|&kelvin| kelvin > 0.0)?;
-                    Some(AcpiZoneReading {
-                        instance_name: instance_name.clone(),
-                        celsius: (kelvin - 273.15) as f32,
-                    })
+            self.0
+                .instances(0)
+                .into_iter()
+                .filter(|&(_, kelvin)| kelvin > 0.0)
+                .map(|(instance_name, kelvin)| AcpiZoneReading {
+                    instance_name,
+                    celsius: (kelvin - 273.15) as f32,
                 })
                 .collect()
         }
-    }
-
-    fn expand_acpi_thermal_paths() -> Option<Vec<String>> {
-        let wildcard = to_wide_null(ACPI_THERMAL_WILDCARD_PATH);
-        let mut required_chars: u32 = 0;
-
-        // First call: probe required UTF-16 character length for the multi-SZ list.
-        // SAFETY: Passing a null output buffer with `required_chars = 0` asks PDH to
-        // write the required buffer length into `required_chars`.
-        let probe_status = unsafe {
-            PdhExpandWildCardPathW(
-                PCWSTR::null(),
-                PCWSTR(wildcard.as_ptr()),
-                None,
-                &mut required_chars,
-                0,
-            )
-        };
-        if probe_status != PDH_MORE_DATA
-            || required_chars == 0
-            || required_chars > MAX_EXPANDED_PATH_UTF16_LEN
-        {
-            return None;
-        }
-
-        // Second call (with one retry if thermal zone list grew between probe and fetch).
-        for _ in 0..2 {
-            let mut buf = vec![0u16; required_chars as usize];
-            let mut cap = required_chars;
-            // SAFETY: `buf` has capacity `cap` UTF-16 code units and remains valid for the
-            // duration of `PdhExpandWildCardPathW`.
-            let status = unsafe {
-                PdhExpandWildCardPathW(
-                    PCWSTR::null(),
-                    PCWSTR(wildcard.as_ptr()),
-                    Some(PWSTR(buf.as_mut_ptr())),
-                    &mut cap,
-                    0,
-                )
-            };
-            if status == ERROR_SUCCESS.0 {
-                let valid_len = (cap as usize).min(buf.len());
-                return Some(decode_multi_sz(&buf[..valid_len], MAX_ACPI_THERMAL_ZONES));
-            }
-            if status == PDH_MORE_DATA && cap > 0 && cap <= MAX_EXPANDED_PATH_UTF16_LEN {
-                required_chars = cap;
-                continue;
-            }
-            return None;
-        }
-
-        None
     }
 
     /// Returns the 32-bit monotonic system uptime tick count in milliseconds.
@@ -1364,24 +1318,22 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
-    fn decode_multi_sz_and_instance_name_parsing() {
-        let mut raw: Vec<u16> = Vec::new();
-        for i in 0..20 {
-            let s = format!(r"\Thermal Zone Information(\_TZ.TZ{i:02})\Temperature");
-            raw.extend(s.encode_utf16());
-            raw.push(0);
-        }
-        raw.push(0);
+    fn a_wildcard_counter_reads_every_instance_by_name() {
+        let mut query = win32_impl::PdhQuery::open().unwrap();
+        assert!(query.add_english(r"\Processor Information(*)\Processor Frequency"));
+        assert!(query.collect());
 
-        let decoded = decode_multi_sz(&raw, MAX_ACPI_THERMAL_ZONES);
-        assert_eq!(decoded.len(), MAX_ACPI_THERMAL_ZONES);
-        assert_eq!(extract_pdh_instance_name(&decoded[0]), r"\_TZ.TZ00");
-        assert_eq!(extract_pdh_instance_name(&decoded[15]), r"\_TZ.TZ15");
-        assert_eq!(
-            extract_pdh_instance_name("fallback_no_parens"),
-            "fallback_no_parens"
-        );
+        let instances = query.instances(0);
+        for expected in ["0,0", "_Total"] {
+            assert!(
+                instances
+                    .iter()
+                    .any(|(name, megahertz)| name == expected && *megahertz >= 0.0),
+                "{expected} is missing in {instances:?}"
+            );
+        }
     }
 
     #[cfg(windows)]
