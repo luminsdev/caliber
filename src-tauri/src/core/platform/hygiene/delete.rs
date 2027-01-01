@@ -4,14 +4,29 @@ use std::path::Path;
 #[cfg(windows)]
 use std::path::PathBuf;
 
-use super::DeleteStatus;
+use super::{DeleteStatus, PermanentDeleteOutcome};
 #[cfg(windows)]
-use super::is_reparse_or_symlink_meta;
+use super::{is_reparse_or_symlink_meta, win32_shell};
 
 #[cfg(windows)]
 const RECYCLE_BIN_CHUNK_SIZE: usize = 256;
 #[cfg(windows)]
 const WIN32_ERROR_DIR_NOT_EMPTY: i32 = 145;
+#[cfg(windows)]
+const CANCEL_CHECK_STRIDE: usize = 64;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
+#[cfg(windows)]
+const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
+#[cfg(windows)]
+const CLOUD_PLACEHOLDER_ATTRS: u32 =
+    FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
+#[cfg(windows)]
+const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
+#[cfg(windows)]
+const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
 
 #[cfg(any(windows, test))]
 fn metadata_result_may_exist<T>(res: &std::io::Result<T>) -> bool {
@@ -61,6 +76,20 @@ fn classify_trash_err(err: &trash::Error) -> DeleteStatus {
             0x8027_0007 | 0x8007_0005 => {
                 return DeleteStatus::Failed(
                     "Permission denied while moving item to the Recycle Bin.".to_string(),
+                );
+            }
+            // COPYENGINE_E_RECYCLE_SIZE_TOO_BIG
+            0x8027_0037 => {
+                return DeleteStatus::Failed(
+                    "Too large for the Recycle Bin, so it was left in place. Only permanent deletion can remove it."
+                        .to_string(),
+                );
+            }
+            // COPYENGINE_E_RECYCLE_FORCE_NUKE, COPYENGINE_E_RECYCLE_BIN_NOT_FOUND
+            0x8027_0036 | 0x8027_003A => {
+                return DeleteStatus::Failed(
+                    "This drive has no Recycle Bin, or it is turned off, so the item was left in place. Only permanent deletion can remove it."
+                        .to_string(),
                 );
             }
             _ => {}
@@ -228,6 +257,87 @@ pub(super) fn delete_batch_to_recycle_bin(paths: &[PathBuf]) -> Vec<DeleteStatus
 }
 
 #[cfg(windows)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NestedReparseAction {
+    UnlinkDir,
+    UnlinkFile,
+    Skip,
+}
+
+#[cfg(any(windows, test))]
+fn is_volume_mount_target(target: &Path) -> bool {
+    let raw = target.to_string_lossy();
+    let stripped = raw
+        .strip_prefix(r"\\?\")
+        .or_else(|| raw.strip_prefix(r"\??\"))
+        .unwrap_or(&raw);
+    stripped
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("volume{"))
+}
+
+#[cfg(windows)]
+fn is_cloud_placeholder_meta(meta: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    (meta.file_attributes() & CLOUD_PLACEHOLDER_ATTRS) != 0
+}
+
+#[cfg(windows)]
+fn classify_nested_reparse(path: &Path, meta: &std::fs::Metadata) -> NestedReparseAction {
+    if is_cloud_placeholder_meta(meta) {
+        return NestedReparseAction::Skip;
+    }
+    match win32_shell::read_reparse_tag(path) {
+        Some(IO_REPARSE_TAG_SYMLINK) => {
+            if meta.is_dir() {
+                NestedReparseAction::UnlinkDir
+            } else {
+                NestedReparseAction::UnlinkFile
+            }
+        }
+        Some(IO_REPARSE_TAG_MOUNT_POINT) => match std::fs::read_link(path) {
+            Ok(target) if !is_volume_mount_target(&target) => NestedReparseAction::UnlinkDir,
+            _ => NestedReparseAction::Skip,
+        },
+        _ => NestedReparseAction::Skip,
+    }
+}
+
+#[cfg(windows)]
+struct SkippedReparseSummary {
+    count: u64,
+    first_path: Option<PathBuf>,
+}
+
+#[cfg(windows)]
+impl SkippedReparseSummary {
+    fn new() -> Self {
+        Self {
+            count: 0,
+            first_path: None,
+        }
+    }
+
+    fn record(&mut self, path: &Path) {
+        self.count = self.count.saturating_add(1);
+        if self.first_path.is_none() {
+            self.first_path = Some(path.to_path_buf());
+        }
+    }
+
+    fn log_if_any(&self, root: &Path) {
+        if let Some(first) = &self.first_path {
+            tracing::warn!(
+                count = self.count,
+                root = %root.display(),
+                sample_path = %first.display(),
+                "Skipped protected symbolic links or reparse points during permanent delete"
+            );
+        }
+    }
+}
+
+#[cfg(windows)]
 struct DirDeleteFrame {
     path: PathBuf,
     parent_idx: Option<usize>,
@@ -238,39 +348,85 @@ struct DirDeleteFrame {
 
 #[cfg(windows)]
 pub(super) fn delete_permanently_safe(path: &Path) -> DeleteStatus {
-    delete_permanently_safe_with_pre_readdir_hook(path, |_| {})
+    delete_permanently_safe_cancellable(path, &|| false).status
 }
 
 #[cfg(windows)]
-fn delete_permanently_safe_with_pre_readdir_hook(
+pub(super) fn delete_permanently_safe_cancellable(
     path: &Path,
+    is_cancelled: &dyn Fn() -> bool,
+) -> PermanentDeleteOutcome {
+    delete_permanently_safe_with_hooks(path, is_cancelled, |_| {})
+}
+
+#[cfg(windows)]
+fn delete_permanently_safe_with_hooks(
+    path: &Path,
+    is_cancelled: &dyn Fn() -> bool,
     mut before_read_dir: impl FnMut(&Path),
-) -> DeleteStatus {
+) -> PermanentDeleteOutcome {
+    if is_cancelled() {
+        return PermanentDeleteOutcome {
+            status: DeleteStatus::Deleted,
+            deleted_bytes: Some(0),
+            cancelled: true,
+        };
+    }
+
     // Strip trailing separators / `.` so `symlink_metadata` inspects a junction itself
     // rather than traversing through a trailing backslash on Windows.
     let root: PathBuf = path.components().collect();
     let root_meta = match std::fs::symlink_metadata(&root) {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return DeleteStatus::Deleted;
+            return PermanentDeleteOutcome {
+                status: DeleteStatus::Deleted,
+                deleted_bytes: Some(0),
+                cancelled: false,
+            };
         }
-        Err(err) => return classify_io_delete_err(&err),
+        Err(err) => {
+            return PermanentDeleteOutcome {
+                status: classify_io_delete_err(&err),
+                deleted_bytes: Some(0),
+                cancelled: false,
+            };
+        }
     };
 
-    if is_reparse_or_symlink_meta(&root_meta) {
+    if is_reparse_or_symlink_meta(&root_meta) || is_cloud_placeholder_meta(&root_meta) {
         tracing::warn!(
             path = %path.display(),
             "Refused to permanently delete symbolic link or reparse point"
         );
-        return DeleteStatus::Failed("Skipped protected link or shortcut for safety.".to_string());
+        return PermanentDeleteOutcome {
+            status: DeleteStatus::Failed(
+                "Skipped protected link or shortcut for safety.".to_string(),
+            ),
+            deleted_bytes: Some(0),
+            cancelled: false,
+        };
     }
 
     if !root_meta.is_dir() {
+        let file_bytes = root_meta.len();
         clear_readonly_if_set(&root, &root_meta);
         return match std::fs::remove_file(&root) {
-            Ok(()) => DeleteStatus::Deleted,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => DeleteStatus::Deleted,
-            Err(err) => classify_io_delete_err(&err),
+            Ok(()) => PermanentDeleteOutcome {
+                status: DeleteStatus::Deleted,
+                deleted_bytes: Some(file_bytes),
+                cancelled: false,
+            },
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => PermanentDeleteOutcome {
+                status: DeleteStatus::Deleted,
+                deleted_bytes: Some(0),
+                cancelled: false,
+            },
+            Err(err) => PermanentDeleteOutcome {
+                status: classify_io_delete_err(&err),
+                deleted_bytes: Some(0),
+                cancelled: false,
+            },
         };
     }
 
@@ -283,8 +439,19 @@ fn delete_permanently_safe_with_pre_readdir_hook(
     }];
     let mut first_locked: Option<String> = None;
     let mut first_failure: Option<String> = None;
+    let mut deleted_bytes: u64 = 0;
+    let mut skipped_reparse = SkippedReparseSummary::new();
 
     while let Some(top_idx) = stack.len().checked_sub(1) {
+        if is_cancelled() {
+            skipped_reparse.log_if_any(path);
+            return PermanentDeleteOutcome {
+                status: DeleteStatus::Deleted,
+                deleted_bytes: Some(deleted_bytes),
+                cancelled: true,
+            };
+        }
+
         if !stack[top_idx].visited {
             stack[top_idx].visited = true;
             let dir_path = stack[top_idx].path.clone();
@@ -295,11 +462,9 @@ fn delete_permanently_safe_with_pre_readdir_hook(
             // a queued subdirectory is replaced by a junction or symlink before traversal.
             match std::fs::symlink_metadata(&dir_path) {
                 Ok(dir_meta) => {
-                    if is_reparse_or_symlink_meta(&dir_meta) {
-                        tracing::warn!(
-                            path = %dir_path.display(),
-                            "Refused to descend into symbolic link or reparse point during permanent delete"
-                        );
+                    if is_reparse_or_symlink_meta(&dir_meta) || is_cloud_placeholder_meta(&dir_meta)
+                    {
+                        skipped_reparse.record(&dir_path);
                         stack[top_idx].child_other_failure = true;
                         first_failure.get_or_insert_with(|| {
                             "Skipped protected link or shortcut for safety.".to_string()
@@ -351,7 +516,16 @@ fn delete_permanently_safe_with_pre_readdir_hook(
             };
 
             let mut child_dirs: Vec<PathBuf> = Vec::new();
-            for entry_res in entries {
+            for (entry_idx, entry_res) in entries.enumerate() {
+                if entry_idx % CANCEL_CHECK_STRIDE == 0 && is_cancelled() {
+                    skipped_reparse.log_if_any(path);
+                    return PermanentDeleteOutcome {
+                        status: DeleteStatus::Deleted,
+                        deleted_bytes: Some(deleted_bytes),
+                        cancelled: true,
+                    };
+                }
+
                 let entry = match entry_res {
                     Ok(entry) => entry,
                     Err(err) => {
@@ -390,23 +564,24 @@ fn delete_permanently_safe_with_pre_readdir_hook(
                     }
                 };
 
-                if is_reparse_or_symlink_meta(&child_meta) {
-                    tracing::warn!(
-                        path = %child_path.display(),
-                        "Refused to permanently delete nested symbolic link or reparse point"
-                    );
-                    stack[top_idx].child_other_failure = true;
-                    first_failure.get_or_insert_with(|| {
-                        "Skipped protected link or shortcut for safety.".to_string()
-                    });
-                    continue;
-                }
-
-                if child_meta.is_dir() {
-                    child_dirs.push(child_path);
-                } else {
-                    clear_readonly_if_set(&child_path, &child_meta);
-                    if let Err(err) = std::fs::remove_file(&child_path)
+                if is_reparse_or_symlink_meta(&child_meta) || is_cloud_placeholder_meta(&child_meta)
+                {
+                    // Never traverse a nested link. Safe symlinks and non-volume directory
+                    // junctions (e.g. pnpm `node_modules/.pnpm`) are unlinked directly so only
+                    // the link itself is removed and the target remains untouched.
+                    let unlink_res = match classify_nested_reparse(&child_path, &child_meta) {
+                        NestedReparseAction::UnlinkDir => std::fs::remove_dir(&child_path),
+                        NestedReparseAction::UnlinkFile => std::fs::remove_file(&child_path),
+                        NestedReparseAction::Skip => {
+                            skipped_reparse.record(&child_path);
+                            stack[top_idx].child_other_failure = true;
+                            first_failure.get_or_insert_with(|| {
+                                "Skipped protected link or shortcut for safety.".to_string()
+                            });
+                            continue;
+                        }
+                    };
+                    if let Err(err) = unlink_res
                         && err.kind() != std::io::ErrorKind::NotFound
                     {
                         match classify_io_delete_err(&err) {
@@ -420,6 +595,31 @@ fn delete_permanently_safe_with_pre_readdir_hook(
                             }
                             DeleteStatus::Deleted => {}
                         }
+                    }
+                    continue;
+                }
+
+                if child_meta.is_dir() {
+                    child_dirs.push(child_path);
+                } else {
+                    let file_bytes = child_meta.len();
+                    clear_readonly_if_set(&child_path, &child_meta);
+                    match std::fs::remove_file(&child_path) {
+                        Ok(()) => {
+                            deleted_bytes = deleted_bytes.saturating_add(file_bytes);
+                        }
+                        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(err) => match classify_io_delete_err(&err) {
+                            DeleteStatus::Locked(msg) => {
+                                stack[top_idx].child_locked = true;
+                                first_locked.get_or_insert(msg);
+                            }
+                            DeleteStatus::Failed(msg) => {
+                                stack[top_idx].child_other_failure = true;
+                                first_failure.get_or_insert(msg);
+                            }
+                            DeleteStatus::Deleted => {}
+                        },
                     }
                 }
             }
@@ -440,11 +640,8 @@ fn delete_permanently_safe_with_pre_readdir_hook(
 
             match std::fs::symlink_metadata(&frame.path) {
                 Ok(meta) => {
-                    if is_reparse_or_symlink_meta(&meta) {
-                        tracing::warn!(
-                            path = %frame.path.display(),
-                            "Refused to permanently delete symbolic link or reparse point"
-                        );
+                    if is_reparse_or_symlink_meta(&meta) || is_cloud_placeholder_meta(&meta) {
+                        skipped_reparse.record(&frame.path);
                         frame_other = true;
                         first_failure.get_or_insert_with(|| {
                             "Skipped protected link or shortcut for safety.".to_string()
@@ -495,20 +692,24 @@ fn delete_permanently_safe_with_pre_readdir_hook(
                 if let Some(parent) = frame.parent_idx.and_then(|idx| stack.get_mut(idx)) {
                     parent.child_locked |= frame_locked;
                     parent.child_other_failure |= frame_other;
-                } else if frame_other {
-                    return DeleteStatus::Failed(
-                        first_failure.unwrap_or_else(|| {
-                            "Unable to permanently delete directory.".to_string()
-                        }),
-                    );
-                } else if frame_locked {
-                    return DeleteStatus::Locked(first_locked.unwrap_or_else(|| {
-                        "Directory contains files currently in use by another app.".to_string()
-                    }));
                 } else {
-                    return DeleteStatus::Failed(
-                        "Unable to permanently delete directory.".to_string(),
-                    );
+                    skipped_reparse.log_if_any(path);
+                    let status = if frame_other {
+                        DeleteStatus::Failed(first_failure.unwrap_or_else(|| {
+                            "Unable to permanently delete directory.".to_string()
+                        }))
+                    } else if frame_locked {
+                        DeleteStatus::Locked(first_locked.unwrap_or_else(|| {
+                            "Directory contains files currently in use by another app.".to_string()
+                        }))
+                    } else {
+                        DeleteStatus::Failed("Unable to permanently delete directory.".to_string())
+                    };
+                    return PermanentDeleteOutcome {
+                        status,
+                        deleted_bytes: Some(deleted_bytes),
+                        cancelled: false,
+                    };
                 }
             } else if frame_other || frame_locked {
                 // Propagate reparse refusal if directory itself was turned into a reparse point.
@@ -516,20 +717,32 @@ fn delete_permanently_safe_with_pre_readdir_hook(
                     parent.child_locked |= frame_locked;
                     parent.child_other_failure |= frame_other;
                 } else if path_may_still_exist(&frame.path) {
-                    if frame_other {
-                        return DeleteStatus::Failed(first_failure.unwrap_or_else(|| {
+                    skipped_reparse.log_if_any(path);
+                    let status = if frame_other {
+                        DeleteStatus::Failed(first_failure.unwrap_or_else(|| {
                             "Unable to permanently delete directory.".to_string()
-                        }));
-                    }
-                    return DeleteStatus::Locked(first_locked.unwrap_or_else(|| {
-                        "Directory contains files currently in use by another app.".to_string()
-                    }));
+                        }))
+                    } else {
+                        DeleteStatus::Locked(first_locked.unwrap_or_else(|| {
+                            "Directory contains files currently in use by another app.".to_string()
+                        }))
+                    };
+                    return PermanentDeleteOutcome {
+                        status,
+                        deleted_bytes: Some(deleted_bytes),
+                        cancelled: false,
+                    };
                 }
             }
         }
     }
 
-    DeleteStatus::Deleted
+    skipped_reparse.log_if_any(path);
+    PermanentDeleteOutcome {
+        status: DeleteStatus::Deleted,
+        deleted_bytes: Some(deleted_bytes),
+        cancelled: false,
+    }
 }
 
 #[cfg(test)]
@@ -631,13 +844,16 @@ mod tests {
         assert!(fs::symlink_metadata(&standalone_junction).is_ok());
         assert_eq!(fs::read(&keep_file).unwrap(), b"preserve me");
 
-        assert!(matches!(
+        // Nested directory junction (e.g. pnpm `node_modules/.pnpm`) is unlinked cleanly
+        // without ever descending into or modifying `outside_dir`.
+        assert_eq!(
             platform.delete_permanently(&mixed_dir),
-            DeleteStatus::Failed(_)
-        ));
+            DeleteStatus::Deleted
+        );
+        assert!(!mixed_dir.exists());
         assert!(!mixed_ro_file.exists());
         assert!(!mixed_ro_sub.exists());
-        assert!(fs::symlink_metadata(&nested_junction).is_ok());
+        assert!(fs::symlink_metadata(&nested_junction).is_err());
         assert_eq!(fs::read(&keep_file).unwrap(), b"preserve me");
 
         // Trailing-backslash junction must also be refused without touching target
@@ -649,9 +865,103 @@ mod tests {
         assert!(fs::symlink_metadata(&standalone_junction).is_ok());
         assert_eq!(fs::read(&keep_file).unwrap(), b"preserve me");
 
-        // Clean up junctions cleanly before TempDir drops.
+        // Clean up remaining root junction cleanly before TempDir drops.
         let _ = fs::remove_dir(&standalone_junction);
-        let _ = fs::remove_dir(&nested_junction);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn delete_permanently_unlinks_dangling_nested_junction_and_counts_partial_bytes_and_cancels() {
+        use std::fs::{self, OpenOptions};
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tempfile::TempDir;
+
+        let dir = TempDir::new().unwrap();
+
+        // 1. Dangling nested junction (target removed first, as happens inside `.pnpm`)
+        let temp_target = dir.path().join("ephemeral-target");
+        fs::create_dir_all(&temp_target).unwrap();
+        let pnpm_like = dir.path().join("pnpm-like");
+        fs::create_dir_all(&pnpm_like).unwrap();
+        let dangling_junction = pnpm_like.join("linked-pkg");
+        let status = std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &dangling_junction.to_string_lossy(),
+                &temp_target.to_string_lossy(),
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success(), "mklink /J should succeed");
+        fs::remove_dir(&temp_target).unwrap();
+
+        let outcome = delete_permanently_safe_cancellable(&pnpm_like, &|| false);
+        assert_eq!(outcome.status, DeleteStatus::Deleted);
+        assert!(!outcome.cancelled);
+        assert!(!pnpm_like.exists());
+
+        // 2. Partial failure still reports exact bytes removed for unlocked siblings
+        let partial_dir = dir.path().join("partial");
+        fs::create_dir_all(&partial_dir).unwrap();
+        let unlocked = partial_dir.join("unlocked.bin");
+        let locked = partial_dir.join("locked.bin");
+        fs::write(&unlocked, vec![7_u8; 4096]).unwrap();
+        fs::write(&locked, vec![9_u8; 1024]).unwrap();
+        let _lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .share_mode(0)
+            .open(&locked)
+            .unwrap();
+
+        let partial = delete_permanently_safe_cancellable(&partial_dir, &|| false);
+        assert!(matches!(partial.status, DeleteStatus::Locked(_)));
+        assert_eq!(partial.deleted_bytes, Some(4096));
+        assert!(!unlocked.exists());
+        assert!(locked.exists());
+
+        // 3. Cancellation mid-tree stops early and preserves remaining subtrees
+        let cancel_root = dir.path().join("cancel-root");
+        let sub_a = cancel_root.join("a");
+        let sub_b = cancel_root.join("b");
+        fs::create_dir_all(&sub_a).unwrap();
+        fs::create_dir_all(&sub_b).unwrap();
+        fs::write(sub_a.join("one.bin"), vec![1_u8; 128]).unwrap();
+        fs::write(sub_b.join("two.bin"), vec![2_u8; 256]).unwrap();
+
+        let cancel_flag = AtomicBool::new(false);
+        let cancel_on = cancel_root.clone();
+        let cancelled = delete_permanently_safe_with_hooks(
+            &cancel_root,
+            &|| cancel_flag.load(Ordering::Acquire),
+            |visiting| {
+                if visiting != cancel_on {
+                    cancel_flag.store(true, Ordering::Release);
+                }
+            },
+        );
+        assert!(cancelled.cancelled);
+        assert!(
+            sub_a.join("one.bin").exists() || sub_b.join("two.bin").exists(),
+            "cancellation should leave at least one subtree untouched"
+        );
+    }
+
+    #[test]
+    fn volume_mount_target_detection_distinguishes_volume_guids_from_drive_junctions() {
+        assert!(is_volume_mount_target(Path::new(
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\"
+        )));
+        assert!(is_volume_mount_target(Path::new(
+            r"\??\VOLUME{01234567-89ab-cdef-0123-456789abcdef}\"
+        )));
+        assert!(!is_volume_mount_target(Path::new(
+            r"\\?\C:\Users\dev\node_modules\.pnpm\pkg"
+        )));
+        assert!(!is_volume_mount_target(Path::new(r"C:\Temp\folder")));
     }
 
     #[cfg(windows)]
@@ -718,7 +1028,7 @@ mod tests {
 
         let swapped_sub = queued_sub.clone();
         let outside_clone = outside_dir.clone();
-        let status = delete_permanently_safe_with_pre_readdir_hook(&target_root, |dir_path| {
+        let status = delete_permanently_safe_with_hooks(&target_root, &|| false, |dir_path| {
             if dir_path == swapped_sub {
                 fs::remove_dir(&swapped_sub).expect("remove queued empty subdir");
                 let mk = std::process::Command::new("cmd")
@@ -733,7 +1043,8 @@ mod tests {
                     .expect("spawn mklink /J");
                 assert!(mk.success(), "mklink /J should succeed");
             }
-        });
+        })
+        .status;
 
         assert!(
             keep_file.exists(),
@@ -788,6 +1099,25 @@ mod tests {
             classify_io_delete_err(&std::io::Error::from_raw_os_error(5)),
             DeleteStatus::Failed(_)
         ));
+    }
+
+    #[test]
+    fn an_item_that_windows_cannot_recycle_is_reported_as_left_in_place() {
+        for (code, expected) in [
+            (0x8027_0037_u32, "Too large for the Recycle Bin"),
+            (0x8027_0036, "no Recycle Bin"),
+            (0x8027_003A, "no Recycle Bin"),
+        ] {
+            let err = trash::Error::Os {
+                code: code as i32,
+                description: format!("windows error: C:\\target: refused ({code:#010x})"),
+            };
+            let DeleteStatus::Failed(reason) = classify_trash_err(&err) else {
+                panic!("expected Failed for {code:#010x}");
+            };
+            assert!(reason.contains(expected), "{reason}");
+            assert!(reason.contains("left in place"), "{reason}");
+        }
     }
 
     #[test]

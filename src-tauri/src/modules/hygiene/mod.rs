@@ -40,6 +40,7 @@ pub struct HygieneModule {
     lifecycle: ModuleLifecycle,
     op_gate: RwLock<()>,
     scan_lock: Mutex<()>,
+    clean_lock: Mutex<()>,
     active_scans: Arc<ActiveScans>,
     /// Set while `stop()` waits for `op_gate`, so running scans and cleanups end early.
     stopping: Arc<AtomicBool>,
@@ -85,6 +86,7 @@ impl HygieneModule {
             lifecycle: ModuleLifecycle::new(),
             op_gate: RwLock::new(()),
             scan_lock: Mutex::new(()),
+            clean_lock: Mutex::new(()),
             active_scans: Arc::default(),
             stopping: Arc::default(),
             explored: Mutex::default(),
@@ -312,6 +314,19 @@ impl HygieneModule {
             target_ids.len(),
             artifact_paths.len()
         );
+
+        let _clean_guard = match self.clean_lock.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                tracing::error!("HygieneModule clean_lock poisoned; recovering");
+                poisoned.into_inner()
+            }
+            Err(std::sync::TryLockError::WouldBlock) => {
+                return Err(AppError::unavailable(
+                    "A cleanup is already in progress. Wait for it to finish before starting another.",
+                ));
+            }
+        };
 
         // Held until the audit entry is saved. `stop()` waits for the gate, so Caliber cannot exit
         // between deleting files and recording it.
@@ -2385,5 +2400,47 @@ mod tests {
     #[test]
     fn stopping_the_module_ends_a_recycle_bin_cleanup_between_batches() {
         assert!(stop_during_cleanup(300, false) < 300);
+    }
+
+    #[test]
+    fn overlapping_clean_caches_call_is_rejected_while_cleanup_is_running() {
+        let dir = TempDir::new().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        for index in 0..4 {
+            fs::write(cache.join(format!("{index}.bin")), b"1").unwrap();
+        }
+        let mut mock = MockHygienePlatform::empty();
+        mock.permanent_delete_delay_ms = 120;
+        mock.caches = vec![test_cache_spec(&cache)];
+        let platform = Arc::new(mock);
+        let module = Arc::new(HygieneModule::with_platform(
+            Arc::clone(&platform) as Arc<dyn HygienePlatform>,
+            HygieneConfig::default(),
+            dir.path().to_path_buf(),
+        ));
+        let ctx = test_context(dir.path());
+        module.start(&ctx).unwrap();
+
+        let first = {
+            let module = Arc::clone(&module);
+            std::thread::spawn(move || {
+                module.clean_caches(vec!["cache".to_string()], Vec::new(), true)
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while platform.permanent_calls.lock().unwrap().is_empty() {
+            assert!(Instant::now() < deadline, "first cleanup never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let err = module
+            .clean_caches(vec!["cache".to_string()], Vec::new(), true)
+            .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Unavailable);
+        assert!(err.message.contains("already in progress"), "{err:?}");
+
+        let first_res = first.join().unwrap().unwrap();
+        assert_eq!(first_res.deleted_count, 4);
     }
 }
