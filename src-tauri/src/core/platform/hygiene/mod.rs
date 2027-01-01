@@ -255,6 +255,16 @@ pub enum DeleteStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermanentDeleteOutcome {
+    pub status: DeleteStatus,
+    /// Exact bytes of regular files removed on disk before returning.
+    /// `None` indicates the backend does not report per-file progress (e.g. test mocks).
+    pub deleted_bytes: Option<u64>,
+    /// `true` when deletion stopped early because cancellation was requested.
+    pub cancelled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawRegistryStartupEntry {
     pub source: StartupSource,
     pub name: String,
@@ -371,6 +381,17 @@ pub trait HygienePlatform: Send + Sync {
     fn delete_to_recycle_bin(&self, path: &Path) -> DeleteStatus;
     fn delete_batch_to_recycle_bin(&self, paths: &[PathBuf]) -> Vec<DeleteStatus>;
     fn delete_permanently(&self, path: &Path) -> DeleteStatus;
+    fn delete_permanently_cancellable(
+        &self,
+        path: &Path,
+        _is_cancelled: &dyn Fn() -> bool,
+    ) -> PermanentDeleteOutcome {
+        PermanentDeleteOutcome {
+            status: self.delete_permanently(path),
+            deleted_bytes: None,
+            cancelled: false,
+        }
+    }
     fn list_registry_run_entries(&self) -> Result<Vec<RawRegistryStartupEntry>, AppError>;
     fn set_hkcu_run_value(
         &self,
@@ -526,6 +547,14 @@ impl HygienePlatform for Win32HygienePlatform {
 
     fn delete_permanently(&self, path: &Path) -> DeleteStatus {
         delete::delete_permanently_safe(path)
+    }
+
+    fn delete_permanently_cancellable(
+        &self,
+        path: &Path,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> PermanentDeleteOutcome {
+        delete::delete_permanently_safe_cancellable(path, is_cancelled)
     }
 
     fn list_registry_run_entries(&self) -> Result<Vec<RawRegistryStartupEntry>, AppError> {

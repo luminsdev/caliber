@@ -10,10 +10,13 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use windows::Win32::Foundation::{GetLastError, NO_ERROR, RPC_E_CHANGED_MODE, SetLastError};
+use windows::Win32::Foundation::{
+    GetLastError, HANDLE, INVALID_HANDLE_VALUE, NO_ERROR, RPC_E_CHANGED_MODE, SetLastError,
+};
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_SPARSE_FILE, GetCompressedFileSizeW,
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, INVALID_FILE_SIZE,
+    FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FindClose,
+    FindFirstFileW, GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+    INVALID_FILE_SIZE, WIN32_FIND_DATAW,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
@@ -531,6 +534,34 @@ pub(super) fn resolve_shortcut_target(lnk_path: &Path) -> Option<PathBuf> {
         .spawn(move || resolve_shortcut_target_on_sta(&clean_path))
         .ok()?;
     handle.join().ok().flatten()
+}
+
+pub(super) fn read_reparse_tag(path: &Path) -> Option<u32> {
+    struct FindHandleGuard(HANDLE);
+
+    impl Drop for FindHandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() && self.0 != INVALID_HANDLE_VALUE {
+                // SAFETY: `self.0` was opened by `FindFirstFileW` and is closed once on drop.
+                unsafe {
+                    let _ = FindClose(self.0);
+                }
+            }
+        }
+    }
+
+    let normalized: PathBuf = path.components().collect();
+    let wide = to_wide_null(&normalized.to_string_lossy());
+    let mut data = WIN32_FIND_DATAW::default();
+    // SAFETY: `wide` is a valid NUL-terminated UTF-16 path and `data` is a writable stack struct.
+    // `FindFirstFileW` inspects directory-entry metadata without following the reparse point or
+    // hydrating cloud placeholders.
+    let handle = unsafe { FindFirstFileW(PCWSTR(wide.as_ptr()), &mut data) }.ok()?;
+    let _guard = FindHandleGuard(handle);
+    if (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) == 0 {
+        return None;
+    }
+    Some(data.dwReserved0)
 }
 
 pub(super) fn open_startup_settings() -> Result<(), AppError> {

@@ -7,7 +7,9 @@ use std::time::{Duration, SystemTime};
 
 use crate::core::config::HygieneConfig;
 use crate::core::error::{AppError, ErrorCode};
-use crate::core::platform::hygiene::{DeleteStatus, HygienePlatform, KnownCacheSpec};
+use crate::core::platform::hygiene::{
+    DeleteStatus, HygienePlatform, KnownCacheSpec, PermanentDeleteOutcome,
+};
 use crate::core::platform::strip_verbatim_prefix;
 use crate::modules::hygiene::artifacts::{
     has_shared_storage, revalidate_artifact_for_clean, validate_artifact_for_clean,
@@ -520,8 +522,12 @@ pub(crate) fn clean_caches(
                     let Some(revalidated) = candidate else {
                         continue;
                     };
-                    let status = platform.delete_permanently(&revalidated);
-                    acc.record(&revalidated, item_bytes, status);
+                    let outcome = platform
+                        .delete_permanently_cancellable(&revalidated, &|| cancel.is_cancelled());
+                    let stopped = acc.record_permanent(&revalidated, item_bytes, true, outcome);
+                    if stopped {
+                        return Ok(acc.into_outcome(permanent, true));
+                    }
                 }
             } else {
                 for batch in measured.chunks(RECYCLE_BATCH_ENTRIES) {
@@ -556,14 +562,15 @@ pub(crate) fn clean_caches(
     let Some(owned_sizes) = measure_paths(&owned_paths, cancel) else {
         return Ok(acc.into_outcome(permanent, true));
     };
-    let measured_artifacts: Vec<((PathBuf, PathBuf, ProjectArtifactKind), u64)> = owned
+    let measured_artifacts: Vec<((PathBuf, PathBuf, ProjectArtifactKind), u64, bool)> = owned
         .into_iter()
         .zip(owned_sizes)
-        .chain(shared.into_iter().map(|artifact| (artifact, 0)))
+        .map(|(artifact, bytes)| (artifact, bytes, true))
+        .chain(shared.into_iter().map(|artifact| (artifact, 0, false)))
         .collect();
 
     // One at a time in both modes, because a single project folder can already take long to delete.
-    for ((matched_root, canon_artifact, kind), item_bytes) in measured_artifacts {
+    for ((matched_root, canon_artifact, kind), item_bytes, count_reclaimed) in measured_artifacts {
         if cancel.is_cancelled() {
             return Ok(acc.into_outcome(permanent, true));
         }
@@ -584,8 +591,12 @@ pub(crate) fn clean_caches(
             continue;
         };
         if permanent {
-            let status = platform.delete_permanently(&revalidated);
-            acc.record(&revalidated, item_bytes, status);
+            let outcome =
+                platform.delete_permanently_cancellable(&revalidated, &|| cancel.is_cancelled());
+            let stopped = acc.record_permanent(&revalidated, item_bytes, count_reclaimed, outcome);
+            if stopped {
+                return Ok(acc.into_outcome(permanent, true));
+            }
         } else {
             acc.recycle(platform, vec![(revalidated, item_bytes)]);
         }
@@ -639,6 +650,43 @@ impl CleanAccumulator {
             });
             self.record(path, item_bytes, status);
         }
+    }
+
+    fn record_permanent(
+        &mut self,
+        path: &Path,
+        item_bytes: u64,
+        count_reclaimed: bool,
+        outcome: PermanentDeleteOutcome,
+    ) -> bool {
+        if outcome.cancelled {
+            if count_reclaimed && let Some(actual) = outcome.deleted_bytes {
+                self.reclaimed_bytes = self.reclaimed_bytes.saturating_add(actual);
+            }
+            return true;
+        }
+        match outcome.status {
+            DeleteStatus::Deleted => {
+                self.deleted_count = self.deleted_count.saturating_add(1);
+                if count_reclaimed {
+                    let reclaimed = outcome.deleted_bytes.unwrap_or(item_bytes);
+                    self.reclaimed_bytes = self.reclaimed_bytes.saturating_add(reclaimed);
+                }
+            }
+            DeleteStatus::Locked(reason) => {
+                if count_reclaimed && let Some(actual) = outcome.deleted_bytes {
+                    self.reclaimed_bytes = self.reclaimed_bytes.saturating_add(actual);
+                }
+                self.record(path, 0, DeleteStatus::Locked(reason));
+            }
+            DeleteStatus::Failed(reason) => {
+                if count_reclaimed && let Some(actual) = outcome.deleted_bytes {
+                    self.reclaimed_bytes = self.reclaimed_bytes.saturating_add(actual);
+                }
+                self.record(path, 0, DeleteStatus::Failed(reason));
+            }
+        }
+        false
     }
 
     fn record(&mut self, path: &Path, item_bytes: u64, status: DeleteStatus) {
@@ -1766,5 +1814,54 @@ mod tests {
             assert_eq!(result.deleted_count, 2);
             assert_eq!(result.reclaimed_bytes, 400.0);
         }
+    }
+
+    #[test]
+    fn record_permanent_tracks_partial_bytes_and_never_counts_shared_storage() {
+        let mut acc = CleanAccumulator::default();
+        // Partial locked failure still accounts for the 900 bytes permanently deleted before hitting the lock.
+        let stopped = acc.record_permanent(
+            Path::new(r"C:\Temp\folder"),
+            1000,
+            true,
+            PermanentDeleteOutcome {
+                status: DeleteStatus::Locked("locked".to_string()),
+                deleted_bytes: Some(900),
+                cancelled: false,
+            },
+        );
+        assert!(!stopped);
+        assert_eq!(acc.skipped_locked_count, 1);
+        assert_eq!(acc.reclaimed_bytes, 900);
+
+        // Shared storage (count_reclaimed = false) never adds reclaimed bytes even when files are deleted.
+        let stopped = acc.record_permanent(
+            Path::new(r"C:\Dev\app\node_modules"),
+            0,
+            false,
+            PermanentDeleteOutcome {
+                status: DeleteStatus::Deleted,
+                deleted_bytes: Some(50_000),
+                cancelled: false,
+            },
+        );
+        assert!(!stopped);
+        assert_eq!(acc.deleted_count, 1);
+        assert_eq!(acc.reclaimed_bytes, 900);
+
+        // Mid-tree cancellation accounts for already-deleted bytes and signals early stop.
+        let stopped = acc.record_permanent(
+            Path::new(r"C:\Temp\big"),
+            5000,
+            true,
+            PermanentDeleteOutcome {
+                status: DeleteStatus::Deleted,
+                deleted_bytes: Some(300),
+                cancelled: true,
+            },
+        );
+        assert!(stopped);
+        assert_eq!(acc.reclaimed_bytes, 1200);
+        assert_eq!(acc.failed_count, 0);
     }
 }
