@@ -153,7 +153,7 @@ function CaliberMark() {
       aria-hidden="true"
       viewBox="0 0 20 20"
       fill="none"
-      className="h-4 w-4 shrink-0 text-[var(--ink-primary)]"
+      className="h-5 w-5 shrink-0 text-[var(--ink-primary)]"
     >
       <circle
         cx="10"
@@ -205,7 +205,7 @@ function SidebarNavItem({
         }
         onClick={() => onSelect(item.id)}
         className={cn(
-          "caliber-pressable group relative flex h-9 w-full cursor-pointer items-center rounded-lg text-left text-[0.875rem] font-medium",
+          "caliber-pressable group relative flex h-10 w-full cursor-pointer items-center rounded-lg text-left text-[0.9375rem] font-medium",
           railCollapsed ? "justify-center px-0" : "justify-between px-2.5",
           isCurrent
             ? "bg-[var(--nav-active)] text-[var(--ink-primary)] forced-colors:border forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
@@ -216,7 +216,7 @@ function SidebarNavItem({
           <Icon
             aria-hidden="true"
             className={cn(
-              "h-[1.125rem] w-[1.125rem] shrink-0 transition-colors duration-150",
+              "h-5 w-5 shrink-0 transition-colors duration-150",
               isCurrent
                 ? "text-[var(--accent)] forced-colors:text-[HighlightText]"
                 : "text-[var(--ink-muted)] group-hover:text-[var(--ink-secondary)]",
@@ -569,9 +569,9 @@ export function AppShell() {
         }}
         className="caliber-drag-region grid h-12 shrink-0 grid-cols-[auto_minmax(0,1fr)_auto] min-[1080px]:grid-cols-[minmax(0,1fr)_minmax(220px,440px)_minmax(0,1fr)] items-center gap-2 px-2.5"
       >
-        <div className="flex min-w-0 items-center gap-2 pl-1">
+        <div className="flex min-w-0 items-center gap-2.5 pl-2">
           <CaliberMark />
-          <span className="truncate text-[0.875rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
+          <span className="truncate text-[0.9375rem] font-semibold tracking-[-0.01em] text-[var(--ink-primary)]">
             Caliber
           </span>
           <button
@@ -583,12 +583,12 @@ export function AppShell() {
                 : "Collapse sidebar (Ctrl+B)"
             }
             onClick={() => setUserRailCollapsed(!railCollapsed)}
-            className="caliber-no-drag caliber-pressable ml-1 flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
+            className="caliber-no-drag caliber-pressable flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-[var(--ink-muted)] hover:bg-[var(--surface-hover)] hover:text-[var(--ink-primary)]"
           >
             {railCollapsed ? (
-              <PanelLeftOpen aria-hidden="true" className="h-4 w-4" />
+              <PanelLeftOpen aria-hidden="true" className="h-[1.125rem] w-[1.125rem]" />
             ) : (
-              <PanelLeftClose aria-hidden="true" className="h-4 w-4" />
+              <PanelLeftClose aria-hidden="true" className="h-[1.125rem] w-[1.125rem]" />
             )}
           </button>
         </div>
@@ -678,7 +678,7 @@ export function AppShell() {
         <aside
           className={cn(
             "flex shrink-0 flex-col px-2 pb-2",
-            railCollapsed ? "w-14" : "w-[14.25rem]",
+            railCollapsed ? "w-14" : "w-[15.5rem]",
           )}
         >
           <nav
@@ -729,7 +729,7 @@ export function AppShell() {
               aria-current={active === "calibration" ? "page" : undefined}
               title="Open System Calibration · Standard User · Zero Kernel Drivers"
               className={cn(
-                "caliber-pressable flex h-9 w-full cursor-pointer items-center gap-2 rounded-lg text-left text-xs",
+                "caliber-pressable flex h-10 w-full cursor-pointer items-center gap-2 rounded-lg text-left text-[0.875rem]",
                 railCollapsed ? "justify-center px-0" : "justify-between px-2.5",
                 active === "calibration"
                   ? "bg-[var(--nav-active)] font-medium text-[var(--ink-primary)] forced-colors:border forced-colors:border-[Highlight] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
@@ -740,7 +740,7 @@ export function AppShell() {
                 <ShieldCheck
                   aria-hidden="true"
                   className={cn(
-                    "h-4 w-4 shrink-0",
+                    "h-5 w-5 shrink-0",
                     active === "calibration"
                       ? "text-current forced-colors:text-[HighlightText]"
                       : "text-[var(--signal-ok)]",
