@@ -164,6 +164,21 @@ impl SmartIdleEngine {
         };
     }
 
+    pub fn reset_runtime_state(&mut self) {
+        self.phase = if self.config.enabled {
+            SmartIdlePhase::Monitoring
+        } else {
+            SmartIdlePhase::Disabled
+        };
+        self.consecutive_idle_samples = 0;
+        self.triggered_until_input = false;
+        self.hold_from_idle_secs = None;
+        self.last_idle_seconds_u64 = None;
+        self.last_idle_seconds = None;
+        self.last_cpu_percent = None;
+        self.last_net_kbps = None;
+    }
+
     pub fn cancel_countdown(&mut self) -> bool {
         if matches!(self.phase, SmartIdlePhase::CountingDown { .. }) {
             self.consecutive_idle_samples = 0;
@@ -529,6 +544,27 @@ impl SmartIdleController {
 
     pub fn stop_watcher(&self) {
         self.watcher.stop();
+    }
+
+    pub fn reset_runtime_state(&self) {
+        self.engine
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .reset_runtime_state();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn evaluate_for_test(
+        &self,
+        sample: IdleMetricsSample,
+        keep_awake_active: bool,
+        sleep_locks: Option<RawExecutionState>,
+        tick_seconds: u32,
+    ) -> SmartIdleDecision {
+        self.engine
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .evaluate(sample, keep_awake_active, sleep_locks, tick_seconds)
     }
 
     #[cfg(test)]
@@ -1365,5 +1401,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn reset_runtime_state_clears_phase_countdown_latch_and_samples_while_preserving_config() {
+        let cfg = SmartIdleConfig {
+            enabled: true,
+            idle_minutes: 5,
+            max_cpu_percent: 15,
+            max_net_kbps: 100,
+            action: SmartIdleAction::DisplayOff,
+        };
+        let mut engine = SmartIdleEngine::new(cfg.clone());
+
+        // Drive into Triggered (latched) with populated telemetry samples.
+        assert_eq!(
+            engine.evaluate(idle_sample(300, Some(5), Some(20)), false, NO_LOCKS, 5),
+            SmartIdleDecision::None
+        );
+        assert_eq!(
+            engine.evaluate(idle_sample(305, Some(5), Some(20)), false, NO_LOCKS, 5),
+            SmartIdleDecision::StateChanged
+        );
+        assert_eq!(
+            engine.evaluate(idle_sample(335, Some(4), Some(10)), false, NO_LOCKS, 30),
+            SmartIdleDecision::Trigger(SmartIdleAction::DisplayOff)
+        );
+        assert_eq!(engine.status().phase, SmartIdlePhase::Triggered);
+        assert_eq!(engine.status().last_idle_seconds, Some(335));
+        assert_eq!(engine.status().last_cpu_percent, Some(4));
+        assert_eq!(engine.status().last_net_kbps, Some(10));
+
+        engine.hold_after_resume(335);
+        engine.reset_runtime_state();
+
+        let status = engine.status();
+        assert_eq!(status.config, cfg.sanitized());
+        assert_eq!(status.phase, SmartIdlePhase::Monitoring);
+        assert_eq!(status.last_idle_seconds, None);
+        assert_eq!(status.last_cpu_percent, None);
+        assert_eq!(status.last_net_kbps, None);
+
+        // After reset, neither Triggered latch nor resume hold persists; 2 fresh samples arm countdown.
+        assert_eq!(
+            engine.evaluate(idle_sample(340, Some(3), Some(5)), false, NO_LOCKS, 5),
+            SmartIdleDecision::None
+        );
+        assert_eq!(engine.status().phase, SmartIdlePhase::Monitoring);
+        assert_eq!(
+            engine.evaluate(idle_sample(345, Some(3), Some(5)), false, NO_LOCKS, 5),
+            SmartIdleDecision::StateChanged
+        );
+        assert_eq!(
+            engine.status().phase,
+            SmartIdlePhase::CountingDown {
+                seconds_remaining: SMART_IDLE_GRACE_SECONDS
+            }
+        );
+
+        // Disabled config resets cleanly to Disabled.
+        let mut disabled_engine = SmartIdleEngine::new(SmartIdleConfig {
+            enabled: false,
+            ..cfg
+        });
+        let _ = disabled_engine.evaluate(idle_sample(300, Some(5), Some(10)), false, NO_LOCKS, 5);
+        disabled_engine.reset_runtime_state();
+        assert_eq!(disabled_engine.status().phase, SmartIdlePhase::Disabled);
+        assert_eq!(disabled_engine.status().last_idle_seconds, None);
     }
 }

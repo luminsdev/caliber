@@ -65,7 +65,26 @@ pub(crate) fn ensure_path_not_reparse(
     reject_dir: bool,
     io_err_code: ErrorCode,
 ) -> Result<(), AppError> {
-    match fs::symlink_metadata(path) {
+    ensure_path_not_reparse_with(
+        path,
+        reject_dir,
+        io_err_code,
+        &RENAME_RETRY_DELAYS_MS,
+        || fs::symlink_metadata(path),
+    )
+}
+
+fn ensure_path_not_reparse_with<F>(
+    path: &Path,
+    reject_dir: bool,
+    io_err_code: ErrorCode,
+    retry_delays_ms: &[u64],
+    inspect_metadata: F,
+) -> Result<(), AppError>
+where
+    F: FnMut() -> io::Result<fs::Metadata>,
+{
+    match retry_transient_io_with_delays(retry_delays_ms, inspect_metadata) {
         Ok(meta) => {
             #[cfg(windows)]
             let win_attrs = {
@@ -168,28 +187,42 @@ pub fn atomic_write_json<T: Serialize>(
 }
 
 pub fn rename_with_retry(src: &Path, dst: &Path, err_code: ErrorCode) -> Result<(), AppError> {
-    let mut last_err = match fs::rename(src, dst) {
-        Ok(()) => return Ok(()),
+    retry_transient_io_with_delays(&RENAME_RETRY_DELAYS_MS, || fs::rename(src, dst)).map_err(
+        |last_err| {
+            AppError::internal(
+                err_code,
+                format!("Failed to atomically replace {}", dst.display()),
+            )
+            .with_detail(last_err.to_string())
+        },
+    )
+}
+
+fn retry_transient_io_with_delays<T, F>(delays_ms: &[u64], mut op: F) -> io::Result<T>
+where
+    F: FnMut() -> io::Result<T>,
+{
+    let mut last_err = match op() {
+        Ok(value) => return Ok(value),
         Err(err) => err,
     };
 
-    for delay_ms in RENAME_RETRY_DELAYS_MS {
-        if !is_retryable_rename_error(&last_err) {
+    for &delay_ms in delays_ms {
+        if !is_retryable_io_error(&last_err) {
             break;
         }
-        let jitter_ms = RENAME_JITTER_SEQ.fetch_add(1, Ordering::Relaxed) % RENAME_JITTER_MOD_MS;
-        thread::sleep(Duration::from_millis(delay_ms.saturating_add(jitter_ms)));
-        match fs::rename(src, dst) {
-            Ok(()) => return Ok(()),
+        if delay_ms > 0 {
+            let jitter_ms =
+                RENAME_JITTER_SEQ.fetch_add(1, Ordering::Relaxed) % RENAME_JITTER_MOD_MS;
+            thread::sleep(Duration::from_millis(delay_ms.saturating_add(jitter_ms)));
+        }
+        match op() {
+            Ok(value) => return Ok(value),
             Err(err) => last_err = err,
         }
     }
 
-    Err(AppError::internal(
-        err_code,
-        format!("Failed to atomically replace {}", dst.display()),
-    )
-    .with_detail(last_err.to_string()))
+    Err(last_err)
 }
 
 fn create_unique_temp_file(path: &Path, err_code: ErrorCode) -> Result<(PathBuf, File), AppError> {
@@ -228,7 +261,7 @@ fn create_unique_temp_file(path: &Path, err_code: ErrorCode) -> Result<(PathBuf,
     ))
 }
 
-fn is_retryable_rename_error(err: &io::Error) -> bool {
+fn is_retryable_io_error(err: &io::Error) -> bool {
     if err.kind() == io::ErrorKind::PermissionDenied {
         return true;
     }
@@ -423,5 +456,72 @@ mod tests {
             assert_eq!(err.code, ErrorCode::PathNotAllowed);
             assert_eq!(fs::read_to_string(&real_file).unwrap(), "original");
         }
+    }
+
+    #[test]
+    fn ensure_path_not_reparse_retries_transient_permission_and_sharing_errors() {
+        let dir = TempDir::new().unwrap();
+        let file_path = dir.path().join("state.json");
+        fs::write(&file_path, b"{}").unwrap();
+
+        let mut attempts = 0usize;
+        ensure_path_not_reparse_with(&file_path, false, ErrorCode::ConfigIo, &[0, 0, 0], || {
+            attempts += 1;
+            if attempts == 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "STATUS_DELETE_PENDING",
+                ));
+            }
+            #[cfg(windows)]
+            if attempts == 2 {
+                return Err(io::Error::from_raw_os_error(32));
+            }
+            fs::symlink_metadata(&file_path)
+        })
+        .unwrap();
+        #[cfg(windows)]
+        assert_eq!(attempts, 3);
+        #[cfg(not(windows))]
+        assert_eq!(attempts, 2);
+
+        // Non-retryable NotFound returns Ok on the first attempt without retrying.
+        let mut not_found_attempts = 0usize;
+        ensure_path_not_reparse_with(&file_path, false, ErrorCode::ConfigIo, &[0, 0, 0], || {
+            not_found_attempts += 1;
+            Err(io::Error::new(io::ErrorKind::NotFound, "gone"))
+        })
+        .unwrap();
+        assert_eq!(not_found_attempts, 1);
+
+        // Non-retryable error fails immediately without retrying.
+        let mut non_retryable_attempts = 0usize;
+        let non_retryable_err = ensure_path_not_reparse_with(
+            &file_path,
+            false,
+            ErrorCode::ConfigIo,
+            &[0, 0, 0],
+            || {
+                non_retryable_attempts += 1;
+                Err(io::Error::new(io::ErrorKind::InvalidInput, "bad path"))
+            },
+        )
+        .unwrap_err();
+        assert_eq!(non_retryable_attempts, 1);
+        assert_eq!(non_retryable_err.code, ErrorCode::ConfigIo);
+
+        // Exhausting all retry delays maps to the caller's error code.
+        let mut exhausted_attempts = 0usize;
+        let exhausted_err =
+            ensure_path_not_reparse_with(&file_path, false, ErrorCode::AuditIo, &[0, 0], || {
+                exhausted_attempts += 1;
+                Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "still locked",
+                ))
+            })
+            .unwrap_err();
+        assert_eq!(exhausted_attempts, 3);
+        assert_eq!(exhausted_err.code, ErrorCode::AuditIo);
     }
 }

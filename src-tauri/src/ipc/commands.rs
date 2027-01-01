@@ -20,7 +20,7 @@ use crate::core::platform::file_dialog::pick_folder_dialog;
 use crate::core::updates::{
     StagedUpdateOutcome, UpdateCheckResult, UpdateInstallOutcome,
     check_for_updates as core_check_for_updates,
-    launch_staged_installer as core_launch_staged_installer,
+    launch_staged_installer_if_not_cancelled as core_launch_staged_installer_if_not_cancelled,
     open_release_page as core_open_release_page,
     stage_verified_update as core_stage_verified_update,
 };
@@ -967,11 +967,16 @@ pub async fn download_and_install_update(
     cancel_flag.store(false, Ordering::Release);
 
     let app_for_progress = app.clone();
+    let cancel_flag_for_stage = std::sync::Arc::clone(&cancel_flag);
     let staged = run_blocking("Update download", move || {
-        core_stage_verified_update(expected_version.as_deref(), &cancel_flag, |progress| {
-            let evt = UpdateDownloadProgressEvent { progress };
-            let _ = evt.emit_to(&app_for_progress, WindowLabel::Main.as_str());
-        })
+        core_stage_verified_update(
+            expected_version.as_deref(),
+            &cancel_flag_for_stage,
+            |progress| {
+                let evt = UpdateDownloadProgressEvent { progress };
+                let _ = evt.emit_to(&app_for_progress, WindowLabel::Main.as_str());
+            },
+        )
     })
     .await?;
 
@@ -983,13 +988,26 @@ pub async fn download_and_install_update(
             installer_path,
         } => {
             let launch_path = installer_path.clone();
+            let cancel_flag_for_launch = std::sync::Arc::clone(&cancel_flag);
             let launch_result = run_blocking("Launch update installer", move || {
-                core_launch_staged_installer(&launch_path)
+                core_launch_staged_installer_if_not_cancelled(&launch_path, &cancel_flag_for_launch)
             })
             .await;
 
             match launch_result {
-                Ok(()) => {
+                Ok(false) => {
+                    let evt = UpdateDownloadProgressEvent {
+                        progress: crate::core::updates::UpdateProgress {
+                            version,
+                            stage: crate::core::updates::UpdateInstallStage::Cancelled,
+                            downloaded_bytes: 0,
+                            total_bytes: None,
+                        },
+                    };
+                    let _ = evt.emit_to(&app, WindowLabel::Main.as_str());
+                    Ok(UpdateInstallOutcome::Cancelled)
+                }
+                Ok(true) => {
                     state.record_update_install_audit(
                         &version,
                         &installer_name,

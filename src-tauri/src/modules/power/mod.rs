@@ -872,6 +872,7 @@ impl Module for PowerModule {
             let _op = self.write_op_gate();
             let ctx = self.lifecycle.context();
             self.smart_idle.stop_watcher();
+            self.smart_idle.reset_runtime_state();
             let was_awake = self.keep_awake.stop();
             self.platform.reset_baselines();
             self.invalidate_telemetry_cache();
@@ -1875,5 +1876,86 @@ mod tests {
 
         module.stop().unwrap();
         assert!(module.keep_awake_state().is_none());
+    }
+
+    #[test]
+    fn module_stop_resets_smart_idle_runtime_state_before_restart() {
+        use crate::core::platform::power::{IdleMetricsSample, RawExecutionState};
+        use crate::modules::power::smart_idle::SmartIdleDecision;
+        use crate::modules::power::types::SmartIdlePhase;
+
+        let dir = TempDir::new().unwrap();
+        let ctx = make_ctx(&dir);
+        let platform = Arc::new(MockPowerPlatform::new_two_plans());
+        let cfg = PowerConfig {
+            smart_idle: SmartIdleConfig {
+                enabled: true,
+                idle_minutes: 5,
+                max_cpu_percent: 15,
+                max_net_kbps: 100,
+                action: SmartIdleAction::DisplayOff,
+            },
+            ..PowerConfig::default()
+        };
+        let module = PowerModule::with_platform_and_config(platform, cfg);
+        module.start(&ctx).unwrap();
+
+        let no_locks = Some(RawExecutionState {
+            system_required: false,
+            display_required: false,
+            away_mode_required: false,
+        });
+        let qualifying = IdleMetricsSample {
+            user_idle_seconds: 300,
+            cpu_percent: Some(3),
+            net_kbps: Some(10),
+        };
+
+        // Drive the engine into CountingDown (2 qualifying samples + 1 countdown tick).
+        assert_eq!(
+            module
+                .smart_idle
+                .evaluate_for_test(qualifying, false, no_locks, 5),
+            SmartIdleDecision::None
+        );
+        assert_eq!(
+            module
+                .smart_idle
+                .evaluate_for_test(qualifying, false, no_locks, 5),
+            SmartIdleDecision::StateChanged
+        );
+        assert_eq!(
+            module
+                .smart_idle
+                .evaluate_for_test(qualifying, false, no_locks, 5),
+            SmartIdleDecision::StateChanged
+        );
+        assert_eq!(
+            module.smart_idle.status().phase,
+            SmartIdlePhase::CountingDown {
+                seconds_remaining: 25
+            }
+        );
+
+        // Stopping the module must reset Smart Idle runtime state while keeping config intact.
+        module.stop().unwrap();
+        let after_stop = module.smart_idle.status();
+        assert!(after_stop.config.enabled);
+        assert_eq!(after_stop.phase, SmartIdlePhase::Monitoring);
+        assert_eq!(after_stop.last_idle_seconds, None);
+        assert_eq!(after_stop.last_cpu_percent, None);
+        assert_eq!(after_stop.last_net_kbps, None);
+
+        // Restarting must start from clean hysteresis (1 qualifying sample stays Monitoring).
+        module.start(&ctx).unwrap();
+        assert_eq!(
+            module
+                .smart_idle
+                .evaluate_for_test(qualifying, false, no_locks, 5),
+            SmartIdleDecision::None
+        );
+        assert_eq!(module.smart_idle.status().phase, SmartIdlePhase::Monitoring);
+
+        module.stop().unwrap();
     }
 }
