@@ -39,6 +39,27 @@ use crate::modules::processes::types::{
 const MAX_ANCESTOR_WALK_DEPTH: usize = 6;
 const MAX_ICON_BATCH_SIZE: usize = 64;
 
+/// Verifies that the currently inspected PID owner matches the Restart Manager lock holder's
+/// `ProcessStartTime` (both are 100ns Win32 `FILETIME` counts from `GetProcessTimes`).
+///
+/// Returns `false` when both timestamps are present and disagree, indicating that the original
+/// lock holder exited and Windows recycled its PID to an unrelated process.
+fn owner_matches_rm_start_time(
+    owner_creation_time: Option<&str>,
+    rm_process_start_time: Option<u64>,
+) -> bool {
+    let (Some(owner_ct), Some(rm_start)) = (
+        owner_creation_time.map(str::trim).filter(|s| !s.is_empty()),
+        rm_process_start_time,
+    ) else {
+        return true;
+    };
+    match owner_ct.parse::<u64>() {
+        Ok(owner_start) => owner_start == rm_start,
+        Err(_) => owner_ct == rm_start.to_string(),
+    }
+}
+
 pub struct ProcessesModule {
     lifecycle: ModuleLifecycle,
     snapshot_gate: RwLock<()>,
@@ -586,7 +607,11 @@ impl ProcessesModule {
         };
         let unique_holders = dedup_raw_lock_holders(raw_holders);
 
-        let app_window_pids = self.platform.list_app_window_pids();
+        let app_window_pids = if unique_holders.is_empty() {
+            HashSet::new()
+        } else {
+            self.platform.list_app_window_pids()
+        };
         let mut inspected_cache: HashMap<u32, Option<RawProcessInfo>> = HashMap::new();
         let mut holders = Vec::with_capacity(unique_holders.len());
 
@@ -599,6 +624,20 @@ impl ProcessesModule {
             let owner = inspected_cache
                 .get(&raw_holder.pid)
                 .and_then(Option::as_ref);
+            let owner_creation_time = owner
+                .and_then(|p| p.creation_time.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if !owner_matches_rm_start_time(owner_creation_time, raw_holder.process_start_time) {
+                tracing::debug!(
+                    pid = raw_holder.pid,
+                    rm_start_time = raw_holder.process_start_time,
+                    owner_creation_time,
+                    "Skipping stale file lock holder whose PID was reused"
+                );
+                continue;
+            }
+
             let process_name = owner
                 .map(|p| p.name.clone())
                 .filter(|name| !name.trim().is_empty())
@@ -619,8 +658,8 @@ impl ProcessesModule {
 
             let exe_path = owner.and_then(|p| p.exe_path.clone());
             let command_line = owner.and_then(|p| p.command_line.clone());
-            let creation_time = owner
-                .and_then(|p| p.creation_time.clone())
+            let creation_time = owner_creation_time
+                .map(str::to_string)
                 .or_else(|| raw_holder.process_start_time.map(|v| v.to_string()));
             let access_limited = owner.map(|p| p.access_limited).unwrap_or(true);
             let is_descendant =
@@ -2117,6 +2156,84 @@ mod tests {
         assert_eq!(report.holders[1].creation_time.as_deref(), Some("999"));
         assert_eq!(report.holders[1].service_name.as_deref(), Some("SyncSvc"));
         assert_eq!(audit_log.recent(20).unwrap().len(), audit_before);
+    }
+
+    #[test]
+    fn inspect_file_locks_drops_recycled_pid_when_start_time_mismatches() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        // PID 1200 in MockProcessesPlatform::sample() is live `node.exe` with creation_time "100200".
+        // Restart Manager reports a stale lock holder for PID 1200 from an earlier exited instance (55555),
+        // alongside an unrelated live elevated holder PID 2400 ("100300").
+        *platform.lock_holders_result.lock().unwrap() = Ok(vec![
+            RawLockHolder {
+                pid: 1200,
+                app_name: "Exited Old App".to_string(),
+                service_short_name: None,
+                app_type: LockAppType::MainWindow,
+                restartable: true,
+                process_start_time: Some(55555),
+            },
+            RawLockHolder {
+                pid: 2400,
+                app_name: "Elevated Tool".to_string(),
+                service_short_name: None,
+                app_type: LockAppType::Console,
+                restartable: false,
+                process_start_time: Some(100300),
+            },
+        ]);
+
+        let (module, dir, _audit) = setup_module(Arc::clone(&platform));
+        let locked_file = dir.path().join("held.db");
+        std::fs::write(&locked_file, b"sqlite").unwrap();
+
+        let report = module
+            .inspect_file_locks(vec![locked_file.to_string_lossy().to_string()])
+            .unwrap();
+
+        assert_eq!(
+            report.holders.len(),
+            1,
+            "stale recycled PID 1200 must be dropped instead of misattributed to live node.exe"
+        );
+        assert_eq!(report.holders[0].pid, 2400);
+        assert_eq!(report.holders[0].creation_time.as_deref(), Some("100300"));
+    }
+
+    #[test]
+    fn inspect_file_locks_keeps_live_instance_when_rm_reports_both_stale_and_live_for_same_pid() {
+        let platform = Arc::new(MockProcessesPlatform::sample());
+        *platform.lock_holders_result.lock().unwrap() = Ok(vec![
+            RawLockHolder {
+                pid: 1200,
+                app_name: "Exited App".to_string(),
+                service_short_name: None,
+                app_type: LockAppType::MainWindow,
+                restartable: false,
+                process_start_time: Some(55555),
+            },
+            RawLockHolder {
+                pid: 1200,
+                app_name: "Node.js".to_string(),
+                service_short_name: None,
+                app_type: LockAppType::Console,
+                restartable: true,
+                process_start_time: Some(100200),
+            },
+        ]);
+
+        let (module, dir, _audit) = setup_module(Arc::clone(&platform));
+        let locked_file = dir.path().join("held.db");
+        std::fs::write(&locked_file, b"sqlite").unwrap();
+
+        let report = module
+            .inspect_file_locks(vec![locked_file.to_string_lossy().to_string()])
+            .unwrap();
+
+        assert_eq!(report.holders.len(), 1);
+        assert_eq!(report.holders[0].pid, 1200);
+        assert_eq!(report.holders[0].display_name, "Node.js");
+        assert_eq!(report.holders[0].creation_time.as_deref(), Some("100200"));
     }
 
     #[test]

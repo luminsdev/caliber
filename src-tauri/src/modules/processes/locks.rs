@@ -296,16 +296,37 @@ pub fn collect_lock_candidates(raw_paths: &[String]) -> Result<LockCandidatePlan
 }
 
 pub fn dedup_raw_lock_holders(raw: Vec<RawLockHolder>) -> Vec<RawLockHolder> {
-    let mut by_pid: HashMap<u32, RawLockHolder> = HashMap::with_capacity(raw.len());
-    let mut order: Vec<u32> = Vec::with_capacity(raw.len());
+    let mut deduped: Vec<RawLockHolder> = Vec::with_capacity(raw.len());
+    let mut indices_by_pid: HashMap<u32, Vec<usize>> = HashMap::with_capacity(raw.len());
 
     for item in raw {
-        match by_pid.get_mut(&item.pid) {
-            None => {
-                order.push(item.pid);
-                by_pid.insert(item.pid, item);
+        let matching_idx = indices_by_pid.get(&item.pid).and_then(|indices| {
+            // Prefer exact `(pid, Some(start_time))` matches before merging with a `None` start time,
+            // and never merge two distinct non-None start times for the same PID so PID-reuse
+            // filtering can drop the exited instance without hiding the live one.
+            if let Some(start_time) = item.process_start_time
+                && let Some(&idx) = indices
+                    .iter()
+                    .find(|&&idx| deduped[idx].process_start_time == Some(start_time))
+            {
+                return Some(idx);
             }
-            Some(existing) => {
+            indices.iter().copied().find(|&idx| {
+                matches!(
+                    (deduped[idx].process_start_time, item.process_start_time),
+                    (None, _) | (_, None)
+                )
+            })
+        });
+
+        match matching_idx {
+            None => {
+                let idx = deduped.len();
+                indices_by_pid.entry(item.pid).or_default().push(idx);
+                deduped.push(item);
+            }
+            Some(idx) => {
+                let existing = &mut deduped[idx];
                 if existing.app_name.is_empty() && !item.app_name.is_empty() {
                     existing.app_name = item.app_name;
                 }
@@ -325,10 +346,7 @@ pub fn dedup_raw_lock_holders(raw: Vec<RawLockHolder>) -> Vec<RawLockHolder> {
         }
     }
 
-    order
-        .into_iter()
-        .filter_map(|pid| by_pid.remove(&pid))
-        .collect()
+    deduped
 }
 
 fn cmp_ascii_case_insensitive(a: &str, b: &str) -> Ordering {
@@ -581,6 +599,41 @@ mod tests {
         assert_eq!(holders[0].pid, 200);
         assert_eq!(holders[1].pid, 300);
         assert_eq!(holders[2].pid, 90);
+    }
+
+    #[test]
+    fn dedup_raw_lock_holders_keeps_distinct_start_times_for_same_pid_separate() {
+        let deduped = dedup_raw_lock_holders(vec![
+            RawLockHolder {
+                pid: 400,
+                app_name: "Exited App".to_string(),
+                service_short_name: None,
+                app_type: LockAppType::Console,
+                restartable: false,
+                process_start_time: Some(100),
+            },
+            RawLockHolder {
+                pid: 400,
+                app_name: "Live App".to_string(),
+                service_short_name: None,
+                app_type: LockAppType::MainWindow,
+                restartable: true,
+                process_start_time: Some(200),
+            },
+            RawLockHolder {
+                pid: 400,
+                app_name: String::new(),
+                service_short_name: Some("LiveSvc".to_string()),
+                app_type: LockAppType::Unknown,
+                restartable: false,
+                process_start_time: Some(200),
+            },
+        ]);
+
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0].process_start_time, Some(100));
+        assert_eq!(deduped[1].process_start_time, Some(200));
+        assert_eq!(deduped[1].service_short_name.as_deref(), Some("LiveSvc"));
     }
 
     #[test]
