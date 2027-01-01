@@ -1208,6 +1208,47 @@ pub fn toggle_mini_click_through(app: &AppHandle) -> Result<MiniOverlayState, Ap
     apply_mini_click_through(app, |current| !current)
 }
 
+fn show_prepared_mini_window_with<FShow, FUnregister, FDestroy, FFocus, FSync>(
+    show: FShow,
+    unregister_hotkey: FUnregister,
+    destroy_window: FDestroy,
+    focus_window: FFocus,
+    sync_visibility: FSync,
+) -> Result<bool, AppError>
+where
+    FShow: FnOnce() -> Result<(), String>,
+    FUnregister: FnOnce(),
+    FDestroy: FnOnce(),
+    FFocus: FnOnce(),
+    FSync: FnOnce(),
+{
+    if let Err(err) = show() {
+        unregister_hotkey();
+        destroy_window();
+        return Err(
+            AppError::internal(ErrorCode::Internal, "Failed to show Mini Mode window")
+                .with_detail(err),
+        );
+    }
+    focus_window();
+    sync_visibility();
+    Ok(true)
+}
+
+fn show_prepared_mini_window(app: &AppHandle, window: &WebviewWindow) -> Result<bool, AppError> {
+    show_prepared_mini_window_with(
+        || show_webview_window(window).map_err(|err| err.to_string()),
+        || unregister_mini_click_through_hotkey(app),
+        || {
+            let _ = destroy_mini_window(app, window);
+        },
+        || {
+            let _ = window.set_focus();
+        },
+        || sync_monitor_visibility(app),
+    )
+}
+
 fn toggle_mini_window(app: &AppHandle) -> Result<bool, AppError> {
     let _guard = lock_mini_window();
 
@@ -1225,24 +1266,12 @@ fn toggle_mini_window(app: &AppHandle) -> Result<bool, AppError> {
         }
         clamp_existing_mini_window(app, &existing);
         prepare_mini_overlay(app, &existing);
-        show_webview_window(&existing).map_err(|err| {
-            AppError::internal(ErrorCode::Internal, "Failed to show Mini Mode window")
-                .with_detail(err.to_string())
-        })?;
-        let _ = existing.set_focus();
-        sync_monitor_visibility(app);
-        return Ok(true);
+        return show_prepared_mini_window(app, &existing);
     }
 
     let mini_window = build_mini_window(app)?;
     prepare_mini_overlay(app, &mini_window);
-    show_webview_window(&mini_window).map_err(|err| {
-        AppError::internal(ErrorCode::Internal, "Failed to show Mini Mode window")
-            .with_detail(err.to_string())
-    })?;
-    let _ = mini_window.set_focus();
-    sync_monitor_visibility(app);
-    Ok(true)
+    show_prepared_mini_window(app, &mini_window)
 }
 
 fn attach_palette_window_handlers(palette_window: &WebviewWindow) {
@@ -1848,5 +1877,34 @@ mod tests {
             mask.take(),
             MAIN_MISSED_BOOTSTRAP | MAIN_MISSED_POWER | MAIN_MISSED_AUDIT | MAIN_MISSED_INCIDENTS
         );
+    }
+
+    #[test]
+    fn show_prepared_mini_window_releases_hotkey_and_destroys_window_on_show_failure() {
+        use std::cell::RefCell;
+
+        let events = RefCell::new(Vec::new());
+        let err = show_prepared_mini_window_with(
+            || Err("window handle invalid".to_string()),
+            || events.borrow_mut().push("unregister"),
+            || events.borrow_mut().push("destroy"),
+            || events.borrow_mut().push("focus"),
+            || events.borrow_mut().push("sync"),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Internal);
+        assert_eq!(*events.borrow(), vec!["unregister", "destroy"]);
+
+        let ok_events = RefCell::new(Vec::new());
+        let shown = show_prepared_mini_window_with(
+            || Ok(()),
+            || ok_events.borrow_mut().push("unregister"),
+            || ok_events.borrow_mut().push("destroy"),
+            || ok_events.borrow_mut().push("focus"),
+            || ok_events.borrow_mut().push("sync"),
+        )
+        .unwrap();
+        assert!(shown);
+        assert_eq!(*ok_events.borrow(), vec!["focus", "sync"]);
     }
 }

@@ -591,7 +591,7 @@ impl AppRuntime {
                         schema_version: ACTIVE_SESSION_SCHEMA_VERSION,
                         mode: prev_mode,
                         started_at: prev_started_at.clone(),
-                        knobs: remaining_knobs,
+                        knobs: remaining_knobs.clone(),
                     };
                     if let Err(err) =
                         persist_active_session(self.active_session_path(), &restored_prev)
@@ -601,12 +601,25 @@ impl AppRuntime {
                             "Failed to restore previous active-session.json after switch rollback"
                         );
                     }
-                } else if let Err(err) = remove_active_session_file(self.active_session_path()) {
-                    tracing::warn!(
-                        error = %err,
-                        "Failed to remove active-session.json after switch rollback"
-                    );
+                    self.store_session_state(SessionState {
+                        status: current.status,
+                        mode: Some(prev_mode),
+                        started_at: Some(prev_started_at.clone()),
+                        knobs: remaining_knobs,
+                        notice: current.notice.clone(),
+                    });
+                } else {
+                    if let Err(err) = remove_active_session_file(self.active_session_path()) {
+                        tracing::warn!(
+                            error = %err,
+                            "Failed to remove active-session.json after switch rollback"
+                        );
+                    }
+                    self.store_session_state(SessionState::idle());
                 }
+                self.context()
+                    .event_bus
+                    .publish(CoreEvent::SessionStateChanged);
             }
         };
 
@@ -2789,5 +2802,131 @@ mod tests {
         let ended = rt.end_session_mode().unwrap();
         assert_eq!(ended.session.status, SessionStatus::Idle);
         assert!(!h.dir.path().join("active-session.json").exists());
+    }
+
+    #[test]
+    fn session_switch_rollback_syncs_in_memory_state_and_publishes_event() {
+        let power_platform = Arc::new(MockPowerPlatform::standard());
+        let mut cfg = AppConfig::default();
+        cfg.sessions.focus.tame_apps = vec!["slack".to_string()];
+        cfg.sessions.game.tame_apps = vec![];
+        let h = SessionHarness::build(
+            Some(cfg),
+            Arc::clone(&power_platform),
+            vec![sample_proc(701, "slack.exe", "7001")],
+            None,
+        );
+
+        // Start Focus mode: applies power_plan (High Perf), keep_awake, and tame:slack.
+        let started = h.rt().start_session_mode(SessionModeId::Focus).unwrap();
+        assert_eq!(started.session.mode, Some(SessionModeId::Focus));
+        assert!(
+            started
+                .session
+                .knobs
+                .iter()
+                .any(|k| k.id == "tame:slack" && k.status == SessionKnobStatus::Applied)
+        );
+        assert!(h.processes_platform.get(701).unwrap().tamed);
+
+        // 1. Force a checkpoint write failure during Focus -> Present switch.
+        // Present does not manage `tame:slack` or `power_plan`, so both are undone before the
+        // checkpoint fails, while `keep_awake` is carried and still restorable.
+        let session_file = h.dir.path().join("active-session.json");
+        fs::remove_file(&session_file).unwrap();
+        fs::create_dir(&session_file).unwrap();
+
+        let mut rx = h.rt().event_bus().subscribe();
+        let err = h
+            .rt()
+            .start_session_mode(SessionModeId::Present)
+            .unwrap_err();
+        assert!(matches!(
+            err.code,
+            ErrorCode::ConfigIo | ErrorCode::PathNotAllowed
+        ));
+        assert!(!h.processes_platform.get(701).unwrap().tamed);
+
+        let mut saw_session_changed = false;
+        while let Ok(evt) = rx.try_recv() {
+            if matches!(evt, CoreEvent::SessionStateChanged) {
+                saw_session_changed = true;
+            }
+        }
+        assert!(
+            saw_session_changed,
+            "switch rollback must publish CoreEvent::SessionStateChanged"
+        );
+
+        // In-memory session_state must drop unmanaged knobs already undone (`tame:slack`, `power_plan`)
+        // and keep only the carried knobs (`keep_awake`, `fps_tracking`).
+        let rolled_back = h.rt().session_state();
+        assert_eq!(rolled_back.status, SessionStatus::Active);
+        assert_eq!(rolled_back.mode, Some(SessionModeId::Focus));
+        assert!(
+            !rolled_back.knobs.iter().any(|k| k.id == "tame:slack"),
+            "already-undone unmanaged knob must not remain in memory after rollback"
+        );
+        assert!(
+            !rolled_back.knobs.iter().any(|k| k.id == "power_plan"),
+            "already-undone power_plan knob must not remain in memory after rollback"
+        );
+        assert!(
+            rolled_back
+                .knobs
+                .iter()
+                .any(|k| k.id == "keep_awake" && k.undo_action.is_some())
+        );
+
+        // Restore writable active-session.json path and verify ending the session only undoes
+        // the remaining knob (`keep_awake`), not the already-reverted `tame:slack` or `power_plan`.
+        fs::remove_dir(&session_file).unwrap();
+        let untames_before_end = h.processes_platform.untame_count.load(Ordering::SeqCst);
+        let ended = h.rt().end_session_mode().unwrap();
+        assert_eq!(ended.restored_count, 1);
+        assert_eq!(
+            h.processes_platform.untame_count.load(Ordering::SeqCst),
+            untames_before_end
+        );
+        assert_eq!(ended.session.status, SessionStatus::Idle);
+
+        // 2. Switch rollback with zero remaining restorable knobs syncs both disk and memory to Idle.
+        let mut cfg2 = AppConfig::default();
+        cfg2.modules.power = false;
+        cfg2.modules.monitor = false;
+        cfg2.sessions.focus.tame_apps = vec!["slack".to_string()];
+        cfg2.sessions.present.tame_apps = vec![];
+        let h2 = SessionHarness::build(
+            Some(cfg2),
+            Arc::new(MockPowerPlatform::standard()),
+            vec![sample_proc(702, "slack.exe", "7002")],
+            None,
+        );
+        let focus_only = h2.rt().start_session_mode(SessionModeId::Focus).unwrap();
+        assert_eq!(focus_only.session.status, SessionStatus::Active);
+        assert!(h2.dir.path().join("active-session.json").exists());
+
+        // Switching to Present with Power and Monitor disabled undoes `tame:slack`, then hits the
+        // zero-progress guard (applied_or_in_target == 0) and rolls back with 0 restorable knobs.
+        let mut rx2 = h2.rt().event_bus().subscribe();
+        let err2 = h2
+            .rt()
+            .start_session_mode(SessionModeId::Present)
+            .unwrap_err();
+        assert_eq!(err2.code, ErrorCode::ModuleDisabled);
+        assert_eq!(h2.rt().session_state().status, SessionStatus::Idle);
+        assert!(h2.rt().session_state().knobs.is_empty());
+        assert!(!h2.dir.path().join("active-session.json").exists());
+
+        let mut saw_idle_event = false;
+        while let Ok(evt) = rx2.try_recv() {
+            if matches!(evt, CoreEvent::SessionStateChanged) {
+                saw_idle_event = true;
+            }
+        }
+        assert!(
+            saw_idle_event,
+            "idle switch rollback must publish CoreEvent::SessionStateChanged"
+        );
     }
 }

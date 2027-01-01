@@ -29,6 +29,10 @@ impl HeldMiniShortcut {
         mini_click_through_shortcut(self.0.load(Ordering::Acquire))
     }
 
+    fn owns(&self, shortcut: Shortcut) -> bool {
+        self.get().is_some_and(|(_, held)| held == shortcut)
+    }
+
     fn hold(&self, index: usize) {
         self.0.store(index, Ordering::Release);
     }
@@ -60,9 +64,7 @@ pub fn mini_click_through_hotkey_label() -> Option<&'static str> {
 /// The Command Palette may own the same keys through an older configuration. Then Mini Mode never
 /// registered them, and the press still belongs to the palette.
 pub fn is_mini_click_through_hotkey(shortcut: &Shortcut) -> bool {
-    HELD_MINI_SHORTCUT
-        .get()
-        .is_some_and(|(_, held)| held == *shortcut)
+    HELD_MINI_SHORTCUT.owns(*shortcut)
 }
 
 pub fn register_mini_click_through_hotkey(app: &AppHandle) {
@@ -263,26 +265,28 @@ impl AppRuntime {
         shortcut: &str,
     ) -> Result<HotkeyStatus, AppError> {
         let backend = TauriShortcutBackend(app.global_shortcut());
-        self.update_palette_shortcut_with(&backend, shortcut)
+        self.update_palette_shortcut_with(&backend, &HELD_MINI_SHORTCUT, shortcut)
     }
 
     fn update_palette_shortcut_with(
         &self,
         backend: &dyn ShortcutBackend,
+        held_mini: &HeldMiniShortcut,
         shortcut: &str,
     ) -> Result<HotkeyStatus, AppError> {
         let outcome = {
             let _hotkey_guard = self.lock_hotkey_update();
             let previous = self.palette_shortcut();
-            match update_registered_hotkey_with(backend, &previous, shortcut) {
+            match update_registered_hotkey_with(backend, held_mini, &previous, shortcut) {
                 Ok((canonical, status)) => match self.save_palette_shortcut(canonical.clone()) {
                     Ok(updated_config) => {
                         let status_stored = self.store_hotkey_status(status.clone());
                         Ok((previous, canonical, status, status_stored, updated_config))
                     }
                     Err(save_err) => {
-                        let rolled_back_status =
-                            rollback_registered_hotkey_with(backend, &canonical, &previous);
+                        let rolled_back_status = rollback_registered_hotkey_with(
+                            backend, held_mini, &canonical, &previous,
+                        );
                         let status_stored = self.store_hotkey_status(rolled_back_status.clone());
                         Err((save_err, status_stored.then_some(rolled_back_status)))
                     }
@@ -343,6 +347,7 @@ impl AppRuntime {
 
 fn rollback_registered_hotkey_with(
     backend: &dyn ShortcutBackend,
+    held_mini: &HeldMiniShortcut,
     failed_canonical: &str,
     previous_configured: &str,
 ) -> HotkeyStatus {
@@ -352,6 +357,7 @@ fn rollback_registered_hotkey_with(
     if let (Some((_, failed_sc)), Ok(Some((prev_canonical, prev_sc)))) =
         (&failed_parsed, &prev_result)
         && *failed_sc == *prev_sc
+        && !held_mini.owns(*prev_sc)
         && backend.is_registered(*prev_sc)
     {
         return HotkeyStatus::Registered {
@@ -360,6 +366,7 @@ fn rollback_registered_hotkey_with(
     }
 
     if let Some((failed_display, failed_sc)) = &failed_parsed
+        && !held_mini.owns(*failed_sc)
         && backend.is_registered(*failed_sc)
         && let Err(err) = backend.unregister(*failed_sc)
     {
@@ -375,6 +382,10 @@ fn rollback_registered_hotkey_with(
 
     match prev_result {
         Ok(None) => HotkeyStatus::Disabled,
+        Ok(Some((prev_canonical, prev_sc))) if held_mini.owns(prev_sc) => HotkeyStatus::Conflict {
+            shortcut: prev_canonical.clone(),
+            reason: format!("Previous shortcut '{prev_canonical}' is currently held by Mini Mode"),
+        },
         Ok(Some((prev_canonical, prev_sc))) => match backend.register(prev_sc) {
             Ok(()) => HotkeyStatus::Registered {
                 shortcut: prev_canonical,
@@ -402,6 +413,7 @@ fn rollback_registered_hotkey_with(
 
 fn update_registered_hotkey_with(
     backend: &dyn ShortcutBackend,
+    held_mini: &HeldMiniShortcut,
     previous_configured: &str,
     next_input: &str,
 ) -> Result<(String, HotkeyStatus), HotkeyUpdateError> {
@@ -414,25 +426,39 @@ fn update_registered_hotkey_with(
         .ok()
         .flatten();
 
-    if let Some((_, next_sc)) = &next_parsed
-        && let Some(reserved) = reserved_mini_shortcut_label(*next_sc)
-        && prev_parsed
-            .as_ref()
-            .is_none_or(|(_, prev_sc)| prev_sc != next_sc)
-    {
-        return Err(HotkeyUpdateError {
-            error: AppError::user(
-                ErrorCode::ShortcutConflict,
-                format!(
-                    "{reserved} is reserved for clicking through Mini Mode. Choose another shortcut"
+    if let Some((_, next_sc)) = &next_parsed {
+        if held_mini.owns(*next_sc) {
+            let reserved = reserved_mini_shortcut_label(*next_sc).unwrap_or("This shortcut");
+            return Err(HotkeyUpdateError {
+                error: AppError::user(
+                    ErrorCode::ShortcutConflict,
+                    format!(
+                        "{reserved} is currently held by Mini Mode for click-through. Choose another shortcut"
+                    ),
                 ),
-            ),
-            updated_status: None,
-        });
+                updated_status: None,
+            });
+        }
+        if let Some(reserved) = reserved_mini_shortcut_label(*next_sc)
+            && prev_parsed
+                .as_ref()
+                .is_none_or(|(_, prev_sc)| prev_sc != next_sc)
+        {
+            return Err(HotkeyUpdateError {
+                error: AppError::user(
+                    ErrorCode::ShortcutConflict,
+                    format!(
+                        "{reserved} is reserved for clicking through Mini Mode. Choose another shortcut"
+                    ),
+                ),
+                updated_status: None,
+            });
+        }
     }
 
     if let (Some((_, prev_sc)), Some((canonical, next_sc))) = (&prev_parsed, &next_parsed)
         && *prev_sc == *next_sc
+        && !held_mini.owns(*prev_sc)
         && backend.is_registered(*prev_sc)
     {
         return Ok((
@@ -445,6 +471,7 @@ fn update_registered_hotkey_with(
 
     let mut prev_was_registered = false;
     if let Some((prev_canonical, prev_sc)) = &prev_parsed
+        && !held_mini.owns(*prev_sc)
         && backend.is_registered(*prev_sc)
     {
         if let Err(err) = backend.unregister(*prev_sc) {
@@ -695,29 +722,81 @@ mod tests {
     #[test]
     fn palette_shortcut_cannot_take_the_mini_mode_keys_but_keeps_an_existing_choice() {
         let backend = MockShortcutBackend::new();
+        let held_mini = HeldMiniShortcut::new();
         let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
         backend.registered.lock().unwrap().insert(alt_space);
 
         for reserved in ["ctrl+alt+m", "alt+shift+m"] {
-            let err = update_registered_hotkey_with(&backend, "Alt+Space", reserved).unwrap_err();
+            let err = update_registered_hotkey_with(&backend, &held_mini, "Alt+Space", reserved)
+                .unwrap_err();
             assert_eq!(err.error.code, ErrorCode::ShortcutConflict);
         }
         assert!(backend.is_registered(alt_space));
         assert!(backend.unregister_calls.lock().unwrap().is_empty());
 
         let (canonical, _) =
-            update_registered_hotkey_with(&backend, "Ctrl+Alt+M", "Ctrl+Alt+M").unwrap();
+            update_registered_hotkey_with(&backend, &held_mini, "Ctrl+Alt+M", "Ctrl+Alt+M")
+                .unwrap();
         assert_eq!(canonical, "Ctrl+Alt+M");
+    }
+
+    #[test]
+    fn palette_update_and_rollback_never_unregister_active_mini_click_through_hotkey() {
+        let [mini_preferred, _] = mini_shortcuts();
+        let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
+        let backend = MockShortcutBackend::new();
+        let held_mini = HeldMiniShortcut::new();
+
+        // Mini Mode claims Ctrl+Alt+M while legacy palette config still names Ctrl+Alt+M.
+        register_mini_hotkey_with(&backend, &held_mini);
+        assert!(backend.is_registered(mini_preferred));
+        assert!(held_mini.owns(mini_preferred));
+
+        // Re-submitting the legacy Ctrl+Alt+M must fail with conflict and leave Mini Mode intact.
+        let same_err =
+            update_registered_hotkey_with(&backend, &held_mini, "Ctrl+Alt+M", "Ctrl+Alt+M")
+                .unwrap_err();
+        assert_eq!(same_err.error.code, ErrorCode::ShortcutConflict);
+        assert!(backend.is_registered(mini_preferred));
+        assert!(backend.unregister_calls.lock().unwrap().is_empty());
+
+        // Rebinding palette to Alt+Space registers Alt+Space without unregistering Mini Mode's key.
+        let (canonical, status) =
+            update_registered_hotkey_with(&backend, &held_mini, "Ctrl+Alt+M", "Alt+Space").unwrap();
+        assert_eq!(canonical, "Alt+Space");
+        assert_eq!(
+            status,
+            HotkeyStatus::Registered {
+                shortcut: "Alt+Space".to_string()
+            }
+        );
+        assert!(backend.is_registered(alt_space));
+        assert!(backend.is_registered(mini_preferred));
+        assert!(backend.unregister_calls.lock().unwrap().is_empty());
+
+        // Rolling back a failed save of Alt+Space unregisters Alt+Space, never touches Mini Mode's
+        // Ctrl+Alt+M, and reports Conflict for the legacy palette shortcut.
+        let rolled_back =
+            rollback_registered_hotkey_with(&backend, &held_mini, "Alt+Space", "Ctrl+Alt+M");
+        assert!(matches!(
+            rolled_back,
+            HotkeyStatus::Conflict { ref shortcut, .. } if shortcut == "Ctrl+Alt+M"
+        ));
+        assert!(!backend.is_registered(alt_space));
+        assert!(backend.is_registered(mini_preferred));
+        assert_eq!(*backend.unregister_calls.lock().unwrap(), vec![alt_space]);
     }
 
     #[test]
     fn update_registered_hotkey_short_circuits_when_same_shortcut_already_registered() {
         let backend = MockShortcutBackend::new();
+        let held_mini = HeldMiniShortcut::new();
         let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
         backend.registered.lock().unwrap().insert(alt_space);
 
         let (canonical, status) =
-            update_registered_hotkey_with(&backend, "Alt+Space", "  alt+space  ").unwrap();
+            update_registered_hotkey_with(&backend, &held_mini, "Alt+Space", "  alt+space  ")
+                .unwrap();
         assert_eq!(canonical, "Alt+Space");
         assert_eq!(
             status,
@@ -732,11 +811,13 @@ mod tests {
     #[test]
     fn update_registered_hotkey_aborts_without_double_registering_on_unregister_failure() {
         let backend = MockShortcutBackend::new();
+        let held_mini = HeldMiniShortcut::new();
         let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
         backend.registered.lock().unwrap().insert(alt_space);
         backend.fail_unregister.lock().unwrap().insert(alt_space);
 
-        let err = update_registered_hotkey_with(&backend, "Alt+Space", "Ctrl+Alt+P").unwrap_err();
+        let err = update_registered_hotkey_with(&backend, &held_mini, "Alt+Space", "Ctrl+Alt+P")
+            .unwrap_err();
         assert_eq!(err.error.code, ErrorCode::Unavailable);
         assert!(err.updated_status.is_none());
         assert!(backend.register_calls.lock().unwrap().is_empty());
@@ -746,6 +827,7 @@ mod tests {
     #[test]
     fn update_registered_hotkey_reports_rollback_failure_status_when_restore_also_fails() {
         let backend = MockShortcutBackend::new();
+        let held_mini = HeldMiniShortcut::new();
         let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
         let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
 
@@ -753,7 +835,8 @@ mod tests {
         backend.fail_register.lock().unwrap().insert(ctrl_alt_p);
         backend.fail_register.lock().unwrap().insert(alt_space);
 
-        let err = update_registered_hotkey_with(&backend, "Alt+Space", "Ctrl+Alt+P").unwrap_err();
+        let err = update_registered_hotkey_with(&backend, &held_mini, "Alt+Space", "Ctrl+Alt+P")
+            .unwrap_err();
         assert_eq!(err.error.code, ErrorCode::ShortcutConflict);
         assert!(matches!(
             err.updated_status,
@@ -766,11 +849,13 @@ mod tests {
     #[test]
     fn rollback_registered_hotkey_restores_previous_shortcut_on_success() {
         let backend = MockShortcutBackend::new();
+        let held_mini = HeldMiniShortcut::new();
         let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
         let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
         backend.registered.lock().unwrap().insert(ctrl_alt_p);
 
-        let status = rollback_registered_hotkey_with(&backend, "Ctrl+Alt+P", "Alt+Space");
+        let status =
+            rollback_registered_hotkey_with(&backend, &held_mini, "Ctrl+Alt+P", "Alt+Space");
         assert_eq!(
             status,
             HotkeyStatus::Registered {
@@ -786,12 +871,14 @@ mod tests {
     #[test]
     fn rollback_registered_hotkey_never_reregisters_failed_shortcut_when_restore_conflicts() {
         let backend = MockShortcutBackend::new();
+        let held_mini = HeldMiniShortcut::new();
         let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
         let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
         backend.registered.lock().unwrap().insert(ctrl_alt_p);
         backend.fail_register.lock().unwrap().insert(alt_space);
 
-        let status = rollback_registered_hotkey_with(&backend, "Ctrl+Alt+P", "Alt+Space");
+        let status =
+            rollback_registered_hotkey_with(&backend, &held_mini, "Ctrl+Alt+P", "Alt+Space");
         assert!(matches!(
             status,
             HotkeyStatus::Conflict { ref shortcut, .. } if shortcut == "Alt+Space"
@@ -805,10 +892,12 @@ mod tests {
     #[test]
     fn rollback_registered_hotkey_handles_empty_and_invalid_previous_shortcuts() {
         let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
+        let held_mini = HeldMiniShortcut::new();
 
         let empty_backend = MockShortcutBackend::new();
         empty_backend.registered.lock().unwrap().insert(ctrl_alt_p);
-        let disabled_status = rollback_registered_hotkey_with(&empty_backend, "Ctrl+Alt+P", "   ");
+        let disabled_status =
+            rollback_registered_hotkey_with(&empty_backend, &held_mini, "Ctrl+Alt+P", "   ");
         assert_eq!(disabled_status, HotkeyStatus::Disabled);
         assert!(!empty_backend.is_registered(ctrl_alt_p));
         assert!(empty_backend.register_calls.lock().unwrap().is_empty());
@@ -820,7 +909,7 @@ mod tests {
             .unwrap()
             .insert(ctrl_alt_p);
         let conflict_status =
-            rollback_registered_hotkey_with(&invalid_backend, "Ctrl+Alt+P", "Space");
+            rollback_registered_hotkey_with(&invalid_backend, &held_mini, "Ctrl+Alt+P", "Space");
         assert!(matches!(
             conflict_status,
             HotkeyStatus::Conflict { ref shortcut, .. } if shortcut == "Space"
@@ -832,13 +921,15 @@ mod tests {
     #[test]
     fn rollback_registered_hotkey_keeps_registered_status_when_unregister_fails() {
         let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
+        let held_mini = HeldMiniShortcut::new();
 
         for previous in ["Alt+Space", "", "Space"] {
             let backend = MockShortcutBackend::new();
             backend.registered.lock().unwrap().insert(ctrl_alt_p);
             backend.fail_unregister.lock().unwrap().insert(ctrl_alt_p);
 
-            let status = rollback_registered_hotkey_with(&backend, "Ctrl+Alt+P", previous);
+            let status =
+                rollback_registered_hotkey_with(&backend, &held_mini, "Ctrl+Alt+P", previous);
             assert_eq!(
                 status,
                 HotkeyStatus::Registered {
@@ -854,10 +945,12 @@ mod tests {
     #[test]
     fn rollback_registered_hotkey_short_circuits_when_same_shortcut_still_registered() {
         let backend = MockShortcutBackend::new();
+        let held_mini = HeldMiniShortcut::new();
         let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
         backend.registered.lock().unwrap().insert(alt_space);
 
-        let status = rollback_registered_hotkey_with(&backend, "Alt+Space", "  alt+space  ");
+        let status =
+            rollback_registered_hotkey_with(&backend, &held_mini, "Alt+Space", "  alt+space  ");
         assert_eq!(
             status,
             HotkeyStatus::Registered {
@@ -878,6 +971,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::initialize(dir.path()).unwrap();
         let backend = MockShortcutBackend::new();
+        let held_mini = HeldMiniShortcut::new();
         let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
         let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
         backend.registered.lock().unwrap().insert(alt_space);
@@ -887,7 +981,7 @@ mod tests {
 
         let mut rx = runtime.event_bus().subscribe();
         let status = runtime
-            .update_palette_shortcut_with(&backend, "  ctrl+alt+p ")
+            .update_palette_shortcut_with(&backend, &held_mini, "  ctrl+alt+p ")
             .unwrap();
         assert_eq!(
             status,
@@ -937,7 +1031,7 @@ mod tests {
 
         // Clearing shortcut disables hotkey and records target "disabled".
         let disabled = runtime
-            .update_palette_shortcut_with(&backend, "   ")
+            .update_palette_shortcut_with(&backend, &held_mini, "   ")
             .unwrap();
         assert_eq!(disabled, HotkeyStatus::Disabled);
         assert!(!backend.is_registered(ctrl_alt_p));
@@ -957,6 +1051,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::initialize(dir.path()).unwrap();
         let backend = MockShortcutBackend::new();
+        let held_mini = HeldMiniShortcut::new();
         let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
         let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
         backend.registered.lock().unwrap().insert(alt_space);
@@ -969,7 +1064,7 @@ mod tests {
         fs::create_dir(&config_path).unwrap();
 
         let err = runtime
-            .update_palette_shortcut_with(&backend, "Ctrl+Alt+P")
+            .update_palette_shortcut_with(&backend, &held_mini, "Ctrl+Alt+P")
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::ConfigIo);
         assert!(!backend.is_registered(ctrl_alt_p));
@@ -997,6 +1092,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let runtime = AppRuntime::initialize(dir.path()).unwrap();
         let backend = MockShortcutBackend::new();
+        let held_mini = HeldMiniShortcut::new();
         let (_, alt_space) = parse_and_validate_shortcut("Alt+Space").unwrap().unwrap();
         let (_, ctrl_alt_p) = parse_and_validate_shortcut("Ctrl+Alt+P").unwrap().unwrap();
         backend.registered.lock().unwrap().insert(alt_space);
@@ -1007,7 +1103,7 @@ mod tests {
         });
 
         let err = runtime
-            .update_palette_shortcut_with(&backend, "Ctrl+Alt+P")
+            .update_palette_shortcut_with(&backend, &held_mini, "Ctrl+Alt+P")
             .unwrap_err();
         assert_eq!(err.code, ErrorCode::ShortcutConflict);
         assert_eq!(runtime.palette_shortcut(), "Alt+Space");

@@ -1011,6 +1011,18 @@ where
         .with_detail(err.to_string())
     })?;
 
+    if cancel_flag.load(AtomicOrdering::Acquire) {
+        drop(part_file);
+        drop(part_guard);
+        on_progress(UpdateProgress {
+            version: latest_version,
+            stage: UpdateInstallStage::Cancelled,
+            downloaded_bytes: bytes_written,
+            total_bytes: Some(bytes_written),
+        });
+        return Ok(StagedUpdateOutcome::Cancelled);
+    }
+
     on_progress(UpdateProgress {
         version: latest_version.clone(),
         stage: UpdateInstallStage::Verifying,
@@ -1026,6 +1038,18 @@ where
         &parsed.latest_semver,
         &assets.installer_name,
     )?;
+
+    if cancel_flag.load(AtomicOrdering::Acquire) {
+        drop(part_file);
+        drop(part_guard);
+        on_progress(UpdateProgress {
+            version: latest_version,
+            stage: UpdateInstallStage::Cancelled,
+            downloaded_bytes: bytes_written,
+            total_bytes: Some(bytes_written),
+        });
+        return Ok(StagedUpdateOutcome::Cancelled);
+    }
 
     drop(part_file);
 
@@ -1074,6 +1098,22 @@ where
 pub fn launch_staged_installer(installer_path: &Path) -> Result<(), AppError> {
     ensure_path_not_reparse(installer_path, true, ErrorCode::Internal)?;
     launch_verified_nsis_installer(installer_path)
+}
+
+/// Launches a previously verified NSIS installer unless cancellation was requested before launch.
+///
+/// Returns `Ok(true)` if the installer was launched, or `Ok(false)` after removing the staged
+/// installer file if `cancel_flag` was set before launch.
+pub fn launch_staged_installer_if_not_cancelled(
+    installer_path: &Path,
+    cancel_flag: &AtomicBool,
+) -> Result<bool, AppError> {
+    if cancel_flag.load(AtomicOrdering::Acquire) {
+        let _ = fs::remove_file(installer_path);
+        return Ok(false);
+    }
+    launch_staged_installer(installer_path)?;
+    Ok(true)
 }
 
 /// Opens either a validated release URL or the canonical Caliber Releases page.
@@ -1491,6 +1531,51 @@ mod tests {
         .unwrap_err();
         assert!(err.message.contains("verification failed"));
         assert!(fs::read_dir(&cache_dir).unwrap().next().is_none());
+
+        // 5. Cancellation raised during Verifying stops before renaming or emitting Installing
+        let cancel_during_verify = AtomicBool::new(false);
+        let mut verify_cancel_stages = Vec::new();
+        let outcome = stage_verified_update_with(
+            "1.1.1",
+            Some("1.2.0"),
+            TEST_PUB_KEY,
+            &cache_dir,
+            &client,
+            &cancel_during_verify,
+            |progress| {
+                verify_cancel_stages.push(progress.stage);
+                if progress.stage == UpdateInstallStage::Verifying {
+                    cancel_during_verify.store(true, AtomicOrdering::Release);
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(outcome, StagedUpdateOutcome::Cancelled);
+        assert!(verify_cancel_stages.contains(&UpdateInstallStage::Verifying));
+        assert!(!verify_cancel_stages.contains(&UpdateInstallStage::Installing));
+        assert_eq!(
+            verify_cancel_stages.last(),
+            Some(&UpdateInstallStage::Cancelled)
+        );
+        assert!(
+            fs::read_dir(&cache_dir).unwrap().next().is_none(),
+            "post-verification cancel must leave no .part or final installer behind"
+        );
+    }
+
+    #[test]
+    fn launch_staged_installer_if_not_cancelled_removes_file_without_launching_when_cancelled() {
+        let temp = TempDir::new().unwrap();
+        let staged = temp.path().join("Caliber_1.2.0_x64-setup.exe");
+        fs::write(&staged, TEST_INSTALLER_BYTES).unwrap();
+
+        let cancel = AtomicBool::new(true);
+        let launched = launch_staged_installer_if_not_cancelled(&staged, &cancel).unwrap();
+        assert!(!launched);
+        assert!(
+            !staged.exists(),
+            "cancelled pre-launch check must clean up staged installer"
+        );
     }
 
     #[test]
