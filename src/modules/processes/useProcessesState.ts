@@ -385,15 +385,19 @@ export function useProcessesState(
   const loading =
     active &&
     snapshotEnabled &&
-    !settled &&
     snapshot === null &&
-    loadError === null;
+    loadError === null &&
+    (!settled || refreshing);
 
   const refresh = useCallback(async () => {
     if (!activeRef.current || manualRefreshCountRef.current > 0) return;
     setActionError(null);
+    const isInitial = rawSnapshot === null;
+    if (isInitial) {
+      setRawLoadError(null);
+    }
     await fetchSnapshot({
-      isInitial: rawSnapshot === null,
+      isInitial,
       force: true,
       trackManualRefresh: true,
     });

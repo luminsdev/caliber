@@ -259,9 +259,7 @@ export function ChannelTable({
       peak: fpsHasValue ? formatFps(stats.fps.peak) : null,
       temperature: null,
       power: null,
-      // The switch sits over the end of this cell.
       detail: fpsText.detail,
-      detailClass: "pr-12",
     },
   ];
 
@@ -287,106 +285,108 @@ export function ChannelTable({
   };
 
   return (
-    <div className="relative -mx-3">
-      <div
-        aria-hidden="true"
-        className="caliber-channel-row mx-3 mb-1 h-8 border-b border-[var(--border-subtle)] text-xs text-[var(--ink-muted)]"
-      >
-        <span>Channel</span>
-        <span className="truncate text-right">
-          {inspected ? (
-            <span className="inline-block rounded-[0.3125rem] bg-[var(--ink-primary)] px-1.5 py-1 leading-none font-medium tabular-nums text-[var(--surface)]">
-              {readingLabel}
-            </span>
-          ) : (
-            readingLabel
-          )}
-        </span>
-        {COLUMN_LABELS.map((label) => (
-          <span key={label} className="truncate text-right">
-            {label}
-          </span>
-        ))}
-        <span className="caliber-channel-detail justify-end">Detail</span>
-      </div>
-
-      <div
-        role="tablist"
-        aria-orientation="vertical"
-        aria-label="Hardware telemetry channels"
-      >
-        {rows.map((row, index) => {
-          const isSelected = selected === row.id;
-          const cells = [row.average, row.peak, row.temperature, row.power];
-          const accessibleName = [
-            row.label,
-            `${readingLabel} ${row.now}`,
-            ...COLUMN_LABELS.map((label, i) =>
-              cells[i] != null ? `${label} ${cells[i]}` : null,
-            ),
-            row.detail,
-          ]
-            .filter(Boolean)
-            .join(", ");
-          return (
-            <button
-              key={row.id}
-              ref={(el) => {
-                tabRefs.current[index] = el;
-              }}
-              id={`monitor-tab-${row.id}`}
-              type="button"
-              role="tab"
-              tabIndex={isSelected ? 0 : -1}
-              aria-selected={isSelected}
-              aria-controls="monitor-lens-panel"
-              aria-label={accessibleName}
-              onClick={() => onSelect(row.id)}
-              onKeyDown={(event) => handleTabKeyDown(event, index)}
-              className={cn(
-                "caliber-channel-row h-12 w-full cursor-pointer rounded-[0.625rem] px-3 text-left text-[0.875rem] tabular-nums text-[var(--ink-secondary)] transition-colors duration-150 focus-visible:-outline-offset-2",
-                isSelected
-                  ? "bg-[var(--surface-hover)] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
-                  : "hover:bg-[var(--surface-hover)]/50",
-              )}
-            >
-              <span className="flex min-w-0 items-center gap-2.5 text-[0.9375rem] font-medium text-[var(--ink-primary)] forced-colors:text-inherit">
-                {row.marker}
-                {row.label}
+    <div className="-mx-3 grid grid-cols-[minmax(0,1fr)_auto] items-end gap-x-2 pr-3">
+      <div className="min-w-0">
+        <div
+          aria-hidden="true"
+          className="caliber-channel-row mx-3 mb-1 h-8 border-b border-[var(--border-subtle)] text-xs text-[var(--ink-muted)]"
+        >
+          <span>Channel</span>
+          <span className="truncate text-right">
+            {inspected ? (
+              <span className="inline-block rounded-[0.3125rem] bg-[var(--ink-primary)] px-1.5 py-1 leading-none font-medium tabular-nums text-[var(--surface)]">
+                {readingLabel}
               </span>
+            ) : (
+              readingLabel
+            )}
+          </span>
+          {COLUMN_LABELS.map((label) => (
+            <span key={label} className="truncate text-right">
+              {label}
+            </span>
+          ))}
+          <span className="caliber-channel-detail justify-end">Detail</span>
+        </div>
 
-              <span
+        <div
+          role="tablist"
+          aria-orientation="vertical"
+          aria-label="Hardware telemetry channels"
+        >
+          {rows.map((row, index) => {
+            const isSelected = selected === row.id;
+            const cells = [row.average, row.peak, row.temperature, row.power];
+            const accessibleName = [
+              row.label,
+              `${readingLabel} ${row.now}`,
+              ...COLUMN_LABELS.map((label, i) =>
+                cells[i] != null ? `${label} ${cells[i]}` : null,
+              ),
+              row.detail,
+            ]
+              .filter(Boolean)
+              .join(", ");
+            return (
+              <button
+                key={row.id}
+                ref={(el) => {
+                  tabRefs.current[index] = el;
+                }}
+                id={`monitor-tab-${row.id}`}
+                type="button"
+                role="tab"
+                tabIndex={isSelected ? 0 : -1}
+                aria-selected={isSelected}
+                aria-controls="monitor-lens-panel"
+                aria-label={accessibleName}
+                onClick={() => onSelect(row.id)}
+                onKeyDown={(event) => handleTabKeyDown(event, index)}
                 className={cn(
-                  "text-right text-[1.3125rem] leading-none font-semibold tracking-[-0.02em] text-[var(--ink-primary)] forced-colors:text-inherit",
-                  row.nowClass,
+                  "caliber-channel-row h-12 w-full cursor-pointer rounded-[0.625rem] px-3 text-left text-[0.875rem] tabular-nums text-[var(--ink-secondary)] transition-colors duration-150 focus-visible:-outline-offset-2",
+                  isSelected
+                    ? "bg-[var(--surface-hover)] forced-colors:bg-[Highlight] forced-colors:text-[HighlightText]"
+                    : "hover:bg-[var(--surface-hover)]/50",
                 )}
               >
-                {row.now}
-              </span>
+                <span className="flex min-w-0 items-center gap-2.5 text-[0.9375rem] font-medium text-[var(--ink-primary)] forced-colors:text-inherit">
+                  {row.marker}
+                  {row.label}
+                </span>
 
-              {cells.map((cell, cellIndex) => (
                 <span
-                  key={COLUMN_LABELS[cellIndex]}
-                  className="truncate text-right"
+                  className={cn(
+                    "text-right text-[1.3125rem] leading-none font-semibold tracking-[-0.02em] text-[var(--ink-primary)] forced-colors:text-inherit",
+                    row.nowClass,
+                  )}
                 >
-                  {cell}
+                  {row.now}
                 </span>
-              ))}
 
-              <span className="caliber-channel-detail min-w-0 items-center justify-end gap-3 text-[0.875rem]">
-                {row.id === "cpu" && !past ? (
-                  <ThreadBars usage={tick.cpu.perCoreUsage} />
-                ) : null}
-                <span className={cn("truncate", row.detailClass)}>
-                  {row.detail}
+                {cells.map((cell, cellIndex) => (
+                  <span
+                    key={COLUMN_LABELS[cellIndex]}
+                    className="truncate text-right"
+                  >
+                    {cell}
+                  </span>
+                ))}
+
+                <span className="caliber-channel-detail min-w-0 items-center justify-end gap-3 text-[0.875rem]">
+                  {row.id === "cpu" && !past ? (
+                    <ThreadBars usage={tick.cpu.perCoreUsage} />
+                  ) : null}
+                  <span className={cn("truncate", row.detailClass)}>
+                    {row.detail}
+                  </span>
                 </span>
-              </span>
-            </button>
-          );
-        })}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      <div className="absolute right-3 bottom-0 flex h-12 items-center">
+      <div className="flex h-12 shrink-0 items-center">
         <Switch
           checked={fps.enabled}
           busy={fpsBusy}

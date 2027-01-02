@@ -185,19 +185,31 @@ export function PortsTab({
     );
   };
 
-  const prevKeyedRowsRef = useRef(keyedRows);
-  useEffect(() => {
-    if (prevKeyedRowsRef.current === keyedRows) return;
-    prevKeyedRowsRef.current = keyedRows;
+  const reconcileFocus = useCallback((container: HTMLElement | null) => {
     if (!focusedRef.current) return;
-    const container = containerRef.current;
     const activeEl =
       typeof document !== "undefined" ? document.activeElement : null;
     if (!container || !activeEl || !container.contains(activeEl)) {
       focusedRef.current = false;
       onPauseChangeRef.current?.(false);
     }
-  }, [keyedRows]);
+  }, []);
+
+  const prevKeyedRowsRef = useRef(keyedRows);
+  useEffect(() => {
+    if (prevKeyedRowsRef.current === keyedRows) return;
+    prevKeyedRowsRef.current = keyedRows;
+    reconcileFocus(containerRef.current);
+  }, [keyedRows, reconcileFocus]);
+
+  // Reconcile detached DOM focus when a focused action button becomes disabled during an action
+  // (Chromium/WebView2 drops focus to document.body without firing blur on the table region).
+  const prevBusyActionRef = useRef(busyAction);
+  useEffect(() => {
+    if (prevBusyActionRef.current === busyAction) return;
+    prevBusyActionRef.current = busyAction;
+    reconcileFocus(containerRef.current);
+  }, [busyAction, reconcileFocus]);
 
   useEffect(() => {
     if (!onRequestIcons || keyedRows.length === 0) return;
