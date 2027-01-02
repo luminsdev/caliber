@@ -13,8 +13,8 @@ use std::time::{Duration, SystemTime};
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::platform::strip_verbatim_prefix;
 use crate::modules::hygiene::path_guard::{
-    is_drive_relative, is_unc_path, metadata_is_cloud_or_reparse, normalize_comparable,
-    path_is_same_or_under_comparable, validate_allowlisted_root,
+    entry_is_cloud_or_reparse, is_drive_relative, is_unc_path, normalize_comparable,
+    path_is_cloud_or_reparse, path_is_same_or_under_comparable, validate_allowlisted_root,
     validate_candidate_under_canonical_root,
 };
 use crate::modules::hygiene::types::{ProjectArtifactKind, ProjectArtifactSummary, ScanRow};
@@ -64,7 +64,7 @@ pub fn is_recognized_artifact_dirname(dir_name_lower: &str) -> bool {
 fn has_regular_manifest_file(parent_dir: &Path, filename: &str) -> bool {
     let candidate = parent_dir.join(filename);
     fs::symlink_metadata(&candidate)
-        .is_ok_and(|meta| !metadata_is_cloud_or_reparse(&meta) && meta.is_file())
+        .is_ok_and(|meta| !path_is_cloud_or_reparse(&candidate, &meta) && meta.is_file())
 }
 
 fn is_dotnet_project_extension(path: &Path) -> bool {
@@ -87,7 +87,7 @@ fn has_dotnet_project_manifest(parent_dir: &Path) -> bool {
             continue;
         }
         if fs::symlink_metadata(&path)
-            .is_ok_and(|meta| !metadata_is_cloud_or_reparse(&meta) && meta.is_file())
+            .is_ok_and(|meta| !path_is_cloud_or_reparse(&path, &meta) && meta.is_file())
         {
             return true;
         }
@@ -210,7 +210,7 @@ fn days_since(change: SystemTime, now: SystemTime) -> u32 {
 
 fn days_since_modified(path: &Path, now: SystemTime) -> u32 {
     match fs::symlink_metadata(path) {
-        Ok(meta) if !metadata_is_cloud_or_reparse(&meta) => {
+        Ok(meta) if !path_is_cloud_or_reparse(path, &meta) => {
             days_since(meta.modified().unwrap_or(now), now)
         }
         _ => 0,
@@ -297,7 +297,7 @@ fn find_project_artifacts(
         let Ok(meta) = entry.metadata() else {
             continue;
         };
-        if metadata_is_cloud_or_reparse(&meta) {
+        if entry_is_cloud_or_reparse(&meta, || entry.path()) {
             continue;
         }
         if !meta.is_dir() {
@@ -542,7 +542,7 @@ pub fn validate_artifact_for_clean(
         )
         .with_detail(err.to_string())
     })?;
-    if metadata_is_cloud_or_reparse(&raw_meta) {
+    if path_is_cloud_or_reparse(&meta_target, &raw_meta) {
         return Err(AppError::user(
             ErrorCode::PathNotAllowed,
             format!(
@@ -584,7 +584,7 @@ pub fn validate_artifact_for_clean(
         )
         .with_detail(err.to_string())
     })?;
-    if metadata_is_cloud_or_reparse(&canon_meta) || !canon_meta.is_dir() {
+    if path_is_cloud_or_reparse(&canon_artifact, &canon_meta) || !canon_meta.is_dir() {
         return Err(AppError::user(
             ErrorCode::PathNotAllowed,
             format!(
@@ -678,7 +678,7 @@ pub fn revalidate_artifact_for_clean(
         )
         .with_detail(err.to_string())
     })?;
-    if metadata_is_cloud_or_reparse(&raw_meta) {
+    if path_is_cloud_or_reparse(&meta_target, &raw_meta) {
         return Err(AppError::user(
             ErrorCode::PathNotAllowed,
             format!(
@@ -699,7 +699,7 @@ pub fn revalidate_artifact_for_clean(
         )
         .with_detail(err.to_string())
     })?;
-    if metadata_is_cloud_or_reparse(&canon_meta) || !canon_meta.is_dir() {
+    if path_is_cloud_or_reparse(&canon_artifact, &canon_meta) || !canon_meta.is_dir() {
         return Err(AppError::user(
             ErrorCode::PathNotAllowed,
             format!(

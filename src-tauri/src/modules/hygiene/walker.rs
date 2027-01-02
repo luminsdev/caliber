@@ -16,7 +16,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use crate::core::platform::hygiene::HygienePlatform;
-use crate::modules::hygiene::path_guard::{metadata_is_cloud_or_reparse, normalize_comparable};
+use crate::modules::hygiene::path_guard::{
+    entry_is_cloud_or_reparse, normalize_comparable, path_is_cloud_or_reparse,
+};
 
 /// Progress is reported at most five times per second.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
@@ -505,7 +507,7 @@ impl<'a, R: Send + 'a> WalkPool<'a, '_, R> {
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if metadata_is_cloud_or_reparse(&meta) {
+            if entry_is_cloud_or_reparse(&meta, || entry.path()) {
                 totals.reparse_skipped = totals.reparse_skipped.saturating_add(1);
                 continue;
             }
@@ -689,7 +691,7 @@ pub(crate) fn measure_paths(paths: &[PathBuf], cancel: &CancelToken) -> Option<V
         let Ok(meta) = fs::symlink_metadata(path) else {
             continue;
         };
-        if metadata_is_cloud_or_reparse(&meta) {
+        if path_is_cloud_or_reparse(path, &meta) {
             continue;
         }
         if meta.is_file() {
@@ -965,5 +967,36 @@ mod tests {
         assert_eq!(measure_paths(&paths, &cancel), Some(vec![0, 42, 7]));
         cancel.cancel();
         assert_eq!(measure_paths(&paths, &cancel), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn walker_counts_wof_compressed_regular_files_instead_of_skipping_them() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("wof-folder");
+        fs::create_dir(&folder).unwrap();
+        let wof_file = folder.join("compressed.bin");
+        if !crate::core::platform::reparse::try_create_wof_compressed_file(&wof_file, 65_536) {
+            return;
+        }
+
+        let cancel = CancelToken::default();
+        let sizes = measure_paths(&[folder.clone(), wof_file.clone()], &cancel).unwrap();
+        assert_eq!(sizes, vec![65_536, 65_536]);
+
+        let unit = ScanUnit::new("wof", move |_| {
+            UnitPlan::measure(
+                vec![WalkFolder {
+                    path: folder,
+                    rules: WalkRules::default(),
+                }],
+                |totals| totals.to_vec(),
+            )
+        });
+        let outcome = run_units(vec![unit], &cancel, &mut |_| true);
+        assert_eq!(outcome.rows.len(), 1);
+        assert_eq!(outcome.rows[0].file_count, 1);
+        assert_eq!(outcome.rows[0].bytes, 65_536);
+        assert_eq!(outcome.rows[0].reparse_skipped, 0);
     }
 }

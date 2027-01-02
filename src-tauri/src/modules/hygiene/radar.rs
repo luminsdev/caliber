@@ -14,7 +14,7 @@ use crate::core::config::HygieneConfig;
 use crate::core::platform::hygiene::{HygienePlatform, KnownCacheSpec, RadarEnvRoots};
 use crate::core::platform::strip_verbatim_prefix;
 use crate::modules::hygiene::path_guard::{
-    is_unc_path, metadata_is_cloud_or_reparse, normalize_comparable,
+    entry_is_cloud_or_reparse, is_unc_path, normalize_comparable, path_is_cloud_or_reparse,
     path_is_same_or_under_comparable, validate_allowlisted_root,
 };
 use crate::modules::hygiene::space_history::MeasuredSizes;
@@ -262,7 +262,7 @@ fn canonicalize_non_reparse_dir(path: &Path) -> Option<PathBuf> {
         return None;
     }
     let meta = fs::symlink_metadata(&clean).ok()?;
-    if metadata_is_cloud_or_reparse(&meta) || !meta.is_dir() {
+    if path_is_cloud_or_reparse(&clean, &meta) || !meta.is_dir() {
         return None;
     }
     let canon = fs::canonicalize(&clean).ok()?;
@@ -306,7 +306,7 @@ fn insert_excluded_path(excluded: &mut HashSet<String>, path: &Path) {
     let clean = normalized_for_metadata(path);
     if !clean.as_os_str().is_empty()
         && let Ok(meta) = fs::symlink_metadata(&clean)
-        && !metadata_is_cloud_or_reparse(&meta)
+        && !path_is_cloud_or_reparse(&clean, &meta)
         && let Ok(canon) = fs::canonicalize(&clean)
     {
         let canon_norm = normalize_comparable(&canon);
@@ -503,7 +503,7 @@ impl RadarScan<'_> {
             let Ok(pkg_meta) = pkg_entry.metadata() else {
                 continue;
             };
-            if metadata_is_cloud_or_reparse(&pkg_meta) || !pkg_meta.is_dir() {
+            if entry_is_cloud_or_reparse(&pkg_meta, || pkg_entry.path()) || !pkg_meta.is_dir() {
                 continue;
             }
             let pkg_name = pkg_entry.file_name().to_string_lossy().into_owned();
@@ -511,7 +511,7 @@ impl RadarScan<'_> {
             let Ok(ls_meta) = fs::symlink_metadata(&local_state) else {
                 continue;
             };
-            if metadata_is_cloud_or_reparse(&ls_meta) || !ls_meta.is_dir() {
+            if path_is_cloud_or_reparse(&local_state, &ls_meta) || !ls_meta.is_dir() {
                 continue;
             }
             let Ok(ls_entries) = fs::read_dir(&local_state) else {
@@ -521,7 +521,9 @@ impl RadarScan<'_> {
                 let Ok(file_meta) = file_entry.metadata() else {
                     continue;
                 };
-                if metadata_is_cloud_or_reparse(&file_meta) || !file_meta.is_file() {
+                if entry_is_cloud_or_reparse(&file_meta, || file_entry.path())
+                    || !file_meta.is_file()
+                {
                     continue;
                 }
                 let vhdx_path = file_entry.path();
@@ -556,7 +558,7 @@ fn push_with_canonical(list: &mut Vec<PathBuf>, path: PathBuf) {
     let clean = normalized_for_metadata(&path);
     if !clean.as_os_str().is_empty()
         && let Ok(meta) = fs::symlink_metadata(&clean)
-        && !metadata_is_cloud_or_reparse(&meta)
+        && !path_is_cloud_or_reparse(&clean, &meta)
         && let Ok(canon) = fs::canonicalize(&clean)
     {
         list.push(canon);
@@ -697,7 +699,7 @@ fn collect_part_b_work_items(
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if metadata_is_cloud_or_reparse(&meta) || !meta.is_dir() {
+            if entry_is_cloud_or_reparse(&meta, || entry.path()) || !meta.is_dir() {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -729,7 +731,7 @@ fn collect_part_b_work_items(
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if metadata_is_cloud_or_reparse(&meta) || !meta.is_dir() {
+            if entry_is_cloud_or_reparse(&meta, || entry.path()) || !meta.is_dir() {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -761,7 +763,7 @@ fn collect_part_b_work_items(
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if metadata_is_cloud_or_reparse(&meta) || !meta.is_dir() {
+            if entry_is_cloud_or_reparse(&meta, || entry.path()) || !meta.is_dir() {
                 continue;
             }
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -831,7 +833,7 @@ fn collect_part_b_work_items(
 
         let clean_raw = normalized_for_metadata(raw_path);
         if let Ok(meta) = fs::symlink_metadata(&clean_raw)
-            && metadata_is_cloud_or_reparse(&meta)
+            && path_is_cloud_or_reparse(&clean_raw, &meta)
         {
             warnings.push(format!(
                 "Skipped Space Radar root '{trimmed}': symlinks, junctions, and cloud placeholders are not allowed."
@@ -896,7 +898,7 @@ fn collect_part_b_work_items(
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if metadata_is_cloud_or_reparse(&meta) {
+            if entry_is_cloud_or_reparse(&meta, || entry.path()) {
                 continue;
             }
             let child_path = entry.path();
@@ -1058,7 +1060,8 @@ impl RadarScan<'_> {
                 continue;
             };
             let child_path = entry.path();
-            if metadata_is_cloud_or_reparse(&meta) || is_excluded_exact(&self.excluded, &child_path)
+            if path_is_cloud_or_reparse(&child_path, &meta)
+                || is_excluded_exact(&self.excluded, &child_path)
             {
                 continue;
             }
@@ -1148,7 +1151,7 @@ impl RadarScan<'_> {
             let Ok(meta) = entry.metadata() else {
                 continue;
             };
-            if metadata_is_cloud_or_reparse(&meta) {
+            if entry_is_cloud_or_reparse(&meta, || entry.path()) {
                 continue;
             }
 

@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::core::platform::hygiene::HygienePlatform;
 use crate::core::platform::strip_verbatim_prefix;
-use crate::modules::hygiene::path_guard::metadata_is_cloud_or_reparse;
+use crate::modules::hygiene::path_guard::{entry_is_cloud_or_reparse, path_is_cloud_or_reparse};
 use crate::modules::hygiene::scan::{RowsByKind, ScanTicket, to_progress};
 use crate::modules::hygiene::types::{
     FolderCrumb, FolderFile, FolderListing, FolderRow, HygieneScanProgress,
@@ -333,7 +333,7 @@ fn largest_files(
 ) -> Option<Vec<FolderFile>> {
     // The folder may have been replaced by a link since it was measured.
     let meta = fs::symlink_metadata(folder).ok()?;
-    if metadata_is_cloud_or_reparse(&meta) {
+    if path_is_cloud_or_reparse(folder, &meta) {
         return None;
     }
 
@@ -342,7 +342,7 @@ fn largest_files(
         let Ok(meta) = entry.metadata() else {
             continue;
         };
-        if metadata_is_cloud_or_reparse(&meta) || !meta.is_file() {
+        if entry_is_cloud_or_reparse(&meta, || entry.path()) || !meta.is_file() {
             continue;
         }
         let path = entry.path();

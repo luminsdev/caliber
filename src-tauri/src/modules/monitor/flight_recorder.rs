@@ -5,6 +5,7 @@
 
 use std::collections::VecDeque;
 use std::fmt::Write as _;
+use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use serde::Serialize;
@@ -17,7 +18,11 @@ use crate::modules::monitor::types::{
 };
 
 pub const MAX_INCIDENTS: usize = 16;
-pub const INCIDENT_COOLDOWN_MS: f64 = 30_000.0;
+pub const INCIDENT_COOLDOWN: Duration = Duration::from_secs(30);
+/// Maximum monotonic elapsed time between Tick 1 (arming) and Tick 2 (confirmation).
+/// Covers 5 s tray idle backoff plus scheduling jitter while expiring stale arming
+/// across PC sleep/hibernate gaps.
+pub const ARMING_MAX_GAP: Duration = Duration::from_secs(15);
 const MAX_CULPRITS_PER_LIST: usize = 3;
 
 const COMMIT_WARN_PERCENT: f32 = 90.0;
@@ -78,8 +83,8 @@ pub enum EvaluationAction {
 
 #[derive(Debug, Clone, Copy, Default)]
 struct KindEvaluatorState {
-    arming: bool,
-    last_recorded_ms: Option<f64>,
+    armed_at: Option<Instant>,
+    last_recorded_at: Option<Instant>,
 }
 
 /// Bounded in-memory anomaly recorder with 2-tick hysteresis arming and per-kind cooldowns.
@@ -117,44 +122,68 @@ impl FlightRecorder {
         tick: &MonitorTelemetryTick,
         fps: &FpsSnapshot,
     ) -> EvaluationAction {
-        let now_ms = tick.timestamp_ms;
+        self.evaluate_tick_at(tick, fps, Instant::now())
+    }
+
+    /// Evaluates one telemetry tick using an explicit monotonic `now` timestamp.
+    ///
+    /// Cooldowns and 2-tick arming expiry rely strictly on monotonic time so NTP wall-clock
+    /// jumps cannot bypass or shorten cooldowns, and PC sleep gaps expire stale arming and
+    /// culprit baselines instead of pairing pre-sleep spikes with post-wake transients.
+    pub fn evaluate_tick_at(
+        &mut self,
+        tick: &MonitorTelemetryTick,
+        fps: &FpsSnapshot,
+        now: Instant,
+    ) -> EvaluationAction {
+        let mut had_armed_before = false;
+        let mut any_valid_armed_before = false;
+        for state in &mut self.kind_states {
+            if let Some(armed_at) = state.armed_at {
+                had_armed_before = true;
+                if now.saturating_duration_since(armed_at) > ARMING_MAX_GAP {
+                    state.armed_at = None;
+                } else {
+                    any_valid_armed_before = true;
+                }
+            }
+        }
+        let baseline_stale = had_armed_before && !any_valid_armed_before;
+
         let mut confirmed: Vec<TriggeredAnomaly> = Vec::new();
         let mut newly_armed = false;
 
         for kind in ALL_KINDS {
             let idx = kind_index(kind);
             let state = &mut self.kind_states[idx];
-            let in_cooldown = state.last_recorded_ms.is_some_and(|last| {
-                now_ms.is_finite()
-                    && last.is_finite()
-                    && now_ms >= last
-                    && (now_ms - last) < INCIDENT_COOLDOWN_MS
-            });
+            let in_cooldown = state
+                .last_recorded_at
+                .is_some_and(|last| now.saturating_duration_since(last) < INCIDENT_COOLDOWN);
 
             if in_cooldown {
-                state.arming = false;
+                state.armed_at = None;
                 continue;
             }
 
             let detected = detect_anomaly(kind, tick, fps);
             match detected {
                 Some(trigger) => {
-                    if state.arming {
-                        state.arming = false;
-                        state.last_recorded_ms = Some(now_ms);
+                    if state.armed_at.is_some() {
+                        state.armed_at = None;
+                        state.last_recorded_at = Some(now);
                         confirmed.push(trigger);
                     } else {
-                        state.arming = true;
+                        state.armed_at = Some(now);
                         newly_armed = true;
                     }
                 }
                 None => {
-                    state.arming = false;
+                    state.armed_at = None;
                 }
             }
         }
 
-        let any_armed = self.kind_states.iter().any(|s| s.arming);
+        let any_armed = self.kind_states.iter().any(|s| s.armed_at.is_some());
 
         if !confirmed.is_empty() {
             let reset_baseline_after = !any_armed;
@@ -165,7 +194,7 @@ impl FlightRecorder {
             };
         }
 
-        if newly_armed && !self.culprit_baseline_primed {
+        if newly_armed && (!self.culprit_baseline_primed || baseline_stale) {
             self.culprit_baseline_primed = true;
             return EvaluationAction::PrimeCulprits;
         }
@@ -928,18 +957,19 @@ mod tests {
         let mut recorder = FlightRecorder::new();
         let fps = disabled_fps();
         let base_ts = 1_765_200_000_000.0;
+        let t0 = Instant::now();
 
         let mut tick1 = calm_tick(base_ts);
         tick1.ram.commit.as_mut().unwrap().usage_percent = 91.0;
         assert_eq!(
-            recorder.evaluate_tick(&tick1, &fps),
+            recorder.evaluate_tick_at(&tick1, &fps, t0),
             EvaluationAction::PrimeCulprits
         );
         assert!(recorder.incidents().is_empty());
 
         let mut tick2 = calm_tick(base_ts + 1000.0);
         tick2.ram.commit.as_mut().unwrap().usage_percent = 91.5;
-        let action2 = recorder.evaluate_tick(&tick2, &fps);
+        let action2 = recorder.evaluate_tick_at(&tick2, &fps, t0 + Duration::from_secs(1));
         let EvaluationAction::Record {
             triggers,
             reset_baseline_after,
@@ -957,18 +987,174 @@ mod tests {
         assert_eq!(recorder.incidents().len(), 1);
         assert_eq!(recorder.incidents()[0].top_memory.len(), 3);
 
-        // Tick 3 within 30_000 ms cooldown must not re-arm or re-record.
+        // Tick 3 within 30 s cooldown must not re-arm or re-record.
         let mut tick3 = calm_tick(base_ts + 15_000.0);
         tick3.ram.commit.as_mut().unwrap().usage_percent = 96.0;
-        assert_eq!(recorder.evaluate_tick(&tick3, &fps), EvaluationAction::None);
+        assert_eq!(
+            recorder.evaluate_tick_at(&tick3, &fps, t0 + Duration::from_secs(15)),
+            EvaluationAction::None
+        );
 
-        // After 30_001 ms cooldown expires, it can arm again.
-        let mut tick4 = calm_tick(base_ts + 1000.0 + INCIDENT_COOLDOWN_MS + 1.0);
+        // After 30 s cooldown expires monotonically, it can arm again.
+        let mut tick4 =
+            calm_tick(base_ts + 1000.0 + INCIDENT_COOLDOWN.as_secs_f64() * 1000.0 + 1.0);
         tick4.ram.commit.as_mut().unwrap().usage_percent = 96.0;
         assert_eq!(
-            recorder.evaluate_tick(&tick4, &fps),
+            recorder.evaluate_tick_at(
+                &tick4,
+                &fps,
+                t0 + Duration::from_secs(1) + INCIDENT_COOLDOWN + Duration::from_millis(1)
+            ),
             EvaluationAction::PrimeCulprits
         );
+    }
+
+    #[test]
+    fn cooldown_uses_monotonic_clock_and_ignores_wall_clock_jumps() {
+        let mut recorder = FlightRecorder::new();
+        let fps = disabled_fps();
+        let base_ts = 1_765_200_000_000.0;
+        let t0 = Instant::now();
+
+        let mut t1 = calm_tick(base_ts);
+        t1.cpu.usage_percent = 96.0;
+        assert_eq!(
+            recorder.evaluate_tick_at(&t1, &fps, t0),
+            EvaluationAction::PrimeCulprits
+        );
+
+        let mut t2 = calm_tick(base_ts + 1000.0);
+        t2.cpu.usage_percent = 96.5;
+        let EvaluationAction::Record { triggers, .. } =
+            recorder.evaluate_tick_at(&t2, &fps, t0 + Duration::from_secs(1))
+        else {
+            panic!("expected Record on tick 2");
+        };
+        assert!(recorder.record_confirmed(&t2, &fps, triggers, None));
+
+        // NTP wall-clock jump backward by 1 hour must NOT bypass cooldown.
+        let mut backward = calm_tick(base_ts - 3_600_000.0);
+        backward.cpu.usage_percent = 98.0;
+        assert_eq!(
+            recorder.evaluate_tick_at(&backward, &fps, t0 + Duration::from_secs(5)),
+            EvaluationAction::None
+        );
+
+        // NTP wall-clock jump forward by 1 hour must NOT shorten cooldown.
+        let mut forward = calm_tick(base_ts + 3_600_000.0);
+        forward.cpu.usage_percent = 98.0;
+        assert_eq!(
+            recorder.evaluate_tick_at(&forward, &fps, t0 + Duration::from_secs(10)),
+            EvaluationAction::None
+        );
+
+        // Once monotonic cooldown elapses, arming works even if wall-clock stays behind.
+        let mut after_cooldown = calm_tick(base_ts - 3_600_000.0);
+        after_cooldown.cpu.usage_percent = 98.0;
+        assert_eq!(
+            recorder.evaluate_tick_at(
+                &after_cooldown,
+                &fps,
+                t0 + Duration::from_secs(1) + INCIDENT_COOLDOWN
+            ),
+            EvaluationAction::PrimeCulprits
+        );
+    }
+
+    #[test]
+    fn arming_expires_across_sleep_gap_and_refreshes_culprit_baseline() {
+        let fps = disabled_fps();
+        let base_ts = 1_765_200_000_000.0;
+        let t0 = Instant::now();
+
+        // 1. Pre-sleep spike followed by post-wake spike (> ARMING_MAX_GAP) must NOT confirm;
+        //    it must expire the stale arming and re-prime culprits before confirming on Tick 3.
+        {
+            let mut recorder = FlightRecorder::new();
+            let mut pre_sleep = calm_tick(base_ts);
+            pre_sleep.cpu.usage_percent = 95.0;
+            assert_eq!(
+                recorder.evaluate_tick_at(&pre_sleep, &fps, t0),
+                EvaluationAction::PrimeCulprits
+            );
+
+            let wake_time = t0 + ARMING_MAX_GAP + Duration::from_millis(1);
+            let mut post_wake = calm_tick(base_ts + 7_200_000.0);
+            post_wake.cpu.usage_percent = 96.0;
+            assert_eq!(
+                recorder.evaluate_tick_at(&post_wake, &fps, wake_time),
+                EvaluationAction::PrimeCulprits
+            );
+
+            let mut follow_up = calm_tick(base_ts + 7_201_000.0);
+            follow_up.cpu.usage_percent = 96.5;
+            assert!(matches!(
+                recorder.evaluate_tick_at(&follow_up, &fps, wake_time + Duration::from_secs(1)),
+                EvaluationAction::Record { .. }
+            ));
+        }
+
+        // 2. Pre-sleep spike followed by calm post-wake tick resets the stale culprit baseline.
+        {
+            let mut recorder = FlightRecorder::new();
+            let mut pre_sleep = calm_tick(base_ts);
+            pre_sleep.cpu.usage_percent = 95.0;
+            assert_eq!(
+                recorder.evaluate_tick_at(&pre_sleep, &fps, t0),
+                EvaluationAction::PrimeCulprits
+            );
+
+            let wake_time = t0 + Duration::from_secs(3_600);
+            assert_eq!(
+                recorder.evaluate_tick_at(&calm_tick(base_ts + 3_600_000.0), &fps, wake_time),
+                EvaluationAction::ResetCulpritBaseline
+            );
+            assert_eq!(
+                recorder.evaluate_tick_at(
+                    &calm_tick(base_ts + 3_601_000.0),
+                    &fps,
+                    wake_time + Duration::from_secs(1)
+                ),
+                EvaluationAction::None
+            );
+        }
+
+        // 3. Pre-sleep spike on kind A followed by post-wake spike on kind B must also re-prime.
+        {
+            let mut recorder = FlightRecorder::new();
+            let mut pre_sleep = calm_tick(base_ts);
+            pre_sleep.cpu.usage_percent = 95.0;
+            assert_eq!(
+                recorder.evaluate_tick_at(&pre_sleep, &fps, t0),
+                EvaluationAction::PrimeCulprits
+            );
+
+            let wake_time = t0 + Duration::from_secs(3_600);
+            let mut other_kind = calm_tick(base_ts + 3_600_000.0);
+            other_kind.ram.commit.as_mut().unwrap().usage_percent = 93.0;
+            assert_eq!(
+                recorder.evaluate_tick_at(&other_kind, &fps, wake_time),
+                EvaluationAction::PrimeCulprits
+            );
+        }
+
+        // 4. Tray backoff ticks within ARMING_MAX_GAP (including exact boundary) still confirm.
+        {
+            let mut recorder = FlightRecorder::new();
+            let mut t1 = calm_tick(base_ts);
+            t1.cpu.usage_percent = 95.0;
+            assert_eq!(
+                recorder.evaluate_tick_at(&t1, &fps, t0),
+                EvaluationAction::PrimeCulprits
+            );
+
+            let mut t2 = calm_tick(base_ts + 15_000.0);
+            t2.cpu.usage_percent = 95.5;
+            assert!(matches!(
+                recorder.evaluate_tick_at(&t2, &fps, t0 + ARMING_MAX_GAP),
+                EvaluationAction::Record { .. }
+            ));
+        }
     }
 
     #[test]
@@ -1134,25 +1320,29 @@ mod tests {
         let mut recorder = FlightRecorder::new();
         let fps = disabled_fps();
         let mut ts = 1_765_200_000_000.0;
+        let mut now = Instant::now();
 
         for _ in 0..25 {
             let mut t1 = calm_tick(ts);
             t1.cpu.usage_percent = 98.0;
             assert_eq!(
-                recorder.evaluate_tick(&t1, &fps),
+                recorder.evaluate_tick_at(&t1, &fps, now),
                 EvaluationAction::PrimeCulprits
             );
             ts += 1000.0;
+            now += Duration::from_secs(1);
 
             let mut t2 = calm_tick(ts);
             t2.cpu.usage_percent = 98.5;
-            let EvaluationAction::Record { triggers, .. } = recorder.evaluate_tick(&t2, &fps)
+            let EvaluationAction::Record { triggers, .. } =
+                recorder.evaluate_tick_at(&t2, &fps, now)
             else {
                 panic!("expected Record");
             };
             let consumers = sample_consumers(ts);
             assert!(recorder.record_confirmed(&t2, &fps, triggers, Some(&consumers)));
-            ts += INCIDENT_COOLDOWN_MS + 1000.0;
+            ts += INCIDENT_COOLDOWN.as_secs_f64() * 1000.0 + 1000.0;
+            now += INCIDENT_COOLDOWN + Duration::from_secs(1);
         }
 
         let incidents = recorder.incidents();

@@ -386,7 +386,7 @@ fn ensure_regular_non_reparse_file(path: &Path, action: &str) -> Result<(), AppE
         AppError::internal(ErrorCode::Internal, "Failed to inspect startup shortcut")
             .with_detail(err.to_string())
     })?;
-    if path_guard::metadata_is_reparse_or_symlink(&meta) || !meta.is_file() {
+    if path_guard::path_is_reparse_or_symlink(path, &meta) || !meta.is_file() {
         return Err(AppError::user(
             ErrorCode::PathNotAllowed,
             format!(
@@ -413,7 +413,7 @@ fn move_file_resilient(from: &Path, to: &Path) -> Result<(), AppError> {
         Err(rename_err) => {
             ensure_regular_non_reparse_file(from, "copy")?;
             if let Ok(dst_meta) = fs::symlink_metadata(to)
-                && (path_guard::metadata_is_reparse_or_symlink(&dst_meta) || dst_meta.is_dir())
+                && (path_guard::path_is_reparse_or_symlink(to, &dst_meta) || dst_meta.is_dir())
             {
                 return Err(AppError::user(
                     ErrorCode::PathNotAllowed,
@@ -668,7 +668,9 @@ fn migrate_legacy_backup_store(
 
                 match fs::symlink_metadata(&validated_orig) {
                     Ok(meta) => {
-                        if path_guard::metadata_is_reparse_or_symlink(&meta) || !meta.is_file() {
+                        if path_guard::path_is_reparse_or_symlink(&validated_orig, &meta)
+                            || !meta.is_file()
+                        {
                             warnings.push(format!(
                                 "Could not migrate disabled startup shortcut '{}': destination is a directory or symbolic link.",
                                 entry.name
@@ -808,7 +810,7 @@ fn read_folder_entries(
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
-        if path_guard::metadata_is_reparse_or_symlink(&meta) || !meta.is_file() {
+        if path_guard::path_is_reparse_or_symlink(&path, &meta) || !meta.is_file() {
             continue;
         }
         let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {

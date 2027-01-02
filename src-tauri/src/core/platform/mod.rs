@@ -15,6 +15,7 @@ pub mod message_box;
 pub mod monitor;
 pub mod power;
 pub mod processes;
+pub(crate) mod reparse;
 pub mod restart_manager;
 pub mod updates;
 pub mod webview;

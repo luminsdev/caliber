@@ -15,7 +15,7 @@ use crate::modules::hygiene::artifacts::{
     has_shared_storage, revalidate_artifact_for_clean, validate_artifact_for_clean,
 };
 use crate::modules::hygiene::path_guard::{
-    metadata_is_cloud_or_reparse, normalize_comparable, validate_allowlisted_root,
+    normalize_comparable, path_is_cloud_or_reparse, validate_allowlisted_root,
     validate_candidate_under_canonical_root,
 };
 use crate::modules::hygiene::types::{
@@ -81,7 +81,7 @@ fn is_dir_tree_recent(
         let Ok(child_meta) = fs::symlink_metadata(&child_path) else {
             return true;
         };
-        if metadata_is_cloud_or_reparse(&child_meta) {
+        if path_is_cloud_or_reparse(&child_path, &child_meta) {
             continue;
         }
         if is_mtime_recent_or_unreadable(&child_meta, min_age, now) {
@@ -200,7 +200,7 @@ fn plan_known_target<'a>(
         let meta_root = normalized_for_metadata(root);
         match fs::symlink_metadata(&meta_root) {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-            Ok(meta) if metadata_is_cloud_or_reparse(&meta) => {
+            Ok(meta) if path_is_cloud_or_reparse(&meta_root, &meta) => {
                 reparse_skipped_count = reparse_skipped_count.saturating_add(1);
                 continue;
             }
@@ -249,7 +249,7 @@ fn plan_known_target<'a>(
                 }
             };
 
-            if metadata_is_cloud_or_reparse(&meta) {
+            if path_is_cloud_or_reparse(&child_path, &meta) {
                 reparse_skipped_count = reparse_skipped_count.saturating_add(1);
                 continue;
             }
@@ -349,7 +349,7 @@ fn check_clean_candidate(
     cancel: &CancelToken,
 ) -> Option<PathBuf> {
     let meta = fs::symlink_metadata(child_path).ok()?;
-    if metadata_is_cloud_or_reparse(&meta) {
+    if path_is_cloud_or_reparse(child_path, &meta) {
         return None;
     }
     if let Some(hours) = min_age_hours.filter(|&h| h > 0)
@@ -439,7 +439,7 @@ pub(crate) fn clean_caches(
             let meta_root = normalized_for_metadata(root);
             match fs::symlink_metadata(&meta_root) {
                 Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
-                Ok(meta) if metadata_is_cloud_or_reparse(&meta) => {
+                Ok(meta) if path_is_cloud_or_reparse(&meta_root, &meta) => {
                     acc.record(
                         root,
                         0,
