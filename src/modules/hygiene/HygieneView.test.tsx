@@ -2429,6 +2429,79 @@ describe("Hygiene scan cancellation and progress", () => {
     expect(result.current.cleanUp.scanning).toBe(false);
   });
 
+  it("merges a targeted scan into liveReport without wiping rows streamed by a running full scan", async () => {
+    const { result } = renderHook(() => useHygieneState(true, false));
+
+    // Start a full Clean Up scan from an empty state and stream one row into liveReport.
+    act(
+      () =>
+        void result.current.runScan({
+          section: "cleanUp",
+          targetIds: null,
+          includeProjects: false,
+        }),
+    );
+    const fullScanId = lastScanId();
+    const finishFull = finishScan;
+    await reportProgress({ scanId: fullScanId, targets: [npm] });
+    expect(result.current.cleanUp.live).toBe(true);
+    expect(result.current.cleanUp.report?.targets.map((t) => t.id)).toEqual([
+      "npm_cache",
+    ]);
+
+    // Trigger a targeted Command Palette scan (mode = "merge") that finishes first.
+    act(
+      () =>
+        void result.current.runScan(
+          {
+            section: "cleanUp",
+            targetIds: ["cargo_cache"],
+            includeProjects: false,
+          },
+          "merge",
+        ),
+    );
+    const finishTargeted = finishScan;
+    await finishTargeted({ targets: [cargo], finishedLocations: 1, totalLocations: 1 });
+
+    // Both the streamed row and the targeted row remain visible while the full scan streams.
+    expect(result.current.cleanUp.live).toBe(true);
+    expect(result.current.cleanUp.report?.targets.map((t) => t.id)).toEqual([
+      "cargo_cache",
+      "npm_cache",
+    ]);
+
+    // Subsequent progress from the still-running full scan continues to append to liveReport.
+    const nuget = {
+      ...npm,
+      id: "nuget_cache",
+      name: "NuGet Cache",
+      totalBytes: 2_048,
+    };
+    await reportProgress({ scanId: fullScanId, targets: [nuget] });
+    expect(result.current.cleanUp.report?.targets.map((t) => t.id)).toEqual([
+      "cargo_cache",
+      "nuget_cache",
+      "npm_cache",
+    ]);
+
+    // Cancelling the full scan preserves both its own rows and the already-completed targeted row.
+    await act(() => result.current.cancelScan("cleanUp"));
+    await finishFull({
+      incomplete: true,
+      targets: [npm],
+      finishedLocations: 1,
+      totalLocations: 4,
+    });
+    expect(result.current.cleanUp.live).toBe(false);
+    expect(result.current.cleanUp.scanning).toBe(false);
+    expect(result.current.cleanUp.report?.targets.map((t) => t.id)).toEqual([
+      "cargo_cache",
+      "nuget_cache",
+      "npm_cache",
+    ]);
+  });
+
   it("stops a superseded scan and ignores its progress and result", async () => {
     const { result } = renderHook(() => useHygieneState(true, false));
     const scan = {
@@ -3663,6 +3736,124 @@ describe("useHygieneState v2", () => {
     // Turning Running only back off restores IdleTool.
     fireEvent.click(runningFilter);
     expect(screen.getByText("IdleTool")).toBeInTheDocument();
+  });
+
+  it("keeps Running-only filter clearable and hides stale per-row footprints when Boot-Tax refresh fails", async () => {
+    const startup: StartupSnapshot = {
+      entries: [
+        {
+          id: "hkcu:spotify",
+          name: "SpotifyLauncher",
+          command: "C:\\Apps\\Spotify.exe",
+          location: "Current User",
+          source: "hkcu_run",
+          enabled: true,
+          canModify: true,
+          readOnlyKind: null,
+          readOnlyReason: null,
+          packageFamilyName: null,
+        },
+        {
+          id: "hkcu:idleapp",
+          name: "IdleTool",
+          command: "C:\\Tools\\IdleTool.exe",
+          location: "Current User",
+          source: "hkcu_run",
+          enabled: true,
+          canModify: true,
+          readOnlyKind: null,
+          readOnlyReason: null,
+          packageFamilyName: null,
+        },
+      ],
+      readOnlyCount: 0,
+      migratedLegacyCount: 0,
+      warnings: [],
+      capturedAt: "2026-12-12T00:00:00Z",
+    };
+
+    const tax: StartupBootTaxSnapshot = {
+      cpuReady: true,
+      footprints: [
+        {
+          entryId: "hkcu:spotify",
+          primaryPid: 202,
+          primaryProcessName: "Spotify.exe",
+          matchedRootPids: [202],
+          processCount: 1,
+          memoryBytes: 420 * 1024 * 1024,
+          cpuUsagePercent: 0.4,
+          accessLimited: false,
+        },
+      ],
+      uniqueRoots: [
+        {
+          pid: 202,
+          memoryBytes: 420 * 1024 * 1024,
+          cpuUsagePercent: 0.4,
+          accessLimited: false,
+        },
+      ],
+      capturedAt: "2026-12-12T00:00:00Z",
+    };
+
+    mockCommands.listStartupEntries.mockResolvedValue({
+      status: "ok",
+      data: startup,
+    });
+    mockCommands.getStartupBootTax
+      .mockResolvedValueOnce({ status: "ok", data: tax })
+      .mockResolvedValueOnce({
+        status: "error",
+        error: {
+          code: "unavailable",
+          category: "unavailable",
+          message: "Process snapshot failed",
+          detail: null,
+          recoverable: true,
+        },
+      });
+
+    render(
+      <HygieneView
+        status={runningStatus}
+        config={defaultConfig}
+        onEnable={vi.fn()}
+        activeTab="startup"
+        onTabChange={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText(/Running · 420\.0 MB/i)).toBeInTheDocument();
+    });
+
+    // Enable Running only while Boot-Tax is healthy.
+    fireEvent.click(screen.getByRole("button", { name: /Running only/i }));
+    expect(screen.queryByText("IdleTool")).not.toBeInTheDocument();
+
+    // Refresh now fails Boot-Tax: Running-only toggle must stay visible and stale pills must clear.
+    fireEvent.click(screen.getByRole("button", { name: /^Refresh$/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("Live resource footprint unavailable"),
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText(/Running · 420\.0 MB/i)).not.toBeInTheDocument();
+    expect(document.getElementById("boot-tax-breakdown")).toBeNull();
+
+    const runningFilter = screen.getByRole("button", { name: /Running only/i });
+    expect(runningFilter).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.getByText("Live running status is currently unavailable"),
+    ).toBeInTheDocument();
+
+    // Toggling Running only off immediately restores all startup entries without stale pills.
+    fireEvent.click(runningFilter);
+    expect(screen.getByText("SpotifyLauncher")).toBeInTheDocument();
+    expect(screen.getByText("IdleTool")).toBeInTheDocument();
+    expect(screen.queryByText(/Running · 420\.0 MB/i)).not.toBeInTheDocument();
   });
 
   it("surfaces structured startup load error with Retry recovery and cache scan failure banner", async () => {

@@ -89,6 +89,10 @@ export interface HygieneSession {
   subscribe: (listener: () => void) => () => void;
   update: (patch: Partial<HygieneSessionState>) => void;
   setReport: (section: ScanSection, report: CacheScanReport | null) => void;
+  setLiveReport: (
+    section: ScanSection,
+    liveReport: CacheScanReport | null,
+  ) => void;
   /** Forgets everything. Work that is still running can no longer change the session. */
   reset: () => void;
   /** Registers a scan and returns its id. */
@@ -134,6 +138,8 @@ export function createHygieneSession(): HygieneSession {
     update,
     setReport: (section, report) =>
       update({ results: withResults(section, { report }) }),
+    setLiveReport: (section, liveReport) =>
+      update({ results: withResults(section, { liveReport }) }),
     reset: () => setState(EMPTY_STATE),
     startScan: (request) => {
       const id = crypto.randomUUID();

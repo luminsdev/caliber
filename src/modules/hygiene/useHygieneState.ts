@@ -515,6 +515,18 @@ export function useHygieneState(
         const res = await commands.scanHygieneCaches(scanId, scanOptions);
         if (!session.isScanLive(scanId)) return null;
         if (res.status === "error") {
+          const current = session.getState();
+          const sectionResults = current.results[section];
+          const hasOtherLiveScan = current.liveScans.some(
+            (scan) => scan.id !== scanId && scan.request.section === section,
+          );
+          if (
+            sectionResults.report === null &&
+            sectionResults.liveReport !== null &&
+            !hasOtherLiveScan
+          ) {
+            session.setReport(section, sectionResults.liveReport);
+          }
           session.update({ actionError: res.error });
           return null;
         }
@@ -524,9 +536,17 @@ export function useHygieneState(
         const isCleanUp = section === "cleanUp";
         const hasRows = hasScanRows(report);
         const partlyCleaned = isCleanUp ? current.partlyCleaned : null;
-        const kept =
-          mode === "merge" || report.incomplete
-            ? current.results[section].report
+        const sectionResults = current.results[section];
+        const hadEarlierReport = sectionResults.report !== null;
+        const hasOtherLiveScan = current.liveScans.some(
+          (scan) => scan.id !== scanId && scan.request.section === section,
+        );
+        const mergeIntoLive =
+          mode === "merge" && !hadEarlierReport && hasOtherLiveScan;
+        const kept = mergeIntoLive
+          ? sectionResults.liveReport
+          : mode === "merge" || report.incomplete
+            ? (sectionResults.report ?? sectionResults.liveReport)
             : null;
         const previous =
           kept && partlyCleaned && report.incomplete
@@ -536,7 +556,20 @@ export function useHygieneState(
         if (isCleanUp && (mode === "replace" || report.incomplete)) {
           patch.partlyCleaned = null;
         }
-        if (hasRows || !report.incomplete) {
+        if (mergeIntoLive) {
+          if (hasRows || !report.incomplete) {
+            const mergedLive = previous
+              ? mergeScanReport(previous, report, scanOptions, {
+                  projectArtifacts: isCleanUp && current.lastIncludeProjects,
+                  spaceRadar: !isCleanUp,
+                })
+              : report;
+            session.setLiveReport(section, {
+              ...mergedLive,
+              incomplete: true,
+            });
+          }
+        } else if (hasRows || !report.incomplete) {
           session.setReport(
             section,
             previous
@@ -549,10 +582,17 @@ export function useHygieneState(
           if (isCleanUp) {
             patch.lastIncludeProjects =
               scanOptions.includeProjectArtifacts ||
-              (previous !== null && current.lastIncludeProjects);
+              (hadEarlierReport && current.lastIncludeProjects);
           }
         } else if (previous !== kept) {
           session.setReport(section, previous);
+        } else if (
+          report.incomplete &&
+          !hadEarlierReport &&
+          sectionResults.liveReport !== null &&
+          !hasOtherLiveScan
+        ) {
+          session.setReport(section, sectionResults.liveReport);
         }
         if (report.storageOverview !== null) {
           overviewSeqRef.current += 1;
@@ -572,7 +612,7 @@ export function useHygieneState(
           );
           if (hasRows) {
             session.notify(
-              `Scan cancelled after ${report.finishedLocations} of ${report.totalLocations} locations.${previous ? " Other sizes are from earlier scans." : ""}`,
+              `Scan cancelled after ${report.finishedLocations} of ${report.totalLocations} locations.${hadEarlierReport ? " Other sizes are from earlier scans." : ""}`,
             );
           } else if (previous !== kept) {
             session.notify(
@@ -580,7 +620,7 @@ export function useHygieneState(
             );
           } else if (!announced) {
             session.notify(
-              `Scan cancelled. No ${previous ? "sizes were updated" : "locations were measured"}.`,
+              `Scan cancelled. No ${hadEarlierReport ? "sizes were updated" : "locations were measured"}.`,
             );
           }
           // One Cancel can end several scans. Those that never started have nothing to add.
@@ -591,7 +631,11 @@ export function useHygieneState(
                 : scan,
             ),
           });
-        } else if (previous && updated && scanOptions.targetIds !== null) {
+        } else if (
+          (hadEarlierReport || mergeIntoLive) &&
+          updated &&
+          scanOptions.targetIds !== null
+        ) {
           session.notify(
             `Updated ${updated.name}: ${formatBytes(updated.totalBytes)}.`,
           );

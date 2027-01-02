@@ -93,7 +93,7 @@ export function SpaceTab({
             <button
               ref={analyzeButtonRef}
               type="button"
-              disabled={scanning}
+              disabled={scanning || explorer.picking}
               onClick={() => void explorer.pickAndOpen()}
               className="caliber-pressable caliber-btn"
             >
@@ -128,7 +128,7 @@ export function SpaceTab({
                   ? "Nothing was measured before the scan was cancelled."
                   : null
             }
-            canExplore={!scanning}
+            canExplore={!scanning && !explorer.picking}
             onExplore={(item) =>
               void explorer.open({
                 name: item.name,
@@ -141,7 +141,7 @@ export function SpaceTab({
           {report.spaceCoverage ? (
             <SpaceCoverageNote
               coverage={report.spaceCoverage}
-              canExplore={!scanning}
+              canExplore={!scanning && !explorer.picking}
               onExplore={({ name, path }) =>
                 void explorer.open({ name, path, radarBytes: null })
               }
