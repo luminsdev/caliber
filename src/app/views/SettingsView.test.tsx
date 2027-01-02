@@ -251,6 +251,38 @@ describe("SettingsView launch at sign-in", () => {
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
+
+  it("clears a previous sign-in load error when a subsequent focus refresh succeeds", async () => {
+    mockCommands.getLaunchAtSignIn
+      .mockResolvedValueOnce({
+        status: "error",
+        error: {
+          code: "unavailable",
+          category: "unavailable",
+          message: "Registry temporarily unavailable.",
+          detail: null,
+          recoverable: true,
+        },
+      })
+      .mockResolvedValueOnce({
+        status: "ok",
+        data: "on",
+      });
+
+    renderSettings();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Registry temporarily unavailable.",
+    );
+
+    fireEvent(window, new Event("focus"));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(toggle()).toBeEnabled();
+      expect(toggle()).toBeChecked();
+    });
+  });
 });
 
 describe("SettingsView Session Modes", () => {

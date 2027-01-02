@@ -401,7 +401,7 @@ describe("ProcessesView", () => {
     expect(screen.getByText(":3000")).toBeInTheDocument();
   });
 
-  it("surfaces structured IPC load error with retry action", async () => {
+  it("surfaces structured IPC load error with retry action and enters loading state immediately", async () => {
     mockCommands.getProcessesSnapshot.mockResolvedValueOnce({
       status: "error",
       error: {
@@ -413,6 +413,17 @@ describe("ProcessesView", () => {
       },
     });
 
+    let resolveRetry!: (value: {
+      status: "ok";
+      data: ProcessesSnapshot;
+    }) => void;
+    mockCommands.getProcessesSnapshot.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRetry = resolve;
+        }),
+    );
+
     render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
 
     await waitFor(() => {
@@ -423,10 +434,19 @@ describe("ProcessesView", () => {
     const retryButton = screen.getByRole("button", { name: "Retry" });
     fireEvent.click(retryButton);
 
+    // Retry must clear the error and transition into loading immediately without firing duplicate IPC calls.
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("Scanning active processes and TCP/UDP ports..."),
+    ).toBeInTheDocument();
+    expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
+
+    resolveRetry({ status: "ok", data: sampleSnapshot });
+
     await waitFor(() => {
-      expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
       expect(screen.getByText(":3000")).toBeInTheDocument();
     });
+    expect(mockCommands.getProcessesSnapshot).toHaveBeenCalledTimes(2);
   });
 
   it("hover_does_not_pause_while_live_pill_ctrl_and_focus_pause_reset_cleanly", async () => {
@@ -1331,6 +1351,95 @@ describe("ProcessesView", () => {
     });
     expect(screen.getByText("worker-399.exe")).toBeInTheDocument();
     expect(screen.queryByText("Held while editing")).not.toBeInTheDocument();
+  });
+
+  it("clears editing hold in Ports and Processes tabs when a focused row button disables without firing blur", async () => {
+    let resolvePortsReveal!: (value: { status: "ok"; data: null }) => void;
+    let resolveProcessReveal!: (value: { status: "ok"; data: null }) => void;
+    mockCommands.revealProcessFolder
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePortsReveal = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveProcessReveal = resolve;
+          }),
+      );
+
+    render(<ProcessesView status={runningStatus} onEnable={vi.fn()} />);
+
+    await waitFor(() => {
+      expect(screen.getByText(":3000")).toBeInTheDocument();
+    });
+
+    // 1. Ports tab: focus Reveal Folder button -> click -> simulate Chromium dropping activeElement to body without blur.
+    const portsRevealBtn = screen.getByRole("button", {
+      name: "Open folder for node.exe PID 3120",
+    });
+    act(() => {
+      portsRevealBtn.focus();
+    });
+    expect(screen.getByText("Held while editing")).toBeInTheDocument();
+
+    let dropFocusToBody = false;
+    const activeElementSpy = vi
+      .spyOn(document, "activeElement", "get")
+      .mockImplementation(() =>
+        dropFocusToBody ? document.body : portsRevealBtn,
+      );
+
+    try {
+      dropFocusToBody = true;
+      fireEvent.click(portsRevealBtn);
+      await act(async () => {
+        resolvePortsReveal({ status: "ok", data: null });
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.queryByText("Held while editing"),
+        ).not.toBeInTheDocument();
+      });
+    } finally {
+      activeElementSpy.mockRestore();
+    }
+
+    // 2. Processes tab: same disabled-button focus-drop scenario.
+    fireEvent.click(screen.getByRole("button", { name: "Processes" }));
+    const procRevealBtn = screen.getByRole("button", {
+      name: "Open folder for Code.exe PID 1000",
+    });
+    act(() => {
+      procRevealBtn.focus();
+    });
+    expect(screen.getByText("Held while editing")).toBeInTheDocument();
+
+    dropFocusToBody = false;
+    const procActiveSpy = vi
+      .spyOn(document, "activeElement", "get")
+      .mockImplementation(() =>
+        dropFocusToBody ? document.body : procRevealBtn,
+      );
+
+    try {
+      dropFocusToBody = true;
+      fireEvent.click(procRevealBtn);
+      await act(async () => {
+        resolveProcessReveal({ status: "ok", data: null });
+      });
+
+      await waitFor(() => {
+        expect(
+          screen.queryByText("Held while editing"),
+        ).not.toBeInTheDocument();
+      });
+    } finally {
+      procActiveSpy.mockRestore();
+    }
   });
 
   it("wires Retry Enable to onEnable on lifecycle error and resets refresh counters across rapid disable and re-enable", async () => {

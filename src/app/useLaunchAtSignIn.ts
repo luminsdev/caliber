@@ -27,12 +27,15 @@ export function useLaunchAtSignIn(): UseLaunchAtSignInResult {
   const seqRef = useRef(0);
   const mountedRef = useRef(true);
 
-  const refresh = async () => {
+  const refresh = async (preserveError = false) => {
     const seq = ++seqRef.current;
     const result = await commands.getLaunchAtSignIn();
     if (!mountedRef.current || seq !== seqRef.current) return;
     if (result.status === "ok") {
       setState(result.data);
+      if (!preserveError) {
+        setError(null);
+      }
     } else {
       setState(null);
       setError(result.error);
@@ -67,7 +70,7 @@ export function useLaunchAtSignIn(): UseLaunchAtSignInResult {
       if (!mountedRef.current) return;
       if (result.status === "error") {
         setError(result.error);
-        void refresh();
+        void refresh(true);
       } else if (seq === seqRef.current) {
         setState(result.data);
       }

@@ -968,6 +968,15 @@ export function ProcessExplorerTab({
     reconcileFocus(scrollRef.current);
   }, [windowedRows, reconcileFocus]);
 
+  // Reconcile detached DOM focus when a focused action button becomes disabled during an action
+  // (Chromium/WebView2 drops focus to document.body without firing blur on the table region).
+  const prevBusyActionRef = useRef(busyAction);
+  useEffect(() => {
+    if (prevBusyActionRef.current === busyAction) return;
+    prevBusyActionRef.current = busyAction;
+    reconcileFocus(scrollRef.current);
+  }, [busyAction, reconcileFocus]);
+
   const clearSpotlight = useCallback(() => {
     setSpotlightPid(null);
     setSpotlightNonce(null);

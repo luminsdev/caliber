@@ -1,6 +1,10 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ConfirmDialog } from "./ConfirmDialog";
+import {
+  resetTopLayerExitTransitionCache,
+  supportsTopLayerExitTransition,
+} from "./topLayerTransition";
 
 describe("ConfirmDialog", () => {
   it("opens via jsdom attribute fallback, labels via useId, and invokes confirm/cancel", () => {
@@ -501,12 +505,67 @@ describe("ConfirmDialog", () => {
       });
       expect(dialog.firstElementChild).toBeNull();
     } finally {
+      resetTopLayerExitTransitionCache();
       styleSpy.mockRestore();
       Object.defineProperty(globalThis, "CSS", {
         configurable: true,
         value: originalCss,
       });
       vi.useRealTimers();
+    }
+  });
+
+  it("memoizes top-layer display transition probe across calls while still honoring prefers-reduced-motion", () => {
+    resetTopLayerExitTransitionCache();
+    const originalCss = globalThis.CSS;
+    const originalMatchMedia = window.matchMedia;
+    let reducedMotion = false;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(prefers-reduced-motion: reduce)" && reducedMotion,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    Object.defineProperty(globalThis, "CSS", {
+      configurable: true,
+      value: {
+        supports: (prop: string, val: string) =>
+          (prop === "overlay" && val === "auto") ||
+          (prop === "transition-behavior" && val === "allow-discrete"),
+      },
+    });
+    const appendSpy = vi.spyOn(document.body, "appendChild");
+    const styleSpy = vi
+      .spyOn(window, "getComputedStyle")
+      .mockReturnValue({ display: "block" } as CSSStyleDeclaration);
+
+    try {
+      expect(supportsTopLayerExitTransition()).toBe(true);
+      expect(appendSpy).toHaveBeenCalledTimes(1);
+      expect(styleSpy).toHaveBeenCalledTimes(2);
+
+      // Subsequent calls reuse the cached capability without mutating DOM or forcing layout.
+      expect(supportsTopLayerExitTransition()).toBe(true);
+      expect(supportsTopLayerExitTransition()).toBe(true);
+      expect(appendSpy).toHaveBeenCalledTimes(1);
+      expect(styleSpy).toHaveBeenCalledTimes(2);
+
+      // Live reduced-motion preference is still respected.
+      reducedMotion = true;
+      expect(supportsTopLayerExitTransition()).toBe(false);
+    } finally {
+      resetTopLayerExitTransitionCache();
+      appendSpy.mockRestore();
+      styleSpy.mockRestore();
+      window.matchMedia = originalMatchMedia;
+      Object.defineProperty(globalThis, "CSS", {
+        configurable: true,
+        value: originalCss,
+      });
     }
   });
 

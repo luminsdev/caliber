@@ -1014,6 +1014,11 @@ describe("MonitorView", () => {
     const fpsSwitch = screen.getByRole("switch", {
       name: "Toggle FPS tracking",
     });
+    const tablist = screen.getByRole("tablist", {
+      name: "Hardware telemetry channels",
+    });
+    expect(tablist.contains(fpsSwitch)).toBe(false);
+    expect(fpsSwitch.parentElement).not.toHaveClass("absolute");
     fireEvent.click(fpsSwitch);
     await waitFor(() => {
       expect(mockCommands.setFpsTracking).toHaveBeenCalledWith(false);
