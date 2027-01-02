@@ -23,6 +23,7 @@ export interface FolderExplorer {
   listing: FolderListing | null;
   /** Folder that was left by going up, so its row can take the keyboard focus. */
   leftFolder: number | null;
+  picking: boolean;
   measuring: boolean;
   progress: HygieneScanProgress | null;
   cancelling: boolean;
@@ -49,11 +50,14 @@ export function useFolderExplorer(): FolderExplorer {
   const [target, setTarget] = useState<ExplorerTarget | null>(null);
   const [listing, setListing] = useState<FolderListing | null>(null);
   const [leftFolder, setLeftFolder] = useState<number | null>(null);
+  const [picking, setPicking] = useState(false);
   const [measurement, setMeasurement] = useState<Measurement | null>(null);
   const [error, setError] = useState<AppError | null>(null);
   /** The analysis whose answers still matter. */
   const analysisIdRef = useRef<string | null>(null);
   const requestRef = useRef(0);
+  const pickingRef = useRef(false);
+  const mountedRef = useRef(true);
 
   const release = useCallback(() => {
     const id = analysisIdRef.current;
@@ -63,7 +67,13 @@ export function useFolderExplorer(): FolderExplorer {
     if (id !== null) void commands.closeHygieneFolderAnalysis(id);
   }, []);
 
-  useEffect(() => release, [release]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      release();
+    };
+  }, [release]);
 
   useTauriEvent(events?.hygieneScanProgressEvent, ({ progress }) =>
     setMeasurement((current) =>
@@ -97,9 +107,20 @@ export function useFolderExplorer(): FolderExplorer {
   );
 
   const pickAndOpen = useCallback(async () => {
+    if (pickingRef.current) return;
+    pickingRef.current = true;
+    setPicking(true);
     setError(null);
     const request = ++requestRef.current;
-    const res = await commands.pickHygieneSpaceFolder();
+    let res: Awaited<ReturnType<typeof commands.pickHygieneSpaceFolder>>;
+    try {
+      res = await commands.pickHygieneSpaceFolder();
+    } finally {
+      pickingRef.current = false;
+      if (mountedRef.current) {
+        setPicking(false);
+      }
+    }
     // The tab can close while the dialog is open. Nothing would free an analysis started then.
     if (requestRef.current !== request) return;
     if (res.status === "error") {
@@ -152,6 +173,7 @@ export function useFolderExplorer(): FolderExplorer {
     target,
     listing,
     leftFolder,
+    picking,
     measuring: measurement !== null,
     progress: measurement?.progress ?? null,
     cancelling: measurement?.cancelling ?? false,

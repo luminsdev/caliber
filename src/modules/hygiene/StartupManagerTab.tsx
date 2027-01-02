@@ -275,18 +275,20 @@ export function StartupManagerTab({
     [entries],
   );
 
+  const effectiveBootTax = bootTaxError ? null : bootTax;
+
   const footprintByEntryId = useMemo(() => {
     const map = new Map<string, StartupEntryFootprint>();
-    if (bootTax) {
-      for (const fp of bootTax.footprints) {
+    if (effectiveBootTax) {
+      for (const fp of effectiveBootTax.footprints) {
         map.set(fp.entryId, fp);
       }
     }
     return map;
-  }, [bootTax]);
+  }, [effectiveBootTax]);
 
-  const summary = computeEnabledBootTaxSummary(entries, bootTax);
-  const cpuReady = bootTax?.cpuReady ?? false;
+  const summary = computeEnabledBootTaxSummary(entries, effectiveBootTax);
+  const cpuReady = effectiveBootTax?.cpuReady ?? false;
   const allRestrictedWithoutMetrics =
     summary.activeEnabledCount > 0 &&
     summary.restrictedEnabledCount === summary.activeEnabledCount &&
@@ -432,11 +434,14 @@ export function StartupManagerTab({
                   </>
                 ) : null}
               </span>
-              {!loadingBootTax &&
-              !bootTaxError &&
-              (summary.activeEnabledCount > 0 || runningOnly) ? (
+              {(!loadingBootTax &&
+                !bootTaxError &&
+                summary.activeEnabledCount > 0) ||
+              runningOnly ? (
                 <div className="inline-flex flex-wrap items-center gap-1.5">
-                  {summary.activeEnabledCount > 0 ? (
+                  {!loadingBootTax &&
+                  !bootTaxError &&
+                  summary.activeEnabledCount > 0 ? (
                     <button
                       type="button"
                       aria-expanded={breakdownOpen}
@@ -665,10 +670,14 @@ export function StartupManagerTab({
       ) : runningOnly && totalVisibleCount === 0 ? (
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--group)] px-6 py-8 text-center">
           <p className="text-[0.9375rem] font-medium text-[var(--ink-primary)]">
-            No enabled startup apps are currently running
+            {bootTaxError
+              ? "Live running status is currently unavailable"
+              : "No enabled startup apps are currently running"}
           </p>
           <p className="mt-1 text-[0.875rem] text-[var(--ink-muted)]">
-            All running startup apps have been disabled or stopped.
+            {bootTaxError
+              ? "Refresh to retry live resource footprint, or show all startup apps."
+              : "All running startup apps have been disabled or stopped."}
           </p>
           <button
             type="button"

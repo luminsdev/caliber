@@ -516,4 +516,68 @@ describe("SpaceTab folder explorer", () => {
     expect(button("Look inside JetBrains")).toBeDisabled();
     expect(button("Analyze Folder...")).toBeDisabled();
   });
+
+  it("disables Analyze Folder while the native folder picker is open and ignores duplicate clicks", async () => {
+    let resolvePick: (result: unknown) => void = () => {};
+    mockCommands.pickHygieneSpaceFolder.mockReturnValue(
+      new Promise((resolve) => {
+        resolvePick = resolve;
+      }),
+    );
+
+    renderSpaceTab();
+    const analyzeBtn = button("Analyze Folder...");
+    await act(async () => {
+      fireEvent.click(analyzeBtn);
+      fireEvent.click(analyzeBtn);
+    });
+
+    expect(mockCommands.pickHygieneSpaceFolder).toHaveBeenCalledTimes(1);
+    expect(analyzeBtn).toBeDisabled();
+    expect(button("Look inside JetBrains")).toBeDisabled();
+
+    await act(async () => resolvePick(ok(null)));
+    expect(analyzeBtn).toBeEnabled();
+    expect(button("Look inside JetBrains")).toBeEnabled();
+  });
+
+  it("ignores repeating Backspace, modified Backspace, and Backspace inside editable controls", async () => {
+    renderSpaceTab();
+    await lookInside();
+    await press("IntelliJ");
+    expect(screen.getByRole("heading", { name: "IntelliJ" })).toBeInTheDocument();
+
+    const heading = screen.getByRole("heading", { name: "IntelliJ" });
+    const listCallsBefore = mockCommands.listHygieneFolder.mock.calls.length;
+
+    await act(async () => {
+      fireEvent.keyDown(heading, { key: "Backspace", repeat: true });
+      fireEvent.keyDown(heading, { key: "Backspace", altKey: true });
+      fireEvent.keyDown(heading, { key: "Backspace", ctrlKey: true });
+      fireEvent.keyDown(heading, { key: "Backspace", metaKey: true });
+      fireEvent.keyDown(heading, { key: "Backspace", shiftKey: true });
+    });
+
+    expect(mockCommands.listHygieneFolder).toHaveBeenCalledTimes(listCallsBefore);
+    expect(screen.getByRole("heading", { name: "IntelliJ" })).toBeInTheDocument();
+
+    // Backspace inside an editable control within the explorer must not navigate up.
+    const section = heading.closest("section")!;
+    const input = document.createElement("input");
+    section.appendChild(input);
+    input.focus();
+    await act(async () => {
+      fireEvent.keyDown(input, { key: "Backspace" });
+    });
+    expect(mockCommands.listHygieneFolder).toHaveBeenCalledTimes(listCallsBefore);
+    input.remove();
+
+    // Plain non-repeating Backspace still navigates up cleanly.
+    heading.focus();
+    await pressBackspace();
+    expect(mockCommands.listHygieneFolder).toHaveBeenCalledTimes(
+      listCallsBefore + 1,
+    );
+    expect(button("IntelliJ")).toHaveFocus();
+  });
 });

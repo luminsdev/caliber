@@ -14,6 +14,13 @@ export interface FolderExplorerProps {
   onRevealPath: (path: string) => void;
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
 /** Shows what one folder contains, largest first. It can open and copy paths, never delete. */
 export function FolderExplorer({
   explorer,
@@ -40,7 +47,18 @@ export function FolderExplorer({
   const parent = crumbs.at(-2);
 
   const handleKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== "Backspace" || event.defaultPrevented) return;
+    if (
+      event.key !== "Backspace" ||
+      event.defaultPrevented ||
+      event.repeat ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.shiftKey ||
+      isEditableTarget(event.target)
+    ) {
+      return;
+    }
     event.preventDefault();
     if (parent) void explorer.goTo(parent.folder);
     else explorer.close();
