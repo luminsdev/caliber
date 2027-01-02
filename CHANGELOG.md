@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2027-01-02
+
+Delivers a unified neutral visual system with interface sizing, read-only Space Explorer with growth history and cancellable scans, graceful window Close and port owner context in Processes, Windows sign-in launch, click-through Mini Mode, native Windows CPU package power and laptop GPU sleep awareness, and extensive runtime, safety, and UI reliability hardening.
+
 ### Changed
 
 - **New Look for the Whole App:** Caliber now has one calm design in every screen. The window and the lists are neutral, and color marks what matters: readings, drive space, what is running, and the next action. Your work sits on one sheet, related rows share a group, and values are larger than their labels. The light theme is a neutral white and no longer looks yellow. Navigation, item names, and features stay where they were.
@@ -63,7 +67,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Smart Idle Respects Other Apps' Sleep Locks:** Smart Idle no longer puts the PC to sleep while another app holds a system, display, or away-mode lock, and no longer turns the display off while another app keeps it on (for example during video playback). Background audio alone does not block display-off. If Windows does not report sleep locks, Smart Idle pauses and says so.
 - **Row Actions Always Visible in Processes & Ports:** Terminate and the other row actions are no longer cut off in Port Finder, Processes, and File Locks at the default or minimum window size. The Actions column stays pinned to the right edge, the I/O and PID columns step aside in narrow windows unless the table is sorted by them, and long names keep priority over badges.
 - **Honest Reclaimable Totals for Hard-Linked Packages:** The uv and Bun caches are no longer part of one-click **Safe** cleanup, because their files are shared with your Python environments and `node_modules`. They now appear in read-only Space Radar with `uv cache prune` and `bun pm cache rm`, and `clean uv` in the Command Palette opens Space Radar. pnpm-managed `node_modules` and project-local `.pnpm-store` folders still show their size, but are marked as shared and no longer count as reclaimable space.
-- **Hygiene Results Stay Put:** Command Palette scans such as `clean cargo` and `clean safe` update only what they measured, instead of replacing the whole report or cancelling a full scan in progress. After a cleanup, the dialog closes as soon as deletion ends and the rescan runs in the background. Items that were cleaned completely drop out of the list right away.
+- **Hygiene Results Stay Put:** Command Palette scans such as `clean cargo` and `clean safe` update only what they measured, instead of replacing the whole report, wiping streamed live rows, or cancelling a full scan in progress. After a cleanup, the dialog closes as soon as deletion ends and the rescan runs in the background. Items that were cleaned completely drop out of the list right away.
+- **Windows-Compressed Files Counted & Inspected Properly:** CompactOS / Windows Overlay Filter (WOF) compressed regular files are no longer skipped by Space Radar, Folder Explorer, Clean Up, or File Locks, while symlinks, directory junctions, and cloud placeholders remain safely guarded.
+- **Updater Cancel, Smart Idle Reset & Mini Mode Hotkey Reliability:** Cancelling an in-app update during signature verification stops cleanly without launching the installer; disabling Power resets any active Smart Idle countdown; failed session-mode switches sync in-memory state after rollback; rebinding the Command Palette shortcut no longer drops Mini Mode's click-through hotkey; and Monitor's Flight Recorder ignores stale pre-sleep spikes and wall-clock jumps.
+- **Processes Stability & Narrow-Window Polish:** Eliminated a window-enumeration deadlock on quit or module disable and PID-reuse misattribution in File Locks; fixed `"Held while editing"` getting stuck after disabled row actions and made Retry show the loading state immediately; moved Monitor's FPS switch into its own column so it never overlaps **Power** at `720px` or in contrast themes; kept Startup Manager's **Running only** filter clearable on boot-tax errors; guarded Folder Explorer's picker and `Backspace` key; and cleared stale sign-in errors after a successful refresh.
 
 ## [1.1.2] - 2026-12-20
 
@@ -149,7 +156,8 @@ First stable release of **Caliber** on Windows 10/11 (x64), delivering all four 
 - Protected file cleanup with canonical path allowlisting, junction/symlink rejection, and Windows Recycle Bin deletion by default; contained bundled PresentMon inside a Win32 Job Object.
 - Split `src-tauri/src/core/platform/hygiene/` into zero-`unsafe` catalog/deletion modules (`unsafe_code = "deny"`) and Windows-only Win32 FFI adapters, reducing the `#![allow(unsafe_code)]` surface in platform hygiene by 60.6%.
 
-[Unreleased]: https://github.com/luminsdev/caliber/compare/v1.1.2...HEAD
+[Unreleased]: https://github.com/luminsdev/caliber/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/luminsdev/caliber/compare/v1.1.2...v1.2.0
 [1.1.2]: https://github.com/luminsdev/caliber/compare/v1.1.1...v1.1.2
 [1.1.1]: https://github.com/luminsdev/caliber/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/luminsdev/caliber/compare/v1.0.0...v1.1.0
