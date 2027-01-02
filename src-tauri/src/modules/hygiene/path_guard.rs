@@ -10,58 +10,34 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use crate::core::config::HygieneConfig;
 use crate::core::error::{AppError, ErrorCode};
 use crate::core::platform::hygiene::{KnownCacheSpec, RadarEnvRoots};
+use crate::core::platform::reparse::{
+    is_cloud_or_reparse_lazy, is_cloud_or_reparse_path, is_reparse_or_symlink_path,
+};
 use crate::core::platform::{is_unc_or_device_path, strip_verbatim_prefix};
 use crate::modules::hygiene::radar::{ZONE1_LOCAL_APPDATA_SKIP, ZONE2_APPDATA_SKIP};
 
-#[cfg(windows)]
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
-#[cfg(windows)]
-const CLOUD_OR_REPARSE_ATTRS: u32 = FILE_ATTRIBUTE_REPARSE_POINT
-    | FILE_ATTRIBUTE_OFFLINE
-    | FILE_ATTRIBUTE_RECALL_ON_OPEN
-    | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
-
-/// Returns `true` if the provided non-following metadata describes a symlink
-/// or a Windows NTFS reparse point (junction/mount point).
-pub fn metadata_is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return true;
-        }
-    }
-
-    false
+/// Returns `true` if the provided non-following metadata for `path` describes a symlink
+/// or a non-WOF Windows NTFS reparse point (junction/mount point/AppExecLink/cloud).
+/// Regular files compressed by Windows Overlay Filter (`IO_REPARSE_TAG_WOF`) without
+/// offline/recall flags are treated as normal regular files.
+pub fn path_is_reparse_or_symlink(path: &Path, meta: &fs::Metadata) -> bool {
+    is_reparse_or_symlink_path(path, meta)
 }
 
-/// Returns `true` if the provided non-following metadata describes a symlink,
-/// a Windows NTFS reparse point, or a cloud placeholder / offline file
-/// (`REPARSE_POINT`, `OFFLINE`, `RECALL_ON_OPEN`, `RECALL_ON_DATA_ACCESS`).
-pub fn metadata_is_cloud_or_reparse(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
+/// Returns `true` if the provided non-following metadata for `path` describes a symlink,
+/// a non-WOF Windows NTFS reparse point, or a cloud placeholder / offline file.
+pub fn path_is_cloud_or_reparse(path: &Path, meta: &fs::Metadata) -> bool {
+    is_cloud_or_reparse_path(path, meta)
+}
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if (meta.file_attributes() & CLOUD_OR_REPARSE_ATTRS) != 0 {
-            return true;
-        }
-    }
-
-    false
+/// Like [`path_is_cloud_or_reparse`], but builds the entry path lazily so directory-walk
+/// hot paths avoid path allocations unless `FILE_ATTRIBUTE_REPARSE_POINT` is present on a
+/// regular-file candidate.
+pub fn entry_is_cloud_or_reparse<P: AsRef<Path>>(
+    meta: &fs::Metadata,
+    get_path: impl FnOnce() -> P,
+) -> bool {
+    is_cloud_or_reparse_lazy(meta, get_path)
 }
 
 /// Returns `true` if `path` is a UNC, verbatim-UNC, device namespace, NT object
@@ -95,7 +71,7 @@ pub fn is_reparse_or_symlink(path: &Path) -> Result<bool, AppError> {
         .with_detail(err.to_string())
     })?;
 
-    Ok(metadata_is_reparse_or_symlink(&meta))
+    Ok(path_is_reparse_or_symlink(&target, &meta))
 }
 
 /// Returns `true` for Windows drive-relative paths such as `C:` or `C:foo`
@@ -265,7 +241,7 @@ pub fn validate_allowlisted_root(root: &Path) -> Result<PathBuf, AppError> {
         })
         .with_detail(err.to_string())
     })?;
-    if metadata_is_reparse_or_symlink(&meta) {
+    if path_is_reparse_or_symlink(&clean_root, &meta) {
         return Err(refuse("it is a symlink or junction."));
     }
 
@@ -330,7 +306,7 @@ pub fn validate_explorer_root(root: &Path) -> Result<PathBuf, AppError> {
         let meta = fs::symlink_metadata(folder).map_err(|err| {
             refuse("it does not exist or cannot be read.").with_detail(err.to_string())
         })?;
-        if metadata_is_cloud_or_reparse(&meta) {
+        if path_is_cloud_or_reparse(folder, &meta) {
             return Err(refuse("it is a link or cloud folder, or is inside one."));
         }
     }
@@ -625,7 +601,7 @@ pub fn validate_destination_under_root(root: &Path, dest: &Path) -> Result<PathB
     let canon_dest = canon_root.join(file_name);
     match fs::symlink_metadata(&canon_dest) {
         Ok(meta) => {
-            if metadata_is_reparse_or_symlink(&meta) {
+            if path_is_reparse_or_symlink(&canon_dest, &meta) {
                 return Err(AppError::user(
                     ErrorCode::PathNotAllowed,
                     format!(
@@ -709,7 +685,7 @@ pub fn validate_reveal_path_in_scope(
         )
         .with_detail(err.to_string())
     })?;
-    if metadata_is_cloud_or_reparse(&cand_meta) {
+    if path_is_cloud_or_reparse(&cand_clean, &cand_meta) {
         return Err(AppError::user(
             ErrorCode::PathNotAllowed,
             format!(
@@ -771,7 +747,7 @@ pub fn validate_reveal_path_in_scope(
         let Ok(root_meta) = fs::symlink_metadata(&root_clean) else {
             continue;
         };
-        if metadata_is_cloud_or_reparse(&root_meta) {
+        if path_is_cloud_or_reparse(&root_clean, &root_meta) {
             continue;
         }
 
@@ -801,7 +777,7 @@ pub fn validate_reveal_path_in_scope(
                     }
                     let anc_clean = path_for_symlink_metadata(anc);
                     match fs::symlink_metadata(&anc_clean) {
-                        Ok(meta) if !metadata_is_cloud_or_reparse(&meta) => {}
+                        Ok(meta) if !path_is_cloud_or_reparse(&anc_clean, &meta) => {}
                         _ => {
                             hit_reparse = true;
                             break;
@@ -824,7 +800,7 @@ pub fn validate_reveal_path_in_scope(
             let Ok(anc_meta) = fs::symlink_metadata(&anc_clean) else {
                 break;
             };
-            if metadata_is_cloud_or_reparse(&anc_meta) {
+            if path_is_cloud_or_reparse(&anc_clean, &anc_meta) {
                 break;
             }
 
@@ -867,7 +843,7 @@ fn non_reparse_existing_dir(path: &Path) -> Option<PathBuf> {
     }
     let clean: PathBuf = path.components().collect();
     let meta = fs::symlink_metadata(&clean).ok()?;
-    if metadata_is_cloud_or_reparse(&meta) || !meta.is_dir() {
+    if path_is_cloud_or_reparse(&clean, &meta) || !meta.is_dir() {
         return None;
     }
     let canon = fs::canonicalize(&clean).ok()?;
@@ -887,7 +863,7 @@ fn canonicalize_non_reparse_candidate(candidate: &Path) -> Option<PathBuf> {
     }
     let clean: PathBuf = candidate.components().collect();
     let meta = fs::symlink_metadata(&clean).ok()?;
-    if metadata_is_cloud_or_reparse(&meta) {
+    if path_is_cloud_or_reparse(&clean, &meta) {
         return None;
     }
     let canon = fs::canonicalize(&clean).ok()?;

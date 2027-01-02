@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use crate::core::error::{AppError, ErrorCode};
+use crate::core::platform::reparse::is_cloud_or_reparse_path;
+#[cfg(test)]
+use crate::core::platform::reparse::is_cloud_or_reparse_with_tag;
 use crate::core::platform::restart_manager::RawLockHolder;
 use crate::core::platform::{is_unc_or_device_path, strip_verbatim_prefix};
 use crate::modules::processes::types::{FileLockHolder, LockAppType};
@@ -20,11 +23,6 @@ pub const MAX_INPUT_PATHS: usize = 64;
 pub const MAX_LOCK_CANDIDATE_FILES: usize = 64;
 pub const MAX_DIR_SCAN_ENTRIES: usize = 2_000;
 pub const MAX_DIR_SCAN_DEPTH: usize = 8;
-
-const FILE_ATTRIBUTE_REPARSE_POINT_MASK: u32 = 0x0000_0400;
-const FILE_ATTRIBUTE_OFFLINE_MASK: u32 = 0x0000_1000;
-const FILE_ATTRIBUTE_RECALL_ON_OPEN_MASK: u32 = 0x0004_0000;
-const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS_MASK: u32 = 0x0040_0000;
 
 const PRIORITY_LOCK_EXTENSIONS: [&str; 28] = [
     "exe", "dll", "node", "pyd", "so", "pdb", "lib", "rlib", "rmeta", "lock", "lck", "pid", "db",
@@ -51,27 +49,13 @@ struct CandidateFile {
     clean_path_lower: String,
 }
 
+#[cfg(test)]
 pub(crate) fn is_reparse_or_cloud_attributes(attrs: u32) -> bool {
-    (attrs
-        & (FILE_ATTRIBUTE_REPARSE_POINT_MASK
-            | FILE_ATTRIBUTE_OFFLINE_MASK
-            | FILE_ATTRIBUTE_RECALL_ON_OPEN_MASK
-            | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS_MASK))
-        != 0
+    is_cloud_or_reparse_with_tag(false, false, attrs, || None)
 }
 
-fn is_reparse_or_cloud(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if is_reparse_or_cloud_attributes(meta.file_attributes()) {
-            return true;
-        }
-    }
-    false
+fn is_reparse_or_cloud(path: &Path, meta: &fs::Metadata) -> bool {
+    is_cloud_or_reparse_path(path, meta)
 }
 
 fn is_priority_lock_extension(path: &Path) -> bool {
@@ -180,7 +164,7 @@ pub fn collect_lock_candidates(raw_paths: &[String]) -> Result<LockCandidatePlan
                 });
             }
             Ok(meta) => {
-                if is_reparse_or_cloud(&meta) {
+                if is_reparse_or_cloud(input_path, &meta) {
                     reparse_skipped_count = reparse_skipped_count.saturating_add(1);
                     continue;
                 }
@@ -216,7 +200,7 @@ pub fn collect_lock_candidates(raw_paths: &[String]) -> Result<LockCandidatePlan
                             let Ok(entry_meta) = fs::symlink_metadata(&entry_path) else {
                                 continue;
                             };
-                            if is_reparse_or_cloud(&entry_meta) {
+                            if is_reparse_or_cloud(&entry_path, &entry_meta) {
                                 reparse_skipped_count = reparse_skipped_count.saturating_add(1);
                                 continue;
                             }
@@ -651,5 +635,25 @@ mod tests {
                 .expect_err(&format!("expected path '{forbidden}' to be rejected"));
             assert_eq!(err.code, ErrorCode::InvalidInput, "path={forbidden}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn collect_lock_candidates_includes_wof_compressed_regular_files() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("app");
+        fs::create_dir(&folder).unwrap();
+        let wof_dll = folder.join("module.dll");
+        if !crate::core::platform::reparse::try_create_wof_compressed_file(&wof_dll, 65_536) {
+            return;
+        }
+
+        let direct = collect_lock_candidates(&[wof_dll.to_string_lossy().to_string()]).unwrap();
+        assert_eq!(direct.selected_files.len(), 1);
+        assert_eq!(direct.reparse_skipped_count, 0);
+
+        let walked = collect_lock_candidates(&[folder.to_string_lossy().to_string()]).unwrap();
+        assert_eq!(walked.selected_files.len(), 1);
+        assert_eq!(walked.reparse_skipped_count, 0);
     }
 }

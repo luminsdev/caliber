@@ -2,15 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::core::platform::reparse::is_reparse_or_symlink_path;
+
 use super::{
     CacheCategory, CacheSafetyTier, KnownCacheEnv, KnownCacheSpec, PLAYWRIGHT_BROWSERS_ID,
-    is_reparse_or_symlink_meta,
 };
 
 fn is_existing_non_reparse_dir(path: &Path) -> bool {
     let normalized: PathBuf = path.components().collect();
     match std::fs::symlink_metadata(&normalized) {
-        Ok(meta) => !is_reparse_or_symlink_meta(&meta) && meta.is_dir(),
+        Ok(meta) => !is_reparse_or_symlink_path(&normalized, &meta) && meta.is_dir(),
         Err(_) => false,
     }
 }
@@ -18,7 +19,7 @@ fn is_existing_non_reparse_dir(path: &Path) -> bool {
 fn is_reparse_or_non_dir_if_exists(path: &Path) -> bool {
     let normalized: PathBuf = path.components().collect();
     match std::fs::symlink_metadata(&normalized) {
-        Ok(meta) => is_reparse_or_symlink_meta(&meta) || !meta.is_dir(),
+        Ok(meta) => is_reparse_or_symlink_path(&normalized, &meta) || !meta.is_dir(),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
         Err(_) => true,
     }
@@ -49,7 +50,7 @@ fn allow_cache_subpath(base: &Path, segments: &[&str]) -> Option<PathBuf> {
         if !missing_seen {
             match std::fs::symlink_metadata(&current) {
                 Ok(meta) => {
-                    if is_reparse_or_symlink_meta(&meta) || !meta.is_dir() {
+                    if is_reparse_or_symlink_path(&current, &meta) || !meta.is_dir() {
                         return None;
                     }
                 }
@@ -115,7 +116,7 @@ fn collect_non_reparse_child_dirs(parent: &Path, filter: impl Fn(&str) -> bool) 
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
         };
-        if is_reparse_or_symlink_meta(&meta) || !meta.is_dir() {
+        if is_reparse_or_symlink_path(&path, &meta) || !meta.is_dir() {
             continue;
         }
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {

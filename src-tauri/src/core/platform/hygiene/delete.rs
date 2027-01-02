@@ -6,7 +6,10 @@ use std::path::PathBuf;
 
 use super::{DeleteStatus, PermanentDeleteOutcome};
 #[cfg(windows)]
-use super::{is_reparse_or_symlink_meta, win32_shell};
+use crate::core::platform::reparse::{
+    CLOUD_PLACEHOLDER_ATTRS, IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK,
+    is_cloud_or_reparse_path, read_reparse_tag,
+};
 
 #[cfg(windows)]
 const RECYCLE_BIN_CHUNK_SIZE: usize = 256;
@@ -14,19 +17,6 @@ const RECYCLE_BIN_CHUNK_SIZE: usize = 256;
 const WIN32_ERROR_DIR_NOT_EMPTY: i32 = 145;
 #[cfg(windows)]
 const CANCEL_CHECK_STRIDE: usize = 64;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_OFFLINE: u32 = 0x1000;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_RECALL_ON_OPEN: u32 = 0x0004_0000;
-#[cfg(windows)]
-const FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: u32 = 0x0040_0000;
-#[cfg(windows)]
-const CLOUD_PLACEHOLDER_ATTRS: u32 =
-    FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS;
-#[cfg(windows)]
-const IO_REPARSE_TAG_MOUNT_POINT: u32 = 0xA000_0003;
-#[cfg(windows)]
-const IO_REPARSE_TAG_SYMLINK: u32 = 0xA000_000C;
 
 #[cfg(any(windows, test))]
 fn metadata_result_may_exist<T>(res: &std::io::Result<T>) -> bool {
@@ -287,7 +277,7 @@ fn classify_nested_reparse(path: &Path, meta: &std::fs::Metadata) -> NestedRepar
     if is_cloud_placeholder_meta(meta) {
         return NestedReparseAction::Skip;
     }
-    match win32_shell::read_reparse_tag(path) {
+    match read_reparse_tag(path) {
         Some(IO_REPARSE_TAG_SYMLINK) => {
             if meta.is_dir() {
                 NestedReparseAction::UnlinkDir
@@ -394,7 +384,7 @@ fn delete_permanently_safe_with_hooks(
         }
     };
 
-    if is_reparse_or_symlink_meta(&root_meta) || is_cloud_placeholder_meta(&root_meta) {
+    if is_cloud_or_reparse_path(&root, &root_meta) {
         tracing::warn!(
             path = %path.display(),
             "Refused to permanently delete symbolic link or reparse point"
@@ -462,8 +452,7 @@ fn delete_permanently_safe_with_hooks(
             // a queued subdirectory is replaced by a junction or symlink before traversal.
             match std::fs::symlink_metadata(&dir_path) {
                 Ok(dir_meta) => {
-                    if is_reparse_or_symlink_meta(&dir_meta) || is_cloud_placeholder_meta(&dir_meta)
-                    {
+                    if is_cloud_or_reparse_path(&dir_path, &dir_meta) {
                         skipped_reparse.record(&dir_path);
                         stack[top_idx].child_other_failure = true;
                         first_failure.get_or_insert_with(|| {
@@ -564,8 +553,7 @@ fn delete_permanently_safe_with_hooks(
                     }
                 };
 
-                if is_reparse_or_symlink_meta(&child_meta) || is_cloud_placeholder_meta(&child_meta)
-                {
+                if is_cloud_or_reparse_path(&child_path, &child_meta) {
                     // Never traverse a nested link. Safe symlinks and non-volume directory
                     // junctions (e.g. pnpm `node_modules/.pnpm`) are unlinked directly so only
                     // the link itself is removed and the target remains untouched.
@@ -640,7 +628,7 @@ fn delete_permanently_safe_with_hooks(
 
             match std::fs::symlink_metadata(&frame.path) {
                 Ok(meta) => {
-                    if is_reparse_or_symlink_meta(&meta) || is_cloud_placeholder_meta(&meta) {
+                    if is_cloud_or_reparse_path(&frame.path, &meta) {
                         skipped_reparse.record(&frame.path);
                         frame_other = true;
                         first_failure.get_or_insert_with(|| {
@@ -1194,5 +1182,34 @@ mod tests {
 
         assert!(path_may_still_exist(&existing));
         assert!(!path_may_still_exist(&missing));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn delete_permanently_safe_removes_wof_compressed_root_and_nested_files() {
+        use tempfile::TempDir;
+
+        let dir = TempDir::new().unwrap();
+        let root_file = dir.path().join("wof-root.bin");
+        if !crate::core::platform::reparse::try_create_wof_compressed_file(&root_file, 65_536) {
+            return;
+        }
+
+        let root_outcome = delete_permanently_safe_cancellable(&root_file, &|| false);
+        assert_eq!(root_outcome.status, DeleteStatus::Deleted);
+        assert_eq!(root_outcome.deleted_bytes, Some(65_536));
+        assert!(!root_file.exists());
+
+        let nested_dir = dir.path().join("cache-dir");
+        std::fs::create_dir(&nested_dir).unwrap();
+        let nested_file = nested_dir.join("wof-nested.bin");
+        assert!(
+            crate::core::platform::reparse::try_create_wof_compressed_file(&nested_file, 65_536)
+        );
+
+        let dir_outcome = delete_permanently_safe_cancellable(&nested_dir, &|| false);
+        assert_eq!(dir_outcome.status, DeleteStatus::Deleted);
+        assert_eq!(dir_outcome.deleted_bytes, Some(65_536));
+        assert!(!nested_dir.exists());
     }
 }

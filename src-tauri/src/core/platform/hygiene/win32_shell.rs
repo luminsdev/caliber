@@ -10,13 +10,11 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use jiff::Timestamp;
-use windows::Win32::Foundation::{
-    GetLastError, HANDLE, INVALID_HANDLE_VALUE, NO_ERROR, RPC_E_CHANGED_MODE, SetLastError,
-};
+use windows::Win32::Foundation::{GetLastError, NO_ERROR, RPC_E_CHANGED_MODE, SetLastError};
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE, FindClose,
-    FindFirstFileW, GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
-    INVALID_FILE_SIZE, WIN32_FIND_DATAW,
+    FILE_ATTRIBUTE_COMPRESSED, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SPARSE_FILE,
+    GetCompressedFileSizeW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+    INVALID_FILE_SIZE,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
@@ -32,11 +30,12 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{GUID, Interface, PCWSTR, PWSTR, w};
 
 use crate::core::error::{AppError, ErrorCode};
+use crate::core::platform::reparse::is_reparse_or_symlink_path;
 use crate::core::platform::{strip_verbatim_prefix, to_wide_null};
 
 use super::{
-    DriveCapacity, DriveStorageOverview, RadarEnvRoots, StartupFolders, is_reparse_or_symlink_meta,
-    non_empty_env_path, normalize_system_drive_root, push_unique_path,
+    DriveCapacity, DriveStorageOverview, RadarEnvRoots, StartupFolders, non_empty_env_path,
+    normalize_system_drive_root, push_unique_path,
 };
 
 struct CoTaskMemPwstrGuard(PWSTR);
@@ -134,7 +133,7 @@ fn reveal_path_on_sta(clean_path: &str) -> Result<(), AppError> {
         }
     })?;
 
-    if is_reparse_or_symlink_meta(&meta) {
+    if is_reparse_or_symlink_path(&normalized, &meta) {
         return Err(AppError::user(
             ErrorCode::PathNotAllowed,
             "Refused to reveal a symlink or NTFS junction in File Explorer.",
@@ -397,8 +396,14 @@ pub(super) fn storage_overview() -> Result<DriveStorageOverview, AppError> {
 }
 
 pub(super) fn physical_file_size(path: &Path, file_attributes: u32, logical_len: u64) -> u64 {
-    let is_sparse_or_compressed =
-        (file_attributes & (FILE_ATTRIBUTE_SPARSE_FILE.0 | FILE_ATTRIBUTE_COMPRESSED.0)) != 0;
+    // Include `FILE_ATTRIBUTE_REPARSE_POINT` so WOF-compressed regular files (which are already
+    // discriminated from links/cloud placeholders before reaching this helper) report their
+    // actual allocated bytes on disk via `GetCompressedFileSizeW`.
+    let is_sparse_or_compressed = (file_attributes
+        & (FILE_ATTRIBUTE_SPARSE_FILE.0
+            | FILE_ATTRIBUTE_COMPRESSED.0
+            | FILE_ATTRIBUTE_REPARSE_POINT.0))
+        != 0;
     let is_vhdx = path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -525,7 +530,7 @@ pub(super) fn open_recycle_bin() -> Result<(), AppError> {
 
 pub(super) fn resolve_shortcut_target(lnk_path: &Path) -> Option<PathBuf> {
     let meta = std::fs::symlink_metadata(lnk_path).ok()?;
-    if is_reparse_or_symlink_meta(&meta) || !meta.is_file() {
+    if is_reparse_or_symlink_path(lnk_path, &meta) || !meta.is_file() {
         return None;
     }
     let clean_path = strip_verbatim_prefix(lnk_path);
@@ -534,34 +539,6 @@ pub(super) fn resolve_shortcut_target(lnk_path: &Path) -> Option<PathBuf> {
         .spawn(move || resolve_shortcut_target_on_sta(&clean_path))
         .ok()?;
     handle.join().ok().flatten()
-}
-
-pub(super) fn read_reparse_tag(path: &Path) -> Option<u32> {
-    struct FindHandleGuard(HANDLE);
-
-    impl Drop for FindHandleGuard {
-        fn drop(&mut self) {
-            if !self.0.is_invalid() && self.0 != INVALID_HANDLE_VALUE {
-                // SAFETY: `self.0` was opened by `FindFirstFileW` and is closed once on drop.
-                unsafe {
-                    let _ = FindClose(self.0);
-                }
-            }
-        }
-    }
-
-    let normalized: PathBuf = path.components().collect();
-    let wide = to_wide_null(&normalized.to_string_lossy());
-    let mut data = WIN32_FIND_DATAW::default();
-    // SAFETY: `wide` is a valid NUL-terminated UTF-16 path and `data` is a writable stack struct.
-    // `FindFirstFileW` inspects directory-entry metadata without following the reparse point or
-    // hydrating cloud placeholders.
-    let handle = unsafe { FindFirstFileW(PCWSTR(wide.as_ptr()), &mut data) }.ok()?;
-    let _guard = FindHandleGuard(handle);
-    if (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0) == 0 {
-        return None;
-    }
-    Some(data.dwReserved0)
 }
 
 pub(super) fn open_startup_settings() -> Result<(), AppError> {
